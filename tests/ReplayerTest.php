@@ -2514,6 +2514,140 @@ final class ReplayerTest extends TestCase
         self::assertSame('first', $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
+    public function testParallelSettleWaitsAndReturnsEveryTypedOutcomeOnColdReplay(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $workflow = static function (WorkflowContext $context): array {
+            [$first, [$second, $third]] = $context->parallel([
+                static fn () => $context->activity('first'),
+                static fn () => $context->all([
+                    static fn () => $context->activity('second'),
+                    static fn () => $context->sleep(5),
+                ], failurePolicy: 'settle'),
+            ], failurePolicy: 'settle');
+
+            return [
+                [$first->succeeded(), $first->value],
+                [$second->succeeded(), $second->failure?->getMessage()],
+                [$third->succeeded(), $third->value],
+            ];
+        };
+        $replayer = new Replayer($codec);
+        $replayer->useParallelGroupPolicies(['settle']);
+        [$first, $second, $third] = $replayer->replay($workflow, [], [], 'php-workers')->commands;
+        foreach ([$first, $second, $third] as $command) {
+            self::assertSame('settle', $command['parallel_group_policy']);
+            self::assertSame(array_fill(0, count($command['parallel_group_path']), 'settle'),
+                array_column($command['parallel_group_path'], 'parallel_group_policy'));
+        }
+        $failed = self::parallelEvent('ActivityFailed', 2, 'second', $second['parallel_group_path']);
+        $failed['payload']['message'] = 'second failed';
+        $history = [
+            self::parallelEvent('ActivityScheduled', 1, 'first', $first['parallel_group_path']),
+            self::parallelEvent('ActivityScheduled', 2, 'second', $second['parallel_group_path']),
+            self::parallelEvent('TimerScheduled', 3, '5', $third['parallel_group_path']),
+            $failed,
+            self::parallelEvent('TimerFired', 3, '5', $third['parallel_group_path']),
+        ];
+        self::assertSame([], $replayer->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers')->commands);
+
+        $history[] = self::parallelEvent('ActivityCompleted', 1, 'first', $first['parallel_group_path'], $codec->envelope(null));
+        $cold = new Replayer($codec);
+        $cold->useParallelGroupPolicies(['settle']);
+        $result = $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
+        self::assertSame([[true, null], [false, 'second failed'], [true, null]],
+            $codec->decodeEnvelope($result->commands[0]['result']));
+    }
+
+    public function testParallelCancellationReplaysFirstFailureAfterSiblingCancellationAndLateFailure(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $workflow = static function (WorkflowContext $context): string {
+            try {
+                $context->all([
+                    static fn () => $context->activity('abandoned', [], [
+                        'cancellation_policy' => 'abandon',
+                        'schedule_to_close_timeout' => 60,
+                    ]),
+                    static fn () => $context->activity('failing'),
+                    static fn () => $context->sleep(5),
+                ], failurePolicy: 'cancel_remaining');
+            } catch (ActivityFailed $failure) {
+                $context->activity('after', [$failure->activityType]);
+
+                return $failure->getMessage();
+            }
+
+            return 'unexpected';
+        };
+        $replayer = new Replayer($codec);
+        $replayer->useParallelGroupPolicies(['cancel_remaining']);
+        [$abandoned, $failing, $timer] = $replayer->replay($workflow, [], [], 'php-workers')->commands;
+        $failure = self::parallelEvent('ActivityFailed', 2, 'failing', $failing['parallel_group_path']);
+        $failure['payload']['message'] = 'original failure';
+        $timerCancelled = self::parallelEvent('TimerCancelled', 3, '5', $timer['parallel_group_path']);
+        $timerCancelled['payload']['parallel_group_cancellation'] = [
+            'schema' => 'durable-workflow.parallel-group-cancellation/v1',
+            'policy' => 'cancel_remaining',
+            'failure_event_sequence' => 4,
+            'failed_member_index' => 1,
+        ];
+        $opening = self::parallelEvent('ActivityScheduled', 1, 'abandoned', $abandoned['parallel_group_path']);
+        $opening['payload']['cancellation_policy'] = 'abandon';
+        $history = [
+            $opening,
+            self::parallelEvent('ActivityScheduled', 2, 'failing', $failing['parallel_group_path']),
+            self::parallelEvent('TimerScheduled', 3, '5', $timer['parallel_group_path']),
+            $failure,
+            $timerCancelled,
+        ];
+        $resumed = $replayer->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
+        self::assertSame(['schedule_activity'], array_column($resumed->commands, 'type'));
+        self::assertSame('after', $resumed->commands[0]['activity_type']);
+        self::assertSame(['failing'], $codec->decodeEnvelope($resumed->commands[0]['arguments']));
+
+        $history[] = ['event_type' => 'ActivityScheduled', 'payload' => ['sequence' => 4, 'activity_type' => 'after']];
+        $history[] = ['event_type' => 'ActivityCompleted', 'payload' => ['sequence' => 4, 'activity_type' => 'after']];
+        $late = self::parallelEvent('ActivityFailed', 1, 'abandoned', $abandoned['parallel_group_path']);
+        $late['payload']['message'] = 'late failure';
+        $history[] = $late;
+        $cold = new Replayer($codec);
+        $cold->useParallelGroupPolicies(['cancel_remaining']);
+        $result = $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
+        self::assertSame('original failure', $codec->decodeEnvelope($result->commands[0]['result']));
+
+        $history[4]['payload']['parallel_group_cancellation']['failed_member_index'] = 0;
+        $this->expectException(NonDeterministicWorkflow::class);
+        $this->expectExceptionMessage('does not identify its first member failure');
+        $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
+    }
+
+    public function testParallelExplicitPolicyCannotAuthorWithoutRegistration(): void
+    {
+        $replayer = new Replayer(new AvroPayloadCodec());
+        $workflow = static fn (WorkflowContext $context): array => $context->all([
+            $context->deferTimer(5),
+        ], failurePolicy: 'settle');
+
+        $this->expectException(\DurableWorkflow\Worker\WorkflowClaimAborted::class);
+        $this->expectExceptionMessage('settle requires a qualified worker registration');
+        $replayer->replay($workflow, [], [], 'php-workers');
+    }
+
+    /** @param list<array<string, mixed>> $history
+     *  @return list<array<string, mixed>>
+     */
+    private static function withHistoryOrdinals(array $history): array
+    {
+        foreach ($history as $index => &$event) {
+            $event['sequence'] = $index + 1;
+        }
+
+        return $history;
+    }
+
     public function testParallelChildFailureUsesItsTypedFailure(): void
     {
         $codec = new AvroPayloadCodec();

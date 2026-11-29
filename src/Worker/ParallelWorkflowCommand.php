@@ -16,10 +16,16 @@ class ParallelWorkflowCommand
     public readonly array $keys;
 
     /** @param iterable<mixed, mixed> $operations */
-    public function __construct(iterable $operations, public readonly string $mode = 'all')
-    {
+    public function __construct(
+        iterable $operations,
+        public readonly string $mode = 'all',
+        public readonly ?string $failurePolicy = null,
+    ) {
         if (!in_array($mode, ['all', 'select'], true)) {
             throw new LogicException("Unsupported durable group mode {$mode}.");
+        }
+        if ($failurePolicy !== null && ($mode !== 'all' || !ParallelGroupPolicies::supports($failurePolicy))) {
+            throw new LogicException('Unsupported parallel group failure policy.');
         }
 
         $normalized = [];
@@ -52,6 +58,20 @@ class ParallelWorkflowCommand
             }
             if ($mode === 'select' && $operation instanceof self && $operation->mode === 'select') {
                 throw new LogicException('WorkflowContext::select() does not support nested selection groups.');
+            }
+            if ($operation instanceof self && ($operation->failurePolicy !== $failurePolicy
+                || ($failurePolicy !== null && $operation->mode !== 'all'))) {
+                throw new LogicException('Nested parallel groups must use the same failure policy.');
+            }
+            if ($operation instanceof DeferredWorkflowOperation && $failurePolicy !== null) {
+                $command = $operation->command;
+                if (!in_array($command->type, ['schedule_activity', 'start_child_workflow', 'start_timer', 'open_condition_wait'], true)) {
+                    throw new LogicException('Explicit parallel failure policies require queued activities, children, timers or condition waits.');
+                }
+                if ($failurePolicy === ParallelGroupPolicies::CANCEL_REMAINING
+                    && ($command->attributes['cancellation_policy'] ?? null) === 'wait_cancellation_completed') {
+                    throw new LogicException('parallel_group_wait_cancellation_unqualified');
+                }
             }
             $normalized[] = $operation;
             $keys[] = $key;
@@ -110,6 +130,21 @@ class ParallelWorkflowCommand
         $offset = 0;
 
         return $this->consumeResults($flatResults, $offset);
+    }
+
+    /** @param array<int, mixed> $results
+     *  @param array<int, \Throwable> $failures
+     *  @return list<mixed>
+     */
+    public function settledResults(array $results, array $failures): array
+    {
+        $outcomes = array_map(static fn (mixed $value): ParallelOutcome => new ParallelOutcome($value), $results);
+        foreach ($failures as $offset => $failure) {
+            $outcomes[$offset] = new ParallelOutcome(null, $failure);
+        }
+        ksort($outcomes);
+
+        return $this->nestedResults(array_values($outcomes));
     }
 
     /** @param list<mixed> $flatResults
@@ -279,6 +314,7 @@ class ParallelWorkflowCommand
             'parallel_group_id' => sprintf('%s:%d:%d', $prefix, $baseSequence, $size),
             'parallel_group_kind' => $kind,
             'parallel_group_mode' => $this->mode === 'select' ? 'select' : null,
+            ParallelGroupPolicies::FIELD => $this->failurePolicy,
             'parallel_group_base_sequence' => $baseSequence,
             'parallel_group_size' => $size,
             'parallel_group_index' => $index,

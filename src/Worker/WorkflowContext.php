@@ -767,12 +767,13 @@ final class WorkflowContext
      *
      * Closures are captured without suspending, so ordinary activity(), childWorkflow(),
      * and sleep() calls remain straight-line. Nested all()/parallel() calls preserve their
-     * result shape. The first durable failure is thrown at this barrier.
+     * result shape. The default raises the first durable failure and leaves siblings running.
+     * Explicit policies require a Worker registered for that policy.
      *
      * @param iterable<int, callable(): mixed|DeferredWorkflowOperation> $operations
      * @return list<mixed>
      */
-    public function all(iterable $operations): array
+    public function all(iterable $operations, ?string $failurePolicy = null): array
     {
         $this->assertActiveFiber();
         $resolved = [];
@@ -782,7 +783,7 @@ final class WorkflowContext
                 : $this->assertDeferredOperation($operation);
         }
 
-        $group = new ParallelWorkflowCommand($resolved);
+        $group = new ParallelWorkflowCommand($resolved, failurePolicy: $failurePolicy);
         if ($group->leafCount() > self::MAX_PARALLEL_OPERATIONS) {
             throw new LogicException(sprintf(
                 'WorkflowContext::all() fan-out of %d exceeds the deterministic limit of %d operations.',
@@ -815,9 +816,9 @@ final class WorkflowContext
      * @param iterable<int, callable(): mixed|DeferredWorkflowOperation> $operations
      * @return list<mixed>
      */
-    public function parallel(iterable $operations): array
+    public function parallel(iterable $operations, ?string $failurePolicy = null): array
     {
-        return $this->all($operations);
+        return $this->all($operations, $failurePolicy);
     }
 
     /**

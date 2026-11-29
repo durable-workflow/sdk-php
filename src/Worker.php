@@ -28,6 +28,7 @@ use DurableWorkflow\Worker\ActivityLeaseMaintenanceException;
 use DurableWorkflow\Worker\TransientFailure;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
 use DurableWorkflow\Worker\CapabilityManifest;
+use DurableWorkflow\Worker\ParallelGroupPolicies;
 use DurableWorkflow\Worker\CancellationHistory;
 use DurableWorkflow\Worker\CancellationDelivery;
 use DurableWorkflow\Worker\CancellationRequest;
@@ -170,6 +171,8 @@ final class Worker
     private readonly StickyWorkflowCache $stickyCache;
     private readonly MetricsObserver $metricsObserver;
     private readonly WorkerInterceptorChain $interceptors;
+    /** @var list<string> */
+    private readonly array $requestedParallelGroupPolicies;
     private ?WorkerTaskObservation $taskObservation = null;
     /** @var array<string, WorkerSessionOptions> */
     private array $activeWorkerSessions = [];
@@ -241,7 +244,10 @@ final class Worker
     /** @var (\Closure(string, array<string, mixed>): void)|null */
     private readonly ?\Closure $diagnosticListener;
 
-    /** @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors */
+    /**
+     * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
+     * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
+     */
     public function __construct(
         Client $client,
         public readonly string $taskQueue,
@@ -289,7 +295,9 @@ final class Worker
          * resolve through $container when one is given.
          */
         iterable $interceptors = [],
+        array $parallelGroupPolicies = [],
     ) {
+        $this->requestedParallelGroupPolicies = ParallelGroupPolicies::canonical($parallelGroupPolicies);
         if ($enableCancellationScopes && !$enableCooperativeCancellation) {
             throw new \InvalidArgumentException('Cancellation scopes require the cooperative worker opt-in.');
         }
@@ -330,6 +338,7 @@ final class Worker
      *
      * @param (callable(string, array<string, mixed>): void)|null $diagnosticListener
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
+     * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
      */
     public static function create(
         Client $client,
@@ -344,6 +353,7 @@ final class Worker
         ?MetricsRecorder $metrics = null,
         bool $enableCompletionPipelining = false,
         iterable $interceptors = [],
+        array $parallelGroupPolicies = [],
     ): self {
         return new self(
             $client,
@@ -358,6 +368,7 @@ final class Worker
             metrics: $metrics,
             enableCompletionPipelining: $enableCompletionPipelining,
             interceptors: $interceptors,
+            parallelGroupPolicies: $parallelGroupPolicies,
         );
     }
 
@@ -661,6 +672,7 @@ final class Worker
         } finally {
             $this->completionPipeline?->finish();
             $this->completionPipeline = null;
+            $this->replayer->useParallelGroupPolicies([]);
             $this->stopActivityLease();
             $this->activityLeaseHelper?->stop();
             $this->activityLeaseHelper = null;
@@ -1042,6 +1054,8 @@ final class Worker
     /** @return array<string, mixed>|null */
     private function registerWithRetry(): ?array
     {
+        $this->replayer->useParallelGroupPolicies([]);
+        $groupPolicies = $this->discoverParallelGroupPolicies();
         if ($this->requireQueryTaskAuthority) {
             if ($this->client->workerProtocolVersion !== '1.20' || !$this->client->supportsSupervisedQueryRequests()) {
                 throw new WorkflowClaimAborted('Query authority requires protocol 1.20 and bounded Worker transport.');
@@ -1086,7 +1100,7 @@ final class Worker
         $attempt = 0;
         while (!$this->shutdownRequested) {
             try {
-                return $this->client->registerWorker(
+                $registration = $this->client->registerWorker(
                     $this->workerId,
                     $this->taskQueue,
                     $this->declarationNames($this->workflows),
@@ -1109,6 +1123,7 @@ final class Worker
                         'cross_kind_poll_wake',
                         'sticky_history_suffix',
                         ActivityHeartbeatResume::CAPABILITY,
+                        ...($groupPolicies !== [] ? [ParallelGroupPolicies::CAPABILITY] : []),
                         ...($this->client->workerProtocolVersion === '1.20' ? [\DurableWorkflow\Worker\TaskDelivery::CAPABILITY] : []),
                         // Timeout cleanup is delivered through cooperative cancellation (server#1201).
                         ...($this->enableCooperativeCancellation
@@ -1122,6 +1137,9 @@ final class Worker
                     workflowCommandContracts: $this->workflowCommandContracts(),
                     capabilityManifest: [
                         ...CapabilityManifest::portableWorkerAffinity(),
+                        ...($groupPolicies !== [] ? [
+                            ParallelGroupPolicies::CAPABILITY => ParallelGroupPolicies::descriptor($groupPolicies),
+                        ] : []),
                         ContinueAsNewTargetBuild::CAPABILITY => [
                             'supported' => true,
                             'minimum_protocol_version' => Version::CONTINUE_AS_NEW_TARGET_BUILD_PROTOCOL,
@@ -1166,6 +1184,12 @@ final class Worker
                     ],
                     workflowDefinitionFingerprints: $this->workflowDefinitionFingerprints(),
                 );
+                if ($groupPolicies !== []) {
+                    $this->confirmParallelGroupPolicies($registration, $groupPolicies);
+                    $this->replayer->useParallelGroupPolicies($groupPolicies);
+                }
+
+                return $registration;
             } catch (ServerException $exception) {
                 // A typed registration refusal keeps its protocol backoff. An
                 // outage (a Server warming up or down, a refused or reset
@@ -1200,6 +1224,54 @@ final class Worker
         }
 
         return null;
+    }
+
+    /** @return list<string> */
+    private function discoverParallelGroupPolicies(): array
+    {
+        if ($this->requestedParallelGroupPolicies === []) {
+            return [];
+        }
+
+        $info = $this->retryUntypedOutage('cluster_info', fn (): array => $this->client->workerClusterInfo()->raw);
+        $protocol = $info['worker_protocol'] ?? null;
+        $capabilities = is_array($protocol) ? ($protocol['server_capabilities'] ?? null) : null;
+        if (!is_array($capabilities) || !array_key_exists(ParallelGroupPolicies::CAPABILITY, $capabilities)) {
+            return [];
+        }
+
+        try {
+            $offered = ParallelGroupPolicies::readDescriptor($capabilities[ParallelGroupPolicies::CAPABILITY]);
+        } catch (\InvalidArgumentException $error) {
+            throw new WorkflowClaimAborted($error->getMessage(), previous: $error);
+        }
+
+        return array_values(array_intersect($this->requestedParallelGroupPolicies, $offered));
+    }
+
+    /**
+     * @param array<string, mixed> $registration
+     * @param non-empty-list<string> $expected
+     */
+    private function confirmParallelGroupPolicies(array $registration, array $expected): void
+    {
+        $manifest = $registration['capability_manifest'] ?? null;
+        $flags = $registration['capabilities'] ?? null;
+        try {
+            if (($registration['registered'] ?? null) === true
+                && ($registration['worker_id'] ?? null) === $this->workerId
+                && ($registration['task_queue'] ?? null) === $this->taskQueue
+                && ($registration['namespace'] ?? null) === $this->client->namespace
+                && is_array($flags) && array_is_list($flags) && in_array(ParallelGroupPolicies::CAPABILITY, $flags, true)
+                && is_array($manifest)
+                && ParallelGroupPolicies::readDescriptor($manifest[ParallelGroupPolicies::CAPABILITY] ?? null) === $expected) {
+                return;
+            }
+        } catch (\InvalidArgumentException $error) {
+            throw new WorkflowClaimAborted('Server did not acknowledge the negotiated parallel group policies.', previous: $error);
+        }
+
+        throw new WorkflowClaimAborted('Server did not acknowledge the negotiated parallel group policies.');
     }
 
     /**
@@ -2539,6 +2611,16 @@ final class Worker
                         $workflowCarried?->uncertainCompletion();
                         if ($this->completionPipeline?->abandoningCurrent() ?? false) {
                             throw new WorkflowClaimDeferred('The owned completion request was abandoned during pipeline cleanup.');
+                        }
+                        $refusedPolicy = $error->details[ParallelGroupPolicies::FIELD] ?? null;
+                        if ($error->status === 409 && $error->reason === 'parallel_group_policy_not_supported'
+                            && ($error->details['recorded'] ?? null) === false
+                            && ($error->details['worker_id'] ?? null) === $leaseOwner
+                            && ($error->details['required_capability'] ?? null) === ParallelGroupPolicies::CAPABILITY
+                            && ParallelGroupPolicies::supports($refusedPolicy)
+                            && in_array($refusedPolicy, array_column($commands, ParallelGroupPolicies::FIELD), true)) {
+                            throw new WorkflowClaimDeferred('parallel_group_policy_not_supported: Server refused the group before recording it.',
+                                previous: $error);
                         }
                         if ($promotedContinuation
                             && $error->status === 409 && $error->reason === PromotedBuildUnavailable::REASON
