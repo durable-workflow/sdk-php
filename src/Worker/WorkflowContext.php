@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace DurableWorkflow\Worker;
 
 use DurableWorkflow\Codec\PayloadCodec;
+use DurableWorkflow\Codec\PayloadProtectionContext;
+use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\WorkflowCancelled;
@@ -283,6 +285,8 @@ final class WorkflowContext
         private readonly ?BusinessReplayClock $businessReplayClock = null,
         private readonly ?AppliedSignals $appliedSignals = null,
         private readonly bool $allowContinueAsNewTargetBuild = false,
+        private readonly ?PayloadProtection $payloadProtection = null,
+        private readonly string $payloadNamespace = 'default',
     ) {
         $this->execution = $execution;
         $this->loadMessageStreamMessages();
@@ -1098,7 +1102,9 @@ final class WorkflowContext
         $signals = [];
         foreach ($received as $payload) {
             $raw = $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null;
-            $decoded = (is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null;
+            $decoded = $this->payloadProtection !== null
+                ? $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->payloadNamespace, 'signal_input'))
+                : ((is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null);
             $signals[] = is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
         }
 
@@ -1127,7 +1133,9 @@ final class WorkflowContext
                 $seen[$updateId] = true;
             }
             $raw = $payload['arguments'];
-            $decoded = (is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null;
+            $decoded = $this->payloadProtection !== null
+                ? $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->payloadNamespace, 'update_input'))
+                : ((is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null);
             $updates[] = is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
         }
 

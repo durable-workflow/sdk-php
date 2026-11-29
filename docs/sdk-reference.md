@@ -27,6 +27,62 @@ runnable path.
   through Laravel queues. That is a different deployment model, not a
   prerequisite for this SDK.
 
+## Protect payloads with application-held keys
+
+Supply a `PayloadProtection` configuration to each PHP client and Worker that
+handles protected payloads. Use a compatible Native Server and PHP with
+`ext-sodium`. The SDK encrypts Avro values before sending them to the Server or
+an external payload store and authenticates them using the namespace and the
+logical payload boundary. Clients and workers receive keys from the
+application's secret store. Each key is 32 raw bytes.
+
+```php
+use DurableWorkflow\Client;
+use DurableWorkflow\PayloadProtection;
+use DurableWorkflow\PreparedPayloadCommand;
+
+$protection = new PayloadProtection(
+    ['orders-v1' => $oldKey, 'orders-v2' => $currentKey],
+    activeKeyId: 'orders-v2',
+);
+$client = new Client(
+    $serverUri,
+    namespace: 'orders',
+    token: $serverToken,
+    payloadProtection: $protection,
+);
+
+// Store this record durably before sending if the process may need to retry.
+$record = $client->prepareUpdate(
+    'order-42',
+    'approve',
+    [9223372036854775807, null, 'λ'],
+    runId: $runId,
+)->toArray();
+
+// A fresh process with the same namespace can restore and send the record.
+$receipt = $client->sendPreparedCommand(PreparedPayloadCommand::fromArray($record));
+```
+
+Configure the Worker's client with the same namespace and keyring. During
+rotation, distribute the new read key to all participants before choosing it
+as the active writer key. Retain the older read keys for as long as existing
+history can replay and existing results can be read. A client with no active
+key can read results and resend a saved command. It cannot seal a new command.
+Use `prepareSignal()` for the same retry pattern with signals.
+
+Protection covers workflow and remote activity arguments and results, standalone
+signal arguments, update and query arguments and results, and recorded side
+effect results. The Server must support the corresponding protected operations.
+The SDK refuses protected local activities, heartbeat payloads, streams, and
+service operations. Protected signal-with-start requires explicit nonempty
+signal arguments. Workflow IDs, namespaces, queue and handler names, memo,
+searchable attributes, and application-supplied error text remain visible.
+Keep sensitive values out of those fields. Missing or incorrect keys, modified
+ciphertext, and wrong namespaces or boundaries cause explicit errors. Strict
+reads are the default. `allowPlaintext: true` allows applications to read old
+plaintext Avro history during a planned migration.
+
 ## Operator dashboards
 
 Use an operator credential to read dashboard aggregates for the client's

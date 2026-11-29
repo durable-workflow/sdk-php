@@ -2742,13 +2742,13 @@ print(json.dumps({
         candidate_worker = worker_path.read_text()
         argument_selection = (
             "$arguments = $this->decodeArguments("
-            "$accepted['arguments'] ?? $task['arguments'] ?? null);"
+            "$accepted['arguments'] ?? $task['arguments'] ?? null, 'update_input');"
         )
         self.assertIn(argument_selection, candidate_worker)
         worker_path.write_text(
             candidate_worker.replace(
                 argument_selection,
-                "$arguments = $this->decodeArguments($task['arguments'] ?? null);",
+                "$arguments = $this->decodeArguments($task['arguments'] ?? null, 'update_input');",
                 1,
             )
         )

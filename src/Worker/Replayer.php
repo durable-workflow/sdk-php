@@ -6,6 +6,8 @@ namespace DurableWorkflow\Worker;
 
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\PayloadCodec;
+use DurableWorkflow\Codec\PayloadProtectionContext;
+use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\DurableOperationCancelled;
@@ -105,8 +107,11 @@ final class Replayer
     /** @var Fiber<mixed, mixed, mixed, mixed>|null */
     private ?Fiber $lastExecution = null;
 
-    public function __construct(private readonly PayloadCodec $codec)
-    {
+    public function __construct(
+        private readonly PayloadCodec $codec,
+        private readonly ?PayloadProtection $payloadProtection = null,
+        private readonly string $namespace = 'default',
+    ) {
     }
 
     /**
@@ -410,6 +415,8 @@ final class Replayer
                 $businessReplayClock,
                 $appliedSignals,
                 $allowContinueAsNewTargetBuild,
+                $this->payloadProtection,
+                $this->namespace,
             );
 
             $context->bindReplayObservation($replaying, $this->collectWorkflowLog(...), [
@@ -2247,7 +2254,7 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'activity',
-                    $this->decodeResult($payload),
+                    $this->decodeResult($payload, 'activity_result'),
                     detail: $this->payloadDetail($payload, 'activity') ?? ($steps[$key]['detail'] ?? null),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
@@ -2369,7 +2376,7 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'child_workflow',
-                    $this->decodeResult($payload),
+                    $this->decodeResult($payload, 'workflow_result'),
                     detail: $this->payloadDetail($payload, 'child_workflow') ?? ($steps[$key]['detail'] ?? null),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
@@ -2396,7 +2403,7 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'side_effect',
-                    $this->decodeResult($payload),
+                    $this->decodeResult($payload, 'side_effect_result'),
                     resolutionOrder: $resolutionOrder,
                 );
             } elseif ($type === 'ExternalSignalRequested') {
@@ -4214,9 +4221,12 @@ final class Replayer
     }
 
     /** @param array<string, mixed> $payload */
-    private function decodeResult(array $payload): mixed
+    private function decodeResult(array $payload, string $boundary = 'workflow_result'): mixed
     {
         $raw = $payload['result'] ?? $payload['output'] ?? null;
+        if ($this->payloadProtection !== null) {
+            return $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->namespace, $boundary));
+        }
         if (is_array($raw) || is_string($raw)) {
             return $this->codec->decodeEnvelope($raw);
         }

@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroBinaryValue;
+use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Codec\PayloadProtectionContext;
+use DurableWorkflow\PayloadProtection;
+use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
@@ -478,6 +482,38 @@ final class ReplayerTest extends TestCase
         self::assertCount(1, $replay->commands);
         self::assertSame('complete_workflow', $replay->commands[0]['type']);
         self::assertSame(['value' => 'generated-once'], $codec->decodeEnvelope($replay->commands[0]['result']));
+    }
+
+    public function testProtectedSideEffectReplaysWithTheReadKeyBeforeNewCommandsAreSealed(): void
+    {
+        if (!function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt')) {
+            self::markTestSkipped('The optional payload protection transform requires ext-sodium.');
+        }
+        $codec = new AvroPayloadCodec();
+        $keys = ['old' => str_repeat('o', 32), 'new' => str_repeat('n', 32)];
+        $old = new PayloadProtection($keys, 'old');
+        $saved = $old->protect('private value', new PayloadProtectionContext('tenant', 'side_effect_result'));
+        $history = [[
+            'event_type' => 'SideEffectRecorded',
+            'payload' => ['sequence' => 1, 'result' => $saved, 'payload_codec' => 'avro'],
+        ]];
+        $workflow = static fn (WorkflowContext $context): string => $context->sideEffect(
+            static fn (): string => throw new \RuntimeException('Replay reexecuted the side effect.'),
+        );
+        $replay = (new Replayer($codec, new PayloadProtection(['old' => $keys['old']]), 'tenant'))
+            ->replay($workflow, $history, [], 'php-workers');
+
+        self::assertNull($replay->terminalFailure);
+        self::assertCount(1, $replay->commands);
+        $transport = new FakeTransport([['recorded' => true]]);
+        $client = new Client('https://runtime.test', namespace: 'tenant', transport: $transport,
+            payloadProtection: new PayloadProtection($keys, 'new'));
+        $sealed = $client->sealWorkflowCommands($replay->commands);
+        $client->completeWorkflowTask('task', 'worker', 1, $sealed);
+        $blob = $transport->requests[0]['body']['commands'][0]['result']['blob'];
+        self::assertSame('private value', (new PayloadProtection(['new' => $keys['new']]))
+            ->open($blob, new PayloadProtectionContext('tenant', 'workflow_result')));
+        self::assertSame($saved, $history[0]['payload']['result']);
     }
 
     public function testPendingRecordedActivityWaitsForHistoryAndResumes(): void

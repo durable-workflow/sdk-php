@@ -1,0 +1,45 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.codec-regression/v1",
+  "id": "php-protected-value-v1-binds-workflow-input",
+  "protocol": {
+    "codec": "avro",
+    "schema": "durable_workflow.protocol.Value",
+    "version": "1",
+    "fingerprint": "e2a33dff55802237"
+  },
+  "bindings": [
+    "php"
+  ],
+  "value": {
+    "type": "array",
+    "items": [
+      {
+        "type": "long",
+        "value": "9223372036854775807"
+      },
+      {
+        "type": "null"
+      },
+      {
+        "type": "string",
+        "value": "λ"
+      }
+    ]
+  },
+  "framing": {
+    "encoding": "avro-single-object",
+    "wire_base64": "wwHioz3/VYAiNwwGBP7//////////wEACgTOuwA="
+  },
+  "failure_policy": {
+    "operation": "round_trip",
+    "error": null
+  },
+  "protected_value": {
+    "namespace": "tenant-a",
+    "boundary": "workflow_input",
+    "key_id": "vector-key-1",
+    "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "wire_base64": "wwELpww/1sMRygIseGNoYWNoYTIwcG9seTEzMDUtaWV0Zhh2ZWN0b3Ita2V5LTEwYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhWiafGDiORqw0D7vKfdTkqFMk+bAfcZe1BINrbvXp1H0k/GxYvojjJ6RIBLskAA=="
+  }
+}
