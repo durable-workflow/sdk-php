@@ -8,6 +8,8 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\Exception\PayloadProtectionException;
+use DurableWorkflow\Exception\SignalWithStartFailed;
+use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Model\ScheduleAction;
 use DurableWorkflow\Model\ScheduleSpec;
 use DurableWorkflow\PayloadProtection;
@@ -151,6 +153,45 @@ final class ClientPayloadProtectionTest extends TestCase
         } catch (PayloadProtectionException $exception) {
             self::assertSame('payload_authentication_failed', $exception->getMessage());
             self::assertSame([], $transport->requests);
+        }
+    }
+
+    public function testPreparedSignalWithStartRestoresBothInputsAfterALostReply(): void
+    {
+        $discovery = ['capabilities' => ['signal_with_start' => true]];
+        $transport = new FakeTransport([$discovery, new TransportException('lost response'), $discovery,
+            ['namespace' => 'default', 'retained' => true, 'request_id' => 'atomic-once']]);
+        $writer = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $arguments = [PHP_INT_MIN, null, 'private λ'];
+        $prepared = $writer->prepareSignalWithStart('echo', 'wf', 'q', 'go', input: $arguments,
+            requestId: 'atomic-once', closedRunPolicy: 'start_new_run', businessKey: 'order-42');
+        $saved = json_encode($prepared->toArray(), JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('private', $saved);
+        try {
+            $writer->sendPreparedCommand($prepared);
+            self::fail('The first reply was lost.');
+        } catch (SignalWithStartFailed $error) {
+            self::assertSame('atomic-once', $error->requestId());
+        }
+
+        $reader = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection(false));
+        $record = json_decode($saved, true, flags: JSON_THROW_ON_ERROR);
+        $retained = $reader->sendPreparedCommand(PreparedPayloadCommand::fromArray($record));
+        self::assertTrue($retained['retained']);
+        self::assertSame($transport->requests[1], $transport->requests[3]);
+        $body = $transport->requests[3]['body'];
+        self::assertSame($arguments, $reader->decodePayload($body['input'], 'workflow_input'));
+        self::assertSame([], $reader->decodePayload($body['signal_input'], 'signal_input'));
+        self::assertSame('start_new_run', $body['closed_run_policy']);
+        self::assertSame('order-42', $body['business_key']);
+
+        $record['signal_input'] = $record['input'];
+        try {
+            $reader->sendPreparedCommand(PreparedPayloadCommand::fromArray($record));
+            self::fail('The restored signal frame belongs to the start slot.');
+        } catch (PayloadProtectionException $error) {
+            self::assertSame('payload_authentication_failed', $error->getMessage());
+            self::assertCount(4, $transport->requests);
         }
     }
 

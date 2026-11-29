@@ -1234,6 +1234,8 @@ final class Client implements WorkflowClientInterface
      * generate `sdk-php-signal-with-start-<hex>` once per call. A retry with the same key,
      * signal name, arguments and workflow type returns the original receipt (`retained: true`),
      * even after the run closed or continued, and starts nothing.
+     * With payload protection, persist {@see self::prepareSignalWithStart()}
+     * before sending so a new process can reuse both exact encrypted inputs.
      *
      * The receipt carries the signal's `command_id`, `command_sequence`, `run_id` and `outcome`,
      * the start's `start_command_id`, `start_outcome` and `start_command_status`,
@@ -1268,21 +1270,36 @@ final class Client implements WorkflowClientInterface
         ?string $fairnessKey = null,
         ?int $fairnessWeight = null,
     ): array {
+        $body = $this->signalWithStartBody(
+            $workflowType, $taskQueue, $signalArguments, $input, $requestId, $duplicatePolicy, $closedRunPolicy,
+            $executionTimeoutSeconds, $runTimeoutSeconds, $memo, $searchAttributes, $businessKey, $priority,
+            $fairnessKey, $fairnessWeight,
+        );
+        $requestId = $body['request_id'];
+        $path = '/workflows/'.$this->segment($workflowId).'/signal-with-start/'.$this->segment($signalName);
+        $response = $this->control('POST', $path, $this->withObservabilityContext($body), 'signal-with-start', $requestId);
+
+        return $response + ['request_id' => $requestId];
+    }
+
+    /** @param list<mixed> $signalArguments
+     * @param list<mixed> $input
+     * @param array<string, mixed>|null $memo
+     * @param array<string, mixed>|null $searchAttributes
+     * @return array<string, mixed>
+     */
+    private function signalWithStartBody(
+        string $workflowType, string $taskQueue, array $signalArguments, array $input, ?string $requestId,
+        ?string $duplicatePolicy, ?string $closedRunPolicy, int $executionTimeoutSeconds, int $runTimeoutSeconds,
+        ?array $memo, ?array $searchAttributes, ?string $businessKey, ?int $priority, ?string $fairnessKey,
+        ?int $fairnessWeight,
+    ): array {
         if ($closedRunPolicy !== null && !in_array($closedRunPolicy, ['reject', 'start_new_run'], true)) {
             throw new InvalidArgumentException('The closed run policy must be "reject" or "start_new_run".');
         }
-        if ($this->signalWithStartSupported !== true) {
-            $this->signalWithStartSupported = ($this->clusterInfo()->capabilities[ClusterInfo::SIGNAL_WITH_START] ?? null) === true;
-        }
-        if (!$this->signalWithStartSupported) {
-            throw new ServerCapabilityUnavailable(
-                ClusterInfo::SIGNAL_WITH_START,
-                'This Server does not advertise signal_with_start. Separate startWorkflow() and signalWorkflow() '
-                .'calls are not atomic: the run can close between them and the signal is then refused.',
-            );
-        }
+        $this->requireSignalWithStart();
         $requestId = $this->commandRequestId('signal-with-start', $requestId);
-        $body = $this->withoutNulls([
+        return $this->withoutNulls([
             'workflow_type' => $workflowType,
             'task_queue' => $taskQueue,
             'input' => $this->encodePayload($input, 'workflow_input'),
@@ -1300,10 +1317,71 @@ final class Client implements WorkflowClientInterface
             'fairness_key' => $fairnessKey,
             'fairness_weight' => $fairnessWeight,
         ]);
-        $path = '/workflows/'.$this->segment($workflowId).'/signal-with-start/'.$this->segment($signalName);
-        $response = $this->control('POST', $path, $this->withObservabilityContext($body), 'signal-with-start', $requestId);
+    }
 
-        return $response + ['request_id' => $requestId];
+    private function requireSignalWithStart(): void
+    {
+        if ($this->signalWithStartSupported !== true) {
+            $this->signalWithStartSupported = ($this->clusterInfo()->capabilities[ClusterInfo::SIGNAL_WITH_START] ?? null) === true;
+        }
+        if (!$this->signalWithStartSupported) {
+            throw new ServerCapabilityUnavailable(
+                ClusterInfo::SIGNAL_WITH_START,
+                'This Server does not advertise signal_with_start. Separate startWorkflow() and signalWorkflow() '
+                .'calls are not atomic: the run can close between them and the signal is then refused.',
+            );
+        }
+    }
+
+    /**
+     * Seal both atomic inputs for a retry after a lost response. Persist the
+     * returned record and send it with {@see self::sendPreparedCommand()}.
+     *
+     * @param list<mixed> $signalArguments
+     * @param list<mixed> $input
+     * @param array<string, mixed>|null $memo
+     * @param array<string, mixed>|null $searchAttributes
+     */
+    public function prepareSignalWithStart(
+        string $workflowType,
+        string $workflowId,
+        string $taskQueue,
+        string $signalName,
+        array $signalArguments = [],
+        array $input = [],
+        ?string $requestId = null,
+        ?string $duplicatePolicy = null,
+        ?string $closedRunPolicy = null,
+        int $executionTimeoutSeconds = 3600,
+        int $runTimeoutSeconds = 600,
+        ?array $memo = null,
+        ?array $searchAttributes = null,
+        ?string $businessKey = null,
+        ?int $priority = null,
+        ?string $fairnessKey = null,
+        ?int $fairnessWeight = null,
+    ): PreparedPayloadCommand {
+        if ($this->payloadProtection === null) {
+            throw new PayloadProtectionException('payload_protection_required');
+        }
+        $body = $this->signalWithStartBody(
+            $workflowType, $taskQueue, $signalArguments, $input, $requestId, $duplicatePolicy, $closedRunPolicy,
+            $executionTimeoutSeconds, $runTimeoutSeconds, $memo, $searchAttributes, $businessKey, $priority,
+            $fairnessKey, $fairnessWeight,
+        );
+        $path = $this->workflowOperationPath($workflowId, null, 'signal-with-start').'/'.$this->segment($signalName);
+        $record = PreparedPayloadCommand::prepared([
+            'operation' => 'signal-with-start', 'namespace' => $this->namespace, 'workflow_id' => $workflowId,
+            'run_id' => null, 'name' => $signalName, 'request_id' => $body['request_id'],
+            'input' => $body['input'], 'signal_input' => $body['signal_input'],
+            'start' => array_diff_key($body, array_flip(['input', 'signal_input', 'request_id'])),
+            'wait_for' => null, 'wait_timeout_seconds' => null,
+        ])->toArray();
+        $prepared = $this->encodeRequestBody($body, 'POST', $path, false, $this->requestHeaders(false, $path), null);
+        $record['input'] = $prepared['input'] ?? null;
+        $record['signal_input'] = $prepared['signal_input'] ?? null;
+
+        return PreparedPayloadCommand::fromArray($record);
     }
 
     /**
@@ -1566,7 +1644,7 @@ final class Client implements WorkflowClientInterface
         return PreparedPayloadCommand::fromArray($record);
     }
 
-    /** Send an exact prepared signal or update. Credentials come from this client.
+    /** Send an exact prepared command. Credentials come from this client.
      * @return array<string, mixed>
      */
     public function sendPreparedCommand(PreparedPayloadCommand $command): array
@@ -1583,12 +1661,37 @@ final class Client implements WorkflowClientInterface
             'input' => $record['input'], 'request_id' => $requestId,
             'wait_for' => $record['wait_for'], 'wait_timeout_seconds' => $record['wait_timeout_seconds'],
         ]);
-        $receipt = $this->control('POST', $path, $this->withObservabilityContext($body), $operation, $requestId);
+        if ($operation === 'signal-with-start') {
+            $this->requireSignalWithStart();
+            $body += ['signal_input' => $record['signal_input']] + $record['start'];
+            $resolved = (new RuntimePayloads($this->transport, $this->baseUri, $this->requestHeaders(false, $path),
+                $this->maxExternalPayloadBytes))->response($body, $path, false, [['input'], ['signal_input']]);
+            $this->authenticatePreparedVector($resolved['input'], 'workflow_input');
+            $this->authenticatePreparedVector($resolved['signal_input'], 'signal_input');
+        }
+        $receipt = $this->control('POST', $path, $this->withObservabilityContext($body), $operation, $requestId,
+            preparedPayloads: true);
+        $this->assertPayloadNamespace($receipt);
+        if (isset($receipt['request_id']) && $receipt['request_id'] !== $requestId) {
+            throw new PayloadProtectionException('payload_envelope_unsupported');
+        }
         if ($operation === 'update') {
             $this->validateProtectedResult($receipt);
         }
 
         return $receipt + ['request_id' => $requestId];
+    }
+
+    private function authenticatePreparedVector(mixed $envelope, string $boundary): void
+    {
+        if (!is_array($envelope) || !is_string($envelope['blob'] ?? null)) {
+            throw new PayloadProtectionException('payload_envelope_unsupported');
+        }
+        PayloadProtection::assertFrame($envelope['blob']);
+        $values = $this->decodePayload($envelope, $boundary);
+        if (!is_array($values) || !array_is_list($values)) {
+            throw new PayloadProtectionException('payload_envelope_unsupported');
+        }
     }
 
     /** @return array<string, mixed> */
@@ -3494,8 +3597,10 @@ final class Client implements WorkflowClientInterface
         ?array $body = null,
         ?string $operation = null,
         ?string $requestId = null,
+        bool $preparedPayloads = false,
     ): array {
-        return $this->request($method, $path, false, $body, $operation, requestId: $requestId);
+        return $this->request($method, $path, false, $body, $operation, requestId: $requestId,
+            preparedPayloads: $preparedPayloads);
     }
 
     /**
@@ -3803,15 +3908,17 @@ final class Client implements WorkflowClientInterface
         ?\Closure $payloadPaths = null,
         ?string $requestId = null,
         ?\Closure $responseValidator = null,
+        bool $preparedPayloads = false,
     ): array {
         if ($this->metricsRequest !== null || !$this->metricsObserver->enabled()) {
             return $this->performRequest($method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId,
-                $this->metricsRequest, $responseValidator);
+                $this->metricsRequest, $responseValidator, $preparedPayloads);
         }
 
         return $this->observeRequest($method, $path, $worker,
             fn (ClientRequestObservation $observation): array => $this->performRequest(
-                $method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId, $observation, $responseValidator));
+                $method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId, $observation,
+                $responseValidator, $preparedPayloads));
     }
 
     /** @param \Closure(ClientRequestObservation): array<string, mixed> $operation
@@ -3846,6 +3953,7 @@ final class Client implements WorkflowClientInterface
         ?string $requestId,
         ?ClientRequestObservation $observation,
         ?\Closure $responseValidator,
+        bool $preparedPayloads,
     ): array {
         if ($observation !== null) {
             $observation->status = null;
@@ -3858,7 +3966,8 @@ final class Client implements WorkflowClientInterface
             $pollSeconds = $poll ? max(0, min(60, $body['timeout_seconds'])) : 0;
             $budget ??= $worker && $this->boundedWorkerRequests ? new RequestBudget($pollSeconds + 5) : null;
             $sourceBody = $body;
-            $body = $this->encodeRequestBody($sourceBody, $method, $logicalPath, $worker, $headers, $budget);
+            $body = $this->encodeRequestBody($sourceBody, $method, $logicalPath, $worker, $headers, $budget,
+                $preparedPayloads);
             try {
                 try {
                     $response = $this->sendTransportRequest($method, $path, $worker, $headers, $body, $budget);
@@ -3945,12 +4054,15 @@ final class Client implements WorkflowClientInterface
      * @param array<string, string> $headers
      * @return array<string, mixed>|null
      */
-    private function encodeRequestBody(?array $body, string $method, string $path, bool $worker, array $headers, ?RequestBudget $budget): ?array
+    private function encodeRequestBody(?array $body, string $method, string $path, bool $worker, array $headers,
+        ?RequestBudget $budget, bool $preparedPayloads = false): ?array
     {
         if ($body !== null) {
             $body = $this->failureReports->request($path, $body, false);
-            $body = $this->payloadUploads->request($body, $method, $path, $worker, $headers, $budget,
-                $this->failureReports);
+            if (!$preparedPayloads) {
+                $body = $this->payloadUploads->request($body, $method, $path, $worker, $headers, $budget,
+                    $this->failureReports, $this->payloadProtection !== null);
+            }
             $body = $this->failureReports->request($path, $body);
         }
         $activityLease = $worker ? $this->activityLeaseBinding->current() : null;
