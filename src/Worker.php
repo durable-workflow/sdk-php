@@ -5977,7 +5977,7 @@ final class Worker
     }
 
     /** @return list<mixed> */
-    private function decodeArguments(mixed $raw, string $boundary): array
+    private function decodeArguments(mixed $raw, string $boundary = 'update_input'): array
     {
         if ($this->client->payloadProtection() !== null) {
             $decoded = $this->client->decodePayload($raw, $boundary);
