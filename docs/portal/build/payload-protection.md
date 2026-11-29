@@ -16,7 +16,7 @@ and workloads using ordinary Avro. Keep the key ring in the application, scoped
 to its namespace.
 
 Use a released PHP SDK that includes `PayloadProtection`, PHP with `ext-sodium`,
-and a Native Server release that advertises `payload_protection_v1` in cluster
+and a Native Server release that advertises `protected_signal_validation_v1` in cluster
 info. Follow [Client setup](/getting-started/client-setup/) to install the SDK
 and start Server. Use the PHP CLI with `pcntl` to shut down the example worker
 gracefully.
