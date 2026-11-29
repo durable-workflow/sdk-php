@@ -8,6 +8,7 @@ use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\CodecException;
+use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidWorkerDefinition;
@@ -99,6 +100,8 @@ final class Worker
     private const RELEASE_MARGIN_SECONDS = 0.5;
     private const WORKFLOW_HISTORY_PAGE_SIZE = 500;
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
+    private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
+    private const PROTECTED_UPDATE_TASKS_CAPABILITY = 'protected_update_tasks_v1';
     /** Typed Server fences: the validation already finished or the claim moved elsewhere. */
     private const UPDATE_VALIDATION_FENCES = [
         'update_validation_task_not_found',
@@ -321,7 +324,7 @@ final class Worker
         $this->sleeper = $sleeper ?? static function (int $microseconds): void {
             usleep($microseconds);
         };
-        $this->replayer = new Replayer($client->payloadCodec());
+        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace);
         $this->handlerDiscovery = new HandlerDiscovery(new HandlerResolver($container));
         $this->interceptors = WorkerInterceptorChain::resolve($interceptors, new HandlerResolver($container));
         $this->logger = $logger ?? new NullLogger();
@@ -1086,16 +1089,25 @@ final class Worker
                 : [];
         }
         $this->updateValidationTasksEnabled = false;
-        if ($this->hasUpdateValidators()) {
+        $protection = $this->client->payloadProtection();
+        if ($protection !== null && !$protection->canWrite()) {
+            throw new PayloadProtectionException('payload_key_unavailable');
+        }
+        $protectedUpdates = false;
+        $hasValidators = $this->hasUpdateValidators();
+        if ($hasValidators || ($protection !== null && $this->updates !== [])) {
             $protocol = $this->retryUntypedOutage('cluster_info',
                 fn (): array => $this->client->workerClusterInfo()->raw)['worker_protocol'] ?? null;
-            if (!self::serverSupportsUpdateValidationTasks($protocol)) {
+            $supportsValidation = self::serverSupportsUpdateValidationTasks($protocol);
+            if ($hasValidators && !$supportsValidation) {
                 throw new WorkflowClaimAborted('update_validation_tasks_unavailable: this worker declares update '
                     .'validators, but the Server does not advertise synchronous pre-accept update validation with '
                     .'multiplexed workflow/update-validation polling. Registration is refused so validated updates '
                     .'are never accepted without validator approval.');
             }
-            $this->updateValidationTasksEnabled = true;
+            $protectedUpdates = $protection !== null && $supportsValidation
+                && ($protocol['server_capabilities'][self::PROTECTED_UPDATE_TASKS_CAPABILITY] ?? null) === true;
+            $this->updateValidationTasksEnabled = $hasValidators || $protectedUpdates;
         }
         $attempt = 0;
         while (!$this->shutdownRequested) {
@@ -1108,6 +1120,8 @@ final class Worker
                     [
                         'query_tasks',
                         'workflow_updates',
+                        ...($protection !== null ? [self::PROTECTED_QUERY_TASKS_CAPABILITY] : []),
+                        ...($protectedUpdates ? [self::PROTECTED_UPDATE_TASKS_CAPABILITY] : []),
                         'durable_history_replay',
                         ConditionInputOrder::CAPABILITY,
                         'grouped_condition_wait_replay',
@@ -2499,7 +2513,7 @@ final class Worker
                         if ($handler === null) {
                             throw new \RuntimeException("No workflow handler is registered for {$workflowType}.");
                         }
-                        $input = $this->decodeArguments($task['arguments'] ?? $task['input'] ?? null);
+                        $input = $this->decodeArguments($task['arguments'] ?? $task['input'] ?? null, 'workflow_input');
                         // Keep pre-entry refusal outside the application-error boundary.
                         // A valid-bound body throwing the same exception is still a body failure.
                         WorkflowEntryArguments::validate($handler, $input, $workflowType);
@@ -2554,6 +2568,7 @@ final class Worker
 
                 return;
             }
+            $commands = $this->client->sealWorkflowCommands($commands);
             $this->assertWorkflowMemoUpdatesAvailable($commands);
             $this->assertServiceOperationsAvailable($commands);
             $this->assertChildStartTurnAvailable($commands);
@@ -2908,7 +2923,7 @@ final class Worker
             $payload['attempt_number'] = (int) ($task['attempt_number'] ?? 1);
             $history[] = ['id' => null, 'sequence' => $through + 1, 'event_type' => 'ActivityCompleted', 'payload' => $payload,
                 'recorded_at' => null, 'workflow_task_id' => $taskId, 'workflow_command_id' => null];
-            $input = $this->decodeArguments($read['arguments'] ?? null);
+            $input = $this->decodeArguments($read['arguments'] ?? null, 'workflow_input');
             WorkflowEntryArguments::validate($handler, $input, $workflowType);
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => (string) ($read['workflow_id'] ?? ''),
@@ -3030,7 +3045,7 @@ final class Worker
             $payload['attempt_number'] = (int) ($task['attempt_number'] ?? 1);
             $history[] = ['id' => null, 'sequence' => $through + 1, 'event_type' => 'ActivityCompleted', 'payload' => $payload,
                 'recorded_at' => null, 'workflow_task_id' => $taskId, 'workflow_command_id' => null];
-            $input = $this->decodeArguments($context['arguments'] ?? null);
+            $input = $this->decodeArguments($context['arguments'] ?? null, 'workflow_input');
             WorkflowEntryArguments::validate($handler, $input, $workflowType);
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => $workflowId, 'run_id' => $runId, 'cancel_requested' => false,
@@ -4367,7 +4382,7 @@ final class Worker
                 taskMetadata: $task,
                 heartbeatResume: $heartbeatResume,
             );
-            $arguments = $this->decodeArguments($task['arguments'] ?? null);
+            $arguments = $this->decodeArguments($task['arguments'] ?? null, 'activity_input');
             $this->activityLeaseProcess?->check();
             $callbackStarted = true;
             if ($this->enableCooperativeCancellation) {
@@ -4432,7 +4447,7 @@ final class Worker
             $this->speculativeWorkflowLogs = [];
             $continuation = null;
             $continuationV2 = null;
-            if ($carried !== null) {
+            if ($carried !== null && $this->client->payloadProtection() === null) {
                 // Server #1181: v2 is preferred when negotiated. Its preconditions failing means the
                 // ordinary completion, which costs nothing extra; v1 is the fallback only without v2.
                 if ($this->activityContinuationV2Selected()) {
@@ -4444,10 +4459,12 @@ final class Worker
             // Only an accepted speculation writes its lines; nothing stays behind for another task.
             $this->replayer->takeWorkflowLogs();
             $activityCarrier = $continuationV2 === null ? null : $this->reserveContinuationActivityPoll($leaseOwner);
+            $preparedPayload = $this->client->payloadProtection() === null
+                ? null : $this->client->encodePayload($result, 'activity_result');
             /** @var array<string, mixed>|null $completion A committed completion found by a retry answers null. */
             $completion = $this->retryStorageAdmission(
                 'activity_complete',
-                function () use ($task, $taskId, $attemptId, $leaseOwner, $result, $carried, $activityCarrier, &$continuation, &$continuationV2): array {
+                function () use ($task, $taskId, $attemptId, $leaseOwner, $result, $preparedPayload, $carried, $activityCarrier, &$continuation, &$continuationV2): array {
                     try {
                         if ($carried !== null && $continuationV2 !== null) {
                             try {
@@ -4497,7 +4514,7 @@ final class Worker
                             }
                         }
 
-                        return $this->client->completeActivityTask($taskId, $attemptId, $leaseOwner, $result, $carried?->request);
+                        return $this->client->completeActivityTask($taskId, $attemptId, $leaseOwner, $result, $carried?->request, $preparedPayload);
                     } catch (ServerException $error) {
                         $carried?->uncertainCompletion();
                         throw $error;
@@ -4800,7 +4817,11 @@ final class Worker
                 $history,
                 $task,
             );
-            $arguments = $this->decodeArguments($task['query_arguments'] ?? $task['arguments'] ?? null);
+            $rawArguments = $task['query_arguments'] ?? $task['arguments'] ?? null;
+            $protected = $task['protected_query'] ?? null;
+            $arguments = is_array($protected)
+                ? $this->protectedCommandArguments($handler, $queryName, $protected['contract'] ?? null, $rawArguments, 'query_input')
+                : $this->decodeArguments($rawArguments, 'query_input');
             if ($this->shutdownRequested) {
                 throw new WorkflowClaimRevoked('worker_stopped', 'Worker stopped before query dispatch.');
             }
@@ -4812,8 +4833,12 @@ final class Worker
                 static fn (QueryTaskInterceptorContext $ctx): mixed => $handler($ctx->queryContext, ...$ctx->arguments),
             );
             $authority?->confirm();
+            $preparedPayload = $this->client->payloadProtection() === null
+                ? null : $this->client->encodePayload($result, 'query_result');
             $this->retryStorageAdmission('query_complete', fn (): array =>
-                $this->client->completeQueryTask($taskId, $leaseOwner, $attempt, $result, $this->queryRequestBudget($authority)),
+                $this->client->completeQueryTask(
+                    $taskId, $leaseOwner, $attempt, $result, $this->queryRequestBudget($authority), $preparedPayload,
+                ),
                 fencedTaskId: $taskId);
         } catch (WorkflowClaimRevoked $exception) {
             $this->diagnostic('worker.claim_aborted', ['task_kind' => 'query', 'task_id' => $taskId,
@@ -4831,8 +4856,13 @@ final class Worker
                 $taskId,
                 $exception,
                 function (Throwable $failure) use ($taskId, $leaseOwner, $attempt, $authority): void {
-                    $this->client->failQueryTask($taskId, $leaseOwner, $attempt, $failure->getMessage(),
-                        budget: $this->queryRequestBudget($authority));
+                    $this->client->failQueryTask(
+                        $taskId, $leaseOwner, $attempt,
+                        $this->client->payloadProtection() === null ? $failure->getMessage() : 'Protected query failed.',
+                        reason: $this->client->payloadProtection() !== null && $failure instanceof WorkflowEntryArgumentsMismatch
+                            ? 'invalid_query_arguments' : 'query_rejected',
+                        budget: $this->queryRequestBudget($authority),
+                    );
                 },
             );
         } finally {
@@ -4898,7 +4928,8 @@ final class Worker
         $workflowType = (string) ($task['workflow_type'] ?? '');
         $updateName = (string) ($task['update_name'] ?? '');
         $validator = $this->updateValidators[$workflowType][$updateName] ?? null;
-        if ($validator === null) {
+        $protected = $task['protected_update'] ?? null;
+        if ($validator === null && ! is_array($protected)) {
             $this->finishUpdateValidation($taskId, $leaseOwner, $attempt, false,
                 "No update validator is registered for {$workflowType}.{$updateName}.",
                 'update_validation_worker_failed', 'UnknownUpdateValidator');
@@ -4907,13 +4938,34 @@ final class Worker
         }
 
         try {
+            $rawArguments = $task['update_arguments'] ?? $task['arguments'] ?? null;
+            if (is_array($protected)) {
+                $handler = $this->updates[$workflowType][$updateName] ?? null;
+                if ($handler === null || ($protected['require_validator'] ?? null) !== ($validator !== null)) {
+                    throw new PayloadProtectionException('payload_envelope_unsupported');
+                }
+                $arguments = $this->protectedCommandArguments(
+                    $handler, $updateName, $protected['contract'] ?? null, $rawArguments, 'update_input',
+                );
+                if ($validator === null) {
+                    $this->finishUpdateValidation($taskId, $leaseOwner, $attempt, true);
+
+                    return;
+                }
+            } else {
+                $arguments = $this->decodeArguments($rawArguments, 'update_input');
+            }
             $context = new QueryContext(
                 (string) ($task['workflow_id'] ?? ''),
                 (string) ($task['run_id'] ?? ''),
                 $this->historyFromTask($task),
                 $task,
             );
-            $arguments = $this->decodeArguments($task['update_arguments'] ?? $task['arguments'] ?? null);
+        } catch (WorkflowEntryArgumentsMismatch $exception) {
+            $this->finishUpdateValidation($taskId, $leaseOwner, $attempt, false,
+                'Protected update argument validation failed.', 'invalid_update_arguments');
+
+            return;
         } catch (Throwable $exception) {
             $this->finishUpdateValidation($taskId, $leaseOwner, $attempt, false,
                 'The update validation task could not be decoded: '.$exception->getMessage(),
@@ -5023,6 +5075,11 @@ final class Worker
         ?string $type = null,
         array $validationErrors = [],
     ): void {
+        if (!$approved && $this->client->payloadProtection() !== null) {
+            $message = 'Protected update validation failed.';
+            $type = null;
+            $validationErrors = [];
+        }
         try {
             if ($approved) {
                 $this->retryStorageAdmission('update_validation_approve', fn (): array =>
@@ -5248,7 +5305,7 @@ final class Worker
             $history,
             $task,
         );
-        $arguments = $this->decodeArguments($accepted['arguments'] ?? $task['arguments'] ?? null);
+        $arguments = $this->decodeArguments($accepted['arguments'] ?? $task['arguments'] ?? null, 'update_input');
         try {
             return [
                 'type' => 'complete_update',
@@ -5360,6 +5417,9 @@ final class Worker
         array $arguments,
         array $options,
     ): array {
+        if ($this->client->payloadProtection() !== null) {
+            throw new PayloadProtectionException('payload_envelope_unsupported');
+        }
         $this->workflowExecutedLocalActivity = true;
         $options = WorkflowCommand::canonicalLocalActivityOptions($options);
         $handler = $this->activities[$activityType] ?? null;
@@ -5881,14 +5941,54 @@ final class Worker
     }
 
     /** @return list<mixed> */
-    private function decodeArguments(mixed $raw): array
-    {
-        if ($raw === null) {
-            return [];
+    private function protectedCommandArguments(
+        callable $handler, string $name, mixed $recorded, mixed $raw, string $boundary,
+    ): array {
+        if ($this->client->payloadProtection() === null || ! is_array($raw) || ! is_string($raw['blob'] ?? null)) {
+            throw new PayloadProtectionException('payload_protection_required');
         }
-        $decoded = (is_array($raw) || is_string($raw))
-            ? $this->client->payloadCodec()->decodeEnvelope($raw)
-            : $raw;
+        PayloadProtection::assertFrame($raw['blob']);
+        $local = $this->commandHandlerContracts([$name => $handler], QueryContext::class)[0];
+        $values = $this->client->decodePayload($raw, $boundary);
+        if (! is_array($values) || ! array_is_list($values)
+            || ($recorded !== null && self::canonicalCommandContract($recorded) !== self::canonicalCommandContract($local))) {
+            throw new WorkflowEntryArgumentsMismatch($name, 'argument_type_mismatch', 'arguments');
+        }
+        $parameters = $local['parameters'];
+        $variadic = $parameters !== [] && $parameters[count($parameters) - 1]['variadic'];
+        if (!$variadic && count($values) > count($parameters)) {
+            throw new WorkflowEntryArgumentsMismatch($name, 'argument_count_mismatch', 'arguments');
+        }
+        WorkflowEntryArguments::validate($handler, $values, $name);
+
+        return $values;
+    }
+
+    private static function canonicalCommandContract(mixed $value): mixed
+    {
+        if (! is_array($value)) {
+            return $value;
+        }
+        if (! array_is_list($value)) {
+            ksort($value);
+        }
+
+        return array_map(self::canonicalCommandContract(...), $value);
+    }
+
+    /** @return list<mixed> */
+    private function decodeArguments(mixed $raw, string $boundary): array
+    {
+        if ($this->client->payloadProtection() !== null) {
+            $decoded = $this->client->decodePayload($raw, $boundary);
+        } else {
+            if ($raw === null) {
+                return [];
+            }
+            $decoded = (is_array($raw) || is_string($raw))
+                ? $this->client->payloadCodec()->decodeEnvelope($raw)
+                : $raw;
+        }
 
         return is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
     }
@@ -5896,6 +5996,7 @@ final class Worker
     /** @param array<string, mixed> $task */
     private function assertSupportedTaskPayloadCodec(array $task): void
     {
+        $this->client->assertPayloadNamespace($task);
         $codec = $task['payload_codec'] ?? null;
         if ($codec === 'avro') {
             return;

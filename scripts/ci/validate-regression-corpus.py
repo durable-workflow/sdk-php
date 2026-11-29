@@ -1210,6 +1210,30 @@ def _codec_fixture(
             "payload": semantic,
             "task_transport": task_transport,
         }
+    if "protected_value" in document:
+        protected = _object(document["protected_value"], f"{path}.protected_value")
+        if set(protected) != {"namespace", "boundary", "key_id", "key_hex", "wire_base64"}:
+            raise CorpusError(f"{path}.protected_value contains unsupported fields")
+        key_id = _string(protected["key_id"], f"{path}.protected_value.key_id")
+        key_hex = _string(protected["key_hex"], f"{path}.protected_value.key_hex")
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", key_id) or not re.fullmatch(r"[0-9a-f]{64}", key_hex):
+            raise CorpusError(f"{path}.protected_value must supply a valid synthetic v1 key")
+        sealed_wire = _canonical_base64(
+            _string(protected["wire_base64"], f"{path}.protected_value.wire_base64"),
+            f"{path}.protected_value.wire_base64",
+        )
+        if operation != "round_trip" or not base64.b64decode(sealed_wire).startswith(bytes.fromhex("c3010ba70c3fd6c311ca")):
+            raise CorpusError(f"{path}.protected_value requires a v1 encrypted Avro round trip")
+        semantic = {
+            "payload": semantic,
+            "protected_value": {
+                "namespace": _string(protected["namespace"], f"{path}.protected_value.namespace"),
+                "boundary": _string(protected["boundary"], f"{path}.protected_value.boundary"),
+                "key_id": key_id,
+                "key_hex": key_hex,
+                "wire_base64": sealed_wire,
+            },
+        }
     return [
         _fixture_evidence(
             category="codec",
@@ -1745,7 +1769,8 @@ def _verify_new_codec_evidence(
             fixture_contents = (root / path).read_bytes()
             fixture_document = _json(fixture_contents, path)
             use_candidate_consumer = (
-                consumer_contract_changed and "task_transport" in fixture_document
+                consumer_contract_changed
+                and bool({"task_transport", "protected_value"} & fixture_document.keys())
             )
             used_candidate_consumer = used_candidate_consumer or use_candidate_consumer
             codec_runner = (

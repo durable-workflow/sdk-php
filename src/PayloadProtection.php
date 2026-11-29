@@ -29,7 +29,7 @@ final class PayloadProtection
     private readonly AvroPayloadCodec $codec;
 
     /**
-     * @param array<int|string, string> $keys Raw 32-byte keys indexed by their nonsecret IDs.
+     * @param array<int|string, mixed> $keys Raw 32-byte keys indexed by their nonsecret IDs.
      */
     public function __construct(
         #[SensitiveParameter] array $keys,
@@ -39,6 +39,7 @@ final class PayloadProtection
         if (! function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt')) {
             throw new PayloadProtectionException('payload_protection_unavailable');
         }
+        $validated = [];
         foreach ($keys as $id => $key) {
             if (preg_match(self::KEY_ID_PATTERN, (string) $id) !== 1) {
                 throw new InvalidArgumentException('Invalid payload protection key ID.');
@@ -46,12 +47,13 @@ final class PayloadProtection
             if (! is_string($key) || strlen($key) !== SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_KEYBYTES) {
                 throw new InvalidArgumentException('Payload protection keys must be 32 bytes.');
             }
+            $validated[$id] = $key;
         }
-        if ($activeKeyId !== null && ! array_key_exists($activeKeyId, $keys)) {
+        if ($activeKeyId !== null && ! array_key_exists($activeKeyId, $validated)) {
             throw new PayloadProtectionException('payload_key_unavailable');
         }
 
-        $this->keys = $keys;
+        $this->keys = $validated;
         $this->codec = new AvroPayloadCodec();
     }
 
@@ -125,6 +127,47 @@ final class PayloadProtection
         return $this->decodeValue(base64_encode($plaintext));
     }
 
+    /** @internal */
+    public function canWrite(): bool
+    {
+        return $this->activeKeyId !== null;
+    }
+
+    /** @internal The runtime transport resolves verified external envelopes before opening. */
+    public function openEnvelope(mixed $envelope, PayloadProtectionContext $context): mixed
+    {
+        if (is_array($envelope)) {
+            if (count($envelope) !== 2 || ($envelope['codec'] ?? null) !== 'avro'
+                || ! is_string($envelope['blob'] ?? null)) {
+                throw new PayloadProtectionException('payload_envelope_unsupported');
+            }
+            $envelope = $envelope['blob'];
+        }
+        if (! is_string($envelope)) {
+            throw new PayloadProtectionException('payload_protection_required');
+        }
+
+        return $this->open($envelope, $context);
+    }
+
+    /** @internal Whether a blob carries the protected header before structural validation. */
+    public static function hasFrame(string $blob): bool
+    {
+        $prefix = base64_decode(substr($blob, 0, 16), true);
+
+        return is_string($prefix) && str_starts_with($prefix, self::FRAME);
+    }
+
+    /** @internal Checks the protected transport without opening it. */
+    public static function assertFrame(string $blob): void
+    {
+        $bytes = base64_decode($blob, true);
+        if ($bytes === false || base64_encode($bytes) !== $blob || ! str_starts_with($bytes, self::FRAME)) {
+            throw new PayloadProtectionException('payload_envelope_unsupported');
+        }
+        self::readFrame(substr($bytes, strlen(self::FRAME)));
+    }
+
     /** @return array{string, string, string} */
     private static function readFrame(string $body): array
     {
@@ -180,6 +223,7 @@ final class PayloadProtection
         throw new LogicException('Payload protection keys cannot be serialized.');
     }
 
+    /** @param array<mixed> $data */
     public function __unserialize(array $data): void
     {
         throw new LogicException('Payload protection keys cannot be unserialized.');
