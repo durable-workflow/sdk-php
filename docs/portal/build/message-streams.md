@@ -7,8 +7,8 @@ previous:
   label: Signals, queries & updates
   url: /build/messages/
 next:
-  label: Failures & retries
-  url: /build/failures-retries/
+  label: Payload protection and key rotation
+  url: /build/payload-protection/
 ---
 ## Choose repeated input deliberately
 

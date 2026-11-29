@@ -14,6 +14,7 @@
       {"label": "Workers", "url": "/build/workers/"},
       {"label": "Signals, queries & updates", "url": "/build/messages/"},
       {"label": "Message Streams", "url": "/build/message-streams/"},
+      {"label": "Payload protection and key rotation", "url": "/build/payload-protection/"},
       {"label": "Failures & retries", "url": "/build/failures-retries/"},
       {"label": "Testing", "url": "/build/testing/"}
     ]
