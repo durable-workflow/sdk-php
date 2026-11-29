@@ -45,7 +45,8 @@ final class PreparedPayloadCommand
         ) {
             throw new InvalidArgumentException('Invalid prepared payload command wait options.');
         }
-        new PayloadProtectionContext($record['namespace'], $record['operation'].'_input');
+        $context = new PayloadProtectionContext($record['namespace'], $record['operation'].'_input');
+        $record['namespace'] = $context->namespace;
 
         $input = $record['input'];
         if (! is_array($input) || count($input) !== 2 || ($input['codec'] ?? null) !== 'avro') {

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-protected-side-effect-cold-replay",
+  "protocol_version": "1.0",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.protected-side-effect",
+    "input": [
+      "tenant-a",
+      "vector-key-1",
+      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    ]
+  },
+  "history": [
+    {
+      "event_type": "SideEffectRecorded",
+      "payload": {
+        "sequence": 1,
+        "result": {
+          "codec": "avro",
+          "blob": "wwELpww/1sMRygIseGNoYWNoYTIwcG9seTEzMDUtaWV0Zhh2ZWN0b3Ita2V5LTEwAAECAwQFBgcICQoLDA0ODxAREhMUFRYXTl3D7dytLdguEXMs2Lk3y4c5I03B0BimvvCxOOUHCGb46ZSQlPVeXg=="
+        }
+      }
+    }
+  ],
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "complete_workflow",
+        "result": "recorded-λ"
+      }
+    ]
+  }
+}

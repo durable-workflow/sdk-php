@@ -15,6 +15,7 @@ use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
 use DurableWorkflow\Model\WorkflowStreamAppendItem;
+use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
@@ -84,6 +85,32 @@ final class ReplayRegressionFixture
         }
         if (array_key_exists('history', $fixture) && $history === []) {
             throw new RuntimeException("{$identity}.history must not be empty.");
+        }
+
+        if ($workflowType === 'golden.protected-side-effect') {
+            if (! class_exists(PayloadProtection::class)) {
+                throw new RuntimeException('The PHP replayer cannot open ProtectedValue v1.');
+            }
+            [$namespace, $keyId, $keyHex] = $input;
+            $key = hex2bin($keyHex);
+            if ($key === false) {
+                throw new RuntimeException("{$identity} has an invalid fixture key.");
+            }
+
+            $codec = new AvroPayloadCodec();
+            $replayer = new Replayer($codec, new PayloadProtection([$keyId => $key]), $namespace);
+            $replay = $replayer->replay(
+                static fn (WorkflowContext $context): mixed => $context->sideEffect(
+                    static fn (): never => throw new RuntimeException('Replayed a recorded side effect.'),
+                ),
+                $history,
+                [],
+                'regression-corpus',
+            );
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $replay->commands);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
         }
 
         if ($workflowType === 'golden.selection-child-group-await') {
