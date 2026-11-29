@@ -101,7 +101,9 @@ final class ReplayRegressionFixture
             $replayer = new Replayer($codec, new PayloadProtection([$keyId => $key]), $namespace);
             $replay = $replayer->replay(
                 static fn (WorkflowContext $context): mixed => $context->sideEffect(
-                    static fn (): never => throw new RuntimeException('Replayed a recorded side effect.'),
+                    static function (): never {
+                        throw new RuntimeException('Replayed a recorded side effect.');
+                    },
                 ),
                 $history,
                 [],
