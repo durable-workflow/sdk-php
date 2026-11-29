@@ -6,6 +6,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.34.0] - 2026-11-29
+
+### Added
+
 - `all()` and `parallel()` accept explicit policies to cancel eligible siblings
   after the first failure or return every member's outcome. The worker
   negotiates the selected policies with Server before authoring or replaying
@@ -2037,7 +2041,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.3.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.34.0...HEAD
+[3.34.0]: https://github.com/durable-workflow/sdk-php/compare/3.33.0...3.34.0
 [3.3.0]: https://github.com/durable-workflow/sdk-php/compare/3.2.1...3.3.0
 [3.2.1]: https://github.com/durable-workflow/sdk-php/compare/3.2.0...3.2.1
 [3.2.0]: https://github.com/durable-workflow/sdk-php/compare/3.1.0...3.2.0
