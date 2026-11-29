@@ -6,12 +6,14 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Model\WorkflowStreamAppendItem;
+use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Transport\PayloadUploadTransport;
@@ -158,6 +160,40 @@ final class RuntimePayloadUploadTest extends TestCase
             self::assertSame(self::reference($blob), $command[$field]['external_payload']);
         }
         self::assertSame($blob, $commands[0]['result']['blob'], 'Planning must not mutate caller-owned commands.');
+    }
+
+    public function testProtectedWorkflowCommandsUseTheRuntimeOffloadThreshold(): void
+    {
+        if (!function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt')) {
+            self::markTestSkipped('Requires ext-sodium.');
+        }
+
+        [, $http, $transport] = $this->client(workerOnly: true);
+        $protection = new PayloadProtection(['probe' => str_repeat('a', 32)], 'probe');
+        $client = new Client('https://runtime.test/api/runtime/v1/namespaces/fixture', namespace: 'tenant-one',
+            transport: $transport, workerToken: 'fixture-worker', payloadProtection: $protection);
+        $value = [PHP_INT_MAX, null, str_repeat('東京', 64)];
+        $plain = $client->payloadCodec()->envelope($value);
+        $slots = [
+            ['record_side_effect', 'result', 'side_effect_result'],
+            ['start_child_workflow', 'arguments', 'workflow_input'],
+            ['continue_as_new', 'arguments', 'workflow_input'],
+        ];
+        $commands = $client->sealWorkflowCommands(array_map(
+            static fn (array $slot): array => ['type' => $slot[0], $slot[1] => $plain],
+            $slots,
+        ));
+        $client->completeWorkflowTask('task', 'worker', 1, $commands);
+
+        self::assertCount(5, $http->requests);
+        $sent = $this->body($http->requests[4])['commands'];
+        foreach ($slots as $index => [$type, $field, $boundary]) {
+            $original = $commands[$index][$field];
+            $blob = is_array($original) ? $original['blob'] : $original;
+            self::assertSame($blob, (string) $http->requests[$index + 1]->getBody());
+            self::assertSame(['type' => $type, $field => ['codec' => 'avro', 'external_payload' => self::reference($blob)]], $sent[$index]);
+            self::assertSame($value, $protection->open($blob, new PayloadProtectionContext('tenant-one', $boundary)));
+        }
     }
 
     public function testDiscoveryIsSeparateForNamespacesAndRoles(): void

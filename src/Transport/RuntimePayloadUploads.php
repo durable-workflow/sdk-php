@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Transport;
 
-use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Version;
@@ -469,13 +468,6 @@ final class RuntimePayloadUploads
                         continue;
                     }
                     foreach (self::COMMAND_FIELDS[$command['type'] ?? ''] ?? [] as $field) {
-                        $blob = $this->payloadBlob($command[$field] ?? null);
-                        // These protected command slots currently use the inline
-                        // form of the Native payload protocol.
-                        if (in_array($command['type'], ['record_side_effect', 'start_child_workflow', 'continue_as_new'], true)
-                            && $blob !== null && PayloadProtection::hasFrame($blob)) {
-                            continue;
-                        }
                         $paths[] = [...$prefix, $index, $field];
                     }
                     if (($command['type'] ?? null) === 'fail_workflow') {
