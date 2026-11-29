@@ -198,6 +198,8 @@ final class Replayer
      * @var (Closure(): ?string)|null
      */
     private ?Closure $groupedConditionWaitRefusal = null;
+    /** @var list<string> */
+    private array $parallelGroupPolicies = [];
 
     /**
      * @internal
@@ -206,6 +208,14 @@ final class Replayer
     public function refuseNewGroupedConditionWaits(?Closure $refusal): void
     {
         $this->groupedConditionWaitRefusal = $refusal;
+    }
+
+    /** @internal
+     *  @param list<string> $policies Policies acknowledged by the Server for this worker incarnation.
+     */
+    public function useParallelGroupPolicies(array $policies): void
+    {
+        $this->parallelGroupPolicies = ParallelGroupPolicies::canonical($policies);
     }
 
     private ?BusinessReplayClock $lastBusinessReplayClock = null;
@@ -283,6 +293,7 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
+        $this->validateParallelPolicyHistory($history);
         $hasScopes = $this->assertCancellationScopeReplaySupported($history, $allowCancellationScopeAuthoring, $task, $replayCommittedCancellationScopes);
         $scopes = new CancellationScopeHistory($hasScopes ? $history : [], (string) ($task['run_id'] ?? ''));
         // Unfrozen source profile, enabled only by the Worker's explicit scope opt-in.
@@ -582,6 +593,11 @@ final class Replayer
                     }
                 }
                 if ($suspended instanceof ParallelWorkflowCommand) {
+                    $policy = $suspended->failurePolicy;
+                    $settle = $policy === ParallelGroupPolicies::SETTLE;
+                    if ($policy !== null && !in_array($policy, $this->parallelGroupPolicies, true)) {
+                        throw new WorkflowClaimDeferred("parallel_group_policy_not_supported: {$policy} requires a qualified worker registration.");
+                    }
                     $commandsBeforeGroup = count($commands);
                     $baseSequence = !$strictSequences && isset($steps[$stepCursor])
                         ? $steps[$stepCursor]['sequence']
@@ -721,6 +737,12 @@ final class Replayer
                         $clockMembers[] = ['step' => $step, 'path' => $path, 'offset' => $offset];
                         if ($step['failure'] instanceof Throwable) {
                             $failures[$offset] = $step['failure'];
+                            if ($policy === ParallelGroupPolicies::CANCEL_REMAINING) {
+                                $event = $history[$step['resolution_order']] ?? [];
+                                if (isset($event['payload']['parallel_group_cancellation'])) {
+                                    continue;
+                                }
+                            }
                             if ($failure === null
                                 || $step['resolution_order'] < $failure['resolution_order']
                                 || ($step['resolution_order'] === $failure['resolution_order'] && $offset < $failure['offset'])) {
@@ -810,7 +832,7 @@ final class Replayer
                         }
                         return $this->result($commands, $context);
                     }
-                    if ($failure !== null) {
+                    if ($failure !== null && !$settle) {
                         $this->advanceCancellationClock($context, $history, array_values(array_filter($resolvedOrders,
                             static fn (int $order): bool => $order <= $failure['resolution_order'])));
                         $suspended = $this->throwGroupIntoExecution($execution, $businessReplayClock, $failure['exception'],
@@ -828,8 +850,10 @@ final class Replayer
 
                     ksort($results);
                     $this->advanceCancellationClock($context, $history, $resolvedOrders);
+                    $groupResult = $settle ? $suspended->settledResults($results, $failures)
+                        : $suspended->nestedResults(array_values($results));
                     $suspended = $this->resumeGroupExecution($execution, $businessReplayClock,
-                        $suspended->nestedResults(array_values($results)), $clockMembers, count($descriptors));
+                        $groupResult, $clockMembers, count($descriptors));
                     continue;
                 }
 
@@ -2588,7 +2612,8 @@ final class Replayer
                 $conditionOccurrences[$key] ??= $occurrence;
                 $conditionOpenSequences[$key] ??= $this->sequence($payload);
                 $conditionDeadlinePolicies[$key] ??= $this->recordedConditionDeadlinePolicy($payload, $sequence);
-            } elseif (in_array($type, ['ConditionWaitSatisfied', 'ConditionWaitTimedOut'], true)) {
+            } elseif (in_array($type, ['ConditionWaitSatisfied', 'ConditionWaitTimedOut'], true)
+                || ($type === 'ConditionWaitCancelled' && isset($payload['parallel_group_cancellation']))) {
                 $conditionStepKey = $this->conditionStepKey($payload, $conditionStepsByWaitId);
                 if ($conditionStepKey !== null
                     && isset($steps[$conditionStepKey])
@@ -2597,6 +2622,7 @@ final class Replayer
                         $steps[$conditionStepKey]['sequence'],
                         'condition_wait',
                         $type === 'ConditionWaitSatisfied',
+                        failure: $type === 'ConditionWaitCancelled' ? new WorkflowCancelled('Durable condition wait was cancelled.') : null,
                         detail: $steps[$conditionStepKey]['detail'],
                         conditionKey: $steps[$conditionStepKey]['condition_key'],
                         conditionDefinitionFingerprint: $steps[$conditionStepKey]['condition_definition_fingerprint'],
@@ -3739,6 +3765,88 @@ final class Replayer
         }
     }
 
+    /** @param list<array<string, mixed>> $history */
+    private function validateParallelPolicyHistory(array $history): void
+    {
+        $policies = [];
+        $firstFailures = [];
+        foreach ($history as $event) {
+            $payload = $event['payload'] ?? null;
+            if (!is_array($payload)) {
+                continue;
+            }
+            $rawPath = $payload['parallel_group_path'] ?? null;
+            $frames = is_array($rawPath) ? $rawPath : [$payload];
+            $explicit = array_key_exists(ParallelGroupPolicies::FIELD, $payload);
+            foreach ($frames as $frame) {
+                $explicit = $explicit || (is_array($frame) && array_key_exists(ParallelGroupPolicies::FIELD, $frame));
+            }
+            $hasCause = array_key_exists('parallel_group_cancellation', $payload);
+            if (!$explicit && !$hasCause) {
+                continue;
+            }
+
+            $base = $payload['parallel_group_base_sequence'] ?? null;
+            $index = $payload['parallel_group_index'] ?? null;
+            $ordinal = $event['sequence'] ?? null;
+            if (!is_int($base) || !is_int($index) || $base < 1 || $index < 0 || $base > PHP_INT_MAX - $index
+                || !is_int($ordinal) || $ordinal < 1) {
+                throw new NonDeterministicWorkflow('Explicit parallel groups require canonical group metadata and durable event ordinals.',
+                    reason: 'parallel_group_metadata_invalid');
+            }
+
+            $slot = $base + $index;
+            $path = $this->parallelPath($payload, $slot);
+            $root = $path[0] ?? [];
+            $policy = $root[ParallelGroupPolicies::FIELD] ?? null;
+            $group = $root['parallel_group_id'] ?? null;
+            if (!is_string($group) || !is_string($policy)) {
+                throw new NonDeterministicWorkflow('Explicit parallel group metadata is missing its root policy.',
+                    $slot, reason: 'parallel_group_metadata_invalid');
+            }
+            if (!in_array($policy, $this->parallelGroupPolicies, true)) {
+                throw new WorkflowClaimDeferred('parallel_group_policy_not_supported: explicit history requires a qualified policy consumer.');
+            }
+            foreach ($path as $frame) {
+                $id = $frame['parallel_group_id'];
+                if (($frame[ParallelGroupPolicies::FIELD] ?? null) !== $policy
+                    || (isset($policies[$id]) && $policies[$id] !== $policy)) {
+                    throw new NonDeterministicWorkflow('Recorded failure policies disagree within a parallel group.',
+                        $slot, reason: 'parallel_group_history_conflict');
+                }
+                $policies[$id] = $policy;
+            }
+
+            $type = $event['event_type'] ?? $event['type'] ?? null;
+            if ($hasCause) {
+                $cause = $payload['parallel_group_cancellation'];
+                $failureOrdinal = is_array($cause) ? ($cause['failure_event_sequence'] ?? null) : null;
+                $failedIndex = is_array($cause) ? ($cause['failed_member_index'] ?? null) : null;
+                if ($policy !== ParallelGroupPolicies::CANCEL_REMAINING
+                    || !in_array($type, ['ActivityCancelled', 'TimerCancelled', 'ConditionWaitCancelled',
+                        'SignalWaitCancelled', 'ChildCancellationRequested'], true)
+                    || !is_array($cause) || count($cause) !== 4
+                    || ($cause['schema'] ?? null) !== 'durable-workflow.parallel-group-cancellation/v1'
+                    || ($cause['policy'] ?? null) !== $policy
+                    || !is_int($failureOrdinal) || $failureOrdinal < 1 || $failureOrdinal >= $ordinal
+                    || !is_int($failedIndex) || $failedIndex === $root['parallel_group_index']
+                    || ($firstFailures[$group] ?? null) !== [$failureOrdinal, $failedIndex]) {
+                    throw new NonDeterministicWorkflow('Recorded sibling cancellation does not identify its first member failure.',
+                        $slot, reason: 'parallel_group_cancellation_history_invalid');
+                }
+            }
+            if ($policy === ParallelGroupPolicies::CANCEL_REMAINING && self::initiatesParallelCancellation($type)) {
+                $firstFailures[$group] ??= [$ordinal, $root['parallel_group_index']];
+            }
+        }
+    }
+
+    private static function initiatesParallelCancellation(mixed $eventType): bool
+    {
+        return in_array($eventType, ['ActivityFailed', 'ActivityTimedOut', 'ChildRunFailed',
+            'ChildRunCancelled', 'ChildRunTerminated'], true);
+    }
+
     /**
      * @param array<string, mixed> $payload
      * @return list<array<string, mixed>>
@@ -3752,6 +3860,7 @@ final class Replayer
             'parallel_group_size',
             'parallel_group_index',
             'parallel_group_mode',
+            ParallelGroupPolicies::FIELD,
             'selection_member_key',
             'selection_member_index',
             'selection_member_base_sequence',
@@ -3768,7 +3877,7 @@ final class Replayer
 
         $topLevel = $this->parallelEntry($payload, $sequence);
         $rawPath = $payload['parallel_group_path'] ?? null;
-        if ($rawPath === null) {
+        if ($rawPath === null && !array_key_exists(ParallelGroupPolicies::FIELD, $payload)) {
             return [$topLevel];
         }
         if (!is_array($rawPath) || !array_is_list($rawPath) || $rawPath === []) {
@@ -3822,13 +3931,16 @@ final class Replayer
         $mode = $payload['parallel_group_mode'] ?? (is_string($id) && str_starts_with($id, 'select-calls:')
             ? 'select'
             : 'all');
+        $policy = $payload[ParallelGroupPolicies::FIELD] ?? null;
         if (!is_string($id) || $id === ''
             || !is_string($kind) || !in_array($kind, ['activity', 'child', 'timer', 'condition', 'mixed'], true)
             || !is_string($mode) || !in_array($mode, ['all', 'select'], true)
             || !is_int($base) || $base < 1
             || !is_int($size) || $size < 1 || $size > WorkflowContext::MAX_PARALLEL_OPERATIONS
             || !is_int($index) || $index < 0 || $index >= $size
-            || $sequence !== $base + $index) {
+            || $sequence !== $base + $index
+            || (array_key_exists(ParallelGroupPolicies::FIELD, $payload)
+                && ($mode !== 'all' || !ParallelGroupPolicies::supports($policy)))) {
             throw new NonDeterministicWorkflow(
                 'Parallel-group history contains invalid identity, bounds, or path fields.',
                 $sequence,
@@ -3859,6 +3971,7 @@ final class Replayer
             'parallel_group_id' => $id,
             'parallel_group_kind' => $kind,
             'parallel_group_mode' => $mode === 'select' ? 'select' : null,
+            ParallelGroupPolicies::FIELD => $policy,
             'parallel_group_base_sequence' => $base,
             'parallel_group_size' => $size,
             'parallel_group_index' => $index,

@@ -348,6 +348,9 @@ final class ReplayRegressionFixture
         try {
             $replayer = new Replayer($codec);
             $replayer->useConditionOccurrenceDeadline(self::occurrenceDeadlineAdvertised($workflowType, $history));
+            if ($workflowType === 'golden.parallel-failure-policy') {
+                $replayer->useParallelGroupPolicies(['cancel_remaining', 'settle']);
+            }
             $execute = static fn () => $replayer->replay(
                 self::workflow($workflowType),
                 $history,
@@ -859,6 +862,25 @@ final class ReplayRegressionFixture
                 ]);
 
                 return $context->all([$context->deferTimer(10), $context->deferTimer(20)]);
+            },
+            'golden.parallel-failure-policy' => static function (WorkflowContext $context, string $policy): array {
+                try {
+                    $outcomes = $context->all([
+                        $context->deferActivity('leading'),
+                        $context->deferActivity('failing'),
+                        $context->deferTimer(5),
+                    ], failurePolicy: $policy);
+                } catch (ActivityFailed $failure) {
+                    return [$failure->activityType, $failure->getMessage()];
+                }
+
+                return array_map(
+                    static fn ($outcome): array => [
+                        $outcome->succeeded(),
+                        $outcome->succeeded() ? $outcome->value : $outcome->failure->getMessage(),
+                    ],
+                    $outcomes,
+                );
             },
             'golden.parallel' => static function (WorkflowContext $context, mixed $mode): array {
                 try {

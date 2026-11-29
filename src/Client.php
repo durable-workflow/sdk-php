@@ -2225,7 +2225,7 @@ final class Client implements WorkflowClientInterface
      *         allows_null: bool
      *     }>}>
      * }>|null $workflowCommandContracts
-     * @param array<string, array<string, bool|string>>|null $capabilityManifest
+     * @param array<string, array<string, bool|int|string|list<string>>>|null $capabilityManifest
      * @param array<array-key, string>|null $workflowDefinitionFingerprints
      * @return array<string, mixed>
      * @throws InvalidArgumentException

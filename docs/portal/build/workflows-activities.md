@@ -285,7 +285,28 @@ existing workflow does not grant cancellation ownership over it.
 
 Use either a closure containing one `activity()`, `childWorkflow()`, or `sleep()` call, or the corresponding `deferActivity()`, `deferChildWorkflow()`, or `deferTimer()` value. The normal API never requires protocol command arrays or `yield`. Mixed and nested groups retain their input shape, and one outer group may contain at most `WorkflowContext::MAX_PARALLEL_OPERATIONS` (1,000) durable leaves. An empty top-level group returns `[]`; an empty nested barrier fails before transport because no history identity could prove that nested shape during replay.
 
-The barrier is fail-fast. The first failure in durable history order is thrown into the workflow as `ActivityFailed`, `ChildWorkflowFailed`, or `WorkflowCancelled`; a tie uses declaration order. Every sibling was already scheduled, so fail-fast does not cancel it. A late or duplicate terminal event cannot reorder results or replace the first recorded terminal outcome. There is deliberately no collect-all barrier: model expected per-member errors as activity or child results when the workflow needs every outcome as data.
+By default the barrier raises the first failure in durable history order as
+`ActivityFailed`, `ChildWorkflowFailed`, or `WorkflowCancelled`. Every sibling
+was already scheduled and keeps running under its cancellation and run-close
+policies. A late terminal event cannot replace the first recorded failure.
+
+Set `failurePolicy` on `all()` or `parallel()` to select an explicit policy.
+
+- `'propagate'` raises the first recorded failure and leaves siblings running.
+- `'cancel_remaining'` raises the first recorded failure after the Server
+  cancels eligible sibling work in the same transaction. Use `TryCancel` or
+  `Abandon` for activities and children in this group. Members configured with
+  `Abandon` keep running.
+- `'settle'` waits for every member. The result preserves the declaration
+  order and nesting and puts a `DurableWorkflow\Worker\ParallelOutcome` at
+  each leaf. Use `succeeded()` to distinguish a successful `null` from a
+  failure. `result()` returns the value or throws the recorded failure.
+
+Configure the worker with `parallelGroupPolicies: ['cancel_remaining', 'settle']`
+and use a Server that advertises those policies. A worker sends an explicit
+policy only after its current registration acknowledges it. Set the same
+explicit policy on every nested barrier. These policies cover queued
+activities, child workflows, timers and supported condition waits.
 
 On retry or worker restart, replay validates the exact group ID, base sequence, size, leaf index, and nested path. Pending or completed members keep their original sequence and are not scheduled again. Changing a dynamic fan-out count, order, operation kind, or nesting while an open run can reach the group raises `NonDeterministicWorkflow` before any replacement commands leave the worker.
 
@@ -671,7 +692,7 @@ The context provides these replay-aware commands:
 | `sleep()` | A durable timer that survives worker downtime. |
 | `childWorkflow()` | A separately identified durable execution. |
 | `startChildWorkflow()` | A started child whose identity the parent reads before awaiting its result. |
-| `all()`, `parallel()` | An ordered, fail-fast join over deferred activities, child workflows, and timers. |
+| `all()`, `parallel()` | An ordered join over deferred activities, child workflows and timers, with optional failure policies. |
 | `sideEffect()` | A small nondeterministic value recorded once in history. |
 | `getVersion()`, `patched()`, `deprecatePatch()` | A durable workflow-code evolution decision. |
 | `upsertSearchAttributes()` | Operator-visible indexed state. |

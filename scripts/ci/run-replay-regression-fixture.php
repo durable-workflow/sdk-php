@@ -103,11 +103,35 @@ final class ReplayRegressionTransport implements Transport
         private readonly bool $occurrenceDeadline = false,
         private readonly bool $completionTooLarge = false,
         private readonly bool $historyLimit = false,
+        private readonly bool $parallelFailurePolicies = false,
     ) {
     }
 
     public function send(string $method, string $uri, array $headers, ?array $body = null): array
     {
+        if ($this->parallelFailurePolicies) {
+            $descriptor = ['supported' => true, 'version' => 1, 'policies' => ['cancel_remaining', 'settle']];
+            if ($method === 'GET' && str_ends_with($uri, '/api/cluster/info')) {
+                return ['worker_protocol' => ['server_capabilities' => ['parallel_group_policies' => $descriptor]]];
+            }
+            if ($method === 'POST' && str_ends_with($uri, '/api/worker/register')) {
+                $flags = $body['capabilities'] ?? [];
+                $manifest = $body['capability_manifest'] ?? [];
+                if (!in_array('parallel_group_policies', $flags, true)
+                    || ($manifest['parallel_group_policies'] ?? null) !== $descriptor) {
+                    throw new RuntimeException('The corpus Worker did not advertise its explicit parallel policies.');
+                }
+
+                return [
+                    'registered' => true,
+                    'worker_id' => 'regression-consumer',
+                    'namespace' => 'default',
+                    'task_queue' => 'regression-corpus',
+                    'capabilities' => $flags,
+                    'capability_manifest' => $manifest,
+                ];
+            }
+        }
         if (str_ends_with($uri, '/api/worker/workflow-tasks/poll')) {
             if (!isset($this->tasks[$this->workflowPoll])) {
                 return ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
@@ -892,6 +916,7 @@ final class ReplayRegressionConsumer
                 self::taskAttributes($workflowType), self::workerTaskAttributes($fixture));
             $pagedHistory[$taskId] = $layout === 'paginated' ? $history : [];
         }
+        $parallelFailurePolicies = $workflowType === 'golden.parallel-failure-policy';
         $transport = new ReplayRegressionTransport(
             $tasks,
             $pagedHistory,
@@ -903,6 +928,7 @@ final class ReplayRegressionConsumer
             occurrenceDeadline: self::occurrenceDeadlineAdvertised($workflowType, $history),
             completionTooLarge: $workflowType === 'golden.completion-too-large',
             historyLimit: $workflowType === 'golden.completion-history-limit',
+            parallelFailurePolicies: $parallelFailurePolicies,
         );
         $now = 0.0;
         $worker = new Worker(
@@ -924,6 +950,14 @@ final class ReplayRegressionConsumer
                 }
                 : null,
         );
+        if ($parallelFailurePolicies) {
+            $worker = new Worker(
+                new Client('https://replay.invalid', transport: $transport, codec: $codec),
+                'regression-corpus',
+                workerId: 'regression-consumer',
+                parallelGroupPolicies: ['cancel_remaining', 'settle'],
+            );
+        }
         if ($workflowType === 'golden.telemetry-context') {
             $worker = new Worker(new Client('https://replay.invalid', transport: $transport, codec: $codec),
                 'regression-corpus', workerId: 'regression-consumer', clock: static fn (): float => 0,
@@ -948,9 +982,14 @@ final class ReplayRegressionConsumer
         $localActivityInvocations = 0;
         self::registerLocalActivities($worker, $workflowType, $localActivityInvocations);
         self::$sideEffectCalls = 0;
-        foreach ($tasks as $_task) {
-            $worker->tick(0);
+        if ($parallelFailurePolicies) {
+            $worker->run(0);
             gc_collect_cycles();
+        } else {
+            foreach ($tasks as $_task) {
+                $worker->tick(0);
+                gc_collect_cycles();
+            }
         }
         if ($workflowType === 'golden.workflow-lease-recovery') {
             $worker->tick(0);
@@ -1343,6 +1382,25 @@ final class ReplayRegressionConsumer
                 ]);
 
                 return $context->all([$context->deferTimer(10), $context->deferTimer(20)]);
+            },
+            'golden.parallel-failure-policy' => static function (WorkflowContext $context, string $policy): array {
+                try {
+                    $outcomes = $context->all([
+                        $context->deferActivity('leading'),
+                        $context->deferActivity('failing'),
+                        $context->deferTimer(5),
+                    ], failurePolicy: $policy);
+                } catch (ActivityFailed $failure) {
+                    return [$failure->activityType, $failure->getMessage()];
+                }
+
+                return array_map(
+                    static fn ($outcome): array => [
+                        $outcome->succeeded(),
+                        $outcome->succeeded() ? $outcome->value : $outcome->failure->getMessage(),
+                    ],
+                    $outcomes,
+                );
             },
             'golden.parallel' => static function (WorkflowContext $context, mixed $mode): array {
                 try {

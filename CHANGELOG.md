@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- `all()` and `parallel()` accept explicit policies to cancel eligible siblings
+  after the first failure or return every member's outcome. The worker
+  negotiates the selected policies with Server before authoring or replaying
+  those groups. (durable-workflow/.github#232)
+
 ## [3.33.0] - 2026-11-28
 
 ### Added
