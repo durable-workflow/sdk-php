@@ -6,6 +6,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.35.0]
+
+### Added
+
+- `PayloadProtection` enables opt-in ProtectedValue v1 Avro payloads with
+  application-held namespace keys. Supported values stay encrypted through
+  Native Server task delivery, durable histories and external storage.
+  The developer portal includes a runnable key rotation guide.
+  (durable-workflow/.github#217)
+
 ## [3.34.0] - 2026-11-29
 
 ### Added

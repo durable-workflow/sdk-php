@@ -15,11 +15,11 @@ ring of the client they receive. Use separate clients for protected workloads
 and workloads using ordinary Avro. Keep the key ring in the application, scoped
 to its namespace.
 
-Use a released PHP SDK that includes `PayloadProtection`, PHP with `ext-sodium`,
-and a Native Server release that advertises `protected_signal_validation_v1` in cluster
-info. Follow [Client setup](/getting-started/client-setup/) to install the SDK
-and start Server. Use the PHP CLI with `pcntl` to shut down the example worker
-gracefully.
+Use PHP SDK 3.35.0 or later, PHP with `ext-sodium`, and Native Server 3.33.0
+or later. The example uses `protected_signal_validation_v1`, advertised in
+Native Server's cluster info. Follow [Client setup](/getting-started/client-setup/)
+to install the SDK and start Server. Use the PHP CLI with `pcntl` to shut down
+the example worker gracefully.
 
 ## Start with one key
 
