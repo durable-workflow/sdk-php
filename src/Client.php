@@ -1268,12 +1268,6 @@ final class Client implements WorkflowClientInterface
         ?string $fairnessKey = null,
         ?int $fairnessWeight = null,
     ): array {
-        // Omitting this half retains its ordinary wire shape. Until the
-        // runtime can mark an omitted signal as protected, refuse it before
-        // creating either half of the atomic request.
-        if ($this->payloadProtection !== null && $signalArguments === []) {
-            throw new PayloadProtectionException('payload_envelope_unsupported');
-        }
         if ($closedRunPolicy !== null && !in_array($closedRunPolicy, ['reject', 'start_new_run'], true)) {
             throw new InvalidArgumentException('The closed run policy must be "reject" or "start_new_run".');
         }
@@ -1292,7 +1286,8 @@ final class Client implements WorkflowClientInterface
             'workflow_type' => $workflowType,
             'task_queue' => $taskQueue,
             'input' => $this->encodePayload($input, 'workflow_input'),
-            'signal_input' => $signalArguments === [] ? null : $this->encodePayload($signalArguments, 'signal_input'),
+            'signal_input' => $signalArguments === [] && $this->payloadProtection === null
+                ? null : $this->encodePayload($signalArguments, 'signal_input'),
             'request_id' => $requestId,
             'duplicate_policy' => $duplicatePolicy,
             'closed_run_policy' => $closedRunPolicy,

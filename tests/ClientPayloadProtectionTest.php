@@ -171,17 +171,18 @@ final class ClientPayloadProtectionTest extends TestCase
         $client->queryWorkflow('wf', 'state');
     }
 
-    public function testProtectedSignalWithStartCannotSilentlyOmitItsSignalBoundary(): void
+    public function testProtectedSignalWithStartAuthenticatesAnEmptySignalArgumentVector(): void
     {
-        $transport = new FakeTransport();
-        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
-        try {
-            $client->signalWithStart('wf', 'go', 'type', 'queue');
-            self::fail('A protected signal-with-start omitted the signal boundary.');
-        } catch (PayloadProtectionException $exception) {
-            self::assertSame('payload_envelope_unsupported', $exception->getMessage());
-            self::assertSame([], $transport->requests);
-        }
+        $protection = $this->protection();
+        $transport = new FakeTransport([
+            ['capabilities' => ['signal_with_start' => true]],
+            ['workflow_id' => 'wf', 'run_id' => 'run', 'start_outcome' => 'started_new'],
+        ]);
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $protection);
+        $client->signalWithStart('type', 'wf', 'queue', 'go');
+        self::assertStringEndsWith('/workflows/wf/signal-with-start/go', $transport->requests[1]['uri']);
+        self::assertSame([], $protection->open($transport->requests[1]['body']['signal_input']['blob'],
+            new PayloadProtectionContext('default', 'signal_input')));
     }
 
     public function testUnsupportedMessageStreamIsRefusedBeforeTransport(): void
