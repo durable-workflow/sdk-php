@@ -110,7 +110,7 @@ final class ReplayRegressionTransport implements Transport
     public function send(string $method, string $uri, array $headers, ?array $body = null): array
     {
         if ($this->parallelFailurePolicies) {
-            $descriptor = ['supported' => true, 'version' => 1, 'policies' => ['cancel_remaining', 'settle']];
+            $descriptor = ['supported' => true, 'version' => 1, 'policies' => ['propagate', 'cancel_remaining', 'settle']];
             if ($method === 'GET' && str_ends_with($uri, '/api/cluster/info')) {
                 return ['worker_protocol' => ['server_capabilities' => ['parallel_group_policies' => $descriptor]]];
             }
@@ -916,7 +916,7 @@ final class ReplayRegressionConsumer
                 self::taskAttributes($workflowType), self::workerTaskAttributes($fixture));
             $pagedHistory[$taskId] = $layout === 'paginated' ? $history : [];
         }
-        $parallelFailurePolicies = $workflowType === 'golden.parallel-failure-policy';
+        $parallelFailurePolicies = in_array($workflowType, ['golden.parallel-failure-policy', 'golden.explicit-parallel-failure-clock'], true);
         $transport = new ReplayRegressionTransport(
             $tasks,
             $pagedHistory,
@@ -955,7 +955,7 @@ final class ReplayRegressionConsumer
                 new Client('https://replay.invalid', transport: $transport, codec: $codec),
                 'regression-corpus',
                 workerId: 'regression-consumer',
-                parallelGroupPolicies: ['cancel_remaining', 'settle'],
+                parallelGroupPolicies: ['propagate', 'cancel_remaining', 'settle'],
             );
         }
         if ($workflowType === 'golden.telemetry-context') {
@@ -1382,6 +1382,24 @@ final class ReplayRegressionConsumer
                 ]);
 
                 return $context->all([$context->deferTimer(10), $context->deferTimer(20)]);
+            },
+            'golden.explicit-parallel-failure-clock' => static function (WorkflowContext $context): array {
+                try {
+                    $context->all([
+                        $context->deferActivity('clock-a'),
+                        $context->deferActivity('clock-b'),
+                    ], failurePolicy: 'propagate');
+                } catch (ActivityFailed $failure) {
+                    try {
+                        $time = $context->replayNow()->format('Y-m-d\TH:i:s.uP');
+                    } catch (\DurableWorkflow\Exception\ReplayClockUnavailable) {
+                        $time = null;
+                    }
+
+                    return ['activity' => $failure->activityType, 'failure_time' => $time];
+                }
+
+                return ['unexpected' => 'parallel group did not fail'];
             },
             'golden.parallel-failure-policy' => static function (WorkflowContext $context, string $policy): array {
                 try {

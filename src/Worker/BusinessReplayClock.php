@@ -172,14 +172,17 @@ final class BusinessReplayClock
         }
         $candidates = [];
         foreach ($members as $member) {
-            if ($failedOrder !== null && !($member['step']['failure'] instanceof Throwable)) {
+            $step = $member['step'];
+            if ($failedOrder !== null && (!($step['failure'] instanceof Throwable)
+                || (isset($member['path'][0][ParallelGroupPolicies::FIELD])
+                    && $step['resolution_order'] !== $failedOrder))) {
                 continue;
             }
-            $time = $this->groupMemberTime($member['step'], $member['path'], $pathMatches);
+            $time = $this->groupMemberTime($step, $member['path'], $pathMatches);
             if ($time === null) {
                 return;
             }
-            $candidates[] = ['time' => $time, 'offset' => $member['offset'], 'order' => $member['step']['resolution_order']];
+            $candidates[] = ['time' => $time, 'offset' => $member['offset'], 'order' => $step['resolution_order']];
         }
         $this->time = GroupReplayClockEvidence::time($candidates, $failedOrder);
     }
