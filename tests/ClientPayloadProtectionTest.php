@@ -13,6 +13,8 @@ use DurableWorkflow\Model\ScheduleSpec;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\PreparedPayloadCommand;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
 
 final class ClientPayloadProtectionTest extends TestCase
@@ -40,6 +42,52 @@ final class ClientPayloadProtectionTest extends TestCase
             self::assertSame($args, $protection->open($input['blob'], new PayloadProtectionContext('billing', 'workflow_input')));
         }
         self::assertSame('billing', $transport->requests[0]['headers']['X-Namespace']);
+    }
+
+    public function testWorkerValidatesProtectedSignalWithoutExecutingTheDeclaredSignature(): void
+    {
+        $protection = $this->protection();
+        $transport = new FakeTransport(handler: static fn (): array => ['outcome' => 'done']);
+        $client = new Client('https://runtime.test', namespace: 'billing', transport: $transport,
+            payloadProtection: $protection);
+        $worker = new Worker($client, 'workers', workerId: 'worker-1');
+        $worker->registerWorkflow('orders', static fn (WorkflowContext $context): string => 'waiting')
+            ->declareSignal('orders', 'assign', static function (int $amount, ?string $note = null): void {
+                self::fail('Validation must not invoke the signature.');
+            });
+        $declarations = (new \ReflectionMethod($worker, 'workflowCommandContracts'))->invoke($worker);
+        $task = [
+            'update_validation_task_id' => 'claim', 'update_validation_attempt' => 2,
+            'lease_owner' => 'worker-1', 'workflow_type' => 'orders', 'signal_name' => 'assign',
+            'namespace' => 'billing', 'payload_codec' => 'avro',
+            'protected_signal' => ['contract' => $declarations['orders']['signal_contracts'][0]],
+        ];
+        $validate = new \ReflectionMethod($worker, 'executeUpdateValidationTask');
+        $failures = [null, 'invalid_signal_arguments', 'invalid_signal_arguments', 'invalid_signal_arguments',
+            'protected_signal_validation_failed', 'protected_signal_validation_failed'];
+        $cases = [
+            [[PHP_INT_MAX], 'signal_input', []],
+            [['private signal value'], 'signal_input', []],
+            [[], 'signal_input', []],
+            [[7, null, 'extra'], 'signal_input', []],
+            [[7], 'update_input', []],
+            [[7], 'signal_input', ['lease_owner' => 'other-worker']],
+        ];
+        foreach ($cases as $index => [$arguments, $boundary, $changes]) {
+            $validate->invoke($worker, $changes + $task + [
+                'signal_arguments' => $client->encodePayload($arguments, $boundary),
+            ]);
+            $request = $transport->requests[$index];
+            self::assertSame('worker-1', $request['body']['lease_owner']);
+            self::assertSame(2, $request['body']['update_validation_attempt']);
+            if ($failures[$index] === null) {
+                self::assertStringEndsWith('/claim/approve', $request['uri']);
+            } else {
+                self::assertStringEndsWith('/claim/reject', $request['uri']);
+                self::assertSame($failures[$index], $request['body']['failure']['reason']);
+                self::assertStringNotContainsString('private signal value', json_encode($request['body'], JSON_THROW_ON_ERROR));
+            }
+        }
     }
 
     public function testObservationShowsProtectedPreviewsEvenOnAClientWithKeys(): void

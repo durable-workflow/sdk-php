@@ -18,7 +18,7 @@ use ReflectionUnionType;
 final class WorkflowEntryArguments
 {
     /** @param list<mixed> $input */
-    public static function validate(callable $handler, array $input, string $workflowType): void
+    public static function validate(callable $handler, array $input, string $workflowType, bool $hasContext = true): void
     {
         $contract = $handler instanceof HandlerDefinition ? $handler->contract() : Closure::fromCallable($handler);
         $entry = new ReflectionFunction($contract);
@@ -30,8 +30,7 @@ final class WorkflowEntryArguments
 
             return;
         }
-        // The first parameter is the SDK context, validated at registration.
-        foreach (array_slice($parameters, 1) as $index => $parameter) {
+        foreach ($hasContext ? array_slice($parameters, 1) : $parameters as $index => $parameter) {
             if ($parameter->isVariadic()) {
                 foreach (array_slice($input, $index) as $value) {
                     self::validateType($parameter, $value, $entry, $workflowType);
