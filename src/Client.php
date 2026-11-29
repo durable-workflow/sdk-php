@@ -664,12 +664,33 @@ final class Client implements WorkflowClientInterface
 
     public function describeWorkflow(string $workflowId, ?string $runId = null): WorkflowExecution
     {
+        return $this->describeWorkflowExecution($workflowId, $runId, false);
+    }
+
+    /**
+     * Returns workflow metadata with keyless previews for protected inputs and outputs.
+     *
+     * Protected envelopes are represented as ['$type' => 'protected', 'version' => 1].
+     */
+    public function describeWorkflowForObservation(string $workflowId, ?string $runId = null): WorkflowExecution
+    {
+        return $this->describeWorkflowExecution($workflowId, $runId, true);
+    }
+
+    private function describeWorkflowExecution(string $workflowId, ?string $runId, bool $observe): WorkflowExecution
+    {
         $path = '/workflows/'.$this->segment($workflowId);
         if ($runId !== null) {
             $path .= '/runs/'.$this->segment($runId);
         }
         $response = $this->control('GET', $path);
         $this->assertPayloadNamespace($response);
+        if ($observe) {
+            $input = $this->observedResponsePayload($response, 'input');
+            $output = $this->observedResponsePayload($response, 'output');
+
+            return WorkflowExecution::fromArray($response, $workflowId, $runId, $input, $output);
+        }
         $input = $this->decodedResponsePayload($response, 'input');
         $output = $this->decodedResponsePayload($response, 'output');
         if ($this->payloadProtection !== null) {
@@ -4310,6 +4331,26 @@ final class Client implements WorkflowClientInterface
         }
 
         return [];
+    }
+
+    /** @param array<string, mixed> $response */
+    private function observedResponsePayload(array &$response, string $field): mixed
+    {
+        $envelope = $response[$field.'_envelope'] ?? null;
+        if (is_array($envelope) || is_string($envelope)) {
+            $blob = is_array($envelope) && ($envelope['codec'] ?? null) === 'avro'
+                ? ($envelope['blob'] ?? null)
+                : (is_string($envelope) ? $envelope : null);
+            if (is_string($blob) && PayloadProtection::hasFrame($blob)) {
+                unset($response[$field], $response[$field.'_envelope']);
+
+                return ['$type' => 'protected', 'version' => 1];
+            }
+
+            return $this->codec->decodeEnvelope($envelope);
+        }
+
+        return $response[$field] ?? null;
     }
 
     /** @param array<string, mixed> $response */

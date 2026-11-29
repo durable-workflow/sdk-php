@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Model\ScheduleAction;
@@ -39,6 +40,37 @@ final class ClientPayloadProtectionTest extends TestCase
             self::assertSame($args, $protection->open($input['blob'], new PayloadProtectionContext('billing', 'workflow_input')));
         }
         self::assertSame('billing', $transport->requests[0]['headers']['X-Namespace']);
+    }
+
+    public function testObservationShowsProtectedPreviewsEvenOnAClientWithKeys(): void
+    {
+        $protection = $this->protection();
+        $codec = new AvroPayloadCodec();
+        $response = [
+            'workflow_id' => 'wf', 'run_id' => 'run', 'namespace' => 'orders',
+            'input_envelope' => ['codec' => 'avro', 'blob' => $protection->protect(
+                ['sensitive input'], new PayloadProtectionContext('orders', 'workflow_input'),
+            )],
+            'output_envelope' => ['codec' => 'avro', 'blob' => $protection->protect(
+                'sensitive output', new PayloadProtectionContext('orders', 'workflow_result'),
+            )],
+        ];
+        $plain = ['output_envelope' => $codec->envelope(false)] + $response;
+        $transport = new FakeTransport([$response, $response, $response, $plain]);
+        $application = new Client('https://runtime.test', namespace: 'orders', transport: $transport, payloadProtection: $protection);
+        $keyless = new Client('https://runtime.test', namespace: 'orders', transport: $transport);
+
+        $marker = ['$type' => 'protected', 'version' => 1];
+        foreach ([$keyless, $application] as $client) {
+            $observation = $client->describeWorkflowForObservation('wf', 'run');
+            self::assertSame('run', $observation->runId);
+            self::assertSame($marker, $observation->input);
+            self::assertSame($marker, $observation->output);
+            self::assertArrayNotHasKey('input_envelope', $observation->raw);
+            self::assertArrayNotHasKey('output_envelope', $observation->raw);
+        }
+        self::assertSame('sensitive output', $application->describeWorkflow('wf', 'run')->output);
+        self::assertFalse($keyless->describeWorkflowForObservation('wf', 'run')->output);
     }
 
     public function testPreparedUpdateCanBeRestoredAndSentWithoutAWriter(): void
