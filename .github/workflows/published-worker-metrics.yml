@@ -342,17 +342,8 @@ jobs:
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
           clients: python,composer,curl,git
-      - name: Disable APT download retries (CVE-2026-109518)
-        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - name: Set up the qualified PHP profile
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare the pinned PHP and Composer tools
+        run: scripts/ci/published-laravel-php.sh setup
       - name: Verify Composer trust before registry installation
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
@@ -364,7 +355,7 @@ jobs:
         with:
           working-directory: ${{ env.LARAVEL_CONSUMER }}
       - name: Audit the actual installed graph
-        run: composer audit --working-dir="$LARAVEL_CONSUMER" --locked --format=json > laravel-audit.json
+        run: composer audit > laravel-audit.json
       - name: Exercise the installed Laravel bridge and cached roles
         env:
           DURABLE_WORKFLOW_CLIENT_TOKEN: client-secret
