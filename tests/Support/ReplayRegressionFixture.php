@@ -348,8 +348,8 @@ final class ReplayRegressionFixture
         try {
             $replayer = new Replayer($codec);
             $replayer->useConditionOccurrenceDeadline(self::occurrenceDeadlineAdvertised($workflowType, $history));
-            if ($workflowType === 'golden.parallel-failure-policy') {
-                $replayer->useParallelGroupPolicies(['cancel_remaining', 'settle']);
+            if (in_array($workflowType, ['golden.parallel-failure-policy', 'golden.explicit-parallel-failure-clock'], true)) {
+                $replayer->useParallelGroupPolicies(['propagate', 'cancel_remaining', 'settle']);
             }
             $execute = static fn () => $replayer->replay(
                 self::workflow($workflowType),
@@ -862,6 +862,24 @@ final class ReplayRegressionFixture
                 ]);
 
                 return $context->all([$context->deferTimer(10), $context->deferTimer(20)]);
+            },
+            'golden.explicit-parallel-failure-clock' => static function (WorkflowContext $context): array {
+                try {
+                    $context->all([
+                        $context->deferActivity('clock-a'),
+                        $context->deferActivity('clock-b'),
+                    ], failurePolicy: 'propagate');
+                } catch (ActivityFailed $failure) {
+                    try {
+                        $time = $context->replayNow()->format('Y-m-d\TH:i:s.uP');
+                    } catch (\DurableWorkflow\Exception\ReplayClockUnavailable) {
+                        $time = null;
+                    }
+
+                    return ['activity' => $failure->activityType, 'failure_time' => $time];
+                }
+
+                return ['unexpected' => 'parallel group did not fail'];
             },
             'golden.parallel-failure-policy' => static function (WorkflowContext $context, string $policy): array {
                 try {
