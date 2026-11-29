@@ -49,12 +49,12 @@ final class RuntimePayloadUploads
      * @param array<string, string> $headers
      * @return array<string, mixed>
      */
-    public function request(array $body, string $method, string $path, bool $worker, array $headers, ?RequestBudget $budget = null, ?FailureReportLimiter $failureReports = null): array
+    public function request(array $body, string $method, string $path, bool $worker, array $headers, ?RequestBudget $budget = null, ?FailureReportLimiter $failureReports = null, bool $protectPayloads = false): array
     {
         if (!$this->transport instanceof PayloadUploadTransport || !in_array(strtoupper($method), ['POST', 'PUT', 'PATCH'], true)) {
             return $body;
         }
-        $slots = $this->paths($body, explode('?', $path)[0], $worker);
+        $slots = $this->paths($body, explode('?', $path)[0], $worker, $protectPayloads);
         $payloads = $this->payloads($body, $slots);
         $requestBytesLimit = $failureReports?->limitForRequest($path, $body);
         if ($requestBytesLimit !== null) {
@@ -452,7 +452,7 @@ final class RuntimePayloadUploads
     /** @param array<string, mixed> $body
      * @return list<list<int|string>>
      */
-    private function paths(array $body, string $path, bool $worker): array
+    private function paths(array $body, string $path, bool $worker, bool $protectPayloads): array
     {
         $paths = [];
         if ($worker) {
@@ -491,6 +491,8 @@ final class RuntimePayloadUploads
                 || preg_match('~\A/workflows/[^/]+(?:/runs/[^/]+)?/(?:signal|query|update)/[^/]+\z~', $path)
                 || preg_match('~\A/workflows/[^/]+/message-streams/[^/]+/messages\z~', $path)) {
                 $paths[] = ['input'];
+            } elseif ($protectPayloads && preg_match('~\A/workflows/[^/]+/signal-with-start/[^/]+\z~', $path)) {
+                $paths = [['input'], ['signal_input']];
             } elseif (preg_match('~\A/schedules(?:/[^/]+)?\z~', $path)) {
                 $paths[] = ['action', 'input'];
             } elseif (preg_match('~\A/service-endpoints/[^/]+/services/[^/]+/operations/[^/]+/execute\z~', $path)) {

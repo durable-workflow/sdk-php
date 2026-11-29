@@ -566,6 +566,13 @@ final class ReplayRegressionConsumer
             throw new RuntimeException("{$identity}.history must not be empty.");
         }
 
+        if ($workflowType === 'golden.protected-side-effect') {
+            require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
+            \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
+
+            return;
+        }
+
         if ($workflowType === 'golden.selection-child-group-await') {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);

@@ -8,6 +8,8 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Codec\PayloadProtectionContext;
+use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Transport\Psr18Transport;
 use GuzzleHttp\Psr7\Response;
@@ -116,6 +118,20 @@ final class CodecRegressionFixture
                 self::assertIsString($error);
                 self::assertStringContainsString($error, $exception->getMessage());
             }
+        }
+
+        if (array_key_exists('protected_value', $fixture)) {
+            $protected = $fixture['protected_value'];
+            self::assertIsArray($protected, $path);
+            if (! class_exists(PayloadProtection::class)) {
+                throw new CodecRegressionAssertionFailed('The PHP binding cannot open ProtectedValue v1.');
+            }
+            $key = hex2bin($protected['key_hex']);
+            self::assertIsString($key);
+            $configuration = new PayloadProtection([$protected['key_id'] => $key]);
+            $context = new PayloadProtectionContext($protected['namespace'], $protected['boundary']);
+            $decoded = $configuration->open($protected['wire_base64'], $context);
+            self::assertSame($wire, $codec->encode($decoded), $identity);
         }
 
         if (array_key_exists('task_transport', $fixture)) {

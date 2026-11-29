@@ -25,6 +25,7 @@ from typing import Any
 POLICY_SCHEMA = "durable-workflow.regression-corpus-policy/v1"
 CODEC_SCHEMA = "durable-workflow.codec-regression/v1"
 REPLAY_SCHEMA = "durable-workflow.replay-regression/v1"
+PROTECTED_VALUE_V1_HEADER = bytes.fromhex("c3010ba70c3fd6c311ca")
 GOLDEN_HISTORY_SCHEMA = "durable-workflow.golden-history.v1"
 PHP_PAYLOAD_PROJECTION_SCHEMA = "durable-workflow.php-replay-payload-projection/v1"
 PHP_CODEC_VALUE_PROJECTION_SCHEMA = "durable-workflow.php-codec-value-projection/v1"
@@ -579,6 +580,21 @@ def _canonical_payload_envelope(
     operation: str = "replayer-result",
 ) -> Any:
     """Resolve replay payloads through the official binding when available."""
+
+    blob = value if isinstance(value, str) else (
+        value.get("blob")
+        if isinstance(value, Mapping) and set(value) == {"codec", "blob"} and value.get("codec") == "avro"
+        else None
+    )
+    if isinstance(blob, str):
+        try:
+            protected_bytes = base64.b64decode(blob, validate=True)
+        except (binascii.Error, ValueError):
+            protected_bytes = b""
+        if protected_bytes.startswith(PROTECTED_VALUE_V1_HEADER):
+            # The replay runner authenticates the value in context. Preserve the
+            # exact opaque wire identity for comparison without giving the projector a key.
+            return {"codec": "avro", "protected_value": _canonical_base64(blob, operation)}
 
     if payload_projector is not None:
         return payload_projector.project(operation, value)
@@ -1210,6 +1226,30 @@ def _codec_fixture(
             "payload": semantic,
             "task_transport": task_transport,
         }
+    if "protected_value" in document:
+        protected = _object(document["protected_value"], f"{path}.protected_value")
+        if set(protected) != {"namespace", "boundary", "key_id", "key_hex", "wire_base64"}:
+            raise CorpusError(f"{path}.protected_value contains unsupported fields")
+        key_id = _string(protected["key_id"], f"{path}.protected_value.key_id")
+        key_hex = _string(protected["key_hex"], f"{path}.protected_value.key_hex")
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", key_id) or not re.fullmatch(r"[0-9a-f]{64}", key_hex):
+            raise CorpusError(f"{path}.protected_value must supply a valid synthetic v1 key")
+        sealed_wire = _canonical_base64(
+            _string(protected["wire_base64"], f"{path}.protected_value.wire_base64"),
+            f"{path}.protected_value.wire_base64",
+        )
+        if operation != "round_trip" or not base64.b64decode(sealed_wire).startswith(PROTECTED_VALUE_V1_HEADER):
+            raise CorpusError(f"{path}.protected_value requires a v1 encrypted Avro round trip")
+        semantic = {
+            "payload": semantic,
+            "protected_value": {
+                "namespace": _string(protected["namespace"], f"{path}.protected_value.namespace"),
+                "boundary": _string(protected["boundary"], f"{path}.protected_value.boundary"),
+                "key_id": key_id,
+                "key_hex": key_hex,
+                "wire_base64": sealed_wire,
+            },
+        }
     return [
         _fixture_evidence(
             category="codec",
@@ -1731,7 +1771,8 @@ def _verify_new_codec_evidence(
             != base_files.get(contract_path)
             for contract_path in consumer_contract_paths
         )
-        used_candidate_consumer = False
+        used_task_transport = False
+        used_protected_value = False
 
         for index, path in enumerate(paths):
             fixture_format = current_formats.get(path)
@@ -1744,10 +1785,11 @@ def _verify_new_codec_evidence(
             _materialize_codec_dependencies(vendor_root, candidate_vendor)
             fixture_contents = (root / path).read_bytes()
             fixture_document = _json(fixture_contents, path)
-            use_candidate_consumer = (
-                consumer_contract_changed and "task_transport" in fixture_document
-            )
-            used_candidate_consumer = used_candidate_consumer or use_candidate_consumer
+            task_transport = consumer_contract_changed and "task_transport" in fixture_document
+            protected_value = consumer_contract_changed and "protected_value" in fixture_document
+            use_candidate_consumer = task_transport or protected_value
+            used_task_transport = used_task_transport or task_transport
+            used_protected_value = used_protected_value or protected_value
             codec_runner = (
                 root / codec_runner_relative
                 if use_candidate_consumer
@@ -1841,9 +1883,40 @@ def _verify_new_codec_evidence(
                 )
                 if legacy_target_outcome != "pass" or legacy_candidate_outcome != "pass":
                     raise CorpusError(
-                        "a task-transport codec consumer extension must preserve the "
-                        f"legacy payload fixture verdict at both source revisions: {path}"
+                        "a codec consumer extension must preserve the legacy payload "
+                        f"fixture verdict at both source revisions: {path}"
                     )
+
+            if protected_value:
+                control = dict(fixture_document)
+                sealed_wire = control.pop("protected_value")["wire_base64"]
+                control["framing"] = {"encoding": "avro-single-object", "wire_base64": sealed_wire}
+                control["failure_policy"] = {
+                    "operation": "decode_reject",
+                    "error": "unsupported_payload_schema: unknown CRC-64-AVRO fingerprint",
+                }
+                control_fixture = execution_root / "unprotected-decoder-control.json"
+                control_fixture.write_text(json.dumps(control), encoding="utf-8")
+                for revision, source_root, dependencies in (
+                    ("target", base_root, target_vendor),
+                    ("candidate", root, candidate_vendor),
+                ):
+                    outcome = _run_codec_fixture(
+                        root=root,
+                        php_executable=php_executable,
+                        codec_runner=trusted_codec_runner,
+                        vendor_root=dependencies,
+                        consumer_root=base_root,
+                        source_root=source_root,
+                        fixture=control_fixture,
+                        fixture_format=fixture_format,
+                    )
+                    if _codec_outcome(outcome, path=path, revision=revision) != "pass":
+                        raise CorpusError(
+                            f"the trusted plain decoder must reject ProtectedValue v1 on {revision}: {path}"
+                        )
+
+            if task_transport:
                 witness_runner = base_root / CODEC_TASK_TRANSPORT_WITNESS_RUNNER
                 witness_fixture = base_root / CODEC_TASK_TRANSPORT_WITNESS_FIXTURE
                 if not witness_runner.is_file() or not witness_fixture.is_file():
@@ -1875,7 +1948,10 @@ def _verify_new_codec_evidence(
     return len(new_evidence), {
         "target": "assertion-failure",
         "candidate": "pass",
-        "consumer": "codec-worker" if used_candidate_consumer else "codec",
+        "consumer": (
+            "codec-worker" if used_task_transport else
+            "codec-protected-value" if used_protected_value else "codec"
+        ),
     }
 
 
