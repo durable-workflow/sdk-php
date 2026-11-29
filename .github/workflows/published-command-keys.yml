@@ -2,10 +2,10 @@ name: Published PHP command keys
 
 on:
   pull_request:
-    paths: ['.github/workflows/published-command-keys.yml', 'tests/smoke/command-key-client.php', 'tests/smoke/command-key-supply.json', 'tests/smoke/command_key_cohort.py', 'tests/smoke/command_key_containers.py', 'tests/smoke/command_key_include_closure.py', 'tests/smoke/verify_command_key_supply.py']
+    paths: ['.github/workflows/published-command-keys.yml', 'scripts/ci/published-command-key-php.sh', 'tests/smoke/command-key-client.php', 'tests/smoke/command-key-supply.json', 'tests/smoke/command_key_cohort.py', 'tests/smoke/command_key_containers.py', 'tests/smoke/command_key_include_closure.py', 'tests/smoke/verify_command_key_supply.py']
   push:
     branches: [main]
-    paths: ['.github/workflows/published-command-keys.yml', 'tests/smoke/command-key-client.php', 'tests/smoke/command-key-supply.json', 'tests/smoke/command_key_cohort.py', 'tests/smoke/command_key_containers.py', 'tests/smoke/command_key_include_closure.py', 'tests/smoke/verify_command_key_supply.py']
+    paths: ['.github/workflows/published-command-keys.yml', 'scripts/ci/published-command-key-php.sh', 'tests/smoke/command-key-client.php', 'tests/smoke/command-key-supply.json', 'tests/smoke/command_key_cohort.py', 'tests/smoke/command_key_containers.py', 'tests/smoke/command_key_include_closure.py', 'tests/smoke/verify_command_key_supply.py']
   workflow_dispatch:
 
 permissions:
@@ -53,23 +53,14 @@ jobs:
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
           clients: python,composer,curl,git
-      - name: Disable APT download retries (CVE-2026-109518)
-        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - name: Set up the qualified PHP profile
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare the pinned PHP and Composer tools
+        run: scripts/ci/published-command-key-php.sh setup
       - name: Verify Composer trust before registry requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
           working-directory: ${{ env.CONSUMER }}
       - name: Install the selected registry dist without loading package code
-        run: composer install --working-dir="$CONSUMER" --no-autoloader --no-scripts --no-plugins --prefer-dist --no-interaction --no-progress
+        run: composer install
       - name: Download the exact public archive and shared response-loss fixture
         run: |
           python3 -I -S -B - <<'PY' > "$COMMAND_KEY_STATE/public-inputs"
@@ -87,7 +78,7 @@ jobs:
         with:
           working-directory: ${{ env.CONSUMER }}
       - name: Generate only the verified consumer autoloader
-        run: composer dump-autoload --working-dir="$CONSUMER" --no-scripts --no-plugins --no-interaction
+        run: composer dump-autoload
       - name: Capture the complete include closure without package execution
         id: stage
         run: |
