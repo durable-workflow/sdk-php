@@ -11,7 +11,9 @@ if [[ ! "$image" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     exit 1
 fi
 
-options=(--rm --init --interactive --name "sdk-php-ci-${command}-${BASHPID}"
+container_prefix="${SDK_PHP_CI_CONTAINER_PREFIX:-sdk-php-ci}"
+[[ "$container_prefix" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+options=(--rm --init --interactive --name "$container_prefix-${command}-${BASHPID}"
     --cpus 2 --memory 2g --pids-limit 512 --network host
     --cap-drop ALL --security-opt no-new-privileges
     --user "$(id -u):$(id -g)" --workdir "$PWD"
@@ -61,7 +63,7 @@ while IFS= read -r variable; do
     case "$variable" in
         APP_*|DB_*|SHARED_DB_*|REDIS_*|CACHE_*|QUEUE_*|SESSION_*|MAIL_*|BCRYPT_ROUNDS|\
         COMPOSER_HOME|COMPOSER_CACHE_DIR|COMPOSER_MAX_PARALLEL_*|COMPOSER_IPRESOLVE|\
-        SDK_PATH|SOURCE_MODE|WORKFLOW_REQUIREMENT|LARAVEL_REQUIREMENT|\
+        SDK_PATH|SOURCE_MODE|WORKFLOW_REQUIREMENT|LARAVEL_REQUIREMENT|RELEASE_TAG|\
         FRAMEWORK_BOOTSTRAP|FRAMEWORK_PACKAGE|FRAMEWORK_EXERCISED_PACKAGE|FRAMEWORK_CONSOLE_PACKAGE|COMPAT_SCRIPT|\
         DURABLE_WORKFLOW_RUNTIME_URL|DURABLE_WORKFLOW_SERVER_URL|DURABLE_WORKFLOW_NAMESPACE|\
         DURABLE_WORKFLOW_TASK_QUEUE|DURABLE_WORKFLOW_WORKER_ID|\

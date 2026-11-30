@@ -80,33 +80,25 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
       - name: Select Ubuntu's Python 3.12
         run: |
           /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
           echo /usr/bin >> "$GITHUB_PATH"
-      - name: Create isolated Composer state
-        run: |
-          state="$(mktemp -d "$RUNNER_TEMP/php-check.XXXXXX")"
-          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp"
-          {
-            echo "COMPOSER_HOME=$state/home"
-            echo "COMPOSER_CACHE_DIR=$state/cache"
-            echo "TMPDIR=$state/tmp"
-          } >> "$GITHUB_ENV"
       - name: Select authenticated dependency trust
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           clients: pip,python,composer,curl,git
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist --no-progress
@@ -164,7 +156,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" "${{ matrix.php }}"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "${{ matrix.php }}"
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer validate --strict
@@ -205,33 +197,25 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
           persist-credentials: false
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
       - name: Select Ubuntu's Python 3.12
         run: |
           /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
           echo /usr/bin >> "$GITHUB_PATH"
-      - name: Create isolated Composer state
-        run: |
-          state="$(mktemp -d "$RUNNER_TEMP/php-check.XXXXXX")"
-          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp"
-          {
-            echo "COMPOSER_HOME=$state/home"
-            echo "COMPOSER_CACHE_DIR=$state/cache"
-            echo "TMPDIR=$state/tmp"
-          } >> "$GITHUB_ENV"
       - name: Select authenticated dependency trust
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           clients: pip,python,composer,curl,git
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
       - name: Require the existing process-control modules
         run: |
           php -r 'foreach (["pcntl", "posix"] as $extension) { if (!extension_loaded($extension)) { throw new RuntimeException("Missing extension: ".$extension); } }
@@ -301,7 +285,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" "8.1" carbon2
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.1" carbon2
       - name: Constrain the manifest to the oldest supported Carbon major
         run: |
           php -r '$path = "composer.json";
@@ -376,7 +360,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" "8.2"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.2"
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Install SDK into a clean framework consumer
@@ -534,7 +518,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" "8.1"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.1"
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Install SDK into a clean framework consumer
@@ -706,7 +690,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" "8.4"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.4"
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Install SDK into a clean framework consumer
@@ -854,35 +838,26 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
           persist-credentials: false
-      - name: Select stock-profile system Python
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
+      - name: Select Ubuntu's Python 3.12
         run: |
           /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
           echo /usr/bin >> "$GITHUB_PATH"
-      - name: Create isolated framework Composer state
-        run: |
-          state="$(mktemp -d "$RUNNER_TEMP/framework-composer.XXXXXX")"
-          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp"
-          {
-            echo "COMPOSER_HOME=$state/home"
-            echo "COMPOSER_CACHE_DIR=$state/cache"
-            echo "TMPDIR=$state/tmp"
-          } >> "$GITHUB_ENV"
       - name: Select authenticated dependency trust
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           clients: pip,python,composer,curl,git
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - name: Set up the qualified stock PHP 8.3 framework profile
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
-      - name: Require the actual stock framework modules
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
+      - name: Require PHP 8.3 framework modules
         run: |
           php -r 'if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 3) { throw new RuntimeException("Expected PHP 8.3"); }
           foreach (["curl", "mbstring", "pdo_sqlite", "sqlite3", "xml"] as $extension) {
@@ -940,7 +915,7 @@ jobs:
         env:
           FRAMEWORK_EXERCISED_PACKAGE: ${{ matrix.exercised_package }}
         run: |
-          application="$RUNNER_TEMP/laravel-fresh-config-cache"
+          application="$SDK_PHP_CI_STATE/data/laravel-fresh-config-cache"
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
@@ -954,7 +929,7 @@ jobs:
       - name: Exercise fresh Laravel cached role isolation
         if: matrix.framework == 'Laravel' && matrix.version == '13' && matrix.php == '8.4'
         run: |
-          bash tests/compat/laravel-fresh-config-cache.sh "$RUNNER_TEMP/laravel-fresh-config-cache"
+          bash tests/compat/laravel-fresh-config-cache.sh "$SDK_PHP_CI_STATE/data/laravel-fresh-config-cache"
       - name: Exercise native container, diagnostics, and testing integration
         env:
           COMPAT_SCRIPT: ${{ matrix.script }}
@@ -979,7 +954,7 @@ jobs:
           fi
           compatibility_scripts+=(tests/compat/history-cache.php tests/compat/execution-telemetry.php tests/compat/interceptors.php)
           php tests/compat/static-credentials.php "$consumer/vendor/autoload.php" "$COMPAT_SCRIPT"
-          "$consumer/vendor/bin/phpstan" analyse -c phpstan-framework.neon \
+          php "$consumer/vendor/bin/phpstan" analyse -c phpstan-framework.neon \
             --autoload-file="$consumer/vendor/autoload.php" \
             src/Bridge/FrameworkRuntimeException.php \
             src/Bridge/ServiceConfiguration.php src/Bridge/Event \
@@ -1043,7 +1018,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" "8.2"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.2"
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Exercise the established Laravel application transition
@@ -1072,35 +1047,26 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
           persist-credentials: false
-      - name: Select stock-profile system Python
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
+      - name: Select Ubuntu's Python 3.12
         run: |
           /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
           echo /usr/bin >> "$GITHUB_PATH"
-      - name: Create isolated transition Composer state
-        run: |
-          state="$(mktemp -d "$RUNNER_TEMP/transition-composer.XXXXXX")"
-          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp"
-          {
-            echo "COMPOSER_HOME=$state/home"
-            echo "COMPOSER_CACHE_DIR=$state/cache"
-            echo "TMPDIR=$state/tmp"
-          } >> "$GITHUB_ENV"
       - name: Select authenticated dependency trust
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           clients: pip,python,composer,curl,git
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - name: Set up the qualified stock PHP 8.3 transition profile
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
-      - name: Require the actual stock transition modules
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
+      - name: Require PHP 8.3 transition modules
         run: |
           php -r 'if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 3) { throw new RuntimeException("Expected PHP 8.3"); }
           foreach (["curl", "mbstring", "pdo_sqlite", "sqlite3", "xml"] as $extension) {
@@ -1139,33 +1105,25 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
           persist-credentials: false
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
       - name: Select Ubuntu's Python 3.12
         run: |
           /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
           echo /usr/bin >> "$GITHUB_PATH"
-      - name: Create isolated Composer state
-        run: |
-          state="$(mktemp -d "$RUNNER_TEMP/php-check.XXXXXX")"
-          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp"
-          {
-            echo "COMPOSER_HOME=$state/home"
-            echo "COMPOSER_CACHE_DIR=$state/cache"
-            echo "TMPDIR=$state/tmp"
-          } >> "$GITHUB_ENV"
       - name: Select authenticated dependency trust
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           clients: pip,python,composer,curl,git
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist
@@ -1340,33 +1298,25 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
           persist-credentials: false
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
       - name: Select Ubuntu's Python 3.12
         run: |
           /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
           echo /usr/bin >> "$GITHUB_PATH"
-      - name: Create isolated Composer state
-        run: |
-          state="$(mktemp -d "$RUNNER_TEMP/php-check.XXXXXX")"
-          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp"
-          {
-            echo "COMPOSER_HOME=$state/home"
-            echo "COMPOSER_CACHE_DIR=$state/cache"
-            echo "TMPDIR=$state/tmp"
-          } >> "$GITHUB_ENV"
       - name: Select authenticated dependency trust
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           clients: pip,python,composer,curl,git
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Install into a clean consumer project

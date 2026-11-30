@@ -43,6 +43,8 @@ class PhpContainerLauncherTests(unittest.TestCase):
     def test_config_id_and_caps_are_bound_without_passing_host_credentials(self):
         for name in ("GH_TOKEN", "GITHUB_TOKEN", "COMPOSER_AUTH"):
             self.environment[name] = "synthetic-unforwarded-canary"
+        self.environment["SDK_PHP_CI_CONTAINER_PREFIX"] = "general-sdk-php-ci"
+        self.environment["RELEASE_TAG"] = "3.35.0"
         self.environment["DURABLE_WORKFLOW_TEST_TRACING"] = "1"
         self.environment.update({"DURABLE_WORKFLOW_PROCESS_ROLE": "worker",
                                  "DURABLE_WORKFLOW_PROCESS_TOKEN": "synthetic-runtime-role",
@@ -52,7 +54,9 @@ class PhpContainerLauncherTests(unittest.TestCase):
         arguments = self.arguments()
         self.assertIn("sha256:" + "a" * 64, arguments)
         self.assertIn("--init", arguments)
+        self.assertRegex(arguments[arguments.index("--name") + 1], r"^general-sdk-php-ci-php-\d+$")
         self.assertIn("DURABLE_WORKFLOW_TEST_TRACING", arguments)
+        self.assertIn("RELEASE_TAG", arguments)
         for name in ("DURABLE_WORKFLOW_PROCESS_ROLE", "DURABLE_WORKFLOW_PROCESS_TOKEN", "DURABLE_WORKFLOW_ROLE_PROBE_LOG"):
             self.assertIn(name, arguments)
         for option, value in (("--cpus", "2"), ("--memory", "2g"),

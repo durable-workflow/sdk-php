@@ -2,7 +2,7 @@
 
 This is the SDK adaptation of Sample App's reviewed PHP/Composer container
 pattern from main `c680ef92d578ee837d2d960c4235d5919d890134` (PR #341).
-The literal official PHP 8.1, 8.2 and 8.4 image indexes are in
+The literal official PHP 8.1, 8.2, 8.3 and 8.4 image indexes are in
 `scripts/ci/php-container-images.json`. The fixed Bookworm APT prerequisite
 must come from central source `18783be6bef737cc778e4c7282a8797e39daa61a` at
 `.central-apt-source`; setup verifies its commit and helper hash before building.
