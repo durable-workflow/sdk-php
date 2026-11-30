@@ -1203,6 +1203,8 @@ jobs:
           git fetch origin "$DOCS_WORKFLOW_REVISION"
           git show "$DOCS_WORKFLOW_REVISION:scripts/prepare-docs-tooling.py" > "$RUNNER_TEMP/prepare-docs-tooling.py"
           python "$RUNNER_TEMP/prepare-docs-tooling.py" "$DOCS_WORKFLOW_REVISION" "$DOCS_TOOLING_DIRECTORY"
+          test "$(git -C "$DOCS_TOOLING_DIRECTORY" rev-parse HEAD)" = "$DOCS_WORKFLOW_REVISION"
+          git -C "$DOCS_TOOLING_DIRECTORY" diff --exit-code --quiet "$DOCS_WORKFLOW_REVISION" --
       - name: Test documentation release-channel guards
         if: matrix.source == 'current'
         run: python "$DOCS_TOOLING_DIRECTORY/scripts/test-docs-release-channel.py"
@@ -1210,7 +1212,7 @@ jobs:
         run: python "$DOCS_TOOLING_DIRECTORY/scripts/prepare-docs-presentation.test.py"
       - name: Create isolated Composer state
         run: |
-          state="$(mktemp -d "$RUNNER_TEMP/php-check.XXXXXX")"
+          state="$(mktemp -d "$RUNNER_TEMP/php-docs-composer-XXXXXX")"
           mkdir -m 700 "$state/home" "$state/cache" "$state/tmp"
           {
             echo "COMPOSER_HOME=$state/home"
@@ -1221,16 +1223,15 @@ jobs:
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           clients: pip,python,composer,curl,git,npm
-      - name: Disable APT download retries (CVE-2026-109518)
-        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare the pinned documentation PHP runtime
+        run: '"$DOCS_TOOLING_DIRECTORY/scripts/ci/php-docs-runtime.sh" setup'
+      - name: Record the documentation PHP runtime identity
+        id: php_identity
+        run: |
+          set -euo pipefail
+          identity="$("$DOCS_PHP_LAUNCHER" identity)"
+          printf 'sha256=%s\n' "$(printf '%s\n' "$identity" | sha256sum | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$identity"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38  # v6
         with:
           node-version: '24'
@@ -1294,7 +1295,7 @@ jobs:
         if: matrix.source == '6a821568db5c72983bd3990fe27c7990f092db12'
         env:
           PRESENTATION_SOURCE: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: python "$DOCS_TOOLING_DIRECTORY/scripts/prepare-docs-presentation.py" "$PRESENTATION_SOURCE" "$RUNNER_TEMP/stable-presentation"
+        run: python "$DOCS_TOOLING_DIRECTORY/scripts/prepare-docs-presentation.py" "$PRESENTATION_SOURCE" "$RUNNER_TEMP/docs-presentation"
       - name: Qualify the published SDK with its accepted presentation
         if: matrix.source == '6a821568db5c72983bd3990fe27c7990f092db12'
         env:
@@ -1316,6 +1317,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "$(git rev-parse '${{ matrix.source == 'current' && github.sha || matrix.source }}^{commit}')"
           test "$(git -C "$DOCS_TOOLING_DIRECTORY" rev-parse HEAD)" = "$GITHUB_SHA"
           python "$DOCS_TOOLING_DIRECTORY/scripts/bind-docs-artifact.py" "$(git rev-parse '${{ matrix.source == 'current' && github.sha || matrix.source }}^{commit}')"
+      - name: Revalidate the documentation PHP runtime identity
+        if: always() && steps.php_identity.outcome == 'success'
+        env:
+          EXPECTED_PHP_IDENTITY: ${{ steps.php_identity.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git -C "$DOCS_TOOLING_DIRECTORY" rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C "$DOCS_TOOLING_DIRECTORY" diff --exit-code --quiet "$GITHUB_SHA" --
+          test "$(dirname -- "$DOCS_PHP_LAUNCHER")" = "$DOCS_TOOLING_DIRECTORY/scripts/ci"
+          test "$(basename -- "$DOCS_PHP_LAUNCHER")" = php-docs-runtime.sh
+          identity="$("$DOCS_PHP_LAUNCHER" identity)"
+          test "$(printf '%s\n' "$identity" | sha256sum | cut -d ' ' -f1)" = "$EXPECTED_PHP_IDENTITY"
   package-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
