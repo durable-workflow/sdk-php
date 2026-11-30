@@ -85,7 +85,7 @@ jobs:
         with:
           clients: pip,python,composer,curl,git
       - name: Prepare pinned PHP and Composer
-        run: scripts/ci/published-service-smoke-php.sh setup-service
+        run: scripts/ci/published-service-smoke-php.sh setup-published-service
       - name: Require the stock cooperative worker capabilities
         run: |
           php -r 'if (PHP_VERSION !== "8.3.37" || php_ini_loaded_file() !== "/usr/local/etc/php/php.ini"

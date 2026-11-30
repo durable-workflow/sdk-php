@@ -54,7 +54,8 @@ class PublishedQueryTupleTest(unittest.TestCase):
             self.assertEqual(0, subprocess.run(["bash", "-e", str(probe)], check=False).returncode)
 
     def test_empty_query_evidence_is_not_accepted(self) -> None:
-        self.assertIn('json_decode(file_get_contents("query-results.json"),true,flags:JSON_THROW_ON_ERROR)', self.source)
+        self.assertIn('json_decode(file_get_contents("php://stdin"),true,flags:JSON_THROW_ON_ERROR)', self.source)
+        self.assertIn('< query-results.json', self.source)
 
 
 if __name__ == "__main__":

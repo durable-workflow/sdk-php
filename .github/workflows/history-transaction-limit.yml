@@ -87,7 +87,7 @@ jobs:
         with:
           clients: python,composer,curl,git
       - name: Prepare pinned PHP and Composer
-        run: scripts/ci/published-service-smoke-php.sh setup-history-limit
+        run: scripts/ci/published-service-smoke-php.sh setup-history-transaction-limit
       - name: Require the qualified PHP profile
         run: |
           php -r 'if (PHP_VERSION !== "8.3.37" || php_ini_loaded_file() !== "/usr/local/etc/php/php.ini"
