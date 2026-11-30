@@ -142,7 +142,7 @@ case "$program" in
             --env DURABLE_WORKFLOW_PUBLISHED_CANCELLATION_QUALIFICATION --env DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION)
         set -- build/consumer/vendor/bin/phpunit --no-configuration --bootstrap build/consumer/vendor/autoload.php \
             --filter testPolyglotCascadeRecoversPhpCleanupWithinOriginalThirtySeconds tests/Integration/CooperativeCancellationTest.php \
-            --fail-on-warning --fail-on-skipped --log-junit build/published-cancellation.xml
+            --fail-on-warning --fail-on-skipped --do-not-cache-result --log-junit build/published-cancellation.xml
         ;;
     *) exit 2 ;;
 esac
