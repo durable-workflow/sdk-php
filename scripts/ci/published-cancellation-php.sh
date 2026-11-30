@@ -39,49 +39,44 @@ common=(--rm --init --pull never --platform linux/amd64 --read-only
     --env "TMPDIR=$state/tmp")
 
 if [[ "$program" == published-cancellation-php.sh ]]; then
+    [[ "$#" == 1 && "$1" == setup ]]
+    mkdir "$state/bin" "$tools" "$state/cargo"
+    fetch_tool https://getcomposer.org/download/2.10.3/composer.phar "$tools/composer.phar" "$composer_sha256"
+    chmod 0500 "$tools/composer.phar"
+    fetch_tool https://security.debian.org/debian-security/pool/updates/main/u/unzip/unzip_6.0-28+deb12u1_amd64.deb \
+        "$state/unzip.deb" "$unzip_package_sha256"
+    dpkg-deb --extract "$state/unzip.deb" "$state/debian"
+    install -m 0500 "$state/debian/usr/bin/unzip" "$tools/unzip"
+    check_hash "$unzip_sha256" "$tools/unzip"
+    image="sdk-php-published-cancellation:${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+    docker build --platform linux/amd64 --network none --tag "$image" - < "$root/docker/php-ci/Dockerfile.published-cancellation"
+    image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+    [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+    docker image inspect "$rust_image" >/dev/null 2>&1 || docker pull --platform linux/amd64 "$rust_image"
+    for executable in php composer cargo published-cancellation-test; do
+        ln -s "$launcher" "$state/bin/$executable"
+    done
+    printf 'PUBLISHED_CANCELLATION_PHP_IMAGE=%s\n' "$image_id" >> "${GITHUB_ENV:?}"
+    printf '%s\n' "$state/bin" >> "${GITHUB_PATH:?}"
+    exit
+fi
+
+if [[ "$program" == cargo ]]; then
     case "${1:-}" in
-        setup)
-            [[ "$#" == 1 ]]
-            mkdir "$state/bin" "$tools" "$state/cargo"
-            fetch_tool https://getcomposer.org/download/2.10.3/composer.phar "$tools/composer.phar" "$composer_sha256"
-            chmod 0500 "$tools/composer.phar"
-            fetch_tool https://security.debian.org/debian-security/pool/updates/main/u/unzip/unzip_6.0-28+deb12u1_amd64.deb \
-                "$state/unzip.deb" "$unzip_package_sha256"
-            dpkg-deb --extract "$state/unzip.deb" "$state/debian"
-            install -m 0500 "$state/debian/usr/bin/unzip" "$tools/unzip"
-            check_hash "$unzip_sha256" "$tools/unzip"
-            image="sdk-php-published-cancellation:${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
-            docker build --platform linux/amd64 --network none --tag "$image" - < "$root/docker/php-ci/Dockerfile.published-cancellation"
-            image_id="$(docker image inspect --format '{{.Id}}' "$image")"
-            [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-            docker image inspect "$rust_image" >/dev/null 2>&1 || docker pull --platform linux/amd64 "$rust_image"
-            ln -s "$launcher" "$state/bin/php"
-            ln -s "$launcher" "$state/bin/composer"
-            printf 'PUBLISHED_CANCELLATION_PHP_IMAGE=%s\n' "$image_id" >> "${GITHUB_ENV:?}"
-            printf '%s\n' "$state/bin" >> "${GITHUB_PATH:?}"
-            exit
-            ;;
-        cargo)
-            shift
-            case "${1:-}" in
-                generate-lockfile|fetch) network=bridge ;;
-                build) network=none ;;
-                *) exit 2 ;;
-            esac
-            worker="$root/build/rust-worker"
-            [[ "$(realpath -e -- "$worker")" == "$worker" ]]
-            toolchain=/usr/local/rustup/toolchains/1.86.0-x86_64-unknown-linux-gnu/bin
-            exec docker run "${common[@]}" --name "$prefix-cargo-$BASHPID" \
-                --cpus 2 --memory 3g --pids-limit 256 --network "$network" \
-                --mount "type=bind,src=$worker,dst=$worker" \
-                --mount "type=bind,src=$state/cargo,dst=$state/cargo" \
-                --env "PATH=$toolchain:/usr/bin:/bin" --env "CARGO_HOME=$state/cargo" \
-                --env "CARGO_HTTP_SSL_CAINFO=$bundle" --env "SSL_CERT_FILE=$bundle" --env "SSL_CERT_DIR=$roots" \
-                --workdir "$root" --entrypoint "$toolchain/cargo" "$rust_image" "$@"
-            ;;
-        test) [[ "$#" == 1 ]] ;;
+        generate-lockfile|fetch) network=bridge ;;
+        build) network=none ;;
         *) exit 2 ;;
     esac
+    worker="$root/build/rust-worker"
+    [[ "$(realpath -e -- "$worker")" == "$worker" ]]
+    toolchain=/usr/local/rustup/toolchains/1.86.0-x86_64-unknown-linux-gnu/bin
+    exec docker run "${common[@]}" --name "$prefix-cargo-$BASHPID" \
+        --cpus 2 --memory 3g --pids-limit 256 --network "$network" \
+        --mount "type=bind,src=$worker,dst=$worker" \
+        --mount "type=bind,src=$state/cargo,dst=$state/cargo" \
+        --env "PATH=$toolchain:/usr/bin:/bin" --env "CARGO_HOME=$state/cargo" \
+        --env "CARGO_HTTP_SSL_CAINFO=$bundle" --env "SSL_CERT_FILE=$bundle" --env "SSL_CERT_DIR=$roots" \
+        --workdir "$root" --entrypoint "$toolchain/cargo" "$rust_image" "$@"
 fi
 
 [[ "${PUBLISHED_CANCELLATION_PHP_IMAGE:?}" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -125,7 +120,8 @@ case "$program" in
             *) exit 2 ;;
         esac
         ;;
-    published-cancellation-php.sh)
+    published-cancellation-test)
+        [[ "$#" == 0 ]]
         network=host
         binary="${DURABLE_WORKFLOW_POLYGLOT_RUST_BINARY:?}"
         [[ "$binary" == "$root/build/rust-worker/target/"*/dw-polyglot-cancellation-activity && "$(realpath -e -- "$binary")" == "$binary" && -x "$binary" ]]

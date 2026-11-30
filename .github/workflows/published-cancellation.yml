@@ -97,12 +97,15 @@ jobs:
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           working-directory: build/consumer
-      - name: Install the published SDKs and CLI
+      - name: Install the published PHP SDK and PHPUnit
+        run: |
+          set -euo pipefail
+          composer init --working-dir=build/consumer --name=durable-workflow/published-cancellation --no-interaction
+          composer require --working-dir=build/consumer "durable-workflow/sdk:$PHP_SDK_VERSION" 'phpunit/phpunit:^10.5' --no-scripts --no-interaction --prefer-dist --no-progress
+      - name: Install the published Python and Rust workers and CLI
         run: |
           set -euo pipefail
           mkdir -p build/rust-worker/src build/published-evidence build/python-packages
-          composer init --working-dir=build/consumer --name=durable-workflow/published-cancellation --no-interaction
-          composer require --working-dir=build/consumer "durable-workflow/sdk:$PHP_SDK_VERSION" 'phpunit/phpunit:^10.5' --no-scripts --no-interaction --prefer-dist --no-progress
           python -m pip install --only-binary :all: --target build/python-packages \
             --python-version 3.12 --implementation cp --abi cp312 \
             --platform manylinux_2_36_x86_64 --platform manylinux_2_28_x86_64 \
@@ -112,7 +115,7 @@ jobs:
           cp tests/Integration/polyglot-rust/src/main.rs build/rust-worker/src/main.rs
           sed -E "s/^(durable-workflow = )\"=[^\"]+\"$/\1\"=$RUST_SDK_VERSION\"/" tests/Integration/polyglot-rust/Cargo.toml > build/rust-worker/Cargo.toml
           # Resolve once for the selected input, retain that graph, then compile without resolution or downloads.
-          scripts/ci/published-cancellation-php.sh cargo generate-lockfile --manifest-path build/rust-worker/Cargo.toml
+          cargo generate-lockfile --manifest-path build/rust-worker/Cargo.toml
           python - <<'PY'
           import os
           import tomllib
@@ -125,8 +128,8 @@ jobs:
           cp build/rust-worker/Cargo.toml build/published-evidence/rust-Cargo.toml
           cp build/rust-worker/Cargo.lock build/published-evidence/rust-Cargo.lock
           sha256sum build/rust-worker/Cargo.lock > build/published-evidence/rust-Cargo.lock.sha256
-          scripts/ci/published-cancellation-php.sh cargo fetch --manifest-path build/rust-worker/Cargo.toml --locked
-          scripts/ci/published-cancellation-php.sh cargo build --manifest-path build/rust-worker/Cargo.toml --frozen --jobs 2 --message-format=json > build/rust-build.json
+          cargo fetch --manifest-path build/rust-worker/Cargo.toml --locked
+          cargo build --manifest-path build/rust-worker/Cargo.toml --frozen --jobs 2 --message-format=json > build/rust-build.json
           sha256sum --check build/published-evidence/rust-Cargo.lock.sha256
           binary="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "dw-polyglot-cancellation-activity") | .executable // empty' build/rust-build.json)"
           test -x "$binary"
@@ -193,7 +196,7 @@ jobs:
         run: |
           set -o pipefail
           touch build/published-cancellation.xml
-          scripts/ci/published-cancellation-php.sh test | tee build/published-cancellation.log
+          published-cancellation-test | tee build/published-cancellation.log
       - name: Retain the published tuple and actual cascade
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
