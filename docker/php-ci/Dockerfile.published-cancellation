@@ -1,0 +1,12 @@
+FROM docker.io/library/python@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d AS python
+FROM docker.io/library/php@sha256:ab657f49471efd8ec265ce14ee20a855e19aee3f3ed3c55910528dab9fa3ffd8
+
+COPY --from=python /usr/local/bin/python3.12 /usr/local/bin/python3.12
+COPY --from=python /usr/local/lib/libpython3.12.so.1.0 /usr/local/lib/
+COPY --from=python /usr/local/lib/python3.12 /usr/local/lib/python3.12
+
+RUN docker-php-ext-install -j2 pcntl \
+    && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini \
+    && ldconfig \
+    && /usr/local/bin/python3.12 -I -c 'import ssl, sys; assert sys.version_info[:2] == (3, 12)'
+USER 65534:65534
