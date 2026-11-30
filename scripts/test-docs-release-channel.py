@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
-import json
+import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -303,18 +304,24 @@ class DocumentationTerminalCollectorTest(unittest.TestCase):
         cls.environment = step.split("        run: |\n", 1)[0]
         cls.script = textwrap.dedent(step.split("<<'PY'\n", 1)[1].split("          PY\n", 1)[0])
 
-    def collect(self, product_status="success", refusal=False, oversized=False):
+    def collect(self, product_status="success", changed_identity=False, changed_launcher=False, oversized=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scratch = root / "runner"
             scratch.mkdir()
+            launcher = scratch / "docs-tooling/scripts/ci/php-docs-runtime.sh"
+            launcher.parent.mkdir(parents=True)
+            launcher_bytes = b"#!/usr/bin/env bash\n"
+            launcher.write_bytes(launcher_bytes)
             composer = scratch / "php-docs-composer-fixture"
             composer.mkdir(mode=0o700)
             info = composer.lstat()
             identity = [info.st_dev, info.st_ino, info.st_uid, info.st_mode & 0o7777]
+            php_identity = b'{"version":"8.3.37"}\n'
             environment = {"RUNNER_TEMP": str(scratch), "COMPOSER_DIRECTORY": str(composer),
                 "COMPOSER_DIRECTORY_IDENTITY": json.dumps(identity), "PRODUCT_STATUS": product_status,
-                "GITHUB_STEP_SUMMARY": str(root / "summary"), "PHP_IDENTITY": "a" * 64,
+                "GITHUB_WORKSPACE": str(root), "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                "PHP_IDENTITY": hashlib.sha256(php_identity).hexdigest(), "DOCS_PHP_IMAGE": "sha256:" + "a" * 64,
                 "PIP_RECEIPT": str(root / "pip"), "PIP_CREATED": "true",
                 "PIP_ROOT_IDENTITY": "fixture-root", "PIP_RECEIPT_IDENTITY": "fixture-receipt"}
             environment.update({key: "fixture" for key in ("GITHUB_REPOSITORY", "GITHUB_WORKFLOW_SHA", "GITHUB_SHA",
@@ -338,18 +345,24 @@ class DocumentationTerminalCollectorTest(unittest.TestCase):
             qualification.capture_private_pip = capture_private_pip
             qualification.private_pip = types.SimpleNamespace(cleanup_runtime=lambda *args: cleanup.append(args))
             source = self.script.split("control_source='", 1)[1].split("'", 1)[0]
-            def git_output(arguments, **options):
-                if arguments[-2] == "--expect":
-                    self.assertEqual("a" * 64, arguments[-1])
-                    self.assertNotIn("PRODUCT_STATUS", options["env"])
-                    if refusal:
-                        raise ValueError("canonical fixture refusal")
-                    return json.dumps({"revalidated": True})
+            def command_output(arguments, **options):
+                if arguments[0] == "/usr/bin/bash":
+                    self.assertFalse(changed_launcher, "Changed launcher must be refused before execution.")
+                    self.assertEqual(["/usr/bin/bash", str(launcher), "identity"], arguments)
+                    self.assertEqual({
+                        "PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(scratch), "GITHUB_WORKSPACE": str(root),
+                        "COMPOSER_HOME": str(composer / "home"), "DOCS_PHP_IMAGE": environment["DOCS_PHP_IMAGE"],
+                    }, options["env"])
+                    return php_identity + b" " if changed_identity else php_identity
+                if arguments[-2] == "show":
+                    self.assertEqual(["/usr/bin/git", "-C", str(root), "show",
+                                      "fixture:scripts/ci/php-docs-runtime.sh"], arguments)
+                    return launcher_bytes + b" " if changed_launcher else launcher_bytes
                 return source if arguments[-2:] == ["rev-parse", "HEAD"] else ""
             output = io.StringIO()
             error = None
             with patch.dict(os.environ, environment, clear=True), patch.dict(sys.modules, {"scripts": package}), \
-                    patch.object(sys, "path", list(sys.path)), patch.object(subprocess, "check_output", side_effect=git_output), \
+                    patch.object(sys, "path", list(sys.path)), patch.object(subprocess, "check_output", side_effect=command_output), \
                     patch.object(subprocess, "run"), redirect_stdout(output):
                 try:
                     exec(compile(self.script, "actual-docs-terminal-step", "exec"), {})
@@ -368,13 +381,20 @@ class DocumentationTerminalCollectorTest(unittest.TestCase):
                 records, error = self.collect(status)
                 self.assertIsNone(error)
                 self.assertEqual(status, records[0]["caller_product_status"])
+                self.assertTrue(records[0]["php"]["revalidated"])
                 self.assertEqual("pass", records[-1]["composer_state_cleanup"])
 
-    def test_canonical_refusal_remains_a_refusal_and_cleans_composer(self):
-        records, error = self.collect("failure", refusal=True)
-        self.assertEqual("canonical fixture refusal", error)
+    def test_changed_php_identity_refuses_and_cleans_composer(self):
+        records, error = self.collect("failure", changed_identity=True)
+        self.assertIn("identity changed after product commands", error)
         self.assertEqual("refused", records[0]["outcome"])
         self.assertEqual("failure", records[0]["caller_product_status"])
+        self.assertEqual("pass", records[-1]["composer_state_cleanup"])
+
+    def test_changed_launcher_refuses_and_cleans_composer(self):
+        records, error = self.collect(changed_launcher=True)
+        self.assertIn("launcher differs from the exact workflow source", error)
+        self.assertEqual("refused", records[0]["outcome"])
         self.assertEqual("pass", records[-1]["composer_state_cleanup"])
 
     def test_evidence_bound_refuses_without_losing_composer_cleanup(self):
