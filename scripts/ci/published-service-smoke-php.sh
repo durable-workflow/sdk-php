@@ -30,8 +30,14 @@ tools="$state/tools"
 program="${0##*/}"
 
 if [[ "$program" == published-service-smoke-php.sh ]]; then
-    [[ "$#" == 1 && "$1" == setup ]]
+    [[ "$#" == 1 ]]
+    case "$1" in
+        setup|setup-service) mode=service ;;
+        setup-history-limit) mode=history-limit ;;
+        *) exit 2 ;;
+    esac
     mkdir "$state/bin" "$tools"
+    printf '%s\n' "$mode" > "$state/runtime-mode"
     fetch_tool https://getcomposer.org/download/2.10.3/composer.phar "$tools/composer.phar" "$composer_sha256"
     chmod 0500 "$tools/composer.phar"
     fetch_tool https://security.debian.org/debian-security/pool/updates/main/u/unzip/unzip_6.0-28+deb12u1_amd64.deb \
@@ -50,6 +56,9 @@ if [[ "$program" == published-service-smoke-php.sh ]]; then
     exit
 fi
 
+[[ -f "$state/runtime-mode" && ! -L "$state/runtime-mode" ]]
+mode=$(cat "$state/runtime-mode")
+[[ "$mode" == service || "$mode" == history-limit ]]
 [[ "${SDK_PHP_SMOKE_IMAGE:?}" =~ ^sha256:[0-9a-f]{64}$ ]]
 [[ "$(realpath -e -- "$consumer")" == "$consumer" ]]
 check_hash "$composer_sha256" "$tools/composer.phar"
@@ -60,10 +69,16 @@ mounts=()
 input=()
 case "$program" in
     composer)
-        case "${1:-}" in
-            show) network=bridge ;;
-            init) consumer_access= ;;
-            require) network=bridge; consumer_access= ;;
+        case "$mode:${1:-}" in
+            service:show) network=bridge ;;
+            service:init) consumer_access= ;;
+            service:require) network=bridge; consumer_access= ;;
+            history-limit:install)
+                network=bridge
+                consumer_access=
+                mounts+=(--mount "type=bind,src=$root,dst=$root,readonly")
+                ;;
+            history-limit:show) ;;
             *) exit 2 ;;
         esac
         set -- /tools/composer.phar "$@"
@@ -80,15 +95,27 @@ case "$program" in
                 [[ "$#" == 2 && "$2" == "$consumer/vendor/autoload.php" ]]
                 mounts+=(--mount "type=bind,src=$root/$1,dst=/published-smoke.php,readonly")
                 set -- /published-smoke.php "$2"
+                [[ "$mode" == service ]]
+                network=host
+                ;;
+            -l)
+                [[ "$mode" == history-limit && "$#" == 2 && "$2" == tests/smoke/history-transaction-limit.php ]]
+                mounts+=(--mount "type=bind,src=$root/$2,dst=/published-smoke.php,readonly")
+                set -- -l /published-smoke.php
+                ;;
+            tests/smoke/history-transaction-limit.php)
+                [[ "$mode" == history-limit && "$#" == 2 && "$2" == "$consumer/vendor/autoload.php" ]]
+                mounts+=(--mount "type=bind,src=$root/$1,dst=/published-smoke.php,readonly")
+                set -- /published-smoke.php "$2"
                 network=host
                 ;;
             worker.php|client.php)
-                [[ "$#" == 1 ]]
+                [[ "$mode" == service && "$#" == 1 ]]
                 network=host
                 ;;
             -r)
                 [[ "$#" == 2 ]]
-                if [[ "${SDK_PHP_SMOKE_RUNTIME_PROBE:-}" == 1 ]]; then network=host; fi
+                if [[ "$mode" == service && "${SDK_PHP_SMOKE_RUNTIME_PROBE:-}" == 1 ]]; then network=host; fi
                 ;;
             '') [[ "$#" == 0 ]]; input=(--interactive) ;;
             *) exit 2 ;;
@@ -106,6 +133,10 @@ for variable in DW_CI_CA_SHA256 SSL_CERT_FILE CURL_CA_BUNDLE GIT_SSL_CAINFO COMP
     COOPERATIVE_SERVER_IMAGE COOPERATIVE_SERVER_VERSION; do
     if [[ -v "$variable" ]]; then variables+=(--env "$variable"); fi
 done
+if [[ "$mode" == history-limit && "$network" == host ]]; then
+    variables+=(--env HISTORY_LIMIT_RUNTIME_URL --env HISTORY_LIMIT_TOKEN
+        --env HISTORY_LIMIT_SERVER_VERSION --env HISTORY_LIMIT_BYTES)
+fi
 
 exec docker run --rm --init "${input[@]}" --pull never --platform linux/amd64 --read-only \
     --name "${SDK_PHP_SMOKE_CONTAINER_PREFIX:-sdk-php-service-smoke}-$program-$BASHPID" \

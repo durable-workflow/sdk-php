@@ -8,10 +8,22 @@ name: Installed history-transaction limit
 
 on:
   pull_request:
-    paths: ['.github/workflows/history-transaction-limit.yml', 'tests/smoke/history-transaction-limit.php', 'src/**', 'composer.json']
+    paths:
+      - '.github/workflows/history-transaction-limit.yml'
+      - 'docker/php-ci/Dockerfile.published-service-smoke'
+      - 'scripts/ci/published-service-smoke-php.sh'
+      - 'tests/smoke/history-transaction-limit.php'
+      - 'src/**'
+      - 'composer.json'
   push:
     branches: [main]
-    paths: ['.github/workflows/history-transaction-limit.yml', 'tests/smoke/history-transaction-limit.php', 'src/**', 'composer.json']
+    paths:
+      - '.github/workflows/history-transaction-limit.yml'
+      - 'docker/php-ci/Dockerfile.published-service-smoke'
+      - 'scripts/ci/published-service-smoke-php.sh'
+      - 'tests/smoke/history-transaction-limit.php'
+      - 'src/**'
+      - 'composer.json'
   workflow_dispatch:
     inputs:
       sdk_version:
@@ -49,12 +61,13 @@ jobs:
         run: '[[ "$SDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - name: Create isolated Composer state and consumer
         run: |
-          state="$(mktemp -d "$RUNNER_TEMP/history-limit.XXXXXX")"
+          state="$(mktemp -d "$RUNNER_TEMP/sdk-php-service-smoke.XXXXXX")"
           mkdir -m 700 "$state/home" "$state/cache" "$state/tmp" "$state/consumer"
           {
             echo "COMPOSER_HOME=$state/home"
             echo "COMPOSER_CACHE_DIR=$state/cache"
             echo "TMPDIR=$state/tmp"
+            echo "SDK_PHP_SMOKE_STATE=$state"
             echo "CONSUMER=$state/consumer"
           } >> "$GITHUB_ENV"
           python3 -I -S -B - "$state/consumer/composer.json" <<'PY'
@@ -73,17 +86,15 @@ jobs:
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
           clients: python,composer,curl,git
-      - name: Disable APT download retries (CVE-2026-109518)
-        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - name: Set up the qualified PHP profile
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare pinned PHP and Composer
+        run: scripts/ci/published-service-smoke-php.sh setup-history-limit
+      - name: Require the qualified PHP profile
+        run: |
+          php -r 'if (PHP_VERSION !== "8.3.37" || php_ini_loaded_file() !== "/usr/local/etc/php/php.ini"
+              || !extension_loaded("pcntl") || !extension_loaded("posix")
+              || extension_loaded("pcov") || extension_loaded("xdebug")) {
+            throw new RuntimeException("Unexpected PHP runtime profile");
+          }'
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
