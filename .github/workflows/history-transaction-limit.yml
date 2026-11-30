@@ -8,10 +8,22 @@ name: Installed history-transaction limit
 
 on:
   pull_request:
-    paths: ['.github/workflows/history-transaction-limit.yml', 'tests/smoke/history-transaction-limit.php', 'src/**', 'composer.json']
+    paths:
+      - '.github/workflows/history-transaction-limit.yml'
+      - 'docker/php-ci/Dockerfile.published-service-smoke'
+      - 'scripts/ci/published-service-smoke-php.sh'
+      - 'tests/smoke/history-transaction-limit.php'
+      - 'src/**'
+      - 'composer.json'
   push:
     branches: [main]
-    paths: ['.github/workflows/history-transaction-limit.yml', 'tests/smoke/history-transaction-limit.php', 'src/**', 'composer.json']
+    paths:
+      - '.github/workflows/history-transaction-limit.yml'
+      - 'docker/php-ci/Dockerfile.published-service-smoke'
+      - 'scripts/ci/published-service-smoke-php.sh'
+      - 'tests/smoke/history-transaction-limit.php'
+      - 'src/**'
+      - 'composer.json'
   workflow_dispatch:
     inputs:
       sdk_version:
