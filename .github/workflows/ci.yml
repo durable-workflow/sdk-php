@@ -1256,8 +1256,12 @@ jobs:
       - name: Stage accepted presentation over the published documentation source
         if: matrix.source == '6a821568db5c72983bd3990fe27c7990f092db12'
         env:
-          PRESENTATION_SOURCE: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: python "$DOCS_TOOLING_DIRECTORY/scripts/prepare-docs-presentation.py" "$PRESENTATION_SOURCE" "$RUNNER_TEMP/docs-presentation"
+          PRESENTATION_SOURCE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.sha) || '' }}
+        run: |
+          if [[ -z "$PRESENTATION_SOURCE" ]]; then
+            PRESENTATION_SOURCE="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
+          fi
+          python "$DOCS_TOOLING_DIRECTORY/scripts/prepare-docs-presentation.py" "$PRESENTATION_SOURCE" "$RUNNER_TEMP/docs-presentation"
       - name: Qualify the published SDK with its accepted presentation
         if: matrix.source == '6a821568db5c72983bd3990fe27c7990f092db12'
         env:
