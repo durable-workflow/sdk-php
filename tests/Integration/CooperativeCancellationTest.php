@@ -575,6 +575,22 @@ final class CooperativeCancellationTest extends TestCase
 
     private function requestNativeScopeFixture(array $input): array
     {
+        $socket = getenv('DURABLE_WORKFLOW_NATIVE_SCOPE_SOCKET');
+        if (is_string($socket) && $socket !== '') {
+            $connection = stream_socket_client('unix://'.$socket, $code, $message, 2);
+            self::assertIsResource($connection, 'Native scope fixture socket: '.$message);
+            try {
+                stream_set_timeout($connection, 16);
+                $request = json_encode($input, JSON_THROW_ON_ERROR)."\n";
+                self::assertSame(strlen($request), fwrite($connection, $request));
+                $receipt = json_decode(stream_get_contents($connection, 65537), true, flags: JSON_THROW_ON_ERROR);
+                self::assertIsArray($receipt);
+                self::assertArrayNotHasKey('error', $receipt, $receipt['error'] ?? '');
+                return $receipt;
+            } finally {
+                fclose($connection);
+            }
+        }
         $process = proc_open(['timeout', '--kill-after=1', '12', 'docker', 'compose', 'exec', '-T', '--user', '1000:1000',
             '--env', 'DURABLE_WORKFLOW_NATIVE_SCOPE_FIXTURE=1', 'server', 'timeout', '--kill-after=1', '5',
             'php', '/app/sdk-source-fixtures/native-scope-request.php'],
