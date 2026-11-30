@@ -152,6 +152,10 @@ case "$program" in
                 [[ "$mode" == worker-metrics && "$#" == 2 && "$2" == "$consumer/vendor/autoload.php" ]]
                 mount_metrics_probe "$1"
                 set -- "/probe/$1" "$2"
+                if [[ "$1" == /probe/tests/smoke/workflow-completion-limits.php ]]; then
+                    # The worker serializes the oversized completion before the server refuses it.
+                    set -- -d memory_limit=384M "$@"
+                fi
                 network=host
                 ;;
             *) exit 2 ;;
