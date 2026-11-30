@@ -27,9 +27,17 @@ $recorder = new class implements MetricsRecorder {
     /** @var list<array{method: string, name: string, value: float, tags: array<string, string>}> */
     public array $events = [];
 
+    public ?\Closure $afterEmptyQueryPoll = null;
+
     public function increment(string $name, float $value = 1.0, array $tags = []): void
     {
         $this->events[] = ['method' => 'increment', 'name' => $name, 'value' => $value, 'tags' => $tags];
+        if ($name === 'durable_workflow_worker_polls' && ($tags['task_kind'] ?? null) === 'query'
+            && ($tags['outcome'] ?? null) === 'empty' && $this->afterEmptyQueryPoll !== null) {
+            $start = $this->afterEmptyQueryPoll;
+            $this->afterEmptyQueryPoll = null;
+            $start();
+        }
     }
 
     public function record(string $name, float $value, array $tags = []): void
@@ -52,12 +60,26 @@ $worker->registerWorkflow('metrics.workflow', static function (WorkflowContext $
 
     return $result;
 });
-$handle = $client->startWorkflow('metrics.workflow', 'metrics-'.bin2hex(random_bytes(8)), $queue,
-    executionTimeoutSeconds: 60, runTimeoutSeconds: 60);
-// Leave the first task eligible before registration so its real ready age is positive.
-usleep(200_000);
+$handle = null;
+$startFailure = null;
+// Exercise an idle query poll before the workflow can finish and request shutdown.
+$recorder->afterEmptyQueryPoll = static function () use ($client, $worker, $queue, &$handle, &$startFailure): void {
+    try {
+        $handle = $client->startWorkflow('metrics.workflow', 'metrics-'.bin2hex(random_bytes(8)), $queue,
+            executionTimeoutSeconds: 60, runTimeoutSeconds: 60);
+        // Keep the first task eligible long enough to measure a positive ready age.
+        usleep(200_000);
+    } catch (Throwable $error) {
+        $startFailure = $error;
+        $worker->requestShutdown();
+    }
+};
 $worker->run(0);
-if ($handle->result(timeoutSeconds: 5) !== 'metrics-ok' || ($client->listWorkers($queue)['workers'] ?? []) !== []) {
+if ($startFailure !== null) {
+    throw $startFailure;
+}
+if ($handle === null || $handle->result(timeoutSeconds: 5) !== 'metrics-ok'
+    || ($client->listWorkers($queue)['workers'] ?? []) !== []) {
     throw new RuntimeException('The workflow must complete and the managed worker must deregister.');
 }
 

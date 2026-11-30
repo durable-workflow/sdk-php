@@ -349,7 +349,7 @@ jobs:
         with:
           working-directory: ${{ env.LARAVEL_CONSUMER }}
       - name: Install the exact registry SDK and Laravel floor
-        run: composer install --working-dir="$LARAVEL_CONSUMER" --no-scripts --no-plugins --no-interaction --prefer-dist --no-progress
+        run: composer install
       - name: Verify Composer trust before the locked audit
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
