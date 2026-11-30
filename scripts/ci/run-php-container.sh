@@ -11,7 +11,9 @@ if [[ ! "$image" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     exit 1
 fi
 
-options=(--rm --init --interactive --name "sdk-php-ci-${command}-${BASHPID}"
+container_prefix="${SDK_PHP_CI_CONTAINER_PREFIX:-sdk-php-ci}"
+[[ "$container_prefix" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+options=(--rm --init --interactive --name "$container_prefix-${command}-${BASHPID}"
     --cpus 2 --memory 2g --pids-limit 512 --network host
     --cap-drop ALL --security-opt no-new-privileges
     --user "$(id -u):$(id -g)" --workdir "$PWD"
