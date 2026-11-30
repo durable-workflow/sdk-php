@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+launcher="$(realpath -- "$0")"
+root="$(cd "$(dirname "$launcher")/../.." && pwd)"
+composer_sha256=7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6
+unzip_package_sha256=1c27c879f4f7f056499c5393d422fd6c77ff6fbfa450c3f91f2f205ca788cc36
+unzip_sha256=fa4b862a50784b6630259e50d5c4fd85d59006aa2190b23e840d2747e46f0484
+verifier_sha256=d7eea290e04e4eef382cc977584a736b1781b18994c5f462f600c0c47e8c5371
+
+check_hash() {
+    printf '%s  %s\n' "$1" "$2" | sha256sum --check --strict --status
+}
+
+fetch_tool() {
+    curl --fail --silent --show-error --proto '=https' --connect-timeout 8 --max-time 45 "$1" -o "$2"
+    check_hash "$3" "$2"
+}
+
+bundle="${COMPOSER_CAFILE:?}"
+roots="${COMPOSER_CAPATH:?}"
+check_hash "${DW_CI_CA_SHA256:?}" "$bundle"
+state="${SDK_PHP_SMOKE_STATE:?}"
+[[ "$state" == "${RUNNER_TEMP:?}"/sdk-php-service-smoke.* && "$(realpath -e -- "$state")" == "$state" ]]
+consumer="$state/consumer"
+tools="$state/tools"
+program="${0##*/}"
+
+if [[ "$program" == published-service-smoke-php.sh ]]; then
+    [[ "$#" == 1 && "$1" == setup ]]
+    mkdir "$state/bin" "$tools"
+    fetch_tool https://getcomposer.org/download/2.10.3/composer.phar "$tools/composer.phar" "$composer_sha256"
+    chmod 0500 "$tools/composer.phar"
+    fetch_tool https://security.debian.org/debian-security/pool/updates/main/u/unzip/unzip_6.0-28+deb12u1_amd64.deb \
+        "$state/unzip.deb" "$unzip_package_sha256"
+    dpkg-deb --extract "$state/unzip.deb" "$state/debian"
+    install -m 0500 "$state/debian/usr/bin/unzip" "$tools/unzip"
+    check_hash "$unzip_sha256" "$tools/unzip"
+    image="sdk-php-service-smoke:${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+    docker build --platform linux/amd64 --network none --tag "$image" - < "$root/docker/php-ci/Dockerfile.published-service-smoke"
+    image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+    [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+    ln -s "$launcher" "$state/bin/php"
+    ln -s "$launcher" "$state/bin/composer"
+    printf 'SDK_PHP_SMOKE_IMAGE=%s\n' "$image_id" >> "${GITHUB_ENV:?}"
+    printf '%s\n' "$state/bin" >> "${GITHUB_PATH:?}"
+    exit
+fi
+
+[[ "${SDK_PHP_SMOKE_IMAGE:?}" =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ "$(realpath -e -- "$consumer")" == "$consumer" ]]
+check_hash "$composer_sha256" "$tools/composer.phar"
+check_hash "$unzip_sha256" "$tools/unzip"
+network=none
+consumer_access=,readonly
+mounts=()
+input=()
+case "$program" in
+    composer)
+        case "${1:-}" in
+            show) network=bridge ;;
+            init) consumer_access= ;;
+            require) network=bridge; consumer_access= ;;
+            *) exit 2 ;;
+        esac
+        set -- /tools/composer.phar "$@"
+        ;;
+    php)
+        case "${1:-}" in
+            "${GITHUB_ACTION_PATH:-/unused}/verify.php")
+                [[ "$#" == 3 && "$2" == "$state/bin/composer" && "$3" == "$consumer" ]]
+                check_hash "$verifier_sha256" "$1"
+                mounts+=(--mount "type=bind,src=$1,dst=/verify-composer.php,readonly")
+                set -- /verify-composer.php /tools/composer.phar "$consumer"
+                ;;
+            tests/smoke/workflow-lifetime.php|tests/smoke/cooperative-worker-credentials.php)
+                [[ "$#" == 2 && "$2" == "$consumer/vendor/autoload.php" ]]
+                mounts+=(--mount "type=bind,src=$root/$1,dst=/published-smoke.php,readonly")
+                set -- /published-smoke.php "$2"
+                network=host
+                ;;
+            worker.php|client.php)
+                [[ "$#" == 1 ]]
+                network=host
+                ;;
+            -r)
+                [[ "$#" == 2 ]]
+                if [[ "${SDK_PHP_SMOKE_RUNTIME_PROBE:-}" == 1 ]]; then network=host; fi
+                ;;
+            '') [[ "$#" == 0 ]]; input=(--interactive) ;;
+            *) exit 2 ;;
+        esac
+        ;;
+    *) exit 2 ;;
+esac
+
+variables=()
+for variable in DW_CI_CA_SHA256 SSL_CERT_FILE CURL_CA_BUNDLE GIT_SSL_CAINFO COMPOSER_CAFILE \
+    SSL_CERT_DIR GIT_SSL_CAPATH COMPOSER_CAPATH REQUESTS_CA_BUNDLE PIP_CERT \
+    SDK_VERSION SDK_EXPECTED_REFERENCE SERVER_VERSION SDK_LOCK_FILE QUALIFIED_SERVER_VERSION \
+    DURABLE_WORKFLOW_RUNTIME_URL DURABLE_WORKFLOW_NAMESPACE DURABLE_WORKFLOW_TASK_QUEUE \
+    DURABLE_WORKFLOW_CLIENT_TOKEN DURABLE_WORKFLOW_WORKER_TOKEN LIFETIME_RUNTIME_URL LIFETIME_NAMESPACE \
+    COOPERATIVE_SERVER_IMAGE COOPERATIVE_SERVER_VERSION; do
+    if [[ -v "$variable" ]]; then variables+=(--env "$variable"); fi
+done
+
+exec docker run --rm --init "${input[@]}" --pull never --platform linux/amd64 --read-only \
+    --name "${SDK_PHP_SMOKE_CONTAINER_PREFIX:-sdk-php-service-smoke}-$program-$BASHPID" \
+    --cpus 1 --memory 512m --pids-limit 96 --network "$network" --cap-drop ALL \
+    --security-opt no-new-privileges --user "$(id -u):$(id -g)" --sig-proxy=true \
+    --mount "type=bind,src=$state,dst=$state,readonly" \
+    --mount "type=bind,src=$consumer,dst=$consumer$consumer_access" \
+    --mount "type=bind,src=$tools,dst=/tools,readonly" \
+    --mount "type=bind,src=$state/home,dst=$state/home" \
+    --mount "type=bind,src=$state/cache,dst=$state/cache" \
+    --mount "type=bind,src=$state/tmp,dst=/tmp" \
+    --mount "type=bind,src=$bundle,dst=$bundle,readonly" \
+    --mount "type=bind,src=$roots,dst=$roots,readonly" \
+    --env PATH=/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    --env "HOME=$state/home" --env "COMPOSER_HOME=$state/home" --env "COMPOSER_CACHE_DIR=$state/cache" \
+    --env TMPDIR=/tmp --env SDK_PHP_SMOKE_STATE --workdir "$consumer" \
+    "${variables[@]}" "${mounts[@]}" --entrypoint php "$SDK_PHP_SMOKE_IMAGE" "$@"
