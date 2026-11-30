@@ -103,6 +103,11 @@ case "$program" in
         ;;
     php)
         case "${1:-}" in
+            -l)
+                [[ "$#" == 2 && "$2" == "$source/"*.php && -f "$2" && "$(realpath -e -- "$2")" == "$2" ]]
+                mounts+=(--mount "type=bind,src=$2,dst=/lint.php,readonly")
+                set -- -l /lint.php
+                ;;
             "${GITHUB_ACTION_PATH:-/unused}/verify.php")
                 [[ "$#" == 3 && "$2" == "$state/bin/composer" && "$(realpath -e -- "$3")" == "$tooling" ]]
                 check_hash "$verifier_sha256" "$1"
@@ -122,10 +127,19 @@ case "$program" in
                 variables+=(--env DOCS_PORTAL_DIRECTORY)
                 ;;
             "$tooling/scripts/check-docs-analytics.php")
-                [[ "$#" == 2 && "$2" == build/site ]]
-                workdir="$source"
-                doc_build='read'
-                variables+=(--env CLOUDFLARE_WEB_ANALYTICS_TOKEN --env DOCS_TEMPLATE_DIRECTORY)
+                [[ "$#" == 2 ]]
+                variables+=(--env DOCS_TEMPLATE_DIRECTORY)
+                if [[ "$2" == build/site ]]; then
+                    workdir="$source"
+                    doc_build='read'
+                    variables+=(--env CLOUDFLARE_WEB_ANALYTICS_TOKEN)
+                else
+                    fixture="${2%/site}"
+                    [[ "$2" == "$state/tmp/"*/site && "$(realpath -e -- "$fixture")" == "$fixture" &&
+                        "${DOCS_SOURCE_DIRECTORY:-}" == "$fixture/sdk" ]]
+                    mounts+=(--mount "type=bind,src=$fixture,dst=$fixture,readonly")
+                    variables+=(--env DOCS_SOURCE_DIRECTORY)
+                fi
                 ;;
             *) exit 2 ;;
         esac
