@@ -10,12 +10,14 @@ unzip_sha256=fa4b862a50784b6630259e50d5c4fd85d59006aa2190b23e840d2747e46f0484
 verifier_sha256=d7eea290e04e4eef382cc977584a736b1781b18994c5f462f600c0c47e8c5371
 
 check_hash() {
-    printf '%s  %s\n' "$1" "$2" | sha256sum --check --strict --status
+    local expected_hash="$1" path="$2"
+    printf '%s  %s\n' "$expected_hash" "$path" | sha256sum --check --strict --status
 }
 
 fetch_tool() {
-    curl --fail --silent --show-error --proto '=https' --connect-timeout 8 --max-time 45 "$1" -o "$2"
-    check_hash "$3" "$2"
+    local url="$1" output="$2" expected_hash="$3"
+    curl --fail --silent --show-error --proto '=https' --connect-timeout 8 --max-time 45 "$url" -o "$output"
+    check_hash "$expected_hash" "$output"
 }
 
 bundle="${COMPOSER_CAFILE:?}"
