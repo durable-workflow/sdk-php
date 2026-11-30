@@ -54,15 +54,28 @@ jobs:
             exit 1
           fi
 
+      - name: Check out the runtime recipe and smoke probes
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /docker/php-ci/Dockerfile.published-service-smoke
+            /scripts/ci/published-service-smoke-php.sh
+            /tests/smoke/workflow-lifetime.php
+            /tests/smoke/cooperative-worker-credentials.php
+
       - name: Select Ubuntu's Python 3.12
         run: |
           /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
           echo /usr/bin >> "$GITHUB_PATH"
       - name: Create isolated Composer state
         run: |
-          state="$(mktemp -d "$RUNNER_TEMP/php-check.XXXXXX")"
-          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp"
+          state="$(mktemp -d "$RUNNER_TEMP/sdk-php-service-smoke.XXXXXX")"
+          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp" "$state/consumer"
           {
+            echo "SDK_PHP_SMOKE_STATE=$state"
+            echo "SDK_PHP_SMOKE_CONSUMER=$state/consumer"
             echo "COMPOSER_HOME=$state/home"
             echo "COMPOSER_CACHE_DIR=$state/cache"
             echo "TMPDIR=$state/tmp"
@@ -71,19 +84,15 @@ jobs:
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
         with:
           clients: pip,python,composer,curl,git
-      - name: Disable APT download retries (CVE-2026-109518)
-        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare pinned PHP and Composer
+        run: scripts/ci/published-service-smoke-php.sh setup
       - name: Require the stock cooperative worker capabilities
         run: |
-          php -r 'foreach (["pcntl", "posix"] as $extension) {
+          php -r 'if (PHP_VERSION !== "8.3.37" || php_ini_loaded_file() !== "/usr/local/etc/php/php.ini"
+              || extension_loaded("pcov") || extension_loaded("xdebug")) {
+            throw new RuntimeException("Wrong PHP runtime, INI or coverage mode");
+          }
+          foreach (["pcntl", "posix"] as $extension) {
             if (!extension_loaded($extension)) { throw new RuntimeException("Missing ".$extension); }
           }
           foreach (["pcntl_fork", "pcntl_waitpid", "pcntl_signal", "pcntl_async_signals", "posix_kill"] as $function) {
@@ -92,18 +101,20 @@ jobs:
 
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          working-directory: ${{ env.SDK_PHP_SMOKE_CONSUMER }}
       - name: Resolve the immutable published SDK release
         env:
           SDK_VERSION: ${{ inputs.sdk_version }}
         run: |
           composer show durable-workflow/sdk "$SDK_VERSION" --all --format=json \
-            > "$RUNNER_TEMP/sdk-release.json"
+            > "$SDK_PHP_SMOKE_STATE/sdk-release.json"
           php <<'PHP'
           <?php
           declare(strict_types=1);
           $version = getenv('SDK_VERSION');
           $metadata = json_decode(
-              file_get_contents(getenv('RUNNER_TEMP').'/sdk-release.json'),
+              file_get_contents(getenv('SDK_PHP_SMOKE_STATE').'/sdk-release.json'),
               true,
               flags: JSON_THROW_ON_ERROR,
           );
@@ -131,13 +142,13 @@ jobs:
 
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          working-directory: ${{ env.SDK_PHP_SMOKE_CONSUMER }}
       - name: Install only the published package
         env:
           SDK_VERSION: ${{ inputs.sdk_version }}
         run: |
-          consumer="$(mktemp -d)"
-          printf '%s\n' "$consumer" > "$RUNNER_TEMP/service-mode-consumer"
-          cd "$consumer"
+          cd "$SDK_PHP_SMOKE_CONSUMER"
           composer init --name=durable-workflow/published-service-smoke --no-interaction
           composer require "durable-workflow/sdk:${SDK_VERSION}" --no-interaction --prefer-dist
 
@@ -146,13 +157,13 @@ jobs:
           SDK_VERSION: ${{ inputs.sdk_version }}
           SERVER_VERSION: ${{ inputs.server_version }}
         run: |
-          consumer="$(cat "$RUNNER_TEMP/service-mode-consumer")"
+          consumer="$SDK_PHP_SMOKE_CONSUMER"
           SDK_LOCK_FILE="$consumer/composer.lock" php <<'PHP'
           <?php
           declare(strict_types=1);
           $version = getenv('SDK_VERSION');
           $release = json_decode(
-              file_get_contents(getenv('RUNNER_TEMP').'/sdk-release.json'),
+              file_get_contents(getenv('SDK_PHP_SMOKE_STATE').'/sdk-release.json'),
               true,
               flags: JSON_THROW_ON_ERROR,
           );
@@ -241,13 +252,14 @@ jobs:
       - name: Complete a class-oriented workflow against the published Server
         env:
           QUALIFIED_SERVER_VERSION: ${{ inputs.server_version }}
+          SDK_PHP_SMOKE_RUNTIME_PROBE: 1
         run: |
           if [ "$DURABLE_WORKFLOW_CLIENT_TOKEN" = "$DURABLE_WORKFLOW_WORKER_TOKEN" ]; then
             echo 'Published runtime client and worker credentials must be distinct.' >&2
             exit 1
           fi
 
-          consumer="$(cat "$RUNNER_TEMP/service-mode-consumer")"
+          consumer="$SDK_PHP_SMOKE_CONSUMER"
           cd "$consumer"
           queue="php-published-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           export DURABLE_WORKFLOW_RUNTIME_URL="$DURABLE_WORKFLOW_SERVER_URL"
@@ -300,11 +312,6 @@ jobs:
             exit "$worker_status"
           fi
 
-      - name: Check out only the smoke runner
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
       - name: Verify PHP 3 workflow instance lifetime from the installed package
         env:
           SDK_VERSION: ${{ inputs.sdk_version }}
@@ -316,7 +323,7 @@ jobs:
             echo 'The fresh workflow instance contract starts with SDK 3.'
             exit 0
           fi
-          consumer="$(cat "$RUNNER_TEMP/service-mode-consumer")"
+          consumer="$SDK_PHP_SMOKE_CONSUMER"
           php tests/smoke/workflow-lifetime.php "$consumer/vendor/autoload.php"
 
       - name: Verify published cooperative discovery with a scoped worker token
@@ -349,7 +356,7 @@ jobs:
             sleep 2
           done
           curl --fail --silent http://127.0.0.1:8081/api/ready > /dev/null
-          consumer="$(cat "$RUNNER_TEMP/service-mode-consumer")"
+          consumer="$SDK_PHP_SMOKE_CONSUMER"
           php tests/smoke/cooperative-worker-credentials.php "$consumer/vendor/autoload.php"
 
       - name: Show runtime diagnostics on failure

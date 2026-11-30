@@ -1,0 +1,5 @@
+# PHP 8.3.37 CLI on Debian Bookworm.
+FROM docker.io/library/php@sha256:ab657f49471efd8ec265ce14ee20a855e19aee3f3ed3c55910528dab9fa3ffd8
+RUN docker-php-ext-install -j2 pcntl \
+    && cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini
+USER 65534:65534
