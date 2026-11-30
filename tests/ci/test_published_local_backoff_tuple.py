@@ -55,7 +55,8 @@ class PublishedLocalBackoffTupleTest(unittest.TestCase):
             disjoint_jobs(source().replace(" && !inputs.local_backoff", ""))
 
     def test_typed_nonempty_evidence_required(self):
-        self.assertIn('json_decode(file_get_contents("local-backoff.json"),true,flags:JSON_THROW_ON_ERROR)', source())
+        self.assertIn('json_decode(file_get_contents("php://stdin"),true,flags:JSON_THROW_ON_ERROR)', source())
+        self.assertIn('< local-backoff.json', source())
         self.assertIn('"legacy_replay_callback_count"', source())
         self.assertIn('array_keys($r["cases"]??[])!==["short","empty"]', source())
 

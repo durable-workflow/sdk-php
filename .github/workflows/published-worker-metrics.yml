@@ -2,10 +2,10 @@ name: Published worker metrics
 
 on:
   pull_request:
-    paths: ['.github/workflows/published-worker-metrics.yml', 'tests/smoke/worker-metrics.php', 'tests/smoke/update-outcome.php', 'tests/smoke/workflow-completion-limits.php', 'tests/smoke/query-results.php', 'tests/ci/test_published_query_tuple.py', 'tests/ci/check_published_laravel.py', 'tests/ci/test_published_laravel.py', 'tests/smoke/activity-retry-identity.php', 'tests/smoke/activity-retry-identity-assertions.php', 'tests/PublishedActivityRetryIdentityTest.php', 'tests/ci/test_published_activity_identity_tuple.py', 'tests/smoke/pagination.php', 'tests/ci/test_published_pagination_tuple.py', 'tests/smoke/local-backoff.php', 'tests/smoke/local-backoff-assertions.php', 'tests/PublishedLocalBackoffTest.php', 'tests/ci/test_published_local_backoff_tuple.py', 'tests/fixtures/replay-regressions/local-activity-recorded-backoff-cold-replay.json']
+    paths: ['.github/workflows/published-worker-metrics.yml', 'docker/php-ci/Dockerfile.published-service-smoke', 'scripts/ci/published-service-smoke-php.sh', 'tests/smoke/worker-metrics.php', 'tests/smoke/update-outcome.php', 'tests/smoke/workflow-completion-limits.php', 'tests/smoke/query-results.php', 'tests/ci/test_published_query_tuple.py', 'tests/ci/check_published_laravel.py', 'tests/ci/test_published_laravel.py', 'tests/smoke/activity-retry-identity.php', 'tests/smoke/activity-retry-identity-assertions.php', 'tests/PublishedActivityRetryIdentityTest.php', 'tests/ci/test_published_activity_identity_tuple.py', 'tests/smoke/pagination.php', 'tests/ci/test_published_pagination_tuple.py', 'tests/smoke/local-backoff.php', 'tests/smoke/local-backoff-assertions.php', 'tests/PublishedLocalBackoffTest.php', 'tests/ci/test_published_local_backoff_tuple.py', 'tests/fixtures/replay-regressions/local-activity-recorded-backoff-cold-replay.json']
   push:
     branches: [main]
-    paths: ['.github/workflows/published-worker-metrics.yml', 'tests/smoke/worker-metrics.php', 'tests/smoke/update-outcome.php', 'tests/smoke/workflow-completion-limits.php', 'tests/smoke/query-results.php', 'tests/ci/test_published_query_tuple.py', 'tests/ci/check_published_laravel.py', 'tests/ci/test_published_laravel.py', 'tests/smoke/activity-retry-identity.php', 'tests/smoke/activity-retry-identity-assertions.php', 'tests/PublishedActivityRetryIdentityTest.php', 'tests/ci/test_published_activity_identity_tuple.py', 'tests/smoke/pagination.php', 'tests/ci/test_published_pagination_tuple.py', 'tests/smoke/local-backoff.php', 'tests/smoke/local-backoff-assertions.php', 'tests/PublishedLocalBackoffTest.php', 'tests/ci/test_published_local_backoff_tuple.py', 'tests/fixtures/replay-regressions/local-activity-recorded-backoff-cold-replay.json']
+    paths: ['.github/workflows/published-worker-metrics.yml', 'docker/php-ci/Dockerfile.published-service-smoke', 'scripts/ci/published-service-smoke-php.sh', 'tests/smoke/worker-metrics.php', 'tests/smoke/update-outcome.php', 'tests/smoke/workflow-completion-limits.php', 'tests/smoke/query-results.php', 'tests/ci/test_published_query_tuple.py', 'tests/ci/check_published_laravel.py', 'tests/ci/test_published_laravel.py', 'tests/smoke/activity-retry-identity.php', 'tests/smoke/activity-retry-identity-assertions.php', 'tests/PublishedActivityRetryIdentityTest.php', 'tests/ci/test_published_activity_identity_tuple.py', 'tests/smoke/pagination.php', 'tests/ci/test_published_pagination_tuple.py', 'tests/smoke/local-backoff.php', 'tests/smoke/local-backoff-assertions.php', 'tests/PublishedLocalBackoffTest.php', 'tests/ci/test_published_local_backoff_tuple.py', 'tests/fixtures/replay-regressions/local-activity-recorded-backoff-cold-replay.json']
   workflow_dispatch:
     inputs:
       sdk_version:
@@ -116,31 +116,32 @@ jobs:
           python3 -S -B -m unittest discover -s tests/ci -p test_published_laravel.py
       - name: Create isolated Composer state
         run: |
-          state="$(mktemp -d "$RUNNER_TEMP/worker-metrics.XXXXXX")"
+          state="$(mktemp -d "$RUNNER_TEMP/sdk-php-service-smoke.XXXXXX")"
           mkdir -m 700 "$state/home" "$state/cache" "$state/tmp" "$state/consumer"
           {
             echo "COMPOSER_HOME=$state/home"
             echo "COMPOSER_CACHE_DIR=$state/cache"
             echo "TMPDIR=$state/tmp"
+            echo "SDK_PHP_SMOKE_STATE=$state"
             echo "CONSUMER=$state/consumer"
           } >> "$GITHUB_ENV"
       - name: Select authenticated dependency trust
         uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
           clients: python,composer,curl,git
-      - name: Disable APT download retries (CVE-2026-109518)
-        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
-      - name: Require fixed APT before setting up PHP
-        uses: durable-workflow/.github/.github/actions/require-fixed-apt@18783be6bef737cc778e4c7282a8797e39daa61a  # fixed-apt
-      - name: Set up the qualified PHP profile
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962  # v2.40.0
-        with:
-          php-version: '8.3'
-          ini-file: production
-          tools: composer:2.10.3,phpunit:11.5.57
-          coverage: none
+      - name: Prepare pinned PHP and Composer
+        run: scripts/ci/published-service-smoke-php.sh setup-worker-metrics
+      - name: Require the qualified PHP profile
+        run: |
+          php -r 'if (PHP_VERSION !== "8.3.37" || php_ini_loaded_file() !== "/usr/local/etc/php/php.ini"
+              || !extension_loaded("pcntl") || !extension_loaded("posix")
+              || extension_loaded("pcov") || extension_loaded("xdebug")) {
+            throw new RuntimeException("Unexpected PHP runtime profile");
+          }'
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
+        with:
+          working-directory: ${{ env.CONSUMER }}
       - name: Install only the published SDK
         if: inputs.candidate_source == ''
         run: |
@@ -224,13 +225,13 @@ jobs:
         run: |
           php -l tests/smoke/query-results.php
           timeout 90s php tests/smoke/query-results.php "$CONSUMER/vendor/autoload.php" | tee query-results.json
-          php -r '$r=json_decode(file_get_contents("query-results.json"),true,flags:JSON_THROW_ON_ERROR);
+          php -r '$r=json_decode(file_get_contents("php://stdin"),true,flags:JSON_THROW_ON_ERROR);
             foreach (["nested_binary_roundtrip","json_projection_control","signed_zero_preserved","null_result","workflow_completed","worker_deregistered"] as $key) {
               if (($r[$key]??null)!==true) { throw new RuntimeException("Missing query evidence: ".$key); }
             }
             if (($r["sdk_version"]??null)!==getenv("SDK_VERSION") || ($r["server_version"]??null)!==getenv("SERVER_VERSION")) {
               throw new RuntimeException("Query evidence tuple mismatch.");
-            }'
+            }' < query-results.json
       - name: Assert ordinary activity retry identity over real HTTP
         if: inputs.activity_retry_identity
         run: |
@@ -241,7 +242,7 @@ jobs:
         run: |
           php -l tests/smoke/pagination.php
           timeout 60s php tests/smoke/pagination.php "$CONSUMER/vendor/autoload.php" | tee pagination.json
-          php -r '$r=json_decode(file_get_contents("pagination.json"),true,flags:JSON_THROW_ON_ERROR);
+          php -r '$r=json_decode(file_get_contents("php://stdin"),true,flags:JSON_THROW_ON_ERROR);
             foreach (["lazy_first_page","workflow_completed","worker_deregistered"] as $key) {
               if (($r[$key]??null)!==true) { throw new RuntimeException("Missing pagination evidence: ".$key); }
             }
@@ -249,13 +250,13 @@ jobs:
                 || ($r["source_fallback"]??null)!==false || count($r["workflow_ids"]??[])!==5
                 || ($r["list_page_requests"]??null)!==3 || ($r["history_page_requests"]??0)<2) {
               throw new RuntimeException("Pagination tuple or complete-page evidence mismatch.");
-            }'
+            }' < pagination.json
       - name: Assert installed local retry delays and recorded-history compatibility
         if: inputs.local_backoff
         run: |
           php -l tests/smoke/local-backoff.php
           timeout 90s php tests/smoke/local-backoff.php "$CONSUMER/vendor/autoload.php" | tee local-backoff.json
-          php -r '$r=json_decode(file_get_contents("local-backoff.json"),true,flags:JSON_THROW_ON_ERROR);
+          php -r '$r=json_decode(file_get_contents("php://stdin"),true,flags:JSON_THROW_ON_ERROR);
             if (($r["sdk_version"]??null)!==getenv("SDK_VERSION") || ($r["server_version"]??null)!==getenv("SERVER_VERSION")
                 || ($r["source_fallback"]??null)!==false || ($r["legacy_replay_passed"]??null)!==true
                 || ($r["legacy_replay_callback_count"]??null)!==0 || array_keys($r["cases"]??[])!==["short","empty"]) {
@@ -265,7 +266,7 @@ jobs:
               if (($case["workflow_completed"]??null)!==true || ($case["worker_deregistered"]??null)!==true || count($case["callbacks"]??[])!==5) {
                 throw new RuntimeException("Missing completed local retry case.");
               }
-            }'
+            }' < local-backoff.json
       - name: Retain the tuple, observations and installed dependency graph
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -32,8 +32,9 @@ program="${0##*/}"
 if [[ "$program" == published-service-smoke-php.sh ]]; then
     [[ "$#" == 1 ]]
     case "$1" in
-        setup|setup-service) mode=service ;;
-        setup-history-limit) mode=history-limit ;;
+        setup|setup-service|setup-published-service) mode=service ;;
+        setup-history-limit|setup-history-transaction-limit) mode=history-limit ;;
+        setup-worker-metrics) mode=worker-metrics ;;
         *) exit 2 ;;
     esac
     mkdir "$state/bin" "$tools"
@@ -58,7 +59,7 @@ fi
 
 [[ -f "$state/runtime-mode" && ! -L "$state/runtime-mode" ]]
 mode=$(cat "$state/runtime-mode")
-[[ "$mode" == service || "$mode" == history-limit ]]
+[[ "$mode" == service || "$mode" == history-limit || "$mode" == worker-metrics ]]
 [[ "${SDK_PHP_SMOKE_IMAGE:?}" =~ ^sha256:[0-9a-f]{64}$ ]]
 [[ "$(realpath -e -- "$consumer")" == "$consumer" ]]
 check_hash "$composer_sha256" "$tools/composer.phar"
@@ -67,12 +68,34 @@ network=none
 consumer_access=,readonly
 mounts=()
 input=()
+
+mount_metrics_probe() {
+    local probe="$1"
+    case "$probe" in
+        tests/smoke/worker-metrics.php|tests/smoke/update-outcome.php|tests/smoke/workflow-completion-limits.php|\
+        tests/smoke/query-results.php|tests/smoke/activity-retry-identity.php|tests/smoke/pagination.php|\
+        tests/smoke/local-backoff.php) ;;
+        *) exit 2 ;;
+    esac
+    mounts+=(--mount "type=bind,src=$root/$probe,dst=/probe/$probe,readonly")
+    case "$probe" in
+        tests/smoke/activity-retry-identity.php)
+            mounts+=(--mount "type=bind,src=$root/tests/smoke/activity-retry-identity-assertions.php,dst=/probe/tests/smoke/activity-retry-identity-assertions.php,readonly")
+            ;;
+        tests/smoke/local-backoff.php)
+            mounts+=(--mount "type=bind,src=$root/tests/smoke/local-backoff-assertions.php,dst=/probe/tests/smoke/local-backoff-assertions.php,readonly")
+            local fixture=tests/fixtures/replay-regressions/local-activity-recorded-backoff-cold-replay.json
+            mounts+=(--mount "type=bind,src=$root/$fixture,dst=/probe/$fixture,readonly")
+            ;;
+    esac
+}
+
 case "$program" in
     composer)
         case "$mode:${1:-}" in
             service:show) network=bridge ;;
-            service:init) consumer_access= ;;
-            service:require) network=bridge; consumer_access= ;;
+            service:init|worker-metrics:init) consumer_access= ;;
+            service:require|worker-metrics:require|worker-metrics:install) network=bridge; consumer_access= ;;
             history-limit:install)
                 network=bridge
                 consumer_access=
@@ -99,9 +122,15 @@ case "$program" in
                 network=host
                 ;;
             -l)
-                [[ "$mode" == history-limit && "$#" == 2 && "$2" == tests/smoke/history-transaction-limit.php ]]
-                mounts+=(--mount "type=bind,src=$root/$2,dst=/published-smoke.php,readonly")
-                set -- -l /published-smoke.php
+                [[ "$#" == 2 ]]
+                if [[ "$mode" == worker-metrics ]]; then
+                    mount_metrics_probe "$2"
+                    set -- -l "/probe/$2"
+                else
+                    [[ "$mode" == history-limit && "$2" == tests/smoke/history-transaction-limit.php ]]
+                    mounts+=(--mount "type=bind,src=$root/$2,dst=/published-smoke.php,readonly")
+                    set -- -l /published-smoke.php
+                fi
                 ;;
             tests/smoke/history-transaction-limit.php)
                 [[ "$mode" == history-limit && "$#" == 2 && "$2" == "$consumer/vendor/autoload.php" ]]
@@ -116,8 +145,19 @@ case "$program" in
             -r)
                 [[ "$#" == 2 ]]
                 if [[ "$mode" == service && "${SDK_PHP_SMOKE_RUNTIME_PROBE:-}" == 1 ]]; then network=host; fi
+                if [[ "$mode" == worker-metrics ]]; then input=(--interactive); fi
                 ;;
             '') [[ "$#" == 0 ]]; input=(--interactive) ;;
+            tests/smoke/*.php)
+                [[ "$mode" == worker-metrics && "$#" == 2 && "$2" == "$consumer/vendor/autoload.php" ]]
+                mount_metrics_probe "$1"
+                set -- "/probe/$1" "$2"
+                if [[ "$1" == /probe/tests/smoke/workflow-completion-limits.php ]]; then
+                    # The worker serializes the oversized completion before the server refuses it.
+                    set -- -d memory_limit=384M "$@"
+                fi
+                network=host
+                ;;
             *) exit 2 ;;
         esac
         ;;
@@ -136,6 +176,9 @@ done
 if [[ "$mode" == history-limit && "$network" == host ]]; then
     variables+=(--env HISTORY_LIMIT_RUNTIME_URL --env HISTORY_LIMIT_TOKEN
         --env HISTORY_LIMIT_SERVER_VERSION --env HISTORY_LIMIT_BYTES)
+fi
+if [[ "$mode" == worker-metrics && "$network" == host ]]; then
+    variables+=(--env METRICS_RUNTIME_URL --env METRICS_TOKEN --env SERVER_IMAGE --env GITHUB_SHA)
 fi
 
 exec docker run --rm --init "${input[@]}" --pull never --platform linux/amd64 --read-only \

@@ -47,7 +47,8 @@ class PublishedPaginationTupleTest(unittest.TestCase):
                          header.strip())
 
     def test_nonempty_typed_evidence_is_required(self):
-        self.assertIn('json_decode(file_get_contents("pagination.json"),true,flags:JSON_THROW_ON_ERROR)', workflow_source())
+        self.assertIn('json_decode(file_get_contents("php://stdin"),true,flags:JSON_THROW_ON_ERROR)', workflow_source())
+        self.assertIn('< pagination.json', workflow_source())
 
 
 if __name__ == "__main__":
