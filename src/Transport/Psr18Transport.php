@@ -781,31 +781,29 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
     ): TransportException {
         $curlError = $transfer?->getHandlerErrorData();
         $timedOut = $curlError === 28;
-        if ($controlTimeout !== null) {
-            if ($exception instanceof TransportException) {
-                // The native handler reports its own deadline; name the worker plane.
-                return !$control && ($exception->response['reason'] ?? null) === 'request_timeout'
-                    ? $this->controlTimeoutFailure($exception->getPrevious() ?? $exception, $controlTimeout, false)
-                    : $exception;
-            }
-            if ($timedOut || $this->isTimeout($exception)) {
-                return $this->controlTimeoutFailure($exception, $controlTimeout, $control);
-            }
+        if ($controlTimeout !== null && $exception instanceof TransportException) {
+            // The native handler reports its own deadline; name the worker plane.
+            return !$control && ($exception->response['reason'] ?? null) === 'request_timeout'
+                ? $this->controlTimeoutFailure($exception->getPrevious() ?? $exception, $controlTimeout, false)
+                : $exception;
+        }
+        if ($controlTimeout !== null && ($timedOut || $this->isTimeout($exception))) {
+            return $this->controlTimeoutFailure($exception, $controlTimeout, $control);
         }
 
-        if (($hasPollRequestIdentity || $supervisedPayloadDownload) && $timedOut && $transfer->getResponse()?->getStatusCode() === 200) {
-            // A successful status can arrive before the claim or payload is complete.
-            // The managed worker retries with the original poll identity in either case.
+        // A successful status can arrive before the claim or payload is complete.
+        // The managed worker retries with the original poll identity in either case.
+        $incompleteResponse = ($hasPollRequestIdentity || $supervisedPayloadDownload)
+            && $timedOut && $transfer->getResponse()?->getStatusCode() === 200;
+        $message = 'HTTP request failed: '.$exception->getMessage();
+        if ($incompleteResponse) {
             $message = $hasPollRequestIdentity ? 'The worker poll response timed out before completion.'
                 : 'The supervised payload download timed out before completion.';
-            return new TransportException($message,
-                previous: $exception, transientConnectionFailure: true);
         }
-
         // Accept only cURL DNS/connect/timeout/closed-connection failures.
         $connectionFailure = $transfer?->hasResponse() === false && in_array($curlError, [5, 6, 7, 28, 52, 55, 56], true);
 
-        return new TransportException('HTTP request failed: '.$exception->getMessage(), previous: $exception,
-            transientConnectionFailure: $connectionFailure && $exception instanceof NetworkExceptionInterface);
+        return new TransportException($message, previous: $exception,
+            transientConnectionFailure: $incompleteResponse || ($connectionFailure && $exception instanceof NetworkExceptionInterface));
     }
 }
