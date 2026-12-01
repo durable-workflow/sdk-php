@@ -135,6 +135,44 @@ final class CooperativePayloadProgressTest extends TestCase
         });
     }
 
+    public function testBoundedPayloadFetchNegotiatesGzipAndBoundsTheDecodedBytes(): void
+    {
+        if (!function_exists('gzencode')) {
+            self::markTestSkipped('zlib is required for gzip transport negotiation.');
+        }
+        $blob = str_repeat('workflow payload', 8192);
+        $wire = (string) gzencode($blob);
+        self::assertLessThan(strlen($blob), strlen($wire));
+        $serve = static function ($connection, string $request) use ($blob, $wire): void {
+            if (!preg_match('/^Accept-Encoding: gzip\r?$/mi', $request)) {
+                fwrite($connection, "HTTP/1.1 406 Not Acceptable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            $headers = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ".strlen($wire)."\r\nConnection: close\r\n";
+            foreach (self::metadata($blob) as $key => $value) {
+                $headers .= $key.': '.$value."\r\n";
+            }
+            fwrite($connection, $headers."\r\n".$wire);
+        };
+        $this->withTcpServer($serve, static function (string $uri) use ($blob): void {
+            $progress = 0;
+            $bytes = (new Psr18Transport())->fetchPayloadWithBoundedProgress($uri, self::metadata($blob), strlen($blob),
+                static function () use (&$progress): void { ++$progress; }, 3);
+            self::assertSame($blob, $bytes);
+            self::assertGreaterThan(0, $progress);
+        });
+        $this->withTcpServer($serve, static function (string $uri) use ($blob): void {
+            try {
+                (new Psr18Transport())->fetchPayloadWithBoundedProgress($uri, self::metadata($blob), strlen($blob) - 1,
+                    static function (): void {}, 3);
+                self::fail('An excessive decoded payload bypassed its byte bound.');
+            } catch (ExternalPayloadException $error) {
+                self::assertSame(422, $error->status);
+                self::assertSame('external_payload_integrity_mismatch', $error->reason);
+            }
+        });
+    }
+
     public function testDefaultSupervisedFetchClassifiesAnEarlyCloseAndPreservesAnHttpRefusal(): void
     {
         $this->withTcpServer(static function (): void {}, static function (string $uri): void {
@@ -366,8 +404,11 @@ final class CooperativePayloadProgressTest extends TestCase
         if ($pid === 0) {
             $connection = stream_socket_accept($listener, 3);
             if ($connection !== false) {
-                while (($line = fgets($connection)) !== false && $line !== "\r\n") {}
-                $serve($connection);
+                $headers = '';
+                while (($line = fgets($connection)) !== false && $line !== "\r\n") {
+                    $headers .= $line;
+                }
+                $serve($connection, $headers);
                 fclose($connection);
             }
             posix_kill(getmypid(), SIGKILL);

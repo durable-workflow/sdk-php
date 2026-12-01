@@ -511,6 +511,11 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
         foreach ($headers as $name => $value) {
             $request = $request->withHeader($name, $value);
         }
+        if ($timeoutSeconds !== null && $this->defaultProcessConfiguration
+            && !$request->hasHeader('Accept-Encoding') && $this->decodesCompressedResponses()) {
+            // cURL decodes into the already bounded sink for these transfers.
+            $request = $request->withHeader('Accept-Encoding', 'gzip');
+        }
         $response = $timeoutSeconds === null
             ? $this->sendRequest($request, true)
             : $this->sendPayloadBounded($request, max($maxBytes, 65536), $timeoutSeconds, $progress);
