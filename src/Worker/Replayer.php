@@ -835,10 +835,10 @@ final class Replayer
                             );
                             $markerOrder = $selectionResolutionOrders[(string) $groupId];
                             $this->advanceCancellationClock($context, $history, [$markerOrder]);
-                            $businessReplayClock->consumeSelection($markerOrder, $winner['_resolution_order'], $baseSequence);
-                            $suspended = $this->lastSuspended = $businessReplayClock->invoke(
-                                static fn (): mixed => $execution->resume($selection),
-                            );
+                            $clockStep = $markerOrder > $winner['_resolution_order']
+                                ? ['shape' => 'selection', 'sequence' => $baseSequence, 'resolution_order' => $markerOrder]
+                                : null;
+                            $suspended = $this->resumeExecution($execution, $businessReplayClock, $selection, $clockStep);
                             continue;
                         }
                         return $this->result($commands, $context);
