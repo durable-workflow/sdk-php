@@ -1084,6 +1084,16 @@ final class ReplayRegressionFixture
 
                 return $context->activity('Tests\\Fixtures\\V2\\TestRedriveFirstActivity', [$name, $token, $version]);
             },
+            'golden.business-replay-clock-selection' => static function (WorkflowContext $context): array {
+                $selection = $context->select([
+                    'first' => $context->deferActivity('golden.activity-one'),
+                    'second' => $context->deferActivity('golden.activity-two'),
+                ]);
+                try { $time = $context->replayNow()->format('Y-m-d\TH:i:s.uP'); }
+                catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
+
+                return ['winner' => $selection->key, 'time' => $time];
+            },
             'golden.business-replay-clock-group-failure' => static function (WorkflowContext $context): array {
                 try { $context->all([$context->deferActivity('first'), $context->deferActivity('second')]); }
                 catch (\DurableWorkflow\Exception\ActivityFailed $failure) { $message = $failure->getMessage(); }

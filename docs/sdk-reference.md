@@ -1099,7 +1099,8 @@ the same values, so workflow code can use it for deadlines and elapsed time.
   original start uses that start.
 - **After a supported durable step** (an activity, a plain timer, a child
   workflow, a condition wait, including one satisfied by signals, or a
-  validated all-group of those) it returns that step's recorded time.
+  validated all-group of those) it returns that step's recorded time. After
+  `select()`, it returns the recorded time of the validated selection decision.
 - **Repeated reads** between two durable steps return the same value.
 
 A deadline loop around a durable timer therefore terminates, and the difference
@@ -1131,7 +1132,7 @@ clock is unavailable:
   defines a persisted time for those steps;
 - inside `waitCondition()` predicates and `parallel()`/`all()` builder
   closures;
-- after group modes other than the validated all-groups;
+- after other group modes and when the selection decision has no valid recorded time;
 - inside query, update and update-validator handlers;
 - once cancellation is requested, and inside a cancellation scope.
 

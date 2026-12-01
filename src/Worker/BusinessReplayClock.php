@@ -158,6 +158,26 @@ final class BusinessReplayClock
         };
     }
 
+    /** The replayer has validated the selection's authored members and exact winner. */
+    public function consumeSelection(int $markerOrder, int $winnerOrder, int $baseSequence): void
+    {
+        $this->time = null;
+        $marker = $this->history[$markerOrder] ?? [];
+        if (!ReplayClockHistory::identity($this->workflowId) || !ReplayClockHistory::identity($this->runId)
+            || ($this->redriveClaimed
+                && ($this->sourceRun === null || $this->resumeStep === null || $baseSequence < $this->resumeStep))
+            || $markerOrder <= $winnerOrder || ReplayClockHistory::kind($marker) !== 'SelectionResolved') {
+            return;
+        }
+
+        $payload = $marker['payload'] ?? [];
+        if (!is_array($payload) || array_key_exists('reused_recorded_at', $payload)
+            || array_key_exists('reused_from_run_id', $payload)) {
+            return;
+        }
+        $this->time = ReplayClockHistory::recordedTime($marker);
+    }
+
     /** @param list<array{step: array<string, mixed>, path: list<array<string, mixed>>, offset: int}> $members
      * @param Closure(array<string, mixed>, list<array<string, mixed>>): bool $pathMatches
      */
