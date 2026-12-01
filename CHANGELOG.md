@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.35.3] - 2026-12-01
+
+### Fixed
+
+- Managed-worker payload downloads now negotiate gzip with servers that support it.
+  The configured transfer deadline, decoded byte limit, and payload checksum
+  verification still apply (#537).
+
 ## [3.35.2] - 2026-12-01
 
 ### Fixed
