@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Worker;
 
 use Closure;
+use DateTimeImmutable;
 
 /** @internal Proves one consumed physical condition wait, including its timeout pair. */
 final class ConditionReplayClockEvidence
@@ -25,6 +26,47 @@ final class ConditionReplayClockEvidence
         $rows = self::linkedRows($history, $sequence, $waitId, $rowMatches ?? ReplayClockHistory::scalarRow(...));
 
         return $rows !== null && self::lifecycle($history, $rows, $index);
+    }
+
+    /**
+     * The business time of a non-ordered scalar condition timeout (#215 rule T).
+     *
+     * The condition-timeout TimerFired is recorded when the timer fires, before
+     * the task that resumes the workflow, so the first execution and every
+     * replay read the same instant. Native records only that TimerFired. Core
+     * also records ConditionWaitTimedOut, which must carry the exact same
+     * instant. A different Core instant keeps the prior value (rule K, false).
+     * Missing, duplicated, reused or mis-correlated timer evidence and an
+     * invalid timestamp prove nothing (rule U, null).
+     *
+     * @param list<array<string, mixed>> $history
+     */
+    public static function timeoutTime(array $history, int $fired, int $sequence, string $waitId): DateTimeImmutable|false|null
+    {
+        $rows = self::linkedRows($history, $sequence, $waitId, ReplayClockHistory::scalarRow(...));
+        if ($rows === null || count($rows['ConditionWaitOpened'] ?? []) !== 1 || count($rows['TimerScheduled'] ?? []) !== 1
+            || ($rows['TimerFired'] ?? []) !== [$fired] || ($rows['TimerCancelled'] ?? []) !== []
+            || ($rows['ConditionWaitSatisfied'] ?? []) !== [] || count($rows['ConditionWaitTimedOut'] ?? []) > 1) {
+            return null;
+        }
+        $opened = $rows['ConditionWaitOpened'][0];
+        $timedOut = $rows['ConditionWaitTimedOut'][0] ?? null;
+        $firedBody = $history[$fired]['payload'];
+        if (array_key_exists('reused_recorded_at', $firedBody) || array_key_exists('reused_from_run_id', $firedBody)
+            || !self::sameDefinition($history[$opened]['payload'], $timedOut === null ? $history[$opened]['payload'] : $history[$timedOut]['payload'])
+            || !self::timerLink($history, $rows['TimerScheduled'][0], $fired, $opened, $timedOut)) {
+            return null;
+        }
+        $time = ReplayClockHistory::recordedTime($history[$fired]);
+        if ($time === null || $timedOut === null) {
+            return $time;
+        }
+        $terminalTime = ReplayClockHistory::recordedTime($history[$timedOut]);
+        if ($terminalTime === null) {
+            return null;
+        }
+
+        return $terminalTime == $time ? $time : false;
     }
 
     /** @param list<array<string, mixed>> $history
@@ -121,16 +163,16 @@ final class ConditionReplayClockEvidence
     }
 
     /** @param list<array<string, mixed>> $history */
-    private static function timerLink(array $history, int $scheduled, int $timerEnd, int $opened, int $terminal): bool
+    private static function timerLink(array $history, int $scheduled, int $timerEnd, int $opened, ?int $terminal): bool
     {
-        $terminalBody = $history[$terminal]['payload'];
         $timer = $history[$scheduled]['payload'];
         $opening = $history[$opened]['payload'];
         $timeout = $opening['timeout_seconds'] ?? null;
 
-        return $scheduled > $opened && $timerEnd > $scheduled && $timerEnd < $terminal
+        // Native's fired-only timeout has no terminal row to correlate.
+        return $scheduled > $opened && $timerEnd > $scheduled
+            && ($terminal === null || ($timerEnd < $terminal && ($history[$terminal]['payload']['timer_id'] ?? null) === $timer['timer_id']))
             && is_int($timeout) && ($timer['delay_seconds'] ?? null) === $timeout
-            && ($terminalBody['timer_id'] ?? null) === $timer['timer_id']
             && $history[$timerEnd]['payload']['timer_id'] === $timer['timer_id']
             && self::timerDefinition($opening, $timer) && self::timerDefinition($opening, $history[$timerEnd]['payload']);
     }

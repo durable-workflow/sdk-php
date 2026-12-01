@@ -467,7 +467,7 @@ final class Replayer
                     return $encodingFailure;
                 }
                 if ($conditionResult !== null) {
-                    $suspended = $this->resumeExecution($execution, $businessReplayClock, $conditionResult);
+                    $suspended = $this->resumeCondition($execution, $businessReplayClock, $conditionResult);
                     continue;
                 }
                 if (!$cancellationConsumed && $cancellation->delivery?->sequence === $nextSequence
@@ -1122,7 +1122,7 @@ final class Replayer
                         if ($step['resolved']) {
                             $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($step));
                             $consumedConditionTail = $this->conditionTailAfterConsumption($step, $suspended, $step['value'] === true);
-                            $suspended = $this->resumeExecution($execution, $businessReplayClock, $step['value'], $step);
+                            $suspended = $this->resumeCondition($execution, $businessReplayClock, $step['value'], $step);
                             continue;
                         }
                         $waitId = $this->stringValue($step['condition_wait_id'] ?? null);
@@ -1132,7 +1132,7 @@ final class Replayer
                                 return $this->result($commands, $context);
                             }
                             $commands[] = $decision;
-                            $suspended = $this->resumeExecution($execution, $businessReplayClock, $decision['satisfied']);
+                            $suspended = $this->resumeCondition($execution, $businessReplayClock, $decision['satisfied']);
                             continue;
                         }
                         $satisfied = $appliedSignals->live(static fn (): bool => $suspended->conditionSatisfied());
@@ -1141,7 +1141,7 @@ final class Replayer
                         }
                         if ($satisfied) {
                             $consumedConditionTail = $this->conditionTailAfterConsumption($step, $suspended, true);
-                            $suspended = $this->resumeExecution($execution, $businessReplayClock, true);
+                            $suspended = $this->resumeCondition($execution, $businessReplayClock, true);
                             continue;
                         }
 
@@ -3178,6 +3178,29 @@ final class Replayer
     private function resumeExecution(Fiber $execution, BusinessReplayClock $clock, mixed $value, ?array $step = null): mixed
     {
         $clock->consume($step);
+
+        return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
+    }
+
+    /**
+     * Resume a scalar condition wait under the replay-clock contract (#215).
+     * Satisfied outcomes and ordered-input or zero-timeout timeouts keep the
+     * value read before the wait, so the first execution and replay agree. A
+     * recorded non-ordered timeout reads its condition-timeout TimerFired.
+     * Opening a cancellation scope already leaves the clock unavailable, and
+     * scoped timer evidence is not scalar, so a scoped wait stays unavailable.
+     *
+     * @param Fiber<mixed, mixed, mixed, mixed> $execution
+     * @param array<string, mixed>|null $step
+     */
+    private function resumeCondition(Fiber $execution, BusinessReplayClock $clock, mixed $value, ?array $step = null): mixed
+    {
+        if (!is_bool($value)) {
+            return $this->resumeExecution($execution, $clock, $value, $step);
+        }
+        if ($value === false && $step !== null) {
+            $clock->consumeConditionTimeout($step);
+        }
 
         return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
     }

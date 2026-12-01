@@ -150,6 +150,51 @@ final class BusinessReplayClock
         }
     }
 
+    /**
+     * A scalar condition wait never reads ConditionWaitSatisfied time (#215).
+     * The Server writes that row, and an ordered-input timeout, when the task
+     * that resumes the workflow completes, so the first execution cannot read
+     * it. Those outcomes resume without consume() and keep the prior value.
+     * Only a non-ordered timeout reads its condition-timeout TimerFired.
+     *
+     * @param array<string, mixed> $step The timed-out logical wait, including its physical reopens.
+     */
+    public function consumeConditionTimeout(array $step): void
+    {
+        $physical = is_array($step['physical_condition_steps'] ?? null) ? $step['physical_condition_steps'] : [];
+        $terminal = $physical === [] ? $step : $physical[array_key_last($physical)];
+        $waitId = $terminal['condition_wait_id'] ?? null;
+        if (ReplayClockHistory::identity($waitId) && $this->orderedInput($waitId)) {
+            return;
+        }
+        $prior = $this->time;
+        $this->time = null;
+        $sequence = $terminal['sequence'] ?? null;
+        $fired = $step['resolution_order'] ?? null;
+        if (!ReplayClockHistory::identity($this->workflowId) || !ReplayClockHistory::identity($this->runId)
+            || ($this->redriveClaimed && $this->sourceRun === null) || !ReplayClockHistory::identity($waitId)
+            || !is_int($sequence) || !is_int($fired) || !is_int($step['sequence'] ?? null)
+            || ($this->sourceRun !== null && $this->resumeStep !== null && $step['sequence'] < $this->resumeStep)) {
+            return;
+        }
+        $time = ConditionReplayClockEvidence::timeoutTime($this->history, $fired, $sequence, $waitId);
+        $this->time = $time === false ? $prior : $time;
+    }
+
+    /** The SDK resolves an ordered-input wait at task completion, including its timeout. */
+    private function orderedInput(string $waitId): bool
+    {
+        foreach ($this->history as $event) {
+            $payload = $event['payload'] ?? null;
+            if (ReplayClockHistory::kind($event) === 'ConditionWaitOpened' && is_array($payload)
+                && ($payload['condition_wait_id'] ?? null) === $waitId && ConditionInputOrder::marked($payload)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function matchesBoundary(int $index, string $family, int $sequence): bool
     {
         $payload = $this->history[$index]['payload'] ?? null;

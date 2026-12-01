@@ -702,15 +702,17 @@ Do not use PHP's process sleep, random-number functions, current wall-clock time
 
 ### Read replay-safe workflow time
 
-`$context->replayNow()` returns a UTC `DateTimeImmutable` that replays identically. At workflow entry it is the run's start, from the workflow task's `replay_clock` (Server 3.6.0 and later). After an activity, timer, child workflow, condition wait or validated all-group of those, it is that step's recorded time. Repeated reads between durable steps return the same value, so a deadline loop around `sleep()` terminates and the difference between two reads after two durable steps is their recorded elapsed time.
+`$context->replayNow()` returns a UTC `DateTimeImmutable` that replays identically. At workflow entry it is the run's start, from the workflow task's `replay_clock` (Server 3.6.0 and later). After an activity, timer, child workflow or validated all-group of those, it is that step's recorded time. After `waitCondition()` returns `true`, it keeps the value it had before the wait, on the first execution and on replay. After a condition wait times out, it is the recorded time of the wait's fired timeout timer. An ordered-input wait and a zero timeout keep the value from before the wait. Repeated reads between durable steps return the same value, so a deadline loop around `sleep()` terminates and the difference between two reads after two durable steps is their recorded elapsed time.
 
 After `select()`, the clock reads the recorded selection decision. A later
 completion from another member leaves that read unchanged. The decision needs
 its own valid recorded timestamp.
 
-Where no recorded time is proved, it throws `ReplayClockUnavailable`, and an unhandled throw fails the workflow. That covers entry without a `replay_clock`; the steps after `sideEffect()`, version markers, local activities, memo or search-attribute upserts and any other command that is not a supported durable step (unavailable until the platform defines a persisted time for them); `waitCondition()` predicates and `parallel()`/`all()` builder closures; other group modes; query, update and validator handlers; and cancellation. Order emitted events by stream offset, outbox sequence or a workflow-local counter, not by this timestamp.
+Where no recorded time is proved, it throws `ReplayClockUnavailable`, and an unhandled throw fails the workflow. That covers entry without a `replay_clock`; the steps after `sideEffect()`, version markers, local activities, memo or search-attribute upserts and any other command that is not a supported durable step (unavailable until the platform defines a persisted time for them); `waitCondition()` predicates and `parallel()`/`all()` builder closures; other group modes; a condition timeout without a matching timeout timer; query, update and validator handlers; and cancellation. Order emitted events by stream offset, outbox sequence or a workflow-local counter, not by this timestamp.
 
 Earlier releases reported entry as unavailable. A running workflow whose code branches on that takes the other branch after a worker upgrade, during a rolling deploy that mixes SDK versions, or after a Server upgrade to 3.6.0 or later, so version or drain such workflows first.
+
+Before SDK 3.37.0, a satisfied condition wait made the clock unavailable on the first execution and returned the `ConditionWaitSatisfied` time on replay. An in-flight run that reads the clock after a satisfied wait now replays the value from before the wait, so version that code or drain those runs before you upgrade.
 
 ### Read the schedule fire that started a run
 
