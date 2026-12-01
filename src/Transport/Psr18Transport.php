@@ -489,6 +489,10 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
 
     public function fetchPayloadWithProgress(string $uri, array $headers, int $maxBytes, \Closure $progress): string
     {
+        if ($this->defaultProcessConfiguration && $this->supportsBoundedRequests()) {
+            return $this->fetchPayloadWithBoundedProgress($uri, $headers, $maxBytes, $progress);
+        }
+
         return $this->fetch($uri, $headers, $maxBytes, progress: $progress);
     }
 
@@ -667,6 +671,9 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             }
             if ($overflow) {
                 throw new ExternalPayloadException('Runtime payload response exceeds its read bound.', 422, 'external_payload_integrity_mismatch', previous: $exception);
+            }
+            if ($request->getMethod() === 'GET' && $exception instanceof TransportException && $exception->transientConnectionFailure) {
+                throw new ExternalPayloadException('Runtime payload transfer ended before a response.', 503, 'external_payload_unavailable', previous: $exception);
             }
 
             throw $exception;

@@ -135,6 +135,33 @@ final class CooperativePayloadProgressTest extends TestCase
         });
     }
 
+    public function testDefaultSupervisedFetchClassifiesAnEarlyCloseAndPreservesAnHttpRefusal(): void
+    {
+        $this->withTcpServer(static function (): void {}, static function (string $uri): void {
+            try {
+                (new Psr18Transport())->fetchPayloadWithProgress($uri, [], 1, static function (): void {});
+                self::fail('The peer closed before sending a response.');
+            } catch (ExternalPayloadException $error) {
+                self::assertSame(503, $error->status);
+                self::assertSame('external_payload_unavailable', $error->reason);
+                self::assertInstanceOf(TransportException::class, $error->getPrevious());
+                self::assertTrue($error->getPrevious()->transientConnectionFailure);
+            }
+        });
+
+        $this->withTcpServer(static function ($connection): void {
+            fwrite($connection, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }, static function (string $uri): void {
+            try {
+                (new Psr18Transport())->fetchPayloadWithProgress($uri, [], 1, static function (): void {});
+                self::fail('The peer refused authorization.');
+            } catch (ExternalPayloadException $error) {
+                self::assertSame(401, $error->status);
+                self::assertSame('external_payload_unauthorized', $error->reason);
+            }
+        });
+    }
+
     public function testRealStalledTransferCanBeStoppedBeforeItsTransferTimeout(): void
     {
         $blob = 'payload';
