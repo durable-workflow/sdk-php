@@ -239,8 +239,10 @@ final class RedriveReusedReplayTest extends TestCase
 
     /**
      * #244: business time never comes from a reused upsert or signal wait. It
-     * starts at the source run's start and is unavailable after each of those
-     * steps, so a redriven workflow can never read the redrive time there.
+     * starts at the source run's start and is unavailable after each upsert,
+     * so a redriven workflow can never read the redrive time there. A satisfied
+     * condition keeps the value from before it (.github#215), here the source
+     * run's start, never a reused or redrive instant.
      */
     public function testBusinessTimeIsNeverTakenFromAReusedUpsertOrSignalWait(): void
     {
@@ -283,7 +285,9 @@ final class RedriveReusedReplayTest extends TestCase
             unset($seen['start']);
             self::assertNotSame([], $seen, $name);
             foreach ($seen as $eventType => $time) {
-                self::assertSame('unavailable', $time, "{$name} after {$eventType}");
+                $expected = $eventType === 'SignalApplied'
+                    ? (new \DateTimeImmutable($start['replayed_started_at']))->format('Y-m-d\\TH:i:sP') : 'unavailable';
+                self::assertSame($expected, $time, "{$name} after {$eventType}");
             }
         }
     }
