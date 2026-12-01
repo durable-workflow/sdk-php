@@ -158,7 +158,7 @@ final class ConditionBusinessReplayClockTest extends TestCase
         $history = $this->history('activity', [...$opened, ...$timer,
             self::timerEnd('TimerFired', $predicate, 2, 'wait', 5, 'php:condition-wait:0', self::FIRED, $ordered)]);
         $expected = [false, self::ANCHOR, self::ANCHOR];
-        $handler = $this->workflow($predicate, 'activity', 5, ordered: true);
+        $handler = $this->workflow($predicate, 'activity', 5);
 
         $first = $this->execute($handler, $history, true, ['condition_wait_pending_input_sequence' => null]);
         self::assertSame(['type' => 'resolve_condition_wait', 'condition_wait_id' => 'wait', 'satisfied' => false],
@@ -360,7 +360,7 @@ final class ConditionBusinessReplayClockTest extends TestCase
         return static function () use (&$current, $name): bool { return $current->signals($name) !== []; };
     }
 
-    private function workflow(Closure $predicate, ?string $anchor, int $timeout, bool $ordered = false): Closure
+    private function workflow(Closure $predicate, ?string $anchor, int $timeout): Closure
     {
         $current = &$this->current;
 
