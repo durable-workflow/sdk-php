@@ -186,6 +186,32 @@ final class CooperativePayloadProgressTest extends TestCase
         });
     }
 
+    public function testSupervisedPartialPayloadTimeoutRemainsRetryable(): void
+    {
+        $blob = 'payload';
+        $this->withTcpServer(static function ($connection) use ($blob): void {
+            $headers = "HTTP/1.1 200 OK\r\nContent-Length: ".strlen($blob)."\r\n";
+            foreach (self::metadata($blob) as $key => $value) {
+                $headers .= $key.': '.$value."\r\n";
+            }
+            fwrite($connection, $headers."\r\n".substr($blob, 0, 2));
+            fflush($connection);
+            sleep(5);
+        }, static function (string $uri) use ($blob): void {
+            try {
+                (new Psr18Transport())->fetchPayloadWithBoundedProgress($uri, self::metadata($blob), strlen($blob),
+                    static function (): void {}, 1);
+                self::fail('The timed-out transfer returned a payload.');
+            } catch (ExternalPayloadException $error) {
+                self::assertSame(503, $error->status);
+                self::assertSame('external_payload_unavailable', $error->reason);
+                $previous = $error->getPrevious();
+                self::assertInstanceOf(TransportException::class, $previous);
+                self::assertTrue($previous->transientConnectionFailure);
+            }
+        });
+    }
+
     public function testTransferBudgetCanBeSelectedWithoutChangingControlBounds(): void
     {
         $blob = 'payload';
