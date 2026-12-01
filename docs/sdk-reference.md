@@ -1098,9 +1098,21 @@ the same values, so workflow code can use it for deadlines and elapsed time.
   by Server 3.6.0 and later). A redrive successor whose history proves the
   original start uses that start.
 - **After a supported durable step** (an activity, a plain timer, a child
-  workflow, a condition wait, including one satisfied by signals, or a
-  validated all-group of those) it returns that step's recorded time. After
-  `select()`, it returns the recorded time of the validated selection decision.
+  workflow or a validated all-group of those) it returns that step's recorded
+  time. After `select()`, it returns the recorded time of the validated
+  selection decision.
+- **After `waitCondition()`** returns `true`, it keeps the value it had before
+  the wait. This holds when the predicate is already true, when a signal or
+  update satisfies it, and on every replay. If the clock was unavailable before
+  the wait, it stays unavailable. The Server records the satisfied time only
+  when the next workflow task completes, so the first execution cannot read
+  it, and replay never uses it.
+- **After a condition wait times out**, it returns the recorded time of the
+  wait's fired timeout timer. That timer fires before the workflow task that
+  resumes the workflow, so the first execution and every replay read the same
+  instant. An ordered-input wait, a zero timeout and a timeout whose recorded
+  `ConditionWaitTimedOut` time differs from the timer keep the value from
+  before the wait.
 - **Repeated reads** between two durable steps return the same value.
 
 A deadline loop around a durable timer therefore terminates, and the difference
@@ -1133,6 +1145,8 @@ clock is unavailable:
 - inside `waitCondition()` predicates and `parallel()`/`all()` builder
   closures;
 - after other group modes and when the selection decision has no valid recorded time;
+- after a condition timeout whose timeout timer is missing, duplicated or
+  does not match the wait;
 - inside query, update and update-validator handlers;
 - once cancellation is requested, and inside a cancellation scope.
 
@@ -1149,6 +1163,14 @@ catching `ReplayClockUnavailable` at entry and taking another path, takes the
 other branch when it replays on the new SDK. The same happens during a rolling
 deploy that mixes SDK versions, or when the Server is upgraded to 3.6.0 or
 later. Version such code or drain those runs before you upgrade.
+
+Before SDK 3.37.0, a satisfied condition wait made the clock unavailable on
+the first execution and returned the `ConditionWaitSatisfied` time on replay,
+and a Native Server condition timeout left it unavailable. A run that is in
+flight when you upgrade and reads the clock after a satisfied wait now replays
+the value from before the wait. If that read decided a durable command, guard
+the code with a workflow version marker or drain those runs before you
+upgrade.
 
 ## Completion-carried polls
 

@@ -6,6 +6,25 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- A scalar condition wait no longer reads the `ConditionWaitSatisfied` time,
+  which the Server records only when the next workflow task completes. After
+  `waitCondition()` returns `true`, `WorkflowContext::replayNow()` keeps the
+  value it had before the wait on the first execution and on replay. An
+  unavailable clock stays unavailable. This follows the portable replay clock
+  contract (durable-workflow/.github#215).
+- A condition timeout reads the recorded time of its fired condition-timeout
+  timer, including Native Server histories that record only `TimerFired`.
+  Ordered-input timeouts, zero timeouts and a Core `ConditionWaitTimedOut` at
+  a different instant keep the value from before the wait. Missing,
+  duplicated or mismatched timer evidence leaves the clock unavailable.
+
+**Upgrading:** a run that is in flight when you upgrade and reads the clock
+after a satisfied condition wait replays the value from before the wait, not
+the `ConditionWaitSatisfied` time. If that read decided a durable command,
+guard the code with a workflow version marker or drain those runs first.
+
 ## [3.36.0] - 2026-12-01
 
 ### Added
