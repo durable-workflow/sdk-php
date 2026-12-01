@@ -2,7 +2,8 @@
   "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
   "fixture_schema": "durable-workflow.replay-regression/v1",
   "id": "php-business-replay-clock-condition-native-timeout",
-  "protocol_version": "1.21",
+  "protocol_version": "1.20",
+  "fixture_revision": 2,
   "bindings": [
     "php"
   ],

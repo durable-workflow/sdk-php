@@ -3454,5 +3454,71 @@ raise SystemExit(0 if "$history = ['changed'];" in source else 1)
         self.assertFalse(report["counts"]["replay"]["related_change"])
 
 
+    def commit_replay_base(self, message: str) -> None:
+        self.git("add", "--all")
+        self.git(
+            "-c",
+            "user.name=Regression Corpus Test",
+            "-c",
+            "user.email=regression-corpus@example.invalid",
+            "commit",
+            "--quiet",
+            f"--message={message}",
+        )
+        self.base_ref = self.git("rev-parse", "HEAD").stdout.strip()
+
+    def revised_replay_fixture(self, revision: object | None = None, protocol: str = "1") -> dict[str, Any]:
+        fixture = self.replay_fixture("revised-replay-case", ["php"], name="Grace", result="hello Grace")
+        fixture["protocol_version"] = protocol
+        fixture["supersedes"] = ["base-replay-case"]
+        if revision is not None:
+            fixture["fixture_revision"] = revision
+        return fixture
+
+    def test_same_protocol_supersession_requires_a_higher_fixture_revision(self) -> None:
+        (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
+        self.write_json("tests/fixtures/replay-regressions/base.json", self.replay_fixture("base-replay-case", ["php"]))
+        self.commit_replay_base("add-replay-baseline")
+        path = "tests/fixtures/replay-regressions/revised.json"
+
+        self.write_json(path, self.revised_replay_fixture())
+        result = self.validate()
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertIn("at a lower fixture_revision of the same protocol version", result.stderr)
+        for invalid in (0, True, "2"):
+            self.write_json(path, self.revised_replay_fixture(invalid))
+            result = self.validate()
+            self.assertNotEqual(0, result.returncode, result.stdout)
+            self.assertIn("fixture_revision must be a positive integer", result.stderr)
+
+        self.write_json(path, self.revised_replay_fixture(2))
+        result = self.validate()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(2, json.loads(result.stdout)["counts"]["replay"]["current"])
+
+    def test_a_mislabelled_protocol_version_is_corrected_with_a_revision_bump(self) -> None:
+        (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
+        self.write_json("tests/fixtures/replay-regressions/base.json", self.replay_fixture("base-replay-case", ["php"]))
+        path = "tests/fixtures/replay-regressions/revised.json"
+        mislabelled = self.revised_replay_fixture(protocol="1.1")
+        self.write_json(path, mislabelled)
+        self.commit_replay_base("supersede-with-a-raised-protocol-label")
+
+        corrected = dict(mislabelled, protocol_version="1", fixture_revision=2)
+        self.write_json(path, corrected)
+        result = self.validate()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(2, json.loads(result.stdout)["counts"]["replay"]["current"])
+
+        for invalid in (
+            dict(corrected, workflow={"type": "golden.single-activity", "input": ["Ada"]}),
+            dict(mislabelled, protocol_version="1"),
+            dict(mislabelled, fixture_revision=2),
+        ):
+            self.write_json(path, invalid)
+            result = self.validate()
+            self.assertNotEqual(0, result.returncode, result.stdout)
+            self.assertIn("immutable fixture", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()
