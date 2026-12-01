@@ -144,8 +144,9 @@ final class CooperativePayloadProgressTest extends TestCase
             } catch (ExternalPayloadException $error) {
                 self::assertSame(503, $error->status);
                 self::assertSame('external_payload_unavailable', $error->reason);
-                self::assertInstanceOf(TransportException::class, $error->getPrevious());
-                self::assertTrue($error->getPrevious()->transientConnectionFailure);
+                $previous = $error->getPrevious();
+                self::assertInstanceOf(TransportException::class, $previous);
+                self::assertTrue($previous->transientConnectionFailure);
             }
         });
 
