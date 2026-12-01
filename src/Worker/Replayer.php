@@ -833,8 +833,12 @@ final class Replayer
                                 $selection->handles,
                                 $selectionCancellations,
                             );
-                            $this->advanceCancellationClock($context, $history, [$selectionResolutionOrders[(string) $groupId]]);
-                            $suspended = $this->resumeExecution($execution, $businessReplayClock, $selection);
+                            $markerOrder = $selectionResolutionOrders[(string) $groupId];
+                            $this->advanceCancellationClock($context, $history, [$markerOrder]);
+                            $clockStep = $markerOrder > $winner['_resolution_order']
+                                ? ['shape' => 'selection', 'sequence' => $baseSequence, 'resolution_order' => $markerOrder]
+                                : null;
+                            $suspended = $this->resumeExecution($execution, $businessReplayClock, $selection, $clockStep);
                             continue;
                         }
                         return $this->result($commands, $context);
@@ -3014,7 +3018,7 @@ final class Replayer
                 }
             }
 
-            return [...$marker, '_resolution_sequence' => $resolution['sequence']];
+            return [...$marker, '_resolution_sequence' => $resolution['sequence'], '_resolution_order' => $resolution['order']];
         }
 
         $this->throwSelectionMarkerMismatch($baseSequence, $marker, 'winner is outside the authored selection group');

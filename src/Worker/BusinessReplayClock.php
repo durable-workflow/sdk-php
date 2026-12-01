@@ -16,6 +16,7 @@ final class BusinessReplayClock
     private const ACTIVITY_TERMINALS = ['ActivityCompleted', 'ActivityFailed', 'ActivityTimedOut', 'ActivityCancelled'];
 
     private const CHILD_SHAPE = 'child_workflow';
+    private const SELECTION_SHAPE = 'selection';
 
     /** @var array<int, list<int>> */
     private array $bySequence = [];
@@ -129,7 +130,7 @@ final class BusinessReplayClock
         $this->time = null;
         if (!ReplayClockHistory::identity($this->workflowId) || !ReplayClockHistory::identity($this->runId)
             || ($this->redriveClaimed && $this->sourceRun === null)
-            || $step === null || !in_array($step['shape'] ?? null, ['activity', 'timer', self::CHILD_SHAPE, 'condition_wait'], true)
+            || $step === null || !in_array($step['shape'] ?? null, ['activity', 'timer', self::CHILD_SHAPE, 'condition_wait', self::SELECTION_SHAPE], true)
             || !is_int($step['sequence'] ?? null) || !is_int($step['resolution_order'] ?? null)) {
             return;
         }
@@ -151,9 +152,13 @@ final class BusinessReplayClock
 
     private function matchesBoundary(int $index, string $family, int $sequence): bool
     {
+        $payload = $this->history[$index]['payload'] ?? null;
         return match ($family) {
             self::CHILD_SHAPE => ChildReplayClockEvidence::matches($this->history, $this->bySequence[$sequence] ?? [], $index, $sequence),
             'condition_wait' => ConditionReplayClockEvidence::matches($this->history, $index, $sequence),
+            self::SELECTION_SHAPE => ReplayClockHistory::kind($this->history[$index]) === 'SelectionResolved'
+                && is_array($payload) && ($payload['selection_group_base_sequence'] ?? null) === $sequence
+                && !array_key_exists('reused_recorded_at', $payload) && !array_key_exists('reused_from_run_id', $payload),
             default => $this->scalarBoundary($index, $family, $sequence),
         };
     }
