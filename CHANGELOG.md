@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.35.1] - 2026-12-01
+
+### Fixed
+
+- A managed worker can retry an admitted task when the connection drops before
+  an external payload download returns response headers. The retry preserves the
+  original poll identity and uses the configured payload transfer deadline (#532).
+
 ## [3.35.0]
 
 ### Added
