@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.35.2] - 2026-12-01
+
+### Fixed
+
+- A managed worker can retry the original task poll if a supervised external
+  payload download times out after HTTP 200 and a partial response body. The
+  worker discards incomplete bytes and keeps the configured transfer deadline
+  (#535).
+
 ## [3.35.1] - 2026-12-01
 
 ### Fixed

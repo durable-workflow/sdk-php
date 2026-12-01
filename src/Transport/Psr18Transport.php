@@ -674,7 +674,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             }
             if ($progress !== null && $request->getMethod() === 'GET'
                 && $exception instanceof TransportException && $exception->transientConnectionFailure) {
-                throw new ExternalPayloadException('Runtime payload transfer ended before a response.', 503, 'external_payload_unavailable', previous: $exception);
+                throw new ExternalPayloadException('Runtime payload transfer ended before completion.', 503, 'external_payload_unavailable', previous: $exception);
             }
 
             throw $exception;
@@ -738,8 +738,9 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
 
             return $http->send($request, $options);
         } catch (Throwable $exception) {
+            $supervisedPayloadDownload = $progress !== null && $sink !== null && $request->getMethod() === 'GET';
             throw $this->requestFailure($exception, $controlTimeout, $transfer,
-                $this->isControlRequest($request->getHeaders()), $hasPollRequestIdentity);
+                $this->isControlRequest($request->getHeaders()), $hasPollRequestIdentity, $supervisedPayloadDownload);
         } finally {
             if ($armed) {
                 $this->disarmCompletionSuspension($owner);
@@ -770,8 +771,14 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
         return $options;
     }
 
-    private function requestFailure(Throwable $exception, ?float $controlTimeout, ?TransferStats $transfer, bool $control, bool $hasPollRequestIdentity): TransportException
-    {
+    private function requestFailure(
+        Throwable $exception,
+        ?float $controlTimeout,
+        ?TransferStats $transfer,
+        bool $control,
+        bool $hasPollRequestIdentity,
+        bool $supervisedPayloadDownload,
+    ): TransportException {
         $curlError = $transfer?->getHandlerErrorData();
         $timedOut = $curlError === 28;
         if ($controlTimeout !== null) {
@@ -786,10 +793,12 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             }
         }
 
-        if ($hasPollRequestIdentity && $timedOut && $transfer->getResponse()?->getStatusCode() === 200) {
-            // Headers and progress bytes may arrive before the claim reply.
-            // The managed worker reconciles the uncertain outcome with the original poll ID.
-            return new TransportException('The worker poll response timed out before completion.',
+        if (($hasPollRequestIdentity || $supervisedPayloadDownload) && $timedOut && $transfer->getResponse()?->getStatusCode() === 200) {
+            // A successful status can arrive before the claim or payload is complete.
+            // The managed worker retries with the original poll identity in either case.
+            $message = $hasPollRequestIdentity ? 'The worker poll response timed out before completion.'
+                : 'The supervised payload download timed out before completion.';
+            return new TransportException($message,
                 previous: $exception, transientConnectionFailure: true);
         }
 
