@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.37.0] - 2026-12-01
+
 ### Changed
 
 - A scalar condition wait no longer reads the `ConditionWaitSatisfied` time,
