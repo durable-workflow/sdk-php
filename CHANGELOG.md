@@ -6,6 +6,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.36.0] - 2026-12-01
+
+### Added
+
+- The replay clock advances to the recorded selection decision when
+  `WorkflowContext::select()` returns its validated winner. Later completions
+  from other members leave that clock value unchanged (#539).
+  Existing workflows that branch on the clock being unavailable at this
+  step should pin the old branch with a workflow version marker.
+
 ## [3.35.3] - 2026-12-01
 
 ### Fixed
