@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-workflow-completion-rejection-keeps-polling",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.workflow-completion-rejection", "input": [], "payload_codec": "avro"},
+  "history": [
+    {"event_type": "WorkflowStarted", "payload": {"workflow_type": "orders.broken"}}
+  ],
+  "expected": {
+    "commands": [
+      {"type": "schedule_activity", "activity_type": "orders.charge"},
+      {"type": "complete_workflow"}
+    ],
+    "polls": 3,
+    "accepted": ["healthy-task"],
+    "failures": 0,
+    "healthy_result": "served",
+    "rejection": {
+      "task_id": "broken-task",
+      "workflow_id": "broken-workflow",
+      "workflow_type": "orders.broken",
+      "status": 422,
+      "reason": "validation_failed"
+    }
+  }
+}
