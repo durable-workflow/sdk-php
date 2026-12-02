@@ -53,6 +53,16 @@ final class FrameworkBridgeTest extends TestCase
         self::assertSame(3600, $configured->stickyCacheTtlSeconds);
     }
 
+    /** server#1435: framework workers can keep the ordinary activity completion. */
+    public function testActivityContinuationSettingDefaultsToNegotiatedAndAcceptsAnExplicitChoice(): void
+    {
+        $values = ['endpoint' => 'https://server.example', 'task_queue' => 'php-workers'];
+        self::assertNull(ServiceConfiguration::fromArray($values)->activityContinuation);
+        self::assertNull(ServiceConfiguration::fromArray($values + ['worker' => ['activity_continuation' => null]])->activityContinuation);
+        self::assertFalse(ServiceConfiguration::fromArray($values + ['worker' => ['activity_continuation' => false]])->activityContinuation);
+        self::assertTrue(ServiceConfiguration::fromArray($values + ['worker' => ['activity_continuation' => true]])->activityContinuation);
+    }
+
     public function testRoleSpecificClientsCannotSendTheOppositeScopedCredential(): void
     {
         $configuration = ServiceConfiguration::fromArray([
@@ -241,6 +251,11 @@ final class FrameworkBridgeTest extends TestCase
         yield 'oversized cache ttl' => [[
             'worker' => ['sticky_cache' => ['ttl_seconds' => 3601]],
         ], 'worker.sticky_cache.ttl_seconds must be between 1 and 3600'];
+        foreach (['false', 0, 1, []] as $index => $value) {
+            yield "non-boolean activity continuation {$index}" => [[
+                'worker' => ['activity_continuation' => $value],
+            ], 'worker.activity_continuation must be true, false or null'];
+        }
         yield 'invalid handlers' => [['handlers' => ['']], 'Each Durable Workflow handler'];
         yield 'duplicate handlers' => [[
             'handlers' => [BridgeFixtureHandler::class, BridgeFixtureHandler::class],
@@ -319,6 +334,7 @@ final class FrameworkBridgeTest extends TestCase
         self::assertStringContainsString("env('DURABLE_WORKFLOW_RUNTIME_URL'", $configuration);
         self::assertStringContainsString("env('DURABLE_WORKFLOW_NAMESPACE'", $configuration);
         self::assertStringContainsString("env('DURABLE_WORKFLOW_TASK_QUEUE'", $configuration);
+        self::assertStringContainsString("'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION')", $configuration);
         self::assertStringNotContainsString('DURABLE_WORKFLOW_ENDPOINT', $configuration);
         self::assertStringNotContainsString("'credentials' =>", $configuration);
     }

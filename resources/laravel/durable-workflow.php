@@ -32,6 +32,9 @@ return [
             'capacity' => 100,
             'ttl_seconds' => 300, // Positive integer, at most 3600 seconds.
         ],
+        // Null uses activity continuation v2 only when the Server negotiates it. True also
+        // falls back to v1. False keeps the ordinary activity completion.
+        'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION'),
         // Ordered worker interceptors, resolved from the container. The first is outermost.
         'interceptors' => [
             // App\Durable\AuditInterceptor::class,

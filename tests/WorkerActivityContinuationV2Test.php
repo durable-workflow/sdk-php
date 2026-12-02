@@ -235,6 +235,77 @@ final class WorkerActivityContinuationV2Test extends TestCase
         yield 'option true' => [true, true];
     }
 
+    /** server#1435: create() passes the option through; omitting it keeps the negotiated default. */
+    public function testCreatePassesTheContinuationOptionThrough(): void
+    {
+        $client = new Client('https://continuation.invalid', transport: $this->transport());
+        foreach ([[null, []], [false, ['enableActivityContinuation' => false]], [true, ['enableActivityContinuation' => true]]] as [$expected, $arguments]) {
+            $worker = Worker::create($client, 'queue', ...$arguments);
+            self::assertSame($expected, self::property($worker, 'enableActivityContinuation'));
+        }
+    }
+
+    /**
+     * server#1435: a continuation carries a plain result envelope, so a worker with payload
+     * protection keeps the ordinary completion and asks for no tail, whatever the option says.
+     */
+    #[DataProvider('protectedWorkers')]
+    public function testAProtectedWorkerNeitherContinuesNorAsksForATail(mixed $capability, ?bool $option): void
+    {
+        $transport = $this->transport(capability: $capability);
+        $calls = [];
+        $protection = new \DurableWorkflow\PayloadProtection(['unit' => str_repeat('k', 32)], 'unit', allowPlaintext: true);
+        $worker = $this->worker($transport, $calls, enabled: $option, protection: $protection);
+        self::assertTrue($worker->tick(0));
+        $completed = self::requests($transport, '/workflow-tasks/wf-1/complete');
+        self::assertCount(1, $completed);
+        self::assertArrayNotHasKey('continuation_tail', $completed[0]['body']);
+        self::assertSame(['activity'], $calls);
+        self::assertSame([], self::requests($transport, '/continuation/complete'));
+        self::assertSame([], self::requests($transport, '/continuation/history'));
+        $ordinary = self::requests($transport, '/act-1/complete');
+        self::assertCount(1, $ordinary);
+        self::assertArrayNotHasKey('continuation', $ordinary[0]['body']);
+    }
+
+    public static function protectedWorkers(): iterable
+    {
+        $current = self::capability();
+        yield 'v1 and v2 Server, option omitted' => [$current, null];
+        yield 'v1 and v2 Server, option true' => [$current, true];
+        yield 'v1-only Server, option true' => [array_diff_key($current, ['supported_versions' => true, 'v2' => true]), true];
+    }
+
+    /** server#1435: only a worker that runs activities can use a tail, so others never ask for one. */
+    public function testAWorkerWithoutActivitiesAsksForNoTail(): void
+    {
+        $transport = $this->transport();
+        $calls = [];
+        $worker = $this->worker($transport, $calls, enabled: null, activities: false);
+        self::assertTrue($worker->tick(0));
+        $completed = self::requests($transport, '/workflow-tasks/wf-1/complete');
+        self::assertCount(1, $completed);
+        self::assertArrayNotHasKey('continuation_tail', $completed[0]['body']);
+    }
+
+    /** server#1435: a version refusal lasts only until the Worker registers again. */
+    public function testRegisteringAgainClearsAVersionRefusal(): void
+    {
+        $transport = $this->transport();
+        $calls = [];
+        $worker = $this->worker($transport, $calls, enabled: null);
+        self::assertTrue($worker->tick(0));
+        $selected = new \ReflectionMethod($worker, 'activityContinuationV2Selected');
+        self::assertTrue($selected->invoke($worker));
+        (new \ReflectionProperty($worker, 'activityContinuationV2Refused'))->setValue($worker, true);
+        self::assertFalse($selected->invoke($worker));
+        (new \ReflectionMethod($worker, 'establishRegistration'))->invoke($worker, ['server_capabilities' => [
+            'sticky_history_suffix' => ['supported' => true, 'version' => 1],
+        ]]);
+        self::assertFalse(self::property($worker, 'activityContinuationV2Refused'));
+        self::assertTrue($selected->invoke($worker));
+    }
+
     #[DataProvider('workerConditions')]
     public function testV2NeedsEveryWorkerCondition(?bool $enabled, bool $suffixes, bool $interceptors, bool $v1): void
     {
@@ -645,11 +716,12 @@ final class WorkerActivityContinuationV2Test extends TestCase
 
     /** @param list<string> $calls */
     private function worker(FakeTransport $transport, array &$calls, ?bool $enabled = true, bool $suffixes = true,
-        bool $interceptors = false): Worker
+        bool $interceptors = false, ?\DurableWorkflow\PayloadProtection $protection = null, bool $activities = true): Worker
     {
         // Retry backoff advances a test clock instead of sleeping.
         $now = microtime(true);
-        $worker = new Worker(new Client('https://continuation.invalid', transport: $transport), 'queue', workerId: 'worker',
+        $worker = new Worker(new Client('https://continuation.invalid', transport: $transport, payloadProtection: $protection),
+            'queue', workerId: 'worker',
             buildId: self::BUILD_ID, clock: static function () use (&$now): float {
                 return $now;
             }, sleeper: static function (int $microseconds) use (&$now): void {
@@ -664,11 +736,13 @@ final class WorkerActivityContinuationV2Test extends TestCase
         (new \ReflectionProperty($worker, 'stickyHistorySuffixSupported'))->setValue($worker, $suffixes);
         $worker->registerWorkflow('test.workflow', static fn (WorkflowContext $context): int
             => $context->activity('test.activity') + $context->activity('test.activity'));
-        $worker->registerActivity('test.activity', static function (ActivityContext $context) use (&$calls): int {
-            $calls[] = 'activity';
+        if ($activities) {
+            $worker->registerActivity('test.activity', static function (ActivityContext $context) use (&$calls): int {
+                $calls[] = 'activity';
 
-            return 7;
-        });
+                return 7;
+            });
+        }
 
         return $worker;
     }
@@ -828,7 +902,7 @@ final class WorkerActivityContinuationV2Test extends TestCase
     {
         return ['task' => ['task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'activity_execution_id' => $executionId,
             'attempt_number' => 1, 'lease_owner' => 'worker', 'activity_type' => 'test.activity', 'payload_codec' => 'avro',
-            'workflow_id' => self::WORKFLOW_ID, 'run_id' => self::RUN_ID],
+            'arguments' => (new AvroPayloadCodec())->envelope([]), 'workflow_id' => self::WORKFLOW_ID, 'run_id' => self::RUN_ID],
             'poll_status' => 'leased', 'protocol_version' => '1.20', 'server_capabilities' => $caps,
             'server_time' => self::now()->format('Y-m-d\TH:i:s.u\Z')];
     }

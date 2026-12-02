@@ -116,7 +116,9 @@ send the next workflow commands with the activity completion. The Server
 commits the result and the commands together when the run's history still
 matches, so a step needs one write instead of two.
 
-The `enableActivityContinuation` constructor option selects the behavior:
+The `enableActivityContinuation` option of `Worker::create()` and the `Worker`
+constructor selects the behavior. Laravel and Symfony workers read it from
+`worker.activity_continuation`:
 
 | Value | Server advertises v1 and v2 | Server advertises only v1 | Server without the capability |
 | --- | --- | --- | --- |
@@ -131,12 +133,12 @@ other case it completes activities the ordinary way and never sends a
 version 1 request. Set `false` to keep the ordinary completion everywhere:
 
 ```php
-$worker = new Worker(
-    client: $client,
-    taskQueue: 'orders',
-    enableActivityContinuation: false,
-);
+$worker = Worker::create($client, 'orders', enableActivityContinuation: false);
 ```
+
+In Laravel, set `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION=false` or
+`worker.activity_continuation` in `config/durable-workflow.php`. In Symfony, set
+`activity_continuation: false` under `durable_workflow.worker`.
 
 Set `true` only when you also want version 1 on a Server that does not
 advertise version 2. Version 1 raised batch wall time by 24–49% under load.
@@ -155,7 +157,7 @@ ordinary execution. If workflow code reads business time at or after the
 speculative result, the worker abandons speculation because only the Server can
 assign that event's time. It does not repeat the activity callback. Workers
 with interceptors and workers with payload protection also keep the ordinary
-completion.
+completion, whatever the option says.
 
 A continuation changes how the worker reports a step, not the history it
 records. Runs started with any setting replay with any other setting, and
@@ -174,7 +176,9 @@ worker uses version 2 when all of these hold:
 - the `v2` member is well formed, with `version` exactly `2` and the expected
   `complete_endpoint`;
 - the registration negotiated sticky history suffixes;
-- no worker interceptors are configured.
+- no worker interceptors are configured;
+- the client has no payload protection;
+- the worker registers at least one activity.
 
 A malformed `v2` member turns off version 2 only. A Server refusal with
 `unsupported_continuation_version` turns off version 2 until the worker

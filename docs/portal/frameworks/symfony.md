@@ -57,6 +57,11 @@ The Console worker's process-local history cache defaults to 100 histories and
 exceed 3600 seconds. Cache hits still replay the workflow. Expiry, eviction and
 worker replacement fall back to authoritative history and full replay.
 
+`worker.activity_continuation` selects
+[activity continuations](/build/workers/#activity-continuations). Leave it unset
+to use version 2 when the Server negotiates it, or set it to `false` to keep the
+ordinary activity completion.
+
 ## 3. Let attributes autoconfigure handlers
 
 Symfony's normal autoconfigured `src/` import recognizes the SDK attributes. This is the primary path; do not also list the same services under `durable_workflow.handlers`.

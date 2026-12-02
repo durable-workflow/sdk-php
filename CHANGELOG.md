@@ -18,6 +18,11 @@ project follows [Semantic Versioning](https://semver.org/).
   so runs replay across the upgrade in both directions. Pass `false` to keep
   the previous behavior. See the
   [worker guide](docs/portal/build/workers.md#activity-continuations).
+- `Worker::create()` accepts `enableActivityContinuation`. Laravel and Symfony
+  workers read it from `worker.activity_continuation`, which Laravel's
+  published configuration fills from `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION`.
+- A worker with payload protection or without activities no longer asks for a
+  continuation tail on workflow task completions.
 
 ## [3.37.0] - 2026-12-01
 

@@ -211,6 +211,23 @@ function laravelAuthenticationRejectsRole(Authentication $authentication, bool $
     return false;
 }
 
+/** server#1435: worker.activity_continuation reaches the Worker; older SDKs have no such setting. */
+function activityContinuationSettingSupported(): bool
+{
+    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'activityContinuation');
+}
+
+function assertWorkerActivityContinuation(DurableWorkflow\Worker $worker, ?bool $expected, string $bridge): void
+{
+    if (!activityContinuationSettingSupported()) {
+        return;
+    }
+    $actual = (new ReflectionProperty($worker, 'enableActivityContinuation'))->getValue($worker);
+    if ($actual !== $expected) {
+        throw new RuntimeException($bridge.' worker.activity_continuation did not reach the worker.');
+    }
+}
+
 $values = [
     'runtime_url' => 'http://localhost:8080',
     'namespace' => 'default',
@@ -226,7 +243,8 @@ $values = [
         LaravelTripActivities::class,
     ],
     'poll_timeout_seconds' => 5,
-    'worker' => ['sticky_cache' => ['capacity' => 1, 'ttl_seconds' => 37], 'interceptors' => [CompatAuditInterceptor::class]],
+    'worker' => ['sticky_cache' => ['capacity' => 1, 'ttl_seconds' => 37], 'interceptors' => [CompatAuditInterceptor::class]]
+        + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : []),
 ];
 $app = new Application(sys_get_temp_dir().'/durable-workflow-laravel-compat');
 $app->instance('config', new Repository(['durable-workflow' => $values]));
@@ -274,12 +292,16 @@ if (($clientAuthentication->headers(false)['Authorization'] ?? null) !== 'Bearer
     throw new RuntimeException('Laravel provider did not preserve role-specific client credentials.');
 }
 $worker = $factory->make();
+assertWorkerActivityContinuation($worker, false, 'Laravel');
 verifyConfiguredInterceptors($worker, $app->make(CompatAuditSink::class));
 verifyFrameworkExecutionTelemetry(static function (Client $client, ?\DurableWorkflow\Telemetry\ExecutionTelemetry $telemetry) use ($app): \DurableWorkflow\Worker {
     $configuration = new \DurableWorkflow\Bridge\ServiceConfiguration('https://framework.invalid', 'framework-namespace',
         'framework-queue', [FrameworkTelemetryHandler::class]);
 
-    return (new WorkerFactory($app, $configuration, $client, new LaravelBridgeLogger(), telemetry: $telemetry))->make();
+    $worker = (new WorkerFactory($app, $configuration, $client, new LaravelBridgeLogger(), telemetry: $telemetry))->make();
+    assertWorkerActivityContinuation($worker, null, 'Laravel default');
+
+    return $worker;
 }, static function (\Monolog\Logger $logger): void {
     (new \DurableWorkflow\Bridge\Laravel\LogContext())(new \Illuminate\Log\Logger($logger));
 });

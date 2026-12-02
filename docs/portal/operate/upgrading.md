@@ -33,7 +33,9 @@ An explicit `true` or `false` behaves as before. See
 The setting does not change recorded history. Runs started before the upgrade
 replay on upgraded workers, runs started after it replay on older workers, and
 old and new workers can serve the same queue during a rolling upgrade. To keep
-the ordinary completion, pass `enableActivityContinuation: false`.
+the ordinary completion, pass `enableActivityContinuation: false` to
+`Worker::create()` or the `Worker` constructor. Laravel and Symfony workers use
+`worker.activity_continuation: false`.
 
 ## Condition-wait occurrence deadlines
 

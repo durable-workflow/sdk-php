@@ -346,6 +346,8 @@ final class Worker
      * @param (callable(string, array<string, mixed>): void)|null $diagnosticListener
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
      * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
+     * @param bool|null $enableActivityContinuation See the constructor: null uses v2 only when the Server
+     *     negotiates it, true also falls back to v1, false keeps the ordinary activity completion.
      */
     public static function create(
         Client $client,
@@ -361,6 +363,7 @@ final class Worker
         bool $enableCompletionPipelining = false,
         iterable $interceptors = [],
         array $parallelGroupPolicies = [],
+        ?bool $enableActivityContinuation = null,
     ): self {
         return new self(
             $client,
@@ -376,6 +379,7 @@ final class Worker
             enableCompletionPipelining: $enableCompletionPipelining,
             interceptors: $interceptors,
             parallelGroupPolicies: $parallelGroupPolicies,
+            enableActivityContinuation: $enableActivityContinuation,
         );
     }
 
@@ -1684,13 +1688,16 @@ final class Worker
     /**
      * Server #1181: v2 is used only when the option is not false, the Server advertises a well-formed
      * v2 member and has not refused its version, and this registration takes sticky history suffixes.
-     * Worker interceptors wrap every workflow task, so they keep the ordinary path, as in v1.
+     * Worker interceptors wrap every workflow task, so they keep the ordinary path, as in v1. A
+     * continuation carries a plain result envelope, so payload protection keeps the ordinary path too.
+     * A worker without activities never speculates, so it asks for no tail either.
      */
     private function activityContinuationV2Selected(): bool
     {
         return $this->enableActivityContinuation !== false && $this->activityContinuationV2 !== null
             && !$this->activityContinuationV2Refused && $this->stickyHistorySuffixSupported
-            && $this->interceptors->isEmpty();
+            && $this->interceptors->isEmpty() && $this->client->payloadProtection() === null
+            && $this->activities !== [];
     }
 
     private function observeCarriedWorkflowCompletion(): void
