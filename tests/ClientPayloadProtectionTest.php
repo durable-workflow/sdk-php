@@ -186,6 +186,8 @@ final class ClientPayloadProtectionTest extends TestCase
         self::assertSame([], $reader->decodePayload($body['signal_input'], 'signal_input'));
         self::assertSame('start_new_run', $body['closed_run_policy']);
         self::assertSame('order-42', $body['business_key']);
+        self::assertArrayNotHasKey('execution_timeout_seconds', $body);
+        self::assertArrayNotHasKey('run_timeout_seconds', $body);
 
         $record['signal_input'] = $record['input'];
         try {

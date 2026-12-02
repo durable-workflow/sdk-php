@@ -6,6 +6,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- New workflow starts omit the run and execution timeouts unless callers set
+  them. The runtime applies any namespace limits. Pass
+  `runTimeoutSeconds: 600` and `executionTimeoutSeconds: 3600` to keep the old
+  ten-minute run and one-hour execution cutoffs (#576).
+
 ## [3.41.1] - 2026-12-02
 
 ### Fixed
