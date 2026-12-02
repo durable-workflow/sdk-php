@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow;
 
 use DurableWorkflow\Exception\ActivityCancelled;
+use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\CodecException;
@@ -4740,6 +4741,19 @@ final class Worker
                 $taskId,
                 $exception,
                 function (Throwable $failure) use ($taskId, $attemptId, $leaseOwner): void {
+                    $details = match (true) {
+                        $failure instanceof ActivityExecutionFailure, $failure instanceof ActivityFailure => $failure->details,
+                        default => null,
+                    };
+                    if ($this->client->payloadProtection() !== null) {
+                        $details = null;
+                    } elseif ($details !== null) {
+                        try {
+                            $this->client->payloadCodec()->encode($details);
+                        } catch (CodecException) {
+                            $details = null;
+                        }
+                    }
                     $this->client->failActivityTask(
                         $taskId,
                         $attemptId,
@@ -4747,11 +4761,14 @@ final class Worker
                         $failure->getMessage(),
                         match (true) {
                             $failure instanceof ActivityExecutionFailure => $failure->originalType,
+                            $failure instanceof ActivityFailure => $failure->failureType,
                             $failure instanceof ActivityResultTooLarge => ActivityResultTooLarge::FAILURE_TYPE,
                             default => $failure::class,
                         },
                         $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
-                            || ($failure instanceof ActivityExecutionFailure && $failure->cancelled),
+                            || ($failure instanceof ActivityFailure && $failure->nonRetryable)
+                            || ($failure instanceof ActivityExecutionFailure && ($failure->cancelled || $failure->nonRetryable)),
+                        details: $details,
                         stackTrace: $failure instanceof ActivityExecutionFailure ? $failure->originalStackTrace : $failure->getTraceAsString(),
                         diagnostics: $failure instanceof ActivityExecutionFailure ? $failure->originalDiagnostics : null,
                         failureClass: $failure instanceof ActivityResultTooLarge ? ActivityResultTooLarge::FAILURE_TYPE : null,
@@ -5888,8 +5905,12 @@ final class Worker
                     || ($exception instanceof ActivityExecutionFailure && $exception->cancelled);
                 $invalidExecutionReport = $exception instanceof ActivityExecutionFailure
                     && ($exception->invalidReport || $exception->duringEncoding);
-                $type = $invalidExecutionReport ? InvalidLocalActivityReport::class
-                    : ($exception instanceof ActivityExecutionFailure ? $exception->originalType : $exception::class);
+                $type = match (true) {
+                    $invalidExecutionReport => InvalidLocalActivityReport::class,
+                    $exception instanceof ActivityExecutionFailure => $exception->originalType,
+                    $exception instanceof ActivityFailure => $exception->failureType,
+                    default => $exception::class,
+                };
                 $message = trim($exception->getMessage());
                 $invalidFailureMetadata = false;
                 try {
@@ -5914,8 +5935,9 @@ final class Worker
                     $timeoutKind = null;
                 }
                 $invalidReport = $exception instanceof InvalidLocalActivityReport || $invalidFailureMetadata || $invalidExecutionReport;
-                $isNonRetryable = $cancelled || $invalidReport || in_array($type, $nonRetryable, true)
-                    || in_array(substr($type, (int) strrpos('\\'.$type, '\\')), $nonRetryable, true);
+                $applicationNonRetryable = ($exception instanceof ActivityFailure || $exception instanceof ActivityExecutionFailure)
+                    && $exception->nonRetryable;
+                $isNonRetryable = $cancelled || $invalidReport || $applicationNonRetryable || in_array($type, $nonRetryable, true);
                 $retry = ! $cancelled && ! $isNonRetryable && $attemptNumber < $maxAttempts;
                 // Past the end of the list, repeat its final entry, as server-scheduled activities do.
                 $backoffSeconds = $retry && $backoff !== []

@@ -163,7 +163,7 @@ final class PreparedLocalActivityRunner
             $invalid = $error->duringEncoding || $error->invalidReport || $error->cancelled || $error->timeoutKind !== null;
             $report = ['outcome' => 'failed', 'message' => $error->getMessage(),
                 'exception_type' => $invalid ? InvalidLocalActivityReport::class : $error->originalType,
-                'non_retryable' => $invalid];
+                'non_retryable' => $invalid || $error->nonRetryable];
         }
         try {
             $this->check(true);

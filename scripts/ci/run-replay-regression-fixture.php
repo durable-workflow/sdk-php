@@ -573,14 +573,12 @@ final class ReplayRegressionConsumer
             return;
         }
 
-        if (in_array($workflowType, ['golden.selection-child-group-await', 'golden.entry-avro-maps'], true)) {
-            require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
-            \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
-
-            return;
-        }
-
-        if ($workflowType === 'golden.catchable-command-payload') {
+        if (in_array($workflowType, [
+            'golden.selection-child-group-await',
+            'golden.entry-avro-maps',
+            'golden.catchable-command-payload',
+            'golden.local-activity-exact-retry-type',
+        ], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
 
