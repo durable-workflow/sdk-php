@@ -11,6 +11,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
+use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
@@ -141,6 +142,14 @@ final class ReplayRegressionFixture
                 + ['authoritative_fetches' => $observed['authoritative_fetches']], $identity.'.expected');
 
             return $observed['commands'];
+        }
+
+        if ($workflowType === 'golden.local-activity-exact-retry-type') {
+            $commands = self::executeLocalActivityRetry();
+            self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
         }
 
         if ($workflowType === 'golden.continuation-empty-tail') {
@@ -1585,6 +1594,53 @@ final class ReplayRegressionFixture
         }
 
         return $decoded;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function executeLocalActivityRetry(): array
+    {
+        $task = [
+            'task_id' => 'retry-task', 'workflow_task_attempt' => 1, 'lease_owner' => 'retry-worker',
+            'workflow_id' => 'retry-workflow', 'run_id' => 'retry-run',
+            'workflow_type' => 'golden.local-activity-exact-retry-type', 'payload_codec' => 'avro', 'history_events' => [],
+        ];
+        $commands = [];
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
+            use ($task, &$commands): array {
+                if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                    return ['task' => $task, 'poll_status' => 'leased'];
+                }
+                if (str_ends_with($uri, '/heartbeat')) {
+                    return ['renewed' => true] + $task;
+                }
+                if (str_ends_with($uri, '/workflow-tasks/retry-task/complete')) {
+                    $commands = $body['commands'] ?? [];
+
+                    return ['completed' => true];
+                }
+
+                return ['task' => null, 'poll_status' => 'empty'];
+            });
+        $codec = new AvroPayloadCodec();
+        $worker = new Worker(new Client('https://replay.invalid', transport: $transport, codec: $codec), 'regression-corpus',
+            workerId: 'retry-worker');
+        $worker->registerWorkflow('golden.local-activity-exact-retry-type', static function (WorkflowContext $context): bool {
+            try {
+                $context->localActivity('local.fail', options: [
+                    'retry_policy' => ['max_attempts' => 3, 'non_retryable_error_types' => ['CodecException']],
+                ]);
+            } catch (ActivityFailed $failure) {
+                return $failure->nonRetryable;
+            }
+
+            throw new RuntimeException('Expected a recorded local activity failure.');
+        });
+        $worker->registerActivity('local.fail', static function (ActivityContext $context): never {
+            throw new CodecException('The activity failed.');
+        });
+        $worker->tick(0);
+
+        return array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $commands);
     }
 
     private static function assertMatches(mixed $expected, mixed $actual, string $context): void
