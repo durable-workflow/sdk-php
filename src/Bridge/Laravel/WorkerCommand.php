@@ -7,6 +7,7 @@ namespace DurableWorkflow\Bridge\Laravel;
 use DurableWorkflow\Bridge\Event\WorkerDiagnosticEvent;
 use DurableWorkflow\Bridge\FrameworkRuntimeException;
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\Exception\ServerException;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
@@ -30,6 +31,7 @@ final class WorkerCommand extends Command
 
     public function handle(): int
     {
+        $workers = null;
         try {
             ServiceConfiguration::assertWorkerExtensions();
             $workers = $this->container->make(WorkerFactory::class);
@@ -66,6 +68,10 @@ final class WorkerCommand extends Command
         } catch (FrameworkRuntimeException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
+            if ($exception instanceof ServerException && $workers !== null
+                && ($message = $workers->runtimeFailureMessage($exception->status)) !== null) {
+                throw new FrameworkRuntimeException($message, $exception->status, $exception);
+            }
             throw FrameworkRuntimeException::fromThrowable($exception);
         }
     }

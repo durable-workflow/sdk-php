@@ -84,6 +84,12 @@ final class WorkerFactory
         return $this->configuration->pollTimeoutSeconds;
     }
 
+    /** @internal */
+    public function runtimeFailureMessage(int $status): ?string
+    {
+        return RuntimeDiagnostics::message($this->configuration, 'worker', $status);
+    }
+
     private function runtimeHost(): string
     {
         $parts = parse_url($this->configuration->endpoint);
