@@ -116,11 +116,14 @@ final class LocalActivityFailureDetailsScenario
             } catch (ActivityFailed $failure) {
                 $details = $failure->failure['exception']['details'] ?? null;
                 $codec = new AvroPayloadCodec();
+                $decoded = $codec->decodeEnvelope($details);
+                $text = is_array($decoded) ? ($decoded['text'] ?? null) : null;
 
                 return [
                     'class' => $failure::class, 'type' => $failure->failureType, 'non_retryable' => $failure->nonRetryable,
                     'codec' => $failure->failure['exception']['details_payload_codec'] ?? null,
-                    'details_hash' => $details === null ? null : hash('sha256', $codec->encode($codec->decodeEnvelope($details))),
+                    'details_hash' => is_string($text) ? hash('sha256', $text) : null,
+                    'details_avro_hash' => $details === null ? null : hash('sha256', $codec->encode($decoded)),
                 ];
             }
 
