@@ -10,6 +10,7 @@ use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityTimedOut;
+use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\DurableOperationCancelled;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
@@ -1266,6 +1267,8 @@ final class Replayer
 
                 return $this->result($commands, $context);
             }
+        } catch (CodecException $failure) {
+            return $this->payloadEncodingFailure($commands, $context, $failure);
         } catch (NonDeterministicWorkflow $mismatch) {
             $source = WorkflowFiberSuspension::workflowSource($execution);
             if ($source !== null) {
