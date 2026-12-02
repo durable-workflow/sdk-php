@@ -580,6 +580,7 @@ final class ReplayRegressionConsumer
             'golden.local-activity-exact-retry-type',
             'golden.local-activity-argument-mismatch',
             'golden.typed-activity-timeout',
+            'golden.workflow-completion-rejection',
         ], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);

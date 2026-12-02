@@ -414,3 +414,29 @@ using an exact installed PHP SDK with `ActivityFailure` and PHP's `pcntl` and
 the other and reads the durable failure from each workflow's history. Each
 caller must see `ledger.period_closed`, a non-retryable terminal failure, and
 one attempt.
+
+# Shared Laravel task queue with Rust
+
+Use the same disposable Native Server for the PHP and Rust Laravel workers.
+Set `SDK_VERSION` to the exact published PHP package and `PHP_APP` to a new
+directory. From this SDK checkout, prepare the PHP consumer:
+
+```sh
+composer create-project laravel/laravel:^12.0 "$PHP_APP" --no-interaction --prefer-dist
+composer --working-dir="$PHP_APP" require "durable-workflow/sdk:$SDK_VERSION" --no-interaction --prefer-dist
+php "$PHP_APP/artisan" vendor:publish --tag=durable-workflow-config
+php tests/Integration/polyglot-shared-default/configure-php-app.php "$PHP_APP"
+```
+
+Set `DURABLE_WORKFLOW_RUNTIME_URL` for every process. Leave
+`DURABLE_WORKFLOW_TASK_QUEUE` unset and set `DURABLE_WORKFLOW_WORKER_TOKEN` to run
+`php "$PHP_APP/artisan" durable-workflow:worker --poll-timeout=1`. The worker
+should announce queue `default`, workflow `shared-default.php-workflow`, and
+activity `shared-default.php-activity`.
+
+With both Laravel workers polling, set `DURABLE_WORKFLOW_CLIENT_TOKEN` and run
+`php tests/Integration/polyglot-shared-default/start-php.php "$PHP_APP"`.
+The PHP workflow calls `shared-default.rust-activity` and should receive
+`rust`. Start `shared-default.rust-workflow` through the Rust Laravel
+integration. It calls `shared-default.php-activity` and should receive
+`php`. Neither activity call supplies a queue.

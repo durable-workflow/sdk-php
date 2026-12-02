@@ -6,6 +6,33 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.41.1] - 2026-12-02
+
+### Fixed
+
+- Invalid workflow command payloads raise a catchable `CodecException` at the
+  workflow call before a command is recorded (#550).
+- A worker keeps polling after the Server rejects a workflow-task completion
+  with HTTP 422. It logs the workflow and rejection, then lets the task lease
+  expire (#569).
+
+## [3.41.0] - 2026-12-02
+
+### Added
+
+- Catch `ActivityTimedOut` in workflow code to handle an activity deadline.
+  It extends `ActivityFailed` and exposes the recorded `ActivityTimeoutKind`
+  for schedule to start, start to close, schedule to close, or heartbeat
+  deadlines. Older histories without a recorded kind leave it unset (#552).
+
+### Changed
+
+- Laravel and Symfony use the shared `default` queue when no queue is
+  configured. Set `DURABLE_WORKFLOW_TASK_QUEUE=php-workers` before updating
+  an application that relies on the previous implicit queue. Explicit
+  settings take precedence, and Symfony reports the queue and registered
+  types on worker startup (#557).
+
 ## [3.40.0] - 2026-12-02
 
 ### Added
@@ -2179,7 +2206,9 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.40.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.41.1...HEAD
+[3.41.1]: https://github.com/durable-workflow/sdk-php/compare/3.41.0...3.41.1
+[3.41.0]: https://github.com/durable-workflow/sdk-php/compare/3.40.0...3.41.0
 [3.40.0]: https://github.com/durable-workflow/sdk-php/compare/3.39.0...3.40.0
 [3.39.0]: https://github.com/durable-workflow/sdk-php/compare/3.38.0...3.39.0
 [3.34.0]: https://github.com/durable-workflow/sdk-php/compare/3.33.0...3.34.0

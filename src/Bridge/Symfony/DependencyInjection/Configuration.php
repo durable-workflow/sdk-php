@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Bridge\Symfony\DependencyInjection;
 
+use DurableWorkflow\Bridge\ServiceConfiguration;
 use LogicException;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\NodeDefinition;
@@ -33,7 +34,7 @@ final class Configuration implements ConfigurationInterface
             ->cannotBeEmpty()
             ->info('Self-hosted Server origin or complete Cloud runtime base URI without /api.');
         $children->scalarNode('namespace')->defaultValue('default')->cannotBeEmpty();
-        $children->scalarNode('task_queue')->defaultValue('php-workers')->cannotBeEmpty();
+        $children->scalarNode('task_queue')->defaultValue(ServiceConfiguration::DEFAULT_TASK_QUEUE)->cannotBeEmpty();
         $children->integerNode('poll_timeout_seconds')->defaultValue(5)->min(0)->max(60);
         $children->floatNode('request_timeout_seconds')->defaultNull()->min(0.001)
             ->info('Application Client control-request budget; null uses the SDK default. Worker and payload I/O are separate.');
