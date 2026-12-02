@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.38.0] - 2026-12-02
+
 ### Changed
 
 - A worker that omits `enableActivityContinuation` uses activity workflow
