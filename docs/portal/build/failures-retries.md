@@ -50,6 +50,41 @@ names throw `InvalidArgumentException` before an activity command is submitted.
 
 Use the order or activity identity as the payment provider's idempotency key. A retry policy cannot repair a non-idempotent downstream API.
 
+### Report a portable activity failure
+
+Throw `ActivityFailure` from an activity to give callers a stable failure
+type. Choose the type as part of the activity's contract. A closed ledger
+period can stop retries for every caller.
+
+```php
+use DurableWorkflow\Exception\ActivityFailure;
+
+throw ActivityFailure::nonRetryable(
+    'ledger.period_closed',
+    'The ledger period is closed.',
+    ['period' => $period],
+);
+```
+
+Use `new ActivityFailure($type, $message, $details)` to let the caller's retry
+policy decide. For example, a Rust workflow can list that exact type while
+allowing three attempts for other failures.
+
+```rust
+let retry = ActivityRetryPolicy::new(3)
+    .non_retryable_error_type("ledger.period_closed");
+```
+
+PHP workflow code can catch `ActivityFailed` and read `failureType` and
+`nonRetryable`. Ordinary PHP exceptions continue to report their fully
+qualified class name. Local and remote activities match
+`non_retryable_error_types` exactly. Update existing local policies that use a
+short class name to use the fully qualified class name.
+
+Remote activities can attach optional Avro details. The worker omits details
+if they cannot be encoded or the namespace requires payload protection.
+Local activity records carry the type, retry classification and message.
+
 Older SDKs forwarded unsupported names and the runtime applied its defaults.
 Correcting those names changes the durable activity policy. For existing runs,
 keep the previously recorded policy in a replay-compatible version branch, or

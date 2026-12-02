@@ -897,7 +897,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $worker = $this->worker($transport);
         $entered = $this->directory.'/entered';
         $worker->registerWorkflow('cancel', static fn (WorkflowContext $context) => $context->localActivity('effect', [], [
-            'retry_policy' => ['max_attempts' => 3, 'non_retryable_error_types' => ['CooperativeBusinessFailure']],
+            'retry_policy' => ['max_attempts' => 3, 'non_retryable_error_types' => [CooperativeBusinessFailure::class]],
         ]));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($kind, $entered): mixed {
             file_put_contents($entered, 'call', FILE_APPEND);

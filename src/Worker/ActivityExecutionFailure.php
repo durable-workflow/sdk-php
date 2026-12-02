@@ -9,7 +9,10 @@ use RuntimeException;
 /** @internal Failure metadata returned by an isolated activity callback. */
 final class ActivityExecutionFailure extends RuntimeException
 {
-    /** @param array<string, mixed>|null $originalDiagnostics */
+    /**
+     * @param array<string, mixed>|null $originalDiagnostics
+     * @param array<string, mixed>|null $details
+     */
     public function __construct(
         string $message,
         public readonly string $originalType,
@@ -20,6 +23,8 @@ final class ActivityExecutionFailure extends RuntimeException
         public readonly bool $storageAdmissionFailure = false,
         public readonly ?string $originalStackTrace = null,
         public readonly ?array $originalDiagnostics = null,
+        public readonly bool $nonRetryable = false,
+        public readonly ?array $details = null,
     ) {
         parent::__construct($message);
     }
