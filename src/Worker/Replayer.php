@@ -1149,7 +1149,9 @@ final class Replayer
                             return $encodingFailure;
                         }
                         if ($satisfied) {
-                            $this->confirmConditionResolution($step, $task, $history, $businessReplayClock);
+                            // Recorded steps after this root wait mean its continuation already
+                            // committed in an earlier task, so this task must not confirm it late.
+                            $this->confirmConditionResolution($step, $task, $history, $businessReplayClock, $replaying());
                             $consumedConditionTail = $this->conditionTailAfterConsumption($step, $suspended, true);
                             $suspended = $this->resumeCondition($execution, $businessReplayClock, true);
                             continue;
@@ -1445,20 +1447,28 @@ final class Replayer
     }
 
     /**
-     * A signal-resumed task on a marked wait whose predicate is true confirms
-     * the exact physical wait. The candidate the claim bound to that wait
-     * becomes the portable time; without one the clock keeps its value, as
-     * the confirmation then records no clock (.github#525).
+     * The task that first runs past a marked wait confirms the exact physical
+     * wait, whatever resumed it (server#1424 rules 2 and 7). The candidate the
+     * claim bound to that wait becomes the portable time; without one the
+     * clock keeps its value, as the confirmation then records no clock
+     * (.github#525). A wait whose continuation already committed in an earlier
+     * task is never confirmed late (rules 3 and 4): its recorded following
+     * steps replay with the prior value.
      *
      * @param array<string, mixed> $step
      * @param array<string, mixed> $task
      * @param list<array<string, mixed>> $history
      */
-    private function confirmConditionResolution(array $step, array $task, array $history, BusinessReplayClock $clock): void
-    {
+    private function confirmConditionResolution(
+        array $step,
+        array $task,
+        array $history,
+        BusinessReplayClock $clock,
+        bool $continuationCommitted,
+    ): void {
         $waitId = $this->stringValue($step['condition_wait_id'] ?? null);
-        if ($waitId === null || ($step['resolution_clock_policy'] ?? false) !== true
-            || ($task['resume_source_kind'] ?? null) !== 'workflow_signal' || !ConditionWaitResolutionClock::authoring($task)) {
+        if ($waitId === null || ($step['resolution_clock_policy'] ?? false) !== true || $continuationCommitted
+            || !ConditionWaitResolutionClock::authoring($task)) {
             return;
         }
         $this->conditionClockConfirmation = $waitId;

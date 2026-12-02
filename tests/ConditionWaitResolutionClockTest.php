@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use Closure;
+use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
+use DurableWorkflow\Exception\ServerException;
+use DurableWorkflow\Exception\TransportException;
+use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker\ConditionWaitDefinition;
 use DurableWorkflow\Worker\ConditionWaitResolutionClock;
 use DurableWorkflow\Worker\Replayer;
@@ -152,7 +156,109 @@ final class ConditionWaitResolutionClockTest extends TestCase
         ];
     }
 
-    /** Only a signal-resumed task on a marked wait, on an authoring lease, confirms. */
+    /**
+     * The task that first runs past a marked wait confirms it whatever resumed
+     * it (server#1424 rules 2 and 7). A candidate the claim bound to the wait
+     * advances the clock; without one the clock keeps its value.
+     */
+    #[DataProvider('nonSignalWakes')]
+    public function testANonSignalTaskThatPassesTheWaitConfirmsIt(string $source, bool $bound): void
+    {
+        $predicate = $this->signalled();
+        $handler = $this->workflow($predicate);
+        $open = self::history([...self::wait($predicate), ...self::timerScheduled($predicate), self::signal()]);
+        $task = [...self::signalTask(), 'resume_source_kind' => $source];
+        if (!$bound) {
+            unset($task[ConditionWaitResolutionClock::CLOCK_FIELD], $task[ConditionWaitResolutionClock::WAIT_FIELD]);
+        }
+
+        $first = self::execute($handler, $open, $task);
+        self::assertSame('wait', $first->conditionWaitResolutionClockWaitId);
+        $expected = [true, self::ANCHOR, $bound ? self::CANDIDATE_READ : self::ANCHOR];
+        self::assertSame($expected, self::echoed($first));
+        $recorded = $bound ? [ConditionWaitResolutionClock::CLOCK_FIELD => self::clock()] : [];
+        self::assertSame($expected, $this->completed($handler, self::satisfied($open, $predicate, $recorded), $expected)['reads']);
+    }
+
+    public static function nonSignalWakes(): array
+    {
+        return [
+            'update task without a candidate' => ['workflow_update', false],
+            'timer task without a candidate' => ['timer', false],
+            'activity task without a candidate' => ['activity_task_completed', false],
+            'task with a bound candidate' => ['timer', true],
+        ];
+    }
+
+    /**
+     * A wait whose continuation already committed in an earlier task is never
+     * confirmed late, and its continuation keeps the value it read then
+     * (server#1424 rules 3 and 4).
+     */
+    public function testAWaitWhoseContinuationCommittedIsNeverConfirmedLate(): void
+    {
+        $predicate = $this->signalled();
+        $handler = $this->workflow($predicate);
+        $open = self::history([...self::wait($predicate), ...self::timerScheduled($predicate), self::signal()]);
+        $reads = [true, self::ANCHOR, self::ANCHOR];
+        $payload = ['sequence' => 3, 'activity_execution_id' => 'echo-activity', 'activity_type' => 'echo'];
+        $history = self::sequenced([...$open,
+            ['event_type' => 'ActivityScheduled', 'recorded_at' => '2026-11-06T04:00:06Z', 'payload' => $payload]]);
+
+        $result = self::execute($handler, $history, self::signalTask());
+        self::assertNull($result->conditionWaitResolutionClockWaitId);
+        self::assertSame([], $result->commands);
+
+        $history[] = ['event_type' => 'ActivityCompleted', 'recorded_at' => '2026-11-06T04:00:07Z',
+            'payload' => [...$payload, 'result' => (new AvroPayloadCodec())->envelope($reads)]];
+        $completed = self::execute($handler, self::sequenced($history), self::signalTask());
+        self::assertNull($completed->conditionWaitResolutionClockWaitId);
+        $commands = array_column($completed->commands, null, 'type');
+        self::assertSame([$reads, $reads], (new AvroPayloadCodec())->decodeEnvelope($commands['complete_workflow']['result']));
+    }
+
+    /** A task that satisfies the wait without new commands sends the bare confirmation (server#1424 rule 1). */
+    public function testABareConfirmationCompletesWithEmptyCommands(): void
+    {
+        $transport = new FakeTransport([['completed' => true]]);
+        (new Client('https://server.example', transport: $transport))
+            ->completeWorkflowTask('task-1', 'worker-1', 2, [], conditionWaitResolutionClockWaitId: 'wait');
+
+        self::assertCount(1, $transport->requests);
+        self::assertSame('https://server.example/api/worker/workflow-tasks/task-1/complete', $transport->requests[0]['uri']);
+        self::assertSame(['lease_owner' => 'worker-1', 'workflow_task_attempt' => 2, 'commands' => [],
+            ConditionWaitResolutionClock::WAIT_FIELD => 'wait'], $transport->requests[0]['body']);
+    }
+
+    /** Until Native accepts it, its validation refusal falls back to the waiting-for-history report (rule 10). */
+    public function testARefusedBareConfirmationReportsWaitingForHistory(): void
+    {
+        $refusal = ['message' => 'The given data was invalid.', 'reason' => 'validation_failed',
+            'errors' => ['commands' => ['The commands field must have at least 1 items.']]];
+        $transport = new FakeTransport([
+            TransportException::fromResponse(422, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR)),
+            ['failed' => true],
+        ]);
+        $response = (new Client('https://server.example', transport: $transport))
+            ->completeWorkflowTask('task-1', 'worker-1', 2, [], conditionWaitResolutionClockWaitId: 'wait');
+
+        self::assertSame(['failed' => true], $response);
+        self::assertSame('https://server.example/api/worker/workflow-tasks/task-1/fail', $transport->requests[1]['uri']);
+        self::assertSame('WorkflowTaskWaitingForHistory', $transport->requests[1]['body']['failure']['type']);
+    }
+
+    /** Any other refusal of the bare confirmation is not hidden. */
+    public function testAnotherBareConfirmationRefusalPropagates(): void
+    {
+        $refusal = ['message' => 'Mismatch.', 'reason' => 'condition_wait_resolution_clock_wait_mismatch'];
+        $transport = new FakeTransport([TransportException::fromResponse(409, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR))]);
+
+        $this->expectException(ServerException::class);
+        (new Client('https://server.example', transport: $transport))
+            ->completeWorkflowTask('task-1', 'worker-1', 2, [], conditionWaitResolutionClockWaitId: 'wait');
+    }
+
+    /** Only a marked wait on an authoring lease confirms. */
     #[DataProvider('unconfirmedWakes')]
     public function testOtherWakesNeitherConfirmNorAdvance(array $task, bool $marked): void
     {
@@ -168,8 +274,6 @@ final class ConditionWaitResolutionClockTest extends TestCase
     public static function unconfirmedWakes(): array
     {
         return [
-            'update-resumed task' => [['resume_source_kind' => 'workflow_update'], true],
-            'timer-resumed task' => [['resume_source_kind' => 'timer'], true],
             'unmarked wait' => [[], false],
             'lease without authoring' => [[ConditionWaitResolutionClock::AUTHORING => null], true],
         ];

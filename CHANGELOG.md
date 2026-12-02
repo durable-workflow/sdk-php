@@ -11,12 +11,16 @@ project follows [Semantic Versioning](https://semver.org/).
 - The worker registers `condition_wait_resolution_clock`
   (durable-workflow/.github#525, server#1424). On a lease that allows it, a new
   root condition wait records the `task_start_v1` policy, and every reopen of
-  the same occurrence keeps it. When a signal-resumed task finds the predicate
-  true, the completion confirms the exact physical wait
-  (`condition_wait_resolution_clock_wait_id`), or the retained scope checkpoint
-  does when it commits first. `replayNow()` then returns the instant the task
-  offered for that wait, on the first execution and on replay. An ordered-input
-  wait resolved as satisfied uses the instant the task offered for it.
+  the same occurrence keeps it. The task that first runs past a marked wait,
+  whatever resumed it, confirms the exact physical wait
+  (`condition_wait_resolution_clock_wait_id`) on its completion, or on the
+  retained scope checkpoint when that commits first. It confirms even when it
+  has no new commands. A wait whose continuation already committed is never
+  confirmed late. `replayNow()` then returns the instant the task bound to that
+  wait, on the first execution and on replay; without one it keeps its value.
+  An ordered-input wait resolved as satisfied uses the instant bound to it.
+  A Server that refuses the bare confirmation (`422 validation_failed` on
+  `commands`) gets the earlier waiting-for-history report instead.
 - Replay reads a valid v1 `condition_wait_resolution_clock` on
   `ConditionWaitSatisfied`. An absent value keeps the previous clock. A value
   that is not a v1 object, names another wait, follows a duplicated opening,

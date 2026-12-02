@@ -168,11 +168,46 @@ final class ConditionWaitResolutionClockTest extends TestCase
         }
         self::assertSame([], self::events($this->history($workflowId, $runId), 'ConditionWaitSatisfied'));
 
-        $this->client->completeWorkflowTask($taskId, $owner, $attempt, $complete, conditionWaitResolutionClockWaitId: $waitId);
+        // A bare confirmation (server#1424 rule 1). A Native without rule 6 refuses it
+        // with the validation shape the SDK falls back from (rule 10), recording nothing.
+        [$status, $reply] = $this->rawCompletion($taskId, ['lease_owner' => $owner, 'workflow_task_attempt' => $attempt,
+            'commands' => [], ConditionWaitResolutionClock::WAIT_FIELD => $waitId]);
+        if ($status === 422) {
+            self::assertSame('validation_failed', $reply['reason'] ?? null, json_encode($reply));
+            self::assertArrayHasKey('commands', $reply['errors'] ?? []);
+            self::assertSame([], self::events($this->history($workflowId, $runId), 'ConditionWaitSatisfied'));
+            $this->client->completeWorkflowTask($taskId, $owner, $attempt, $complete, conditionWaitResolutionClockWaitId: $waitId);
+        } else {
+            self::assertLessThan(300, $status, json_encode($reply));
+        }
         $satisfied = $this->awaitEvent($workflowId, $runId, 'ConditionWaitSatisfied');
         self::assertSame($candidate->format(self::FORMAT),
             ConditionWaitResolutionClock::read($satisfied['payload'][ConditionWaitResolutionClock::CLOCK_FIELD] ?? null)?->format(self::FORMAT));
-        self::assertSame('raw', $handle->result(30, 0.2));
+        if ($status === 422) {
+            self::assertSame('raw', $handle->result(30, 0.2));
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array{int, array<string, mixed>}
+     */
+    private function rawCompletion(string $taskId, array $body): array
+    {
+        $context = stream_context_create(['http' => ['method' => 'POST', 'ignore_errors' => true, 'timeout' => 10,
+            'header' => implode("\r\n", ['Authorization: Bearer '.$this->token, 'X-Namespace: default',
+                'X-Durable-Workflow-Protocol-Version: 1.20', 'Content-Type: application/json', 'Accept: application/json']),
+            'content' => json_encode($body, JSON_THROW_ON_ERROR)]]);
+        $reply = file_get_contents(rtrim($this->runtimeUrl, '/').'/api/worker/workflow-tasks/'.rawurlencode($taskId).'/complete', false, $context);
+        $status = 0;
+        foreach ($http_response_header ?? [] as $line) {
+            if (preg_match('~^HTTP/\S+ (\d{3})~', $line, $match) === 1) {
+                $status = (int) $match[1];
+            }
+        }
+        $decoded = is_string($reply) ? json_decode($reply, true) : null;
+
+        return [$status, is_array($decoded) ? $decoded : []];
     }
 
     /** A throwing predicate fails the run without confirmation, and no satisfaction is recorded. */

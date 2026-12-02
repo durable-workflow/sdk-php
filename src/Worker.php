@@ -2581,7 +2581,7 @@ final class Worker
             $workflowLogs = $this->replayer->takeWorkflowLogs();
             $this->completionPipeline?->join();
             $this->assertPipelineAuthority();
-            if ($commands === [] && array_key_exists(ConditionInputOrder::PENDING_INPUT, $task)) {
+            if ($commands === [] && $conditionClockConfirmation === null && array_key_exists(ConditionInputOrder::PENDING_INPUT, $task)) {
                 $this->client->failWorkflowTask($taskId, $leaseOwner, $attempt,
                     'Workflow task waiting for scheduled history.', 'WorkflowTaskWaitingForHistory');
 
