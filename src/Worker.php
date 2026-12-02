@@ -3731,11 +3731,19 @@ final class Worker
                     allowScopedPreparedLocalActivities: $this->enableCancellationScopes && $this->enablePreparedLocalActivities,
                     allowContinueAsNewTargetBuild: $this->client->supportsContinueAsNewTargetBuild((string) ($task['lease_owner'] ?? $this->workerId)));
             } catch (CooperativeCancellationObserved) {
+                if (($confirmed = $this->replayer->conditionClockConfirmation()) !== null) {
+                    return $this->confirmBeforeClaimBoundary($task, new ReplayResult([], conditionWaitResolutionClockWaitId: $confirmed),
+                        'cooperative_cancellation_refresh');
+                }
                 if (++$cancellationPasses > 3) {
                     throw new WorkflowClaimAborted('Cancellation replay did not converge on its canonical delivery.');
                 }
                 $history = $this->refreshCancellationHistory($task);
                 continue;
+            }
+            if (($boundary = self::claimBoundary($replay)) !== null && $replay->commands === []
+                && $replay->conditionWaitResolutionClockWaitId !== null) {
+                return $this->confirmBeforeClaimBoundary($task, $replay, $boundary);
             }
             if ($replay->terminalFailure instanceof CooperativeCancellationObserved) {
                 if ($replay->commands !== []) {
@@ -3888,6 +3896,44 @@ final class Worker
             }
         }
 
+    }
+
+    /**
+     * The mid-claim boundary this replay pass stops at, if any: a cooperative
+     * cancellation refresh, a scope delivery, a scope opening, a prepared local
+     * activity or group, or a root cancellation delivery.
+     */
+    private static function claimBoundary(ReplayResult $replay): ?string
+    {
+        return match (true) {
+            $replay->terminalFailure instanceof CooperativeCancellationObserved => 'cooperative_cancellation_refresh',
+            $replay->cancellationScopeDelivery !== null => 'cancellation_scope_delivery',
+            $replay->cancellationScopeOpening !== null => 'cancellation_scope_opening',
+            $replay->preparedLocalActivityGroup !== null => 'prepared_local_activity_group',
+            $replay->preparedLocalActivity !== null => 'prepared_local_activity',
+            $replay->cancellationDelivery !== null => 'cancellation_delivery',
+            default => null,
+        };
+    }
+
+    /**
+     * A claim that confirmed a marked wait and has no commands yet settles the
+     * wait with a bare confirmation before any mid-claim boundary. A boundary
+     * written first would commit the wait's continuation without it, so no
+     * later pass could confirm (.github#525). The next claim replays the
+     * settled wait and reaches the boundary again.
+     *
+     * @param array<string, mixed> $task
+     */
+    private function confirmBeforeClaimBoundary(array $task, ReplayResult $replay, string $boundary): ReplayResult
+    {
+        $this->diagnostic('worker.condition_wait_resolution_clock_confirmed_before_boundary', [
+            'task_id' => $task['task_id'] ?? null, 'boundary' => $boundary,
+            'condition_wait_id' => $replay->conditionWaitResolutionClockWaitId,
+        ], 'info');
+
+        return new ReplayResult([], $replay->messageStreamCursors, $replay->messageStreamWaits,
+            conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
     }
 
     /**

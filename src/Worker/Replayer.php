@@ -252,6 +252,12 @@ final class Replayer
         return $failure;
     }
 
+    /** @internal The marked wait the most recent replay pass confirmed, even when the pass stopped early. */
+    public function conditionClockConfirmation(): ?string
+    {
+        return $this->conditionClockConfirmation;
+    }
+
     /** @internal Whether the most recent replay asked for business time it could not have. */
     public function lastReplayReadUnavailableTime(): bool
     {

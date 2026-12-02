@@ -9,8 +9,15 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\CancellationDelivery;
+use DurableWorkflow\Worker\CancellationScopeDeliveryIntent;
+use DurableWorkflow\Worker\CancellationScopeOpening;
 use DurableWorkflow\Worker\ConditionWaitDefinition;
 use DurableWorkflow\Worker\ConditionWaitResolutionClock;
+use DurableWorkflow\Worker\CooperativeCancellationObserved;
+use DurableWorkflow\Worker\PreparedLocalActivityCall;
+use DurableWorkflow\Worker\PreparedLocalActivityGroup;
+use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
 use LogicException;
 use PHPUnit\Framework\TestCase;
@@ -85,13 +92,72 @@ final class ConditionWaitResolutionClockWorkerTest extends TestCase
         }
     }
 
-    private static function workflow(bool $scope): \Closure
+    /**
+     * A scope opening right after the confirmed wait, with no commands before
+     * it, would commit the wait's continuation without the confirmation. The
+     * claim settles the wait with a bare confirmation first, and never opens
+     * the scope on this claim.
+     */
+    public function testAScopeOpeningRightAfterTheWaitSendsTheBareConfirmationFirst(): void
     {
-        return static function (WorkflowContext $context) use ($scope): string {
+        $transport = new ClockWorkerTransport(self::task(), self::history());
+        $events = self::runWorker($transport, self::workflow(scope: true, prefix: false));
+
+        self::assertSame([], $transport->failures);
+        self::assertSame([], $transport->checkpoints);
+        self::assertSame([], $transport->openings, 'The scope is opened only after the wait is settled.');
+        self::assertCount(1, $transport->completions);
+        self::assertSame(['lease_owner' => 'worker-1', 'workflow_task_attempt' => 1, 'commands' => [],
+            ConditionWaitResolutionClock::WAIT_FIELD => 'wait'], array_intersect_key($transport->completions[0],
+            array_flip(['lease_owner', 'workflow_task_attempt', 'commands', ConditionWaitResolutionClock::WAIT_FIELD])));
+        self::assertContains(['worker.condition_wait_resolution_clock_confirmed_before_boundary', 'cancellation_scope_opening'],
+            array_map(static fn (array $event): array => [$event[0], $event[1]['boundary'] ?? null], $events));
+    }
+
+    /**
+     * Every mid-claim boundary is preceded by the bare confirmation: scope
+     * delivery, a cooperative cancellation refresh, a scope opening, prepared
+     * local admission and root cancellation delivery.
+     */
+    public function testEveryMidClaimBoundaryIsPrecededByTheBareConfirmation(): void
+    {
+        $worker = new Worker(new Client('https://server.example', transport: new ClockWorkerTransport(self::task(), self::history())), 'queue');
+        $boundary = new \ReflectionMethod(Worker::class, 'claimBoundary');
+        $confirm = new \ReflectionMethod(Worker::class, 'confirmBeforeClaimBoundary');
+        $stub = static fn (string $class): object => (new \ReflectionClass($class))->newInstanceWithoutConstructor();
+        $cases = [
+            'cancellation_scope_delivery' => ['cancellationScopeDelivery' => $stub(CancellationScopeDeliveryIntent::class)],
+            'cooperative_cancellation_refresh' => ['terminalFailure' => new CooperativeCancellationObserved('observed')],
+            'cancellation_scope_opening' => ['cancellationScopeOpening' => $stub(CancellationScopeOpening::class)],
+            'prepared_local_activity' => ['preparedLocalActivity' => $stub(PreparedLocalActivityCall::class)],
+            'prepared_local_activity_group' => ['preparedLocalActivityGroup' => $stub(PreparedLocalActivityGroup::class)],
+            'cancellation_delivery' => ['cancellationDelivery' => $stub(CancellationDelivery::class)],
+        ];
+        foreach ($cases as $expected => $fields) {
+            $replay = new ReplayResult([], ...$fields, conditionWaitResolutionClockWaitId: 'wait');
+            self::assertSame($expected, $boundary->invoke(null, $replay));
+            $settled = $confirm->invoke($worker, ['task_id' => 'task'], $replay, $expected);
+            self::assertSame([], $settled->commands, $expected);
+            self::assertSame('wait', $settled->conditionWaitResolutionClockWaitId, $expected);
+            self::assertNull(self::claimBoundaryOf($boundary, $settled), $expected);
+        }
+        self::assertNull($boundary->invoke(null, new ReplayResult([], conditionWaitResolutionClockWaitId: 'wait')));
+    }
+
+    private static function claimBoundaryOf(\ReflectionMethod $boundary, ReplayResult $result): ?string
+    {
+        return $boundary->invoke(null, $result);
+    }
+
+    private static function workflow(bool $scope, bool $prefix = true): \Closure
+    {
+        return static function (WorkflowContext $context) use ($scope, $prefix): string {
             $context->waitCondition(self::predicate($context), key: 'clock-condition');
             $now = $context->replayNow()->format('Y-m-d\TH:i:s.u\Z');
             if ($scope) {
-                $context->sideEffect(static fn (): string => 'marker');
+                if ($prefix) {
+                    $context->sideEffect(static fn (): string => 'marker');
+                }
                 $context->cancellationScope(static fn (): string => 'inside');
             }
 
@@ -163,6 +229,8 @@ final class ClockWorkerTransport implements BoundedTransport
     public array $failures = [];
     /** @var list<array<string, mixed>> */
     public array $checkpoints = [];
+    /** @var list<array<string, mixed>> */
+    public array $openings = [];
     /** @var array<string, array{int, string}> */
     public array $refuse = [];
     public int $polls = 0;
@@ -229,6 +297,11 @@ final class ClockWorkerTransport implements BoundedTransport
             $this->checkpoints[] = $body;
 
             return ['checkpointed' => false, 'duplicate' => false, 'reason' => 'fixture_stops_here'];
+        }
+        if ($phase === 'open') {
+            $this->openings[] = $body;
+
+            throw new LogicException('The scope opened before the wait was settled.');
         }
         if ($phase === 'complete') {
             $this->completions[] = $body;
