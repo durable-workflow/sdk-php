@@ -10,6 +10,24 @@ next:
   label: Workers
   url: /build/workers/
 ---
+## Read Avro maps in PHP
+
+An empty map or a map with numeric keys decodes as an `AvroMapValue` when a PHP
+array would lose its shape or string keys. Read it with `count($map)`,
+`foreach ($map as $key => $value)` or `$map['42'] ?? null`. The adapter is
+read-only and its iterator retains string keys.
+
+The worker supplies a shallow PHP array when a workflow, activity, query or
+update handler declares an `array` or `?array` argument. A protected signal
+signature can also declare `array`. Read recorded signal values through
+`WorkflowContext::signals()` and call `toArray()` on an adapter when you need a
+native array. Native arrays apply PHP's usual key conversion, so `"42"` becomes
+integer `42` and `"042"` stays a string.
+
+When sending an empty Avro map, use `AvroMapValue::fromPairs([])`. A plain
+`[]` encodes as a list. Keep the adapter if you plan to send the map again
+with its original keys and map identity.
+
 ## Keep workflow code deterministic
 
 A workflow handler runs as ordinary straight-line PHP inside an isolated Fiber. Calls on `WorkflowContext` pause internally when durable work is pending; on replay, the SDK walks committed history and returns recorded values directly from those calls.

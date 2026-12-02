@@ -1264,6 +1264,10 @@ def _codec_fixture(
         error=error,
         rejected_value=rejected_value,
     )
+    if "php_map_reads" in value:
+        if value["php_map_reads"] is not True or "php" not in bindings or operation != "round_trip":
+            raise CorpusError(f"{path}.value.php_map_reads requires a PHP round trip")
+        semantic = {"payload": semantic, "php_map_reads": True}
     if "task_transport" in document:
         task_transport = _task_transport_semantic(document["task_transport"], path)
         semantic = {
@@ -1833,7 +1837,8 @@ def _verify_new_codec_evidence(
             fixture_document = _json(fixture_contents, path)
             task_transport = consumer_contract_changed and "task_transport" in fixture_document
             protected_value = consumer_contract_changed and "protected_value" in fixture_document
-            use_candidate_consumer = task_transport or protected_value
+            map_reads = consumer_contract_changed and fixture_document["value"].get("php_map_reads") is True
+            use_candidate_consumer = task_transport or protected_value or map_reads
             used_task_transport = used_task_transport or task_transport
             used_protected_value = used_protected_value or protected_value
             codec_runner = (

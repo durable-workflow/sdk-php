@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\Exception\PayloadProtectionException;
@@ -54,7 +55,7 @@ final class ClientPayloadProtectionTest extends TestCase
             payloadProtection: $protection);
         $worker = new Worker($client, 'workers', workerId: 'worker-1');
         $worker->registerWorkflow('orders', static fn (WorkflowContext $context): string => 'waiting')
-            ->declareSignal('orders', 'assign', static function (int $amount, ?string $note = null): void {
+            ->declareSignal('orders', 'assign', static function (array $items, ?string $note = null): void {
                 self::fail('Validation must not invoke the signature.');
             });
         $declarations = (new \ReflectionMethod($worker, 'workflowCommandContracts'))->invoke($worker);
@@ -65,15 +66,16 @@ final class ClientPayloadProtectionTest extends TestCase
             'protected_signal' => ['contract' => $declarations['orders']['signal_contracts'][0]],
         ];
         $validate = new \ReflectionMethod($worker, 'executeUpdateValidationTask');
-        $failures = [null, 'invalid_signal_arguments', 'invalid_signal_arguments', 'invalid_signal_arguments',
+        $failures = [null, null, 'invalid_signal_arguments', 'invalid_signal_arguments', 'invalid_signal_arguments',
             'protected_signal_validation_failed', 'protected_signal_validation_failed'];
         $cases = [
-            [[PHP_INT_MAX], 'signal_input', []],
+            [[AvroMapValue::fromPairs([])], 'signal_input', []],
+            [[AvroMapValue::fromPairs([['42', 'answer']])], 'signal_input', []],
             [['private signal value'], 'signal_input', []],
             [[], 'signal_input', []],
-            [[7, null, 'extra'], 'signal_input', []],
-            [[7], 'update_input', []],
-            [[7], 'signal_input', ['lease_owner' => 'other-worker']],
+            [[[], null, 'extra'], 'signal_input', []],
+            [[[]], 'update_input', []],
+            [[[]], 'signal_input', ['lease_owner' => 'other-worker']],
         ];
         foreach ($cases as $index => [$arguments, $boundary, $changes]) {
             $validate->invoke($worker, $changes + $task + [

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
 use DurableWorkflow\Tests\Support\FakeTransport;
@@ -63,6 +64,11 @@ final class WorkflowEntryBindingTest extends TestCase
         yield 'int accepted for float' => [static fn (WorkflowContext $ctx, float $amount): float => $amount, [7], 7.0];
         yield 'union member' => [static fn (WorkflowContext $ctx, int|string $amount): mixed => $amount, [7], 7];
         yield 'variadic values' => [static fn (WorkflowContext $ctx, int ...$amounts): array => $amounts, [7, 8], [7, 8]];
+        yield 'variadic maps' => [
+            static fn (WorkflowContext $ctx, array ...$maps): array => [count($maps[0]), $maps[1][42]],
+            [AvroMapValue::fromPairs([]), AvroMapValue::fromPairs([['42', 'answer']])],
+            [0, 'answer'],
+        ];
         yield 'trailing argument removed' => [static fn (WorkflowContext $ctx): int => 7, [7], 7];
     }
 

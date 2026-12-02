@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
@@ -62,11 +63,11 @@ final class WorkerTaskPayloadCodecTest extends TestCase
                 (new AvroPayloadCodec())->envelope(['input']),
             ),
             $handlerCalls,
-            static function (ActivityContext $context, mixed $input = null) use (&$handlerCalls): string {
+            ['activity' => static function (ActivityContext $context, mixed $input = null) use (&$handlerCalls): string {
                 ++$handlerCalls;
 
                 throw new \RuntimeException('application activity failed');
-            },
+            }],
         );
 
         self::assertTrue($worker->tick(0));
@@ -102,6 +103,40 @@ final class WorkerTaskPayloadCodecTest extends TestCase
             $transport->requests,
             static fn (array $request): bool => str_ends_with($request['uri'], '/fail'),
         )));
+    }
+
+    #[DataProvider('workerPaths')]
+    public function testDecodedMapsBindToNativeArrayParameters(string $path): void
+    {
+        $handlerCalls = 0;
+        $inspect = static function (array $empty, ?array $numeric, AvroMapValue $original) use (&$handlerCalls): string {
+            self::assertSame([], $empty);
+            self::assertSame([42 => 'answer'], $numeric);
+            self::assertSame([['42', 'answer']], $original->pairs);
+            ++$handlerCalls;
+
+            return 'bound';
+        };
+        $handler = match ($path) {
+            'workflow' => static fn (WorkflowContext $context, array $empty, ?array $numeric, AvroMapValue $map): string => $inspect($empty, $numeric, $map),
+            'activity' => static fn (ActivityContext $context, array $empty, ?array $numeric, AvroMapValue $map): string => $inspect($empty, $numeric, $map),
+            default => static fn (QueryContext $context, array $empty, ?array $numeric, AvroMapValue $map): string => $inspect($empty, $numeric, $map),
+        };
+        $numeric = AvroMapValue::fromPairs([['42', 'answer']]);
+        $arguments = (new AvroPayloadCodec())->envelope([AvroMapValue::fromPairs([]), $numeric, $numeric]);
+        [$worker, $transport] = $this->workerForTask(
+            $path,
+            $this->task($path, ['present' => true, 'value' => 'avro'], $arguments),
+            $handlerCalls,
+            [$path => $handler],
+        );
+
+        self::assertTrue($worker->tick(0));
+        self::assertSame(1, $handlerCalls);
+        self::assertCount(1, array_filter(
+            $transport->requests,
+            static fn (array $request): bool => str_ends_with($request['uri'], '/complete'),
+        ));
     }
 
     /** @return iterable<string, array{array{present: bool, value?: mixed}}> */
@@ -189,13 +224,14 @@ final class WorkerTaskPayloadCodecTest extends TestCase
 
     /**
      * @param array<string, mixed> $task
+     * @param array<string, \Closure> $handlers
      * @return array{Worker, FakeTransport}
      */
     private function workerForTask(
         string $path,
         array $task,
         int &$handlerCalls,
-        ?\Closure $activityHandler = null,
+        array $handlers = [],
     ): array {
         $delivered = false;
         $transport = new FakeTransport(handler: static function (
@@ -254,7 +290,7 @@ final class WorkerTaskPayloadCodecTest extends TestCase
         $worker
             ->registerWorkflow(
                 'codec.workflow',
-                static function (WorkflowContext $context, mixed $input = null) use (&$handlerCalls): string {
+                $handlers['workflow'] ?? static function (WorkflowContext $context, mixed $input = null) use (&$handlerCalls): string {
                     ++$handlerCalls;
 
                     return 'workflow-complete';
@@ -263,7 +299,7 @@ final class WorkerTaskPayloadCodecTest extends TestCase
             ->registerUpdate(
                 'codec.workflow',
                 'increment',
-                static function (QueryContext $context, int $value = 0) use (&$handlerCalls): int {
+                $handlers['update'] ?? static function (QueryContext $context, int $value = 0) use (&$handlerCalls): int {
                     ++$handlerCalls;
 
                     return $value + 1;
@@ -271,7 +307,7 @@ final class WorkerTaskPayloadCodecTest extends TestCase
             )
             ->registerActivity(
                 'codec.activity',
-                $activityHandler ?? static function (
+                $handlers['activity'] ?? static function (
                     ActivityContext $context,
                     mixed $input = null,
                 ) use (&$handlerCalls): string {
@@ -283,7 +319,7 @@ final class WorkerTaskPayloadCodecTest extends TestCase
             ->registerQuery(
                 'codec.workflow',
                 'status',
-                static function (QueryContext $context, mixed $input = null) use (&$handlerCalls): string {
+                $handlers['query'] ?? static function (QueryContext $context, mixed $input = null) use (&$handlerCalls): string {
                     ++$handlerCalls;
 
                     return 'query-complete';
