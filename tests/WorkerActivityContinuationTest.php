@@ -110,7 +110,7 @@ final class WorkerActivityContinuationTest extends TestCase
     }
 
     #[DataProvider('ordinaryPaths')]
-    public function testUnsupportedOrDisabledContinuationKeepsTheOrdinaryCompletion(bool $enabled, mixed $contract, ?array $history): void
+    public function testUnsupportedOrDisabledContinuationKeepsTheOrdinaryCompletion(?bool $enabled, mixed $contract, ?array $history): void
     {
         $calls = [];
         $transport = self::transport(static fn (): array => self::accepted(), $contract, $history);
@@ -119,11 +119,15 @@ final class WorkerActivityContinuationTest extends TestCase
         self::assertTrue($worker->tick(0));
         self::assertSame([], self::requests($transport, '/continuation/complete'));
         self::assertCount(1, self::requests($transport, '/activity-tasks/activity/complete'));
+        if ($enabled !== true) {
+            self::assertSame([], self::requests($transport, '/continuation/history'), 'Only the explicit option uses v1.');
+        }
     }
 
     public static function ordinaryPaths(): iterable
     {
         yield 'option off' => [false, self::CONTRACT, null];
+        yield 'option omitted on a v1-only Server' => [null, self::CONTRACT, null];
         yield 'no capability' => [true, null, null];
         yield 'other version' => [true, ['version' => 2] + self::CONTRACT, null];
         yield 'ineligible run' => [true, self::CONTRACT, ['task_id' => 'activity', 'activity_attempt_id' => 'activity-attempt',
@@ -187,7 +191,7 @@ final class WorkerActivityContinuationTest extends TestCase
     }
 
     /** @param list<\DurableWorkflow\Worker\Interceptor\WorkerInterceptor> $interceptors */
-    private static function worker(FakeTransport $transport, array &$calls, \Closure $workflow, bool $enabled = true, array $interceptors = []): Worker
+    private static function worker(FakeTransport $transport, array &$calls, \Closure $workflow, ?bool $enabled = true, array $interceptors = []): Worker
     {
         $worker = new Worker(new Client('https://continuation.invalid', transport: $transport), 'queue', workerId: 'worker',
             enableActivityContinuation: $enabled, interceptors: $interceptors);
