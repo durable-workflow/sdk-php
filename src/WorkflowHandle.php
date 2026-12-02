@@ -10,7 +10,7 @@ use InvalidArgumentException;
 use LogicException;
 
 /** Operations bound to one stable workflow ID and, optionally, its originally selected run. */
-final class WorkflowHandle implements WorkflowHandleInterface
+final class WorkflowHandle implements CancellableWorkflowHandle
 {
     public function __construct(
         private readonly Client $client,

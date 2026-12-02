@@ -9,6 +9,8 @@ use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClient;
 use DurableWorkflow\Bridge\Laravel\Testing\LaravelWorkflowClientFake;
 use DurableWorkflow\Bridge\Laravel\WorkflowStartOptions;
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\Client;
+use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Testing\AssertionFailed;
 use DurableWorkflow\Testing\WorkflowClientFake;
 use InvalidArgumentException;
@@ -58,6 +60,70 @@ final class LaravelWorkflowClientTest extends TestCase
             taskQueue: 'priority-laravel-workers',
         );
         self::addToAssertionCount(1);
+    }
+
+    public function testAnUnregisteredProtocolTypeStartsWithLaravelDefaultsAndAcceptsOptions(): void
+    {
+        $transport = new FakeTransport([[], ['run_id' => 'invoice-run']]);
+        $runtime = new Client('http://localhost:8080', transport: $transport);
+        $client = new LaravelWorkflowClient($runtime, $this->configuration([]));
+
+        $handle = $client->start('billing.close_invoice', ['invoice-1']);
+        $second = $client->start(
+            'billing.close_invoice',
+            ['invoice-2'],
+            workflowId: 'invoice-2-close',
+            options: new WorkflowStartOptions(taskQueue: 'billing-priority', runTimeoutSeconds: 120),
+        );
+
+        self::assertMatchesRegularExpression('/^billing-close-invoice-[0-9a-f]{24}$/', $handle->workflowId);
+        self::assertSame('invoice-run', $second->selectedRunId);
+        $firstRequest = $transport->requests[0];
+        self::assertSame('POST', $firstRequest['method']);
+        self::assertStringEndsWith('/workflows', $firstRequest['uri']);
+        self::assertSame('billing.close_invoice', $firstRequest['body']['workflow_type']);
+        self::assertSame('laravel-workers', $firstRequest['body']['task_queue']);
+        self::assertSame($handle->workflowId, $firstRequest['body']['workflow_id']);
+        self::assertSame(['invoice-1'], $runtime->decodePayload($firstRequest['body']['input'], 'workflow_input'));
+        self::assertSame('invoice-2-close', $transport->requests[1]['body']['workflow_id']);
+        self::assertSame('billing-priority', $transport->requests[1]['body']['task_queue']);
+        self::assertSame(120, $transport->requests[1]['body']['run_timeout_seconds']);
+    }
+
+    public function testCancellationUsesTheDurableIdWithoutARegisteredService(): void
+    {
+        $transport = new FakeTransport([[]]);
+        $runtime = new Client('http://localhost:8080', transport: $transport);
+        $client = new LaravelWorkflowClient($runtime, $this->configuration([]));
+
+        $client->cancel('invoice 1', 'invoice reopened');
+
+        self::assertSame('POST', $transport->requests[0]['method']);
+        self::assertStringEndsWith('/workflows/invoice%201/cancel', $transport->requests[0]['uri']);
+        self::assertSame(['reason' => 'invoice reopened'], $transport->requests[0]['body']);
+    }
+
+    public function testTheLaravelFakeRecordsProtocolStartsAndIdAddressedOperations(): void
+    {
+        $id = 'invoice-1-close';
+        $fake = (new LaravelWorkflowClientFake($this->configuration([])))
+            ->setQueryResult($id, 'status', 'awaiting approval')
+            ->setUpdateResult($id, 'revise', 'revised');
+
+        $fake->start('billing.close_invoice', ['invoice-1'], workflowId: $id);
+        $fake->signal($id, 'approved', ['Ada']);
+        self::assertSame('awaiting approval', $fake->query($id, 'status'));
+        self::assertSame('revised', $fake->update($id, 'revise', ['corrected total']));
+        $fake->cancel($id, 'invoice reopened');
+
+        $handle = $fake->workflow($id, 'invoice-run');
+        self::assertSame($id, $handle->workflowId);
+        self::assertSame('invoice-run', $handle->selectedRunId);
+        $fake->assertWorkflowStarted('billing.close_invoice', ['invoice-1'], workflowId: $id);
+        $fake->assertSignalSent($id, 'approved', ['Ada']);
+        $fake->assertQueryRequested($id, 'status', []);
+        $fake->assertUpdateRequested($id, 'revise', ['corrected total']);
+        $fake->assertCancellationRequested($id, 'invoice reopened');
     }
 
     public function testLaravelFakeArrangesAndAssertsTheSameClassShapedCall(): void

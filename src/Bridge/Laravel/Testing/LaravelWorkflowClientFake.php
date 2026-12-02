@@ -5,15 +5,15 @@ declare(strict_types=1);
 namespace DurableWorkflow\Bridge\Laravel\Testing;
 
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClient;
-use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface;
+use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
 use DurableWorkflow\Bridge\Laravel\WorkflowServiceResolver;
 use DurableWorkflow\Bridge\Laravel\WorkflowStartOptions;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Testing\WorkflowClientFake;
 use DurableWorkflow\WorkflowHandleInterface;
 
-/** Laravel-native fake for class-shaped workflow starts and handles. */
-final class LaravelWorkflowClientFake implements LaravelWorkflowClientInterface
+/** Laravel-native fake for workflow starts and operations. */
+final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterface
 {
     private readonly WorkflowClientFake $client;
     private readonly WorkflowServiceResolver $services;
@@ -33,7 +33,7 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowClientInterface
     }
 
     /**
-     * @param class-string $workflowService
+     * @param string $workflowService An attributed service class or a protocol workflow type.
      * @param list<mixed> $input
      */
     public function start(
@@ -52,6 +52,37 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowClientInterface
         ?string $selectedRunId = null,
     ): WorkflowHandleInterface {
         return $this->workflows->handle($workflowService, $workflowId, $selectedRunId);
+    }
+
+    public function workflow(string $workflowId, ?string $runId = null): WorkflowHandleInterface
+    {
+        return $this->workflows->workflow($workflowId, $runId);
+    }
+
+    public function signal(string $workflowId, string $name, array $arguments = []): void
+    {
+        $this->workflows->signal($workflowId, $name, $arguments);
+    }
+
+    public function query(string $workflowId, string $name, array $arguments = []): mixed
+    {
+        return $this->workflows->query($workflowId, $name, $arguments);
+    }
+
+    public function update(
+        string $workflowId,
+        string $name,
+        array $arguments = [],
+        string $waitFor = 'completed',
+        ?int $waitTimeoutSeconds = null,
+        ?string $requestId = null,
+    ): mixed {
+        return $this->workflows->update($workflowId, $name, $arguments, $waitFor, $waitTimeoutSeconds, $requestId);
+    }
+
+    public function cancel(string $workflowId, ?string $reason = null): void
+    {
+        $this->workflows->cancel($workflowId, $reason);
     }
 
     public function setWorkflowResult(string $workflowId, mixed $result): self
@@ -76,7 +107,7 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowClientInterface
     }
 
     /**
-     * @param class-string $workflowService
+     * @param string $workflowService An attributed service class or a protocol workflow type.
      * @param list<mixed>|null $input
      */
     public function assertWorkflowStarted(
@@ -87,7 +118,7 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowClientInterface
     ): void {
         $options ??= new WorkflowStartOptions();
         $this->client->assertWorkflowStarted(
-            $this->services->workflowType($workflowService, $options->workflowType),
+            $this->services->startType($workflowService, $options->workflowType),
             $input,
             $workflowId,
             $this->configuration->taskQueue($options->taskQueue),
@@ -115,6 +146,11 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowClientInterface
     public function assertResultRequested(string $workflowId): void
     {
         $this->client->assertResultRequested($workflowId);
+    }
+
+    public function assertCancellationRequested(string $workflowId, ?string $reason = null): void
+    {
+        $this->client->assertCancellationRequested($workflowId, $reason);
     }
 
     /** Framework-neutral fake retained for the low-level injectable interface. */

@@ -14,9 +14,11 @@ use DurableWorkflow\Bridge\Event\WorkerDiagnosticEvent;
 use DurableWorkflow\Bridge\Laravel\DurableWorkflowServiceProvider;
 use DurableWorkflow\Bridge\Laravel\Facades\DurableWorkflow as DurableWorkflowFacade;
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface;
+use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
 use DurableWorkflow\Bridge\Laravel\WorkerFactory;
 use DurableWorkflow\Bridge\Laravel\WorkflowStartOptions;
 use DurableWorkflow\Client;
+use DurableWorkflow\Testing\TestWorkflowHandle;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker\ActivityContext;
@@ -275,6 +277,9 @@ $provider = new DurableWorkflowServiceProvider($app);
 $provider->register();
 
 $applicationService = $app->make(LaravelInjectedApplicationService::class);
+if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
+    $app->make(LaravelWorkflowOperationsInterface::class);
+}
 if ($app->resolved(Client::class)
     || $app->make(WorkflowClientInterface::class) !== $applicationService->client
     || $applicationService->client instanceof Client
@@ -600,6 +605,30 @@ $fake->assertWorkflowStarted(
     workflowId: 'laravel-greeting-priority',
     options: new WorkflowStartOptions(taskQueue: 'priority-laravel-workers'),
 );
+
+if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
+    if ($app->make(LaravelWorkflowOperationsInterface::class) !== $fake) {
+        throw new RuntimeException('Laravel testing fake did not replace the workflow operations interface.');
+    }
+    $id = 'invoice-close';
+    $fake->setQueryResult($id, 'status', 'open')->setUpdateResult($id, 'revise', 'revised');
+    DurableWorkflowFacade::start('billing.close_invoice', ['invoice-1'], workflowId: $id);
+    DurableWorkflowFacade::signal($id, 'approve', ['Grace']);
+    /** @var TestWorkflowHandle $selected */
+    $selected = DurableWorkflowFacade::workflow($id, 'invoice-run');
+    if ($selected->selectedRunId !== 'invoice-run'
+        || DurableWorkflowFacade::query($id, 'status') !== 'open'
+        || DurableWorkflowFacade::update($id, 'revise', ['new-date']) !== 'revised'
+    ) {
+        throw new RuntimeException('Laravel facade did not expose ID-addressed operations.');
+    }
+    DurableWorkflowFacade::cancel($id, 'reopened');
+    $fake->assertWorkflowStarted('billing.close_invoice', ['invoice-1'], workflowId: $id);
+    $fake->assertSignalSent($id, 'approve', ['Grace']);
+    $fake->assertQueryRequested($id, 'status', []);
+    $fake->assertUpdateRequested($id, 'revise', ['new-date']);
+    $fake->assertCancellationRequested($id, 'reopened');
+}
 
 // The installed compatibility probe also runs against published SDKs that predate the worker ID option.
 if ((new ReflectionMethod(WorkerFactory::class, 'make'))->getNumberOfParameters() > 1) {

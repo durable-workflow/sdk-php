@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DurableWorkflow\Bridge\Laravel;
+
+use DurableWorkflow\WorkflowHandleInterface;
+
+/** Laravel workflow operations addressed by durable workflow ID. */
+interface LaravelWorkflowOperationsInterface extends LaravelWorkflowClientInterface
+{
+    public function workflow(string $workflowId, ?string $runId = null): WorkflowHandleInterface;
+
+    /** @param list<mixed> $arguments */
+    public function signal(string $workflowId, string $name, array $arguments = []): void;
+
+    /** @param list<mixed> $arguments */
+    public function query(string $workflowId, string $name, array $arguments = []): mixed;
+
+    /** @param list<mixed> $arguments */
+    public function update(
+        string $workflowId,
+        string $name,
+        array $arguments = [],
+        string $waitFor = 'completed',
+        ?int $waitTimeoutSeconds = null,
+        ?string $requestId = null,
+    ): mixed;
+
+    public function cancel(string $workflowId, ?string $reason = null): void;
+}
