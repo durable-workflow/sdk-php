@@ -6,6 +6,23 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.43.0] - 2026-12-02
+
+### Laravel
+
+- Use `DurableWorkflow::signalUrl()` to create expiring links for a specific
+  workflow run. GET and HEAD show a confirmation page. POST delivers the
+  signal with a durable request ID so repeated submissions record it once
+  (#571).
+- Failed signed-link deliveries log the workflow ID, run ID, signal, and
+  reason. Signal arguments and signatures stay out of diagnostic logs (#593).
+
+### Local activities
+
+- On Native servers that advertise local activity failure details v1, the
+  worker can record an `ActivityFailure` with bounded Avro details. The
+  workflow sees the same details in the first catch and on cold replay (#549).
+
 ## [3.42.1] - 2026-12-02
 
 ### Fixed
@@ -2235,7 +2252,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.43.0...HEAD
+[3.43.0]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...3.43.0
 [3.42.1]: https://github.com/durable-workflow/sdk-php/compare/3.42.0...3.42.1
 [3.42.0]: https://github.com/durable-workflow/sdk-php/compare/3.41.1...3.42.0
 [3.41.1]: https://github.com/durable-workflow/sdk-php/compare/3.41.0...3.41.1
