@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-local-activity-argument-mismatch",
+  "protocol_version": "1.20",
+  "fixture_revision": 1,
+  "bindings": ["php"],
+  "workflow": {"type": "golden.local-activity-argument-mismatch"},
+  "command_sequence": [
+    {
+      "type": "record_local_activity",
+      "exception_type": "ActivityArgumentsMismatch",
+      "message": "Activity local.fail argument $amount expects int, received missing.",
+      "non_retryable": true,
+      "attempts": [{"attempt_number": 1, "outcome": "failed"}]
+    },
+    {"type": "complete_workflow", "result": true}
+  ],
+  "expected": {
+    "command_sequence": [
+      {"type": "record_local_activity", "non_retryable": true},
+      {"type": "complete_workflow", "result": true}
+    ]
+  }
+}

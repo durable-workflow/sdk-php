@@ -12,6 +12,7 @@ final class ActivityExecutionFailure extends RuntimeException
     /**
      * @param array<string, mixed>|null $originalDiagnostics
      * @param array<string, mixed>|null $details
+     * @param array{codec: 'avro', blob: string}|null $localFailureDetails
      */
     public function __construct(
         string $message,
@@ -25,6 +26,7 @@ final class ActivityExecutionFailure extends RuntimeException
         public readonly ?array $originalDiagnostics = null,
         public readonly bool $nonRetryable = false,
         public readonly ?array $details = null,
+        public readonly ?array $localFailureDetails = null,
     ) {
         parent::__construct($message);
     }

@@ -22,6 +22,7 @@ use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
+use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityHeartbeatResume;
 use DurableWorkflow\Worker\ActivityLeaseProcess;
@@ -200,6 +201,7 @@ final class Worker
     private string|false|null $nativeServerVersion = null;
     private bool $groupedConditionWaitsAdvertised = false;
     private bool $selectionChildAwaitAdvertised = false;
+    private ?int $localActivityFailureDetailsMaxBytes = null;
     private ?ActivityLeaseProcess $activityLeaseProcess = null;
     private ?ActivityLeaseProcess $activityLeaseHelper = null;
     /** @var array<string, mixed>|null The activity claim whose lease maintenance is starting. */
@@ -1622,6 +1624,7 @@ final class Worker
     {
         $this->rememberWorkflowMemoCapability($response);
         $capabilities = $response['server_capabilities'] ?? null;
+        $this->localActivityFailureDetailsMaxBytes = LocalActivityFailureDetails::limit($capabilities);
         $this->rememberCarriedPollCapabilities($response);
         $supportedCommands = is_array($capabilities) ? ($capabilities['supported_workflow_task_commands'] ?? null) : null;
         $this->serviceOperationsSupported = is_array($supportedCommands)
@@ -5671,6 +5674,7 @@ final class Worker
         if ($this->client->payloadProtection() !== null) {
             throw new PayloadProtectionException('payload_envelope_unsupported');
         }
+        $failureDetailsMaxBytes = $this->localActivityFailureDetailsMaxBytes;
         $this->workflowExecutedLocalActivity = true;
         $options = WorkflowCommand::canonicalLocalActivityOptions($options);
         $handler = $this->activities[$activityType] ?? null;
@@ -5858,7 +5862,9 @@ final class Worker
                             throw new WorkflowClaimAborted('Worker registration heartbeat failed during local execution.', previous: $error);
                         }
                     };
-                    $result = (new CooperativeActivityExecutor($this->client->payloadCodec()))->execute(
+                    $result = (new CooperativeActivityExecutor(
+                        $this->client->payloadCodec(), localFailureDetailsMaxBytes: $failureDetailsMaxBytes,
+                    ))->execute(
                         $callback,
                         static function (array $details) use ($localHeartbeat): mixed {
                             $localHeartbeat($details);
@@ -6007,12 +6013,21 @@ final class Worker
                 }
 
                 $localFailureSizes['message'] = $localFailureSizes['attempts'][$attemptNumber - 1];
+                $failureDetails = match (true) {
+                    $failureDetailsMaxBytes === null || $timedOut || $cancelled || $invalidReport => null,
+                    $exception instanceof ActivityExecutionFailure => $exception->localFailureDetails,
+                    $exception instanceof ActivityFailure => LocalActivityFailureDetails::encode(
+                        $this->client->payloadCodec(), $exception->details, $failureDetailsMaxBytes,
+                    ),
+                    default => null,
+                };
                 return $this->client->normalizeLocalFailure([
                     'outcome' => $cancelled ? 'cancelled' : ($timedOut ? 'timed_out' : 'failed'),
                     'message' => $message,
                     'exception_type' => $type,
                     'non_retryable' => $isNonRetryable,
                     ...($timeoutKind === null ? [] : ['timeout_kind' => $timeoutKind]),
+                    ...($failureDetails === null ? [] : ['failure_details' => $failureDetails]),
                     'attempts' => $attempts,
                 ], $localFailureSizes);
             }
@@ -6816,16 +6831,36 @@ final class Worker
      */
     private function invokeActivity(callable $handler, ActivityContext $context, array $arguments, array $fields, bool $local = false, ?array $authorizedTask = null): mixed
     {
+        $invoke = static function (ActivityContext $activityContext, array $values) use ($handler): mixed {
+            $activityType = $activityContext->activityType;
+            try {
+                $values = WorkflowEntryArguments::validate($handler, $values, $activityType);
+            } catch (WorkflowEntryArgumentsMismatch $failure) {
+                throw ActivityFailure::nonRetryable(
+                    'ActivityArgumentsMismatch',
+                    sprintf(
+                        'Activity %s argument $%s expects %s, received %s.',
+                        $activityType,
+                        $failure->parameter,
+                        $failure->expectedType,
+                        $failure->actualType,
+                    ),
+                );
+            }
+
+            return $handler($activityContext, ...$values);
+        };
+        $run = static fn (): mixed => $invoke($context, $arguments);
         if (!$this->interceptors->isEmpty()) {
             $intercepted = new ActivityInterceptorContext($this->workerId, $this->taskQueue, $this->client->namespace,
                 $local ? [] : ($authorizedTask ?? []), $context->activityType, $arguments, $context->attemptNumber,
                 $context->taskId, $context->activityAttemptId, $context->workflowId, $context->runId, $local, $context,
                 $this->client->observabilityContextAvailable());
-            $handler = fn (ActivityContext $context, mixed ...$arguments): mixed => $this->interceptors->activity(
-                $intercepted, static fn (ActivityInterceptorContext $ctx): mixed => $handler($ctx->activityContext, ...$ctx->arguments));
+            $run = fn (): mixed => $this->interceptors->activity(
+                $intercepted, static fn (ActivityInterceptorContext $ctx): mixed => $invoke($ctx->activityContext, $ctx->arguments));
         }
         if ($this->telemetry === null) {
-            return $handler($context, ...$arguments);
+            return $run();
         }
         $fields['activity_type'] = $context->activityType;
         $fields['activity_attempt_id'] = $context->activityAttemptId;
@@ -6834,7 +6869,7 @@ final class Worker
         $scope = !$local && $authorizedTask !== null && $this->client->observabilityContextAvailable()
             ? $this->telemetry->enterTask('activity', $authorizedTask, $this->client->namespace, $this->taskQueue) : null;
         try {
-            return $this->telemetry->activity($fields, fn () => $handler($context, ...$arguments), $local);
+            return $this->telemetry->activity($fields, $run, $local);
         } finally {
             $scope?->__invoke();
         }

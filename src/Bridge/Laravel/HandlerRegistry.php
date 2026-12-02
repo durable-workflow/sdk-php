@@ -15,6 +15,7 @@ final class HandlerRegistry
 {
     /** @var array{discovered: list<string>, unregistered: list<string>}|null */
     private ?array $inventory = null;
+    private bool $usingCache = false;
 
     public function __construct(
         private readonly Application $app,
@@ -34,6 +35,11 @@ final class HandlerRegistry
         return $this->inventory()['unregistered'];
     }
 
+    public function usingCache(): bool
+    {
+        return $this->usingCache;
+    }
+
     public function cache(): void
     {
         $options = $this->options();
@@ -46,6 +52,7 @@ final class HandlerRegistry
         $inventory = $this->scan(...$options);
         $this->writeCache(json_encode(['configuration' => $this->fingerprint($options)] + $inventory, JSON_THROW_ON_ERROR));
         $this->inventory = $inventory;
+        $this->usingCache = true;
     }
 
     public function clear(): void
@@ -55,6 +62,7 @@ final class HandlerRegistry
             throw new RuntimeException('Unable to delete the Durable Workflow handler cache.');
         }
         $this->inventory = null;
+        $this->usingCache = false;
     }
 
     /** @return array{discovered: list<string>, unregistered: list<string>} */
@@ -70,6 +78,8 @@ final class HandlerRegistry
 
         $cached = $this->readCache($this->fingerprint($options));
         if ($cached !== null) {
+            $this->usingCache = true;
+
             return $this->inventory = $cached;
         }
         if ($this->app->bound('env') && $this->app->environment('production')) {
