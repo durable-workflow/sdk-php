@@ -16,6 +16,8 @@ use Psr\Log\NullLogger;
 /** Auto-discovered Laravel registration for the optional service-mode bridge. */
 final class DurableWorkflowServiceProvider extends ServiceProvider
 {
+    private bool $reportedDevelopmentCredential = false;
+
     public function register(): void
     {
         $version = InstalledVersions::isInstalled('laravel/framework')
@@ -45,8 +47,10 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
         });
         $this->app->singleton(
             Client::class,
-            static fn ($app): Client => ProcessCredentialResolver::applicationClient(
+            fn ($app): Client => ProcessCredentialResolver::applicationClient(
                 $app->make(ServiceConfiguration::class),
+                environment: $this->localEnvironment(),
+                onDevelopmentFallback: $this->reportDevelopmentCredential(...),
             ),
         );
         $this->app->singleton(
@@ -75,18 +79,41 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
                 ? $app->make(LoggerInterface::class)
                 : new NullLogger();
             $events = $app->bound(Dispatcher::class) ? $app->make(Dispatcher::class) : null;
+            $configuration = $app->make(ServiceConfiguration::class);
+            $environment = $this->localEnvironment();
 
             return new WorkerFactory(
                 $app,
-                $app->make(ServiceConfiguration::class),
-                ProcessCredentialResolver::workerClient($app->make(ServiceConfiguration::class)),
+                $configuration,
+                ProcessCredentialResolver::workerClient(
+                    $configuration,
+                    environment: $environment,
+                    onDevelopmentFallback: $this->reportDevelopmentCredential(...),
+                ),
                 $logger,
                 $events,
-                ProcessCredentialResolver::workerCredentialRole(),
+                ProcessCredentialResolver::workerCredentialRole($configuration, $environment),
                 $app->bound(\DurableWorkflow\Telemetry\ExecutionTelemetry::class)
                     ? $app->make(\DurableWorkflow\Telemetry\ExecutionTelemetry::class) : null,
             );
         });
+    }
+
+    private function localEnvironment(): ?string
+    {
+        return $this->app->bound('env') && $this->app->environment('local') ? 'local' : null;
+    }
+
+    private function reportDevelopmentCredential(ServiceConfiguration $configuration): void
+    {
+        if ($this->reportedDevelopmentCredential || !$this->app->bound(LoggerInterface::class)) {
+            return;
+        }
+        $this->reportedDevelopmentCredential = true;
+        $this->app->make(LoggerInterface::class)->info(
+            'Durable Workflow is using the default credential for the loopback development Server.',
+            ['runtime_url' => RuntimeDiagnostics::displayUrl($configuration->endpoint), 'namespace' => $configuration->namespace],
+        );
     }
 
     public function boot(): void

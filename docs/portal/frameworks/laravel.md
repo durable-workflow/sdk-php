@@ -234,6 +234,24 @@ the service namespace already owns.
 
 <span id="service-mode"></span>
 
+## Run the service-mode app locally
+
+Start the local runtime with `dw server:start-dev`. A Laravel app in the
+`local` environment can use the default loopback URL and `default` namespace
+without setting a Durable Workflow credential. The bridge uses the local
+runtime's `dev-token` only for `localhost`, `127.0.0.1`, or `::1`, and logs
+once when it selects that credential. An explicitly configured credential
+takes precedence.
+
+Add `php artisan durable-workflow:worker` as another process in the `dev`
+script in `composer.json`, then run `composer run dev`. Restart the worker
+after changing workflow or activity code so it loads the new handlers.
+
+For a separate runtime, set `DURABLE_WORKFLOW_RUNTIME_URL` and use
+`DURABLE_WORKFLOW_CLIENT_TOKEN` for the application and
+`DURABLE_WORKFLOW_WORKER_TOKEN` for the worker, or set a shared
+`DURABLE_WORKFLOW_TOKEN` for a self-hosted runtime that uses one credential.
+
 ## Build the service-mode form as Laravel services
 
 Without a configured queue, the Laravel service integration uses the shared
