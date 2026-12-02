@@ -14,7 +14,7 @@ use Traversable;
 /**
  * Explicit adapter for Avro maps that PHP arrays cannot represent faithfully.
  *
- * @implements ArrayAccess<int|string, mixed>
+ * @implements ArrayAccess<mixed, mixed>
  * @implements IteratorAggregate<string, mixed>
  * @phpstan-type Entry array{0: string, 1: mixed}
  */

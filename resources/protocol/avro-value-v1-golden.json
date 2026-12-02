@@ -16,8 +16,11 @@
     {"name": "array", "kind": "array", "wire_base64": "wwHioz3/VYAiNwwMAAIBBA4GAAAAAAAAHEAIBAD/Cgh0ZXh0AA=="},
     {"name": "map", "kind": "map", "wire_base64": "wwHioz3/VYAiNw4EAmEEAgJiDAICAAAA"},
     {"name": "map_empty", "kind": "map", "wire_base64": "wwHioz3/VYAiNw4A"},
+    {"name": "list_empty", "kind": "array", "wire_base64": "wwHioz3/VYAiNwwA"},
     {"name": "map_key_0", "kind": "map", "wire_base64": "wwHioz3/VYAiNw4CAjAKCHplcm8A"},
+    {"name": "map_key_42", "kind": "map", "wire_base64": "wwHioz3/VYAiNw4CBDQyCgxhbnN3ZXIA"},
     {"name": "map_keys_0_1", "kind": "map", "wire_base64": "wwHioz3/VYAiNw4EAjAKCHplcm8CMQoGb25lAA=="},
+    {"name": "nested_empty_collections", "kind": "map", "wire_base64": "wwHioz3/VYAiNw4ECGxpc3QMAAZtYXAOAAA="},
     {"name": "nested", "kind": "map", "wire_base64": "wwHioz3/VYAiNw4CCml0ZW1zDAYOAg5lbmFibGVkAgEACApieXRlcwYAAAAAAAAEwAAA"}
   ],
   "alternate_map_orders": [
