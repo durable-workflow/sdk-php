@@ -22,7 +22,7 @@ workload-specific. The [report](qualification/report.md) gives the measured
 costs, limits and earlier failed runs.
 
 The application uses the normally published SDK. Durable workflow and activity
-polling runs in the separate `durable-workflow:worker` CLI container. HTTP
+polling runs in the separate `durable-workflow:work` CLI container. HTTP
 workers only submit and inspect runtime operations. Server or Cloud owns durable
 history, timers, task leases and recovery.
 
