@@ -580,6 +580,13 @@ final class ReplayRegressionConsumer
             return;
         }
 
+        if ($workflowType === 'golden.local-activity-exact-retry-type') {
+            require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
+            \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
+
+            return;
+        }
+
         if ($workflowType === 'golden.timeout-cleanup-marker') {
             // Server #1201: replay a delivered timeout-cleanup interruption and
             // project the portable fail_workflow marker the Worker would send,
