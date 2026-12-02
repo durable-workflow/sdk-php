@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use Closure;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
 use DurableWorkflow\Worker\CooperativeActivityExecutor;
 use DurableWorkflow\Worker\CooperativeCancellationObserved;
@@ -569,6 +570,26 @@ final class CooperativeActivityExecutorTest extends TestCase
             self::assertSame('business failure', $error->getMessage());
             self::assertSame(RuntimeException::class, $error->originalType);
             self::assertFalse($error->duringEncoding);
+        }
+    }
+
+    public function testTypedFailureRetainsItsFlagAndAvroDetailsAcrossTheProcessBoundary(): void
+    {
+        $details = ['receipt' => AvroBinaryValue::fromBytes("\x00\xff")];
+        try {
+            $this->executor()->execute(
+                static function () use ($details): never {
+                    throw ActivityFailure::nonRetryable('ledger.period_closed', 'Period closed.', $details);
+                },
+                static fn (array $details): mixed => null,
+                static function (): void {},
+            );
+            self::fail('Callback failure was accepted as success.');
+        } catch (ActivityExecutionFailure $error) {
+            self::assertSame('ledger.period_closed', $error->originalType);
+            self::assertSame('Period closed.', $error->getMessage());
+            self::assertTrue($error->nonRetryable);
+            self::assertEquals($details, $error->details);
         }
     }
 
