@@ -406,7 +406,7 @@ Native Server and queue. Set `DURABLE_WORKFLOW_RUNTIME_URL`,
 processes. Set `DURABLE_WORKFLOW_CLIENT_TOKEN` for the PHP driver.
 
 Build and start the Rust worker with
-`cargo run --manifest-path tests/Integration/polyglot-activity-failure/Cargo.toml`.
+`cargo run --locked --manifest-path tests/Integration/polyglot-activity-failure/Cargo.toml`.
 With that worker polling, run
 `php tests/Integration/polyglot-activity-failure/run.php /path/to/vendor/autoload.php`
 using an exact installed PHP SDK with `ActivityFailure` and PHP's `pcntl` and
