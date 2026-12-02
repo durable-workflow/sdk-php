@@ -165,6 +165,15 @@ function assertWorkerActivityContinuation(DurableWorkflow\Worker $worker, ?bool 
     }
 }
 
+if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_QUEUE')) {
+    $config = new \DurableWorkflow\Bridge\Symfony\DependencyInjection\Configuration();
+    $processor = new \Symfony\Component\Config\Definition\Processor();
+    if ($processor->processConfiguration($config, [[]])['task_queue'] !== 'default'
+        || $processor->processConfiguration($config, [['task_queue' => 'php-workers']])['task_queue'] !== 'php-workers') {
+        throw new RuntimeException('Symfony did not retain the shared default and explicit queue settings.');
+    }
+}
+
 $container = new ContainerBuilder();
 $container->register(SymfonyGreetingDependency::class, SymfonyGreetingDependency::class)->setPublic(true);
 $container->register(CompatAuditSink::class, CompatAuditSink::class)->setPublic(true);

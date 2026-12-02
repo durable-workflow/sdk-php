@@ -13,6 +13,8 @@ use InvalidArgumentException;
 /** Validated service-mode settings shared by the optional framework bridges. */
 final class ServiceConfiguration
 {
+    public const DEFAULT_TASK_QUEUE = 'default';
+
     /**
      * @param list<string> $handlers
      * @param list<string> $interceptors ordered worker interceptor service names
