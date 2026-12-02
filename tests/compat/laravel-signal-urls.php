@@ -6,6 +6,7 @@ use DurableWorkflow\Bridge\Laravel\Facades\DurableWorkflow;
 use DurableWorkflow\Bridge\Laravel\SignalUrlSigner;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Testing\AssertionFailed;
 use DurableWorkflow\Transport\Transport;
 use Illuminate\Contracts\Http\Kernel;
@@ -13,6 +14,8 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Facade;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Response;
 
 $directory = $argv[1];
@@ -41,6 +44,7 @@ if ($handler instanceof Handler) {
 
 $server = new class implements Transport {
     public bool $supported = true;
+    public ?TransportException $failure = null;
     private int $posts = 0;
     /** @var array<string, array{string, list<mixed>}> */
     public array $signals = [];
@@ -52,6 +56,9 @@ $server = new class implements Transport {
         }
         if ($method !== 'POST' || $body === null) {
             throw new RuntimeException('Unexpected runtime request in signed signal test.');
+        }
+        if ($this->failure !== null) {
+            throw $this->failure;
         }
         ++$this->posts;
         $requestId = $body['request_id'];
@@ -66,12 +73,32 @@ $server = new class implements Transport {
         return $this->posts;
     }
 };
+$logger = new class extends AbstractLogger {
+    /** @var list<array{mixed, string, array<mixed>}> */
+    public array $entries = [];
+
+    public function log($level, string|Stringable $message, array $context = []): void
+    {
+        $this->entries[] = [$level, (string) $message, $context];
+    }
+};
+$app->instance(LoggerInterface::class, $logger);
 $app->instance(Client::class, new Client('https://signed-test.invalid', transport: $server));
 Facade::clearResolvedInstances();
 
-function signedSignalRequest(Kernel $kernel, string $method, string $url, string $body = ''): Response
-{
-    $request = Request::create($url, $method, server: ['REMOTE_ADDR' => '192.0.2.1'], content: $body);
+function signedSignalRequest(
+    Kernel $kernel,
+    string $method,
+    string $url,
+    string $body = '',
+    string $contentType = 'application/octet-stream',
+): Response {
+    $request = Request::create(
+        $url,
+        $method,
+        server: ['REMOTE_ADDR' => '192.0.2.1', 'CONTENT_TYPE' => $contentType],
+        content: $body,
+    );
     $response = $kernel->handle($request);
     $kernel->terminate($request, $response);
 
@@ -103,8 +130,26 @@ assertSignedSignalResponse($head, 200);
 if ($head->getContent() !== '' || $server->postCount() !== 0) {
     throw new RuntimeException('Opening the signed signal link performed a mutation.');
 }
-$badSignature = str_replace('signal=approve', 'signal=reject', $url);
-assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $badSignature), 403);
+foreach ([
+    'workflow_id' => 'another invoice',
+    'run_id' => 'another-run',
+    'signal' => 'reject',
+    'arguments' => '["overridden"]',
+    'request_id' => 'sdk-php-signal-url-'.str_repeat('a', 32),
+    'expires' => (string) (time() + 3600),
+] as $key => $replacement) {
+    $tampered = preg_replace_callback(
+        '/([?&]'.preg_quote($key, '/').'=)[^&]+/',
+        static fn (array $match): string => $match[1].rawurlencode($replacement),
+        $url,
+        1,
+    );
+    if ($tampered === null || $tampered === $url) {
+        throw new RuntimeException("The test did not change the signed {$key}.");
+    }
+    assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $tampered), 403);
+}
+assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $url.'&workflow_id=other'), 403);
 $expired = DurableWorkflow::signalUrl('invoice 1', 'closed-run', 'approve', $arguments, new DateTimeImmutable('-3 minutes'));
 assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $expired), 403);
 assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $url, str_repeat('x', 1025)), 413);
@@ -116,13 +161,48 @@ if ($server->postCount() !== 0) {
 }
 $server->supported = true;
 assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $url), 202);
-assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $url), 202);
+$bodyOverride = json_encode([
+    'workflow_id' => 'another invoice',
+    'run_id' => 'another-run',
+    'signal' => 'reject',
+    'arguments' => ['overridden'],
+], JSON_THROW_ON_ERROR);
+assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $url, $bodyOverride, 'application/json'), 202);
 if ($server->postCount() !== 2 || count($server->signals) !== 1) {
     throw new RuntimeException('The installed route did not reuse the signed request ID.');
 }
 [$requestPath, $wireArguments] = array_values($server->signals)[0];
 if (!str_ends_with($requestPath, '/workflows/invoice%201/runs/closed-run/signal/approve') || $wireArguments !== $arguments) {
     throw new RuntimeException('The installed route changed the signed run target or arguments.');
+}
+
+$expectedWarnings = [
+    501 => 'command_request_keys_unavailable',
+    409 => 'request_id_conflict',
+    410 => 'http_404',
+    502 => 'transport_failure',
+];
+foreach ([[409, 'request_id_conflict', 409], [404, 'run_not_active', 410], [null, null, 502]] as [$http, $reason, $expected]) {
+    $server->failure = new TransportException('Private diagnostic for note <plain>', $http, ['reason' => $reason]);
+    $response = signedSignalRequest($kernel, 'POST', $url);
+    assertSignedSignalResponse($response, $expected);
+    if ($response->getContent() !== 'The signal was not sent.') {
+        throw new RuntimeException('The delivery response exposed a runtime error.');
+    }
+}
+$server->failure = null;
+$expectedLogs = [];
+foreach ($expectedWarnings as $status => $reason) {
+    $expectedLogs[] = ['warning', 'Durable Workflow signed signal delivery failed.', [
+        'workflow_id' => 'invoice 1',
+        'run_id' => 'closed-run',
+        'signal' => 'approve',
+        'status' => $status,
+        'reason' => $reason,
+    ]];
+}
+if ($logger->entries !== $expectedLogs) {
+    throw new RuntimeException('Signed-signal warnings did not keep the authorized target and sanitized reason.');
 }
 
 try {

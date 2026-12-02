@@ -11,6 +11,7 @@ use Illuminate\Contracts\View\Factory;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use JsonException;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Response;
 
 /** @internal Stateless endpoint for one run-specific signed signal. */
@@ -25,8 +26,13 @@ final class SignedSignalController
         'Content-Security-Policy' => "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     ];
 
-    public function __invoke(Request $request, SignalUrlSigner $urls, SignalUrlRuntime $runtime, Factory $views): Response
-    {
+    public function __invoke(
+        Request $request,
+        SignalUrlSigner $urls,
+        SignalUrlRuntime $runtime,
+        Factory $views,
+        LoggerInterface $logger,
+    ): Response {
         if (!$urls->enabled) {
             return $this->response(404);
         }
@@ -53,7 +59,13 @@ final class SignedSignalController
         }
         try {
             if (!$runtime->signalUrlsSupported()) {
-                return $this->response(501, 'Signal URLs require a Server that deduplicates signal request IDs.');
+                return $this->deliveryFailure(
+                    $logger,
+                    $signed,
+                    501,
+                    'command_request_keys_unavailable',
+                    'Signal URLs require a Server that deduplicates signal request IDs.',
+                );
             }
             $runtime->deliverSignedSignal($signed);
         } catch (SignalFailed $error) {
@@ -63,12 +75,41 @@ final class SignedSignalController
                 default => 502,
             };
 
-            return $this->response($status, 'The signal was not sent.');
-        } catch (ServerException|TransportException) {
-            return $this->response(502, 'The signal was not sent.');
+            return $this->deliveryFailure($logger, $signed, $status, $this->failureReason($error));
+        } catch (ServerException $error) {
+            return $this->deliveryFailure($logger, $signed, 502, $this->failureReason($error));
+        } catch (TransportException) {
+            return $this->deliveryFailure($logger, $signed, 502, 'transport_failure');
         }
 
         return $this->response(202);
+    }
+
+    private function failureReason(ServerException $error): string
+    {
+        return match (true) {
+            $error instanceof SignalFailed && $error->isRequestIdConflict() => 'request_id_conflict',
+            $error->status === 0 => 'transport_failure',
+            default => 'http_'.$error->status,
+        };
+    }
+
+    private function deliveryFailure(
+        LoggerInterface $logger,
+        SignedSignal $signed,
+        int $status,
+        string $reason,
+        string $message = 'The signal was not sent.',
+    ): Response {
+        $logger->warning('Durable Workflow signed signal delivery failed.', [
+            'workflow_id' => $signed->workflowId,
+            'run_id' => $signed->runId,
+            'signal' => $signed->signal,
+            'status' => $status,
+            'reason' => $reason,
+        ]);
+
+        return $this->response($status, $message);
     }
 
     private function bodyTooLarge(Request $request): bool
