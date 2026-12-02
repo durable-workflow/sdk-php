@@ -115,11 +115,12 @@ final class LocalActivityFailureDetailsScenario
                 $context->localActivity('ledger.close', options: ['retry_policy' => ['max_attempts' => 3]]);
             } catch (ActivityFailed $failure) {
                 $details = $failure->failure['exception']['details'] ?? null;
+                $codec = new AvroPayloadCodec();
 
                 return [
                     'class' => $failure::class, 'type' => $failure->failureType, 'non_retryable' => $failure->nonRetryable,
                     'codec' => $failure->failure['exception']['details_payload_codec'] ?? null,
-                    'details_hash' => $details === null ? null : hash('sha256', (new AvroPayloadCodec())->decodeEnvelope($details)['text']),
+                    'details_hash' => $details === null ? null : hash('sha256', $codec->encode($codec->decodeEnvelope($details))),
                 ];
             }
 

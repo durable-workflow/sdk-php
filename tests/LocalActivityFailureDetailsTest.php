@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Tests\Support\LocalActivityFailureDetailsScenario;
 use DurableWorkflow\Transport\JsonDocument;
@@ -30,7 +29,7 @@ final class LocalActivityFailureDetailsTest extends TestCase
         self::assertSame($envelope, $observed['commands'][0]['failure_details']);
         $caught = $this->assertFailureAndReplay($observed);
         self::assertSame('avro', $caught['codec']);
-        self::assertSame(hash('sha256', $text), $caught['details_hash']);
+        self::assertSame(hash('sha256', $envelope['blob']), $caught['details_hash']);
     }
 
     /** @return iterable<string, array{bool}> */
@@ -62,20 +61,27 @@ final class LocalActivityFailureDetailsTest extends TestCase
     }
 
     #[DataProvider('structuralLimits')]
-    public function testNativeV1StructuralLimitsAgreeAtBothCatches(array $details, bool $admitted, bool $cooperative): void
-    {
+    public function testNativeV1StructuralLimitsAgreeAtBothCatches(
+        array $envelope,
+        int $compactBytes,
+        bool $admitted,
+        bool $cooperative,
+    ): void {
         if ($cooperative && !CooperativeActivityExecutor::available()) {
             self::markTestSkipped('Supervised callback requires Unix process control.');
         }
-        $envelope = (new AvroPayloadCodec())->envelope($details);
-        self::assertLessThan(65536, JsonDocument::size($envelope));
+        $codec = new AvroPayloadCodec();
+        $details = $codec->decodeEnvelope($envelope);
+        self::assertIsArray($details);
+        self::assertSame($compactBytes, JsonDocument::size($envelope));
+        self::assertSame($envelope, $codec->envelope($details));
 
         $observed = LocalActivityFailureDetailsScenario::run($details, cooperative: $cooperative);
         $caught = $this->assertFailureAndReplay($observed);
         if ($admitted) {
             self::assertSame($envelope, $observed['commands'][0]['failure_details']);
             self::assertSame('avro', $caught['codec']);
-            self::assertSame(hash('sha256', 'closed'), $caught['details_hash']);
+            self::assertSame(hash('sha256', $envelope['blob']), $caught['details_hash']);
         } else {
             self::assertArrayNotHasKey('failure_details', $observed['commands'][0]);
             self::assertNull($caught['codec']);
@@ -83,24 +89,24 @@ final class LocalActivityFailureDetailsTest extends TestCase
         }
     }
 
-    /** @return iterable<string, array{array<string, mixed>, bool, bool}> */
+    /** @return iterable<string, array{array{codec: string, blob: string}, int, bool, bool}> */
     public static function structuralLimits(): iterable
     {
-        $atDepth = null;
-        for ($depth = 1; $depth < 63; ++$depth) {
-            $atDepth = [$atDepth];
-        }
-        $belowDepth = $atDepth;
-        $atDepth = [$atDepth];
-        $aboveDepth = AvroMapValue::fromPairs([['child', $atDepth]]);
-        // The outer details map, text and inner array consume three Value visits.
+        // Verbatim fixture from durable-workflow/server at 78e2108c76fa583d320be7df1e01d6c28833033e.
+        $cases = json_decode(
+            (string) file_get_contents(__DIR__.'/fixtures/local-activity-failure-details-structure-v1.json'),
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        )['cases'];
         foreach (self::callbackModes() as $mode => [$cooperative]) {
-            yield "{$mode} width below limit" => [['text' => 'closed', 'shape' => array_fill(0, 16380, null)], true, $cooperative];
-            yield "{$mode} width at limit" => [['text' => 'closed', 'shape' => array_fill(0, 16381, null)], true, $cooperative];
-            yield "{$mode} width above limit" => [['text' => 'closed', 'shape' => array_fill(0, 16382, null)], false, $cooperative];
-            yield "{$mode} depth below limit" => [['text' => 'closed', 'shape' => $belowDepth], true, $cooperative];
-            yield "{$mode} depth at limit" => [['text' => 'closed', 'shape' => $atDepth], true, $cooperative];
-            yield "{$mode} depth above limit" => [['text' => 'closed', 'shape' => $aboveDepth], false, $cooperative];
+            foreach ($cases as $case) {
+                yield $mode.' '.$case['name'] => [
+                    $case['envelope'],
+                    $case['compact_envelope_bytes'],
+                    $case['expected'] === 'admitted',
+                    $cooperative,
+                ];
+            }
         }
     }
 
