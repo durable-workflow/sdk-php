@@ -1518,7 +1518,7 @@ images do not include it:
 composer require durable-workflow/sdk
 php artisan vendor:publish --tag=durable-workflow-config
 php artisan config:cache
-php artisan durable-workflow:worker
+php artisan durable-workflow:work
 ```
 
 Set `DURABLE_WORKFLOW_RUNTIME_URL` to a self-hosted Server origin or the complete
@@ -1529,7 +1529,7 @@ For scoped Cloud authentication, inject credentials at the process boundary:
 | Laravel process | Inject | Do not inject |
 | --- | --- | --- |
 | Web, queue, or other application process | `DURABLE_WORKFLOW_CLIENT_TOKEN` | `DURABLE_WORKFLOW_WORKER_TOKEN` |
-| `php artisan durable-workflow:worker` | `DURABLE_WORKFLOW_WORKER_TOKEN` | `DURABLE_WORKFLOW_CLIENT_TOKEN` |
+| `php artisan durable-workflow:work` | `DURABLE_WORKFLOW_WORKER_TOKEN` | `DURABLE_WORKFLOW_CLIENT_TOKEN` |
 
 The service provider gives the injectable application interfaces only the client
 credential and creates a separate worker client only for the worker factory.

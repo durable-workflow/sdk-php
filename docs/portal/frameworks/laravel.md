@@ -184,7 +184,7 @@ The SDK can be installed while v1 remains present and draining.
    ```bash
    env -u DURABLE_WORKFLOW_CLIENT_TOKEN \
      DURABLE_WORKFLOW_WORKER_TOKEN="$WORKER_SECRET" \
-     php artisan durable-workflow:worker
+     php artisan durable-workflow:work
 
    env -u DURABLE_WORKFLOW_WORKER_TOKEN \
      DURABLE_WORKFLOW_CLIENT_TOKEN="$CLIENT_SECRET" \
@@ -243,9 +243,15 @@ runtime's `dev-token` only for `localhost`, `127.0.0.1`, or `::1`, and logs
 once when it selects that credential. An explicitly configured credential
 takes precedence.
 
-Add `php artisan durable-workflow:worker` as another process in the `dev`
+Add `php artisan durable-workflow:work` as another process in the `dev`
 script in `composer.json`, then run `composer run dev`. Restart the worker
 after changing workflow or activity code so it loads the new handlers.
+
+Set `DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS` to an integer from 0 through 60
+to change the default five-second poll, or pass `--poll-timeout` for one
+invocation. Set `DURABLE_WORKFLOW_WORKER_ID` for a stable worker identity, or
+override it with `--worker-id`. The `durable-workflow:worker` alias is
+deprecated and remains available in this major version.
 
 For a separate runtime, set `DURABLE_WORKFLOW_RUNTIME_URL` and use
 `DURABLE_WORKFLOW_CLIENT_TOKEN` for the application and
@@ -560,7 +566,7 @@ for a complete Laravel HTTP application with a normal Composer lock, explicit
 resource limits, request-context controls and a separately supervised Artisan
 worker. The recipe records its runtime/tool images and qualification outcomes.
 
-HTTP workers submit and inspect workflows. Run `durable-workflow:worker` in its
+HTTP workers submit and inspect workflows. Run `durable-workflow:work` in its
 own process with `ext-pcntl` loaded; Server or Cloud owns durable state, timers
 and task leases. The HTTP processes do not need `ext-pcntl`. Keep
 each process's endpoint, namespace and credential authority fixed, and pass

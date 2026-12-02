@@ -16,11 +16,16 @@ use Throwable;
 /** Runs a supervised service-mode worker from Artisan. */
 final class WorkerCommand extends Command
 {
-    protected $signature = 'durable-workflow:worker
+    protected $signature = 'durable-workflow:work
         {--queue= : Override the configured task queue}
-        {--poll-timeout= : Long-poll timeout in seconds (0-60)}';
+        {--poll-timeout= : Long-poll timeout in seconds (0-60)}
+        {--worker-id= : Override the configured worker ID}';
 
     protected $description = 'Run the Durable Workflow service-mode worker';
+
+    protected $aliases = ['durable-workflow:worker'];
+
+    protected $help = 'The durable-workflow:worker alias is deprecated. Use durable-workflow:work.';
 
     public function __construct(
         private readonly Container $container,
@@ -37,7 +42,8 @@ final class WorkerCommand extends Command
             $workers = $this->container->make(WorkerFactory::class);
             $queue = $this->option('queue');
             $timeout = $this->pollTimeout($workers);
-            $worker = $workers->make(is_string($queue) && $queue !== '' ? $queue : null);
+            $workerId = $this->option('worker-id');
+            $worker = $workers->make(is_string($queue) && $queue !== '' ? $queue : null, is_string($workerId) ? $workerId : null);
             $this->events?->listen(WorkerDiagnosticEvent::class, function (WorkerDiagnosticEvent $event): void {
                 if ($event->name !== 'worker.registered_and_polling') {
                     return;

@@ -41,6 +41,9 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
                 }
                 $values['endpoint'] = $runtimeUrl;
                 unset($values['runtime_url']);
+                if (array_key_exists('poll_timeout_seconds', $values)) {
+                    $values['poll_timeout_seconds'] = self::pollTimeout($values['poll_timeout_seconds']);
+                }
             }
 
             return ServiceConfiguration::fromArray(is_array($values) ? $values : []);
@@ -81,6 +84,10 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
             $events = $app->bound(Dispatcher::class) ? $app->make(Dispatcher::class) : null;
             $configuration = $app->make(ServiceConfiguration::class);
             $environment = $this->localEnvironment();
+            $workerId = $app->make('config')->get('durable-workflow.worker_id');
+            if ($workerId !== null && !is_string($workerId)) {
+                throw new \InvalidArgumentException('DURABLE_WORKFLOW_WORKER_ID must be a string.');
+            }
 
             return new WorkerFactory(
                 $app,
@@ -95,6 +102,7 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
                 ProcessCredentialResolver::workerCredentialRole($configuration, $environment),
                 $app->bound(\DurableWorkflow\Telemetry\ExecutionTelemetry::class)
                     ? $app->make(\DurableWorkflow\Telemetry\ExecutionTelemetry::class) : null,
+                workerId: $workerId,
             );
         });
     }
@@ -102,6 +110,18 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
     private function localEnvironment(): ?string
     {
         return $this->app->bound('env') && $this->app->environment('local') ? 'local' : null;
+    }
+
+    private static function pollTimeout(mixed $value): int
+    {
+        if (is_string($value) && ctype_digit($value)) {
+            $value = (int) $value;
+        }
+        if (!is_int($value) || $value < 0 || $value > 60) {
+            throw new \InvalidArgumentException('DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS must be an integer between 0 and 60.');
+        }
+
+        return $value;
     }
 
     private function reportDevelopmentCredential(ServiceConfiguration $configuration): void

@@ -64,7 +64,7 @@ services:
       EXAMPLE_PROCESS_ROLE: worker
     init: true
     stop_signal: SIGTERM
-    command: php artisan durable-workflow:worker
+    command: php artisan durable-workflow:work
     depends_on:
       prepare:
         condition: service_completed_successfully
