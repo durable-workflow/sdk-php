@@ -236,6 +236,12 @@ the service namespace already owns.
 
 ## Build the service-mode form as Laravel services
 
+Without a configured queue, the Laravel service integration uses the shared
+`default` queue. Keep `php-workers` when upgrading workers that use the old
+default by setting `DURABLE_WORKFLOW_TASK_QUEUE=php-workers` or retaining that
+queue in published configuration. The worker's startup line shows the queue
+and the workflow and activity types it registered.
+
 Both handler classes are resolved from Laravel's container. Constructor
 injection is ordinary application code. Workflow and activity bodies use the
 same straight-line v2 authoring model; there is no generator/yield ceremony or

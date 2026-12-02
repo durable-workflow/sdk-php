@@ -6,7 +6,7 @@ return [
     // Server origin or complete Cloud runtime base URI. Do not append /api.
     'runtime_url' => env('DURABLE_WORKFLOW_RUNTIME_URL', 'http://localhost:8080'),
     'namespace' => env('DURABLE_WORKFLOW_NAMESPACE', 'default'),
-    'task_queue' => env('DURABLE_WORKFLOW_TASK_QUEUE', 'php-workers'),
+    'task_queue' => env('DURABLE_WORKFLOW_TASK_QUEUE', 'default'),
 
     // Credentials intentionally are not configuration values. The service provider
     // reads them from the process environment when it constructs each role client,

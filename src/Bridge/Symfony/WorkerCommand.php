@@ -7,6 +7,7 @@ namespace DurableWorkflow\Bridge\Symfony;
 use DurableWorkflow\Bridge\FrameworkRuntimeException;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -34,7 +35,13 @@ final class WorkerCommand extends Command
             ServiceConfiguration::assertWorkerExtensions();
             $queue = $input->getOption('queue');
             $worker = $this->workers->make(is_string($queue) && $queue !== '' ? $queue : null);
-            $output->writeln("<info>Starting Durable Workflow worker on task queue {$worker->taskQueue}.</info>");
+            $contracts = $worker->contracts();
+            $output->writeln(sprintf(
+                '<info>Starting Durable Workflow worker on task queue %s. Workflows [%s]. Activities [%s].</info>',
+                OutputFormatter::escape($worker->taskQueue),
+                OutputFormatter::escape(implode(', ', $contracts['workflows'])),
+                OutputFormatter::escape(implode(', ', $contracts['activities'])),
+            ));
             $worker->run($this->pollTimeout($input->getOption('poll-timeout')));
 
             return self::SUCCESS;
