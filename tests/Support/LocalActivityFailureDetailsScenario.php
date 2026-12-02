@@ -14,6 +14,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use RuntimeException;
+use Throwable;
 
 final class LocalActivityFailureDetailsScenario
 {
@@ -29,11 +30,28 @@ final class LocalActivityFailureDetailsScenario
         ?int $requestLimit = null,
         bool $cooperative = false,
     ): array {
+        return self::runFailure(
+            ActivityFailure::nonRetryable(self::FAILURE_TYPE, 'Period closed.', $details),
+            $advertisedVersion,
+            $maximum,
+            $requestLimit,
+            $cooperative,
+        );
+    }
+
+    /** @return array{commands: list<array<string, mixed>>, cold_commands: list<array<string, mixed>>} */
+    public static function runFailure(
+        Throwable $activityFailure,
+        ?int $advertisedVersion = 1,
+        int $maximum = 65536,
+        ?int $requestLimit = null,
+        bool $cooperative = false,
+    ): array {
         $capabilities = $advertisedVersion === null ? [] : ['local_activities' => ['command' => [
             'failure_details' => ['version' => $advertisedVersion, 'max_envelope_bytes' => $maximum],
         ]]];
-        $commands = self::task($capabilities, [], static function (ActivityContext $context) use ($details): never {
-            throw ActivityFailure::nonRetryable(self::FAILURE_TYPE, 'Period closed.', $details);
+        $commands = self::task($capabilities, [], static function (ActivityContext $context) use ($activityFailure): never {
+            throw $activityFailure;
         }, $requestLimit, $cooperative);
         $local = $commands[0];
         $failure = [
@@ -121,6 +139,7 @@ final class LocalActivityFailureDetailsScenario
 
                 return [
                     'class' => $failure::class, 'type' => $failure->failureType, 'non_retryable' => $failure->nonRetryable,
+                    'message' => $failure->getMessage(),
                     'codec' => $failure->failure['exception']['details_payload_codec'] ?? null,
                     'details_hash' => is_string($text) ? hash('sha256', $text) : null,
                     'details_avro_hash' => $details === null ? null : hash('sha256', $codec->encode($decoded)),
