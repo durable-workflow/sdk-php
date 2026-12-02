@@ -577,6 +577,7 @@ final class ReplayRegressionConsumer
             'golden.selection-child-group-await',
             'golden.entry-avro-maps',
             'golden.local-activity-exact-retry-type',
+            'golden.local-activity-failure-details',
             'golden.typed-activity-timeout',
         ], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';

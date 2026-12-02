@@ -226,7 +226,18 @@ final class Client implements WorkflowClientInterface
      */
     public function normalizeLocalFailure(array $outcome, array $originalSizes = []): array
     {
-        return LocalFailureReports::bound($outcome, $this->failureReports->effectiveLimit(), $originalSizes);
+        $limit = $this->failureReports->effectiveLimit();
+        try {
+            return LocalFailureReports::bound($outcome, $limit, $originalSizes);
+        } catch (FailureReportRefused $error) {
+            if (!isset($outcome['failure_details'])) {
+                throw $error;
+            }
+            // Workflow code has not seen the failure yet. Try admitting it without optional details.
+            unset($outcome['failure_details']);
+
+            return LocalFailureReports::bound($outcome, $limit, $originalSizes);
+        }
     }
 
     public function payloadCodec(): PayloadCodec
