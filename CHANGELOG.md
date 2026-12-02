@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.39.0] - 2026-12-02
+
 ### Added
 
 - The worker registers `condition_wait_resolution_clock`
@@ -2162,7 +2164,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.34.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.39.0...HEAD
+[3.39.0]: https://github.com/durable-workflow/sdk-php/compare/3.38.0...3.39.0
 [3.34.0]: https://github.com/durable-workflow/sdk-php/compare/3.33.0...3.34.0
 [3.3.0]: https://github.com/durable-workflow/sdk-php/compare/3.2.1...3.3.0
 [3.2.1]: https://github.com/durable-workflow/sdk-php/compare/3.2.0...3.2.1
