@@ -7,6 +7,8 @@ namespace DurableWorkflow\Worker;
 use Closure;
 use DurableWorkflow\Codec\PayloadCodec;
 use DurableWorkflow\Exception\ActivityCancelled;
+use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\FailureReportLimiter;
 use DurableWorkflow\Failure\FailureReportLimits;
@@ -140,21 +142,7 @@ final class CooperativeActivityExecutor
                             previous: new FailureReportRefused(FailureReportLimits::REQUEST_BYTES));
                     case 'failure':
                         $check(true);
-                        if (!is_string($message['message'] ?? null) || !is_string($message['type'] ?? null)
-                            || !is_bool($message['encoding'] ?? null)
-                            || !is_bool($message['cancelled'] ?? null)
-                            || !is_bool($message['invalid_report'] ?? null)
-                            || !is_bool($message['storage_admission_failure'] ?? null)
-                            || (isset($message['stack_trace']) && !is_string($message['stack_trace']))
-                            || (isset($message['diagnostics']) && !is_array($message['diagnostics']))
-                            || !array_key_exists('timeout_kind', $message)
-                            || ($message['timeout_kind'] !== null && !in_array($message['timeout_kind'],
-                                ['heartbeat', 'start_to_close', 'schedule_to_close'], true))) {
-                            throw new WorkflowClaimAborted('Activity IPC returned malformed failure metadata.');
-                        }
-                        throw new ActivityExecutionFailure($message['message'], $message['type'], $message['encoding'],
-                            $message['cancelled'], $message['invalid_report'], $message['timeout_kind'],
-                            $message['storage_admission_failure'], $message['stack_trace'] ?? null, $message['diagnostics'] ?? null);
+                        throw $this->failure($message);
                     default:
                         throw new WorkflowClaimAborted('Activity IPC returned an unexpected message.');
                 }
@@ -378,17 +366,31 @@ final class CooperativeActivityExecutor
         if (!is_string($message['message'] ?? null) || !is_string($message['type'] ?? null)
             || !is_bool($message['encoding'] ?? null) || !is_bool($message['cancelled'] ?? null)
             || !is_bool($message['invalid_report'] ?? null) || !is_bool($message['storage_admission_failure'] ?? null)
+            || !is_bool($message['non_retryable'] ?? null)
             || (isset($message['stack_trace']) && !is_string($message['stack_trace']))
             || (isset($message['diagnostics']) && !is_array($message['diagnostics']))
+            || (isset($message['details']) && !is_array($message['details']))
             || !array_key_exists('timeout_kind', $message)
             || ($message['timeout_kind'] !== null && !in_array($message['timeout_kind'],
                 ['heartbeat', 'start_to_close', 'schedule_to_close'], true))) {
-            throw new WorkflowClaimAborted('Group activity IPC returned malformed failure metadata.');
+            throw new WorkflowClaimAborted('Activity IPC returned malformed failure metadata.');
+        }
+
+        $details = null;
+        if (isset($message['details'])) {
+            try {
+                $details = $this->codec->decodeEnvelope($message['details']);
+            } catch (CodecException $error) {
+                throw new WorkflowClaimAborted('Activity IPC returned malformed failure details.', previous: $error);
+            }
+            if (!is_array($details)) {
+                throw new WorkflowClaimAborted('Activity IPC returned malformed failure details.');
+            }
         }
 
         return new ActivityExecutionFailure($message['message'], $message['type'], $message['encoding'],
             $message['cancelled'], $message['invalid_report'], $message['timeout_kind'], $message['storage_admission_failure'],
-            $message['stack_trace'] ?? null, $message['diagnostics'] ?? null);
+            $message['stack_trace'] ?? null, $message['diagnostics'] ?? null, $message['non_retryable'], $details);
     }
 
     /** @param resource $owner
@@ -510,10 +512,20 @@ final class CooperativeActivityExecutor
         } catch (Throwable $error) {
             try {
                 $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $error->getMessage()) !== 1;
+                $typed = $error instanceof ActivityFailure ? $error : null;
+                $details = null;
+                if ($typed?->details !== null) {
+                    try {
+                        $details = $this->codec->envelope($typed->details);
+                    } catch (CodecException) {
+                        // The typed failure can still be reported without optional details.
+                    }
+                }
                 $body = (new FailureReportLimiter(new FailureReportLimits()))->activityEnvelope([
                     'kind' => 'failure',
-                    'failure' => ['message' => $error->getMessage(), 'type' => $error::class,
-                        'stack_trace' => $error->getTraceAsString()],
+                    'failure' => ['message' => $error->getMessage(), 'type' => $typed->failureType ?? $error::class,
+                        'stack_trace' => $error->getTraceAsString(), 'non_retryable' => $typed->nonRetryable ?? false,
+                        ...($details === null ? [] : ['details' => $details])],
                     'encoding' => $encoding, 'cancelled' => !$invalid && $error instanceof ActivityCancelled,
                     'invalid_report' => $invalid,
                     'timeout_kind' => !$invalid && $error instanceof LocalActivityTimedOut ? $error->timeoutKind : null,
