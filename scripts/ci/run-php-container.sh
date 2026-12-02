@@ -13,7 +13,7 @@ fi
 
 container_prefix="${SDK_PHP_CI_CONTAINER_PREFIX:-sdk-php-ci}"
 [[ "$container_prefix" =~ ^[a-z0-9][a-z0-9-]*$ ]]
-options=(--rm --init --interactive --name "$container_prefix-${command}-${BASHPID}"
+options=(--rm --init --interactive
     --cpus 2 --memory 2g --pids-limit 512 --network host
     --cap-drop ALL --security-opt no-new-privileges
     --user "$(id -u):$(id -g)" --workdir "$PWD"
@@ -25,6 +25,15 @@ options=(--rm --init --interactive --name "$container_prefix-${command}-${BASHPI
     --mount "type=bind,source=$root/build,target=$root/build"
     --mount "type=bind,source=$root/.phpunit.cache,target=$root/.phpunit.cache"
     --mount "type=bind,source=$root/docker/php-ci/ci-defaults.ini,target=/usr/local/etc/php/conf.d/zz-sdk-php-ci.ini,readonly")
+
+# Only dist archives have a stable host path. Composer metadata and home
+# stay inside this job's private state directory.
+if [[ -n "${SDK_PHP_CI_COMPOSER_DIST_DIR:-}" ]]; then
+    dist_cache="$SDK_PHP_CI_COMPOSER_DIST_DIR"
+    [[ "$dist_cache" == "${RUNNER_TEMP:?RUNNER_TEMP is required}/sdk-php-composer-dist" ]]
+    [[ -d "$dist_cache" && ! -L "$dist_cache" ]]
+    options+=(--mount "type=bind,source=$dist_cache,target=$state/data/composer-home/cache/files")
+fi
 
 # Only the fixed Carbon 2 caller intentionally rewrites its root manifest.
 # The host creates this marker before running any container; state stays RO.
@@ -84,4 +93,15 @@ for argument in "$@"; do
     fi
     arguments+=("$argument")
 done
-exec docker run "${options[@]}" "$image" "$command" "${arguments[@]}"
+run_php_container() {
+    exec docker run --name "$container_prefix-$command-$BASHPID" "${options[@]}" "$image" "$command" "${arguments[@]}"
+}
+
+if [[ "$command" == composer ]]; then
+    source "$root/scripts/ci/retry-composer-downloads.sh"
+    if composer_dependency_command "${arguments[@]}"; then
+        retry_composer_downloads run_php_container
+        exit
+    fi
+fi
+run_php_container

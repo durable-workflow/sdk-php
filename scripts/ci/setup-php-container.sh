@@ -6,7 +6,12 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [[ "${1:-}" = prepare ]]; then
     shift
 fi
-minor="${1:?Usage: setup-php-container.sh prepare 8.1|8.2|8.3|8.4 [carbon2]}"
+cache_downloads=false
+if [[ "${1:-}" = --cache-downloads ]]; then
+    cache_downloads=true
+    shift
+fi
+minor="${1:?Usage: setup-php-container.sh prepare [--cache-downloads] 8.1|8.2|8.3|8.4 [carbon2]}"
 mode="${2:-unit}"
 case "$mode:$minor" in unit:8.1|unit:8.2|unit:8.3|unit:8.4|carbon2:8.1) ;; *) echo 'Unsupported PHP CI caller mode.' >&2; exit 2 ;; esac
 container_prefix="${SDK_PHP_CI_CONTAINER_PREFIX:-sdk-php-ci}"
@@ -52,12 +57,17 @@ docker run --rm --init --name "$container_prefix-probe-${minor}-${GITHUB_RUN_ID:
 printf 'php_ci_image=%s\n' "$runtime_id"
 
 state="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/sdk-php-ci.XXXXXX")"
+# actions/cache includes its input path in the cache version.
+if [[ "$cache_downloads" = true ]]; then
+    dist_cache="$RUNNER_TEMP/sdk-php-composer-dist"
+    mkdir -m 0700 "$dist_cache"
+fi
 # Repository controls and host wrappers stay read-only in every container.
 # Only dependencies, generated locks, bounded test output and private data write.
 for path in vendor composer.lock build .phpunit.cache composer.json; do
     [[ ! -L "$root/$path" ]]
 done
-mkdir -p "$root/vendor" "$root/build" "$root/.phpunit.cache" "$state/bin" "$state/data/tmp" "$state/data/composer-home/cache"
+mkdir -p "$root/vendor" "$root/build" "$root/.phpunit.cache" "$state/bin" "$state/data/tmp" "$state/data/composer-home/cache/files"
 if [[ ! -e "$root/composer.lock" ]]; then
     printf '{}\n' > "$root/composer.lock"
 fi
@@ -75,6 +85,9 @@ SDK_PHP_CI_TEST_IMAGE="$runtime_id" SDK_PHP_CI_ROOT="$root" SDK_PHP_CI_STATE="$s
     echo "SDK_PHP_CI_IMAGE=$runtime_id"
     echo "SDK_PHP_CI_ROOT=$root"
     echo "SDK_PHP_CI_STATE=$state"
+    if [[ "$cache_downloads" = true ]]; then
+        echo "SDK_PHP_CI_COMPOSER_DIST_DIR=$dist_cache"
+    fi
     echo "COMPOSER_HOME=$state/data/composer-home"
     echo "COMPOSER_CACHE_DIR=$state/data/composer-home/cache"
     echo "TMPDIR=$state/data/tmp"
