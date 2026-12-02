@@ -9,6 +9,7 @@ use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Client;
 use DurableWorkflow\WorkflowClientInterface;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -24,7 +25,10 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
             ? InstalledVersions::getVersion('laravel/framework') : null;
         LaravelPlatform::assertSupported($version, PHP_VERSION_ID);
 
+        $configuration = $this->app->make('config');
+        $discovery = $configuration->get('durable-workflow.discover', []);
         $this->mergeConfigFrom($this->configPath(), 'durable-workflow');
+        $configuration->set('durable-workflow.discover', $discovery);
 
         $this->app->singleton(ServiceConfiguration::class, function (): ServiceConfiguration {
             $values = $this->app->make('config')->get('durable-workflow', []);
@@ -63,9 +67,17 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
             ),
         );
         $this->app->singleton(
+            HandlerRegistry::class,
+            static fn (Application $app): HandlerRegistry => new HandlerRegistry(
+                $app,
+                $app->make(ServiceConfiguration::class),
+            ),
+        );
+        $this->app->singleton(
             WorkflowServiceResolver::class,
             static fn ($app): WorkflowServiceResolver => new WorkflowServiceResolver(
                 $app->make(ServiceConfiguration::class),
+                $app->make(HandlerRegistry::class),
             ),
         );
         $this->app->bind(
@@ -104,6 +116,7 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
                 $app->bound(\DurableWorkflow\Telemetry\ExecutionTelemetry::class)
                     ? $app->make(\DurableWorkflow\Telemetry\ExecutionTelemetry::class) : null,
                 workerId: $workerId,
+                registry: $app->make(HandlerRegistry::class),
             );
         });
     }
@@ -143,7 +156,8 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
             $this->publishes([
                 $this->configPath() => $this->app->configPath('durable-workflow.php'),
             ], 'durable-workflow-config');
-            $this->commands([WorkerCommand::class]);
+            $this->commands([WorkerCommand::class, HandlerCacheCommand::class, HandlerClearCommand::class]);
+            $this->optimizes('durable-workflow:cache', 'durable-workflow:clear', 'durable-workflow');
         }
     }
 

@@ -13,8 +13,10 @@ use ReflectionClass;
 /** @internal Resolves configured Laravel workflow services to protocol types. */
 final class WorkflowServiceResolver
 {
-    public function __construct(private readonly ServiceConfiguration $configuration)
-    {
+    public function __construct(
+        private readonly ServiceConfiguration $configuration,
+        private readonly ?HandlerRegistry $registry = null,
+    ) {
     }
 
     public function startType(string $workflowService, ?string $override = null): string
@@ -34,9 +36,10 @@ final class WorkflowServiceResolver
         if (!class_exists($workflowService)) {
             throw new InvalidArgumentException("Laravel workflow service {$workflowService} does not exist.");
         }
-        if (!in_array($workflowService, $this->configuration->handlers, true)) {
+        $handlers = $this->registry?->registered() ?? $this->configuration->handlers;
+        if (!in_array($workflowService, $handlers, true)) {
             throw new InvalidArgumentException(
-                "Laravel workflow service {$workflowService} is not registered. Add it to durable-workflow.handlers before starting it.",
+                "Laravel workflow service {$workflowService} is not registered. Add it to durable-workflow.handlers or configure its directory in durable-workflow.discover.",
             );
         }
 

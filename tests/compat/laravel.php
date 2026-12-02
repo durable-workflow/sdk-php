@@ -6,6 +6,7 @@ require $argv[1];
 require __DIR__.'/history-cache.php';
 require __DIR__.'/execution-telemetry.php';
 require __DIR__.'/interceptors.php';
+require __DIR__.'/laravel-handler-discovery.php';
 
 use DurableWorkflow\Attribute\Activity;
 use DurableWorkflow\Attribute\Workflow;
@@ -18,6 +19,7 @@ use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
 use DurableWorkflow\Bridge\Laravel\WorkerFactory;
 use DurableWorkflow\Bridge\Laravel\WorkflowStartOptions;
 use DurableWorkflow\Client;
+use DurableWorkflow\Testing\TestWorkflowHandle;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker\ActivityContext;
@@ -179,6 +181,7 @@ final class LaravelBridgeLogger extends AbstractLogger
 
 final class LaravelBridgeTransport implements Transport
 {
+    /** @var list<array{uri: string, body: array<string, mixed>|null}> */
     public array $requests = [];
 
     /** @param list<array<string, mixed>> $responses */
@@ -233,13 +236,6 @@ function assertWorkerActivityContinuation(DurableWorkflow\Worker $worker, ?bool 
     }
 }
 
-if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_QUEUE')) {
-    $defaults = require dirname(__DIR__, 2).'/resources/laravel/durable-workflow.php';
-    if ($defaults['task_queue'] !== env('DURABLE_WORKFLOW_TASK_QUEUE', 'default')) {
-        throw new RuntimeException('Laravel did not use the shared service queue default.');
-    }
-}
-
 $values = [
     'runtime_url' => 'http://localhost:8080',
     'namespace' => 'default',
@@ -259,6 +255,12 @@ $values = [
         + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : []),
 ];
 $app = new Application(sys_get_temp_dir().'/durable-workflow-laravel-compat');
+if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_QUEUE')) {
+    $defaults = require dirname(__DIR__, 2).'/resources/laravel/durable-workflow.php';
+    if ($defaults['task_queue'] !== env('DURABLE_WORKFLOW_TASK_QUEUE', 'default')) {
+        throw new RuntimeException('Laravel did not use the shared service queue default.');
+    }
+}
 $app->instance('config', new Repository(['durable-workflow' => $values]));
 $app->instance(LaravelGreetingPrefix::class, new LaravelGreetingPrefix('hello from Laravel'));
 $app->instance(CompatAuditSink::class, new CompatAuditSink());
@@ -275,17 +277,14 @@ $provider = new DurableWorkflowServiceProvider($app);
 $provider->register();
 
 $applicationService = $app->make(LaravelInjectedApplicationService::class);
+if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
+    $app->make(LaravelWorkflowOperationsInterface::class);
+}
 if ($app->resolved(Client::class)
     || $app->make(WorkflowClientInterface::class) !== $applicationService->client
     || $applicationService->client instanceof Client
 ) {
     throw new RuntimeException('Laravel interface injection eagerly resolved the application client.');
-}
-if (interface_exists(LaravelWorkflowOperationsInterface::class)
-    && (!$app->make(LaravelWorkflowOperationsInterface::class) instanceof LaravelWorkflowOperationsInterface
-        || $app->resolved(Client::class))
-) {
-    throw new RuntimeException('Laravel workflow operations injection did not use a deferred client.');
 }
 $registeredClient = $app->make(Client::class);
 $handle = $applicationService->client->workflowHandle('laravel-interface-probe');
@@ -615,7 +614,9 @@ if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
     $fake->setQueryResult($id, 'status', 'open')->setUpdateResult($id, 'revise', 'revised');
     DurableWorkflowFacade::start('billing.close_invoice', ['invoice-1'], workflowId: $id);
     DurableWorkflowFacade::signal($id, 'approve', ['Grace']);
-    if (DurableWorkflowFacade::workflow($id, 'invoice-run')->selectedRunId !== 'invoice-run'
+    /** @var TestWorkflowHandle $selected */
+    $selected = DurableWorkflowFacade::workflow($id, 'invoice-run');
+    if ($selected->selectedRunId !== 'invoice-run'
         || DurableWorkflowFacade::query($id, 'status') !== 'open'
         || DurableWorkflowFacade::update($id, 'revise', ['new-date']) !== 'revised'
     ) {
@@ -664,11 +665,13 @@ if ((new ReflectionMethod(WorkerFactory::class, 'make'))->getNumberOfParameters(
     try {
         $app->make(\DurableWorkflow\Bridge\ServiceConfiguration::class);
         throw new RuntimeException('Laravel accepted an out-of-range poll timeout.');
-    } catch (InvalidArgumentException $error) {
-        if (! str_contains($error->getMessage(), 'DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS')) {
+    } catch (Throwable $error) {
+        if (!$error instanceof InvalidArgumentException
+            || !str_contains($error->getMessage(), 'DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS')) {
             throw $error;
         }
     }
 }
 
+qualifyLaravelHandlerDiscovery($values);
 fwrite(STDOUT, 'Laravel bridge compatibility passed.'.PHP_EOL);

@@ -43,6 +43,9 @@ final class WorkerCommand extends Command
             $queue = $this->option('queue');
             $timeout = $this->pollTimeout($workers);
             $workerId = $this->option('worker-id');
+            foreach ($workers->unregisteredHandlers() as $handler) {
+                $this->components->warn("Attributed handler {$handler} is missing from durable-workflow.handlers and durable-workflow.discover.");
+            }
             $worker = $workers->make(is_string($queue) && $queue !== '' ? $queue : null, is_string($workerId) ? $workerId : null);
             $this->events?->listen(WorkerDiagnosticEvent::class, function (WorkerDiagnosticEvent $event): void {
                 if ($event->name !== 'worker.registered_and_polling') {
