@@ -307,7 +307,7 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->conditionClockConfirmation = null;
-        WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
+        $input = WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
         $this->validateParallelPolicyHistory($history);
         $hasScopes = $this->assertCancellationScopeReplaySupported($history, $allowCancellationScopeAuthoring, $task, $replayCommittedCancellationScopes);
         $scopes = new CancellationScopeHistory($hasScopes ? $history : [], (string) ($task['run_id'] ?? ''));

@@ -37,9 +37,16 @@ PHP strings select the UTF-8 string branch. Use
 string, and keys are never stringified. Use `AvroMapValue::fromPairs()` for an
 empty map or keys such as `"0"` that PHP arrays cannot retain as strings.
 Decoding returns the adapter whenever a native array would lose map identity,
-and re-encoding its ordered pairs preserves the original map. Convert objects,
-resources, dates, UUIDs, decimals, enums, and arbitrary-precision integers to
-explicit supported values before starting work.
+and re-encoding it preserves the original map. The adapter supports read-only
+offset access, `count()` and `foreach`. Iteration retains the original string
+keys. `toArray()` produces a shallow PHP array, so a key such as `"42"`
+becomes integer `42` under PHP's usual rules.
+
+The worker supplies that array projection for a handler parameter declared
+`array` or `?array`. Keep the adapter or use `AvroMapValue::fromPairs()`
+when sending an empty or numeric-keyed map. Convert objects, resources, dates,
+UUIDs, decimals, enums, and arbitrary-precision integers to explicit supported
+values before starting work.
 
 Service-operation arguments use the same codec as workflow payloads. The SDK
 sends the encoded argument blob with its `payload_codec` name to the public
