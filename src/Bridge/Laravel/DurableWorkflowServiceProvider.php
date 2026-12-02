@@ -8,8 +8,13 @@ use Composer\InstalledVersions;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Client;
 use DurableWorkflow\WorkflowClientInterface;
+use Illuminate\Cache\RateLimiter;
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Contracts\Foundation\CachesRoutes;
 use Illuminate\Foundation\Application;
+use Illuminate\Http\Request;
+use Illuminate\Routing\UrlGenerator;
 use Illuminate\Support\ServiceProvider;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -80,16 +85,26 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
                 $app->make(HandlerRegistry::class),
             ),
         );
+        $this->app->singleton(
+            SignalUrlSigner::class,
+            static fn ($app): SignalUrlSigner => new SignalUrlSigner(
+                static fn (): UrlGenerator => $app->make('url'),
+                $app->make('config')->get('durable-workflow.signal_urls.enabled', true) === true,
+            ),
+        );
         $this->app->bind(
             LaravelWorkflowClient::class,
             static fn ($app): LaravelWorkflowClient => new LaravelWorkflowClient(
                 $app->make(WorkflowClientInterface::class),
                 $app->make(ServiceConfiguration::class),
                 $app->make(WorkflowServiceResolver::class),
+                $app->make(SignalUrlSigner::class),
+                static fn (): Client => $app->make(Client::class),
             ),
         );
         $this->app->alias(LaravelWorkflowClient::class, LaravelWorkflowClientInterface::class);
         $this->app->alias(LaravelWorkflowClient::class, LaravelWorkflowOperationsInterface::class);
+        $this->app->alias(LaravelWorkflowClient::class, SignalUrlRuntime::class);
         $this->app->singleton(WorkerFactory::class, function ($app): WorkerFactory {
             $logger = $app->bound(LoggerInterface::class)
                 ? $app->make(LoggerInterface::class)
@@ -152,12 +167,36 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $views = dirname(__DIR__, 3).'/resources/laravel/views';
+        $this->loadViewsFrom($views, 'durable-workflow');
         if ($this->app->runningInConsole()) {
             $this->publishes([
                 $this->configPath() => $this->app->configPath('durable-workflow.php'),
             ], 'durable-workflow-config');
+            $this->publishes([
+                $views => $this->app->resourcePath('views/vendor/durable-workflow'),
+            ], 'durable-workflow-views');
             $this->commands([WorkerCommand::class, HandlerCacheCommand::class, HandlerClearCommand::class]);
             $this->optimizes('durable-workflow:cache', 'durable-workflow:clear', 'durable-workflow');
+        }
+        if ($this->app->bound('router')) {
+            $this->registerSignalRoute();
+        }
+    }
+
+    private function registerSignalRoute(): void
+    {
+        $this->callAfterResolving(RateLimiter::class, static function (RateLimiter $limiter): void {
+            $limiter->for('durable-workflow-signal',
+                static fn (Request $request): Limit => Limit::perMinute(30)->by((string) $request->ip()));
+        });
+
+        $usingCache = $this->app instanceof CachesRoutes && $this->app->routesAreCached();
+        if (!$usingCache && $this->app->make(SignalUrlSigner::class)->enabled) {
+            $this->app->make('router')
+                ->match(['GET', 'HEAD', 'POST'], SignalUrlSigner::PATH, SignedSignalController::class)
+                ->middleware(['signed', 'throttle:durable-workflow-signal'])
+                ->name(SignalUrlSigner::ROUTE);
         }
     }
 
