@@ -103,6 +103,9 @@ final class CodecRegressionFixture
             $decoded = $codec->decode($wire);
             self::assertEquals($value, $decoded, $identity);
             self::assertSame($wire, $codec->encode($decoded), $identity);
+            if (($fixture['value']['php_map_reads'] ?? false) === true) {
+                self::assertSame(true, self::assertReadableMaps($decoded), $identity);
+            }
         } else {
             try {
                 if ($operation === 'decode_reject') {
@@ -140,6 +143,35 @@ final class CodecRegressionFixture
         if (($fixture['query_completion'] ?? false) === true) {
             self::assertBinaryQueryCompletion($value, $wire);
         }
+    }
+
+    private static function assertReadableMaps(mixed $value): bool
+    {
+        if ($value instanceof AvroMapValue) {
+            self::assertSame(true, $value instanceof \ArrayAccess && $value instanceof \Countable && $value instanceof \IteratorAggregate);
+            self::assertSame(count($value->pairs), count($value));
+
+            $pairs = [];
+            $projection = [];
+            foreach ($value as $key => $item) {
+                $pairs[] = [$key, $item];
+                $projection[$key] = $item;
+                self::assertSame($item, $value[$key]);
+            }
+            self::assertSame($value->pairs, $pairs);
+            self::assertSame($projection, $value->toArray());
+
+            return true;
+        }
+
+        $readMap = false;
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                $readMap = self::assertReadableMaps($item) || $readMap;
+            }
+        }
+
+        return $readMap;
     }
 
     private static function assertBinaryQueryCompletion(mixed $value, mixed $wire): void

@@ -4,7 +4,7 @@
   "id": "avro-value-v1-numeric-map-key",
   "protocol": {"codec": "avro", "schema": "durable_workflow.protocol.Value", "version": "1", "fingerprint": "e2a33dff55802237"},
   "bindings": ["php", "python", "rust"],
-  "value": {"type": "map", "entries": [{"key": "42", "value": {"type": "string", "value": "answer"}}]},
+  "value": {"type": "map", "entries": [{"key": "42", "value": {"type": "string", "value": "answer"}}], "php_map_reads": true},
   "framing": {"encoding": "avro-single-object", "wire_base64": "wwHioz3/VYAiNw4CBDQyCgxhbnN3ZXIA"},
   "failure_policy": {"operation": "round_trip", "error": null}
 }
