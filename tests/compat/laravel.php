@@ -228,6 +228,13 @@ function assertWorkerActivityContinuation(DurableWorkflow\Worker $worker, ?bool 
     }
 }
 
+if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_QUEUE')) {
+    $defaults = require dirname(__DIR__, 2).'/resources/laravel/durable-workflow.php';
+    if ($defaults['task_queue'] !== env('DURABLE_WORKFLOW_TASK_QUEUE', 'default')) {
+        throw new RuntimeException('Laravel did not use the shared service queue default.');
+    }
+}
+
 $values = [
     'runtime_url' => 'http://localhost:8080',
     'namespace' => 'default',

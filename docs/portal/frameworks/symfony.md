@@ -29,6 +29,11 @@ The package supports the Symfony versions declared by this SDK release. No third
 
 ## 2. Configure the runtime and roles
 
+Symfony uses the shared `default` queue when `durable_workflow.task_queue` is
+omitted. Set it to `php-workers` to keep the previous default for existing
+deployments. The Console command shows the chosen queue and handler types as
+it starts.
+
 ```yaml
 # config/packages/durable_workflow.yaml
 durable_workflow:
