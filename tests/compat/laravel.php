@@ -180,6 +180,7 @@ final class LaravelBridgeLogger extends AbstractLogger
 
 final class LaravelBridgeTransport implements Transport
 {
+    /** @var list<array{uri: string, body: array<string, mixed>|null}> */
     public array $requests = [];
 
     /** @param list<array<string, mixed>> $responses */
@@ -667,8 +668,9 @@ if ((new ReflectionMethod(WorkerFactory::class, 'make'))->getNumberOfParameters(
     try {
         $app->make(\DurableWorkflow\Bridge\ServiceConfiguration::class);
         throw new RuntimeException('Laravel accepted an out-of-range poll timeout.');
-    } catch (InvalidArgumentException $error) {
-        if (! str_contains($error->getMessage(), 'DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS')) {
+    } catch (Throwable $error) {
+        if (!$error instanceof InvalidArgumentException
+            || !str_contains($error->getMessage(), 'DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS')) {
             throw $error;
         }
     }
