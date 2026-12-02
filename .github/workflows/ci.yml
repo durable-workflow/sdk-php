@@ -227,7 +227,7 @@ jobs:
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist
       - name: Lint PHP
-        run: find src tests examples -name '*.php' -print0 | xargs -0 -n1 php -l
+        run: php scripts/ci/lint-php.php
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: |
