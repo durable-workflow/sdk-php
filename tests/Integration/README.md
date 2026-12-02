@@ -398,3 +398,19 @@ replacement and an offline replay of the exported history reading the same
 instant, the Server refusing `complete_workflow` without the confirmation, an
 unconfirmed `fail_workflow` from a throwing predicate, and an ordered update
 resolution. Each case uses its own task queue and reaps its forked workers.
+# PHP and Rust typed activity failures
+
+Run the two fixtures in `polyglot-activity-failure` against the same disposable
+Native Server and queue. Set `DURABLE_WORKFLOW_RUNTIME_URL`,
+`DURABLE_WORKFLOW_TASK_QUEUE` and `DURABLE_WORKFLOW_WORKER_TOKEN` for both
+processes. Set `DURABLE_WORKFLOW_CLIENT_TOKEN` for the PHP driver.
+
+Build and start the Rust worker with
+`cargo run --manifest-path tests/Integration/polyglot-activity-failure/Cargo.toml`.
+With that worker polling, run
+`php tests/Integration/polyglot-activity-failure/run.php /path/to/vendor/autoload.php`
+using an exact installed PHP SDK with `ActivityFailure` and PHP's `pcntl` and
+`posix` extensions. The driver starts a PHP worker, calls each language from
+the other and reads the durable failure from each workflow's history. Each
+caller must see `ledger.period_closed`, a non-retryable terminal failure, and
+one attempt.
