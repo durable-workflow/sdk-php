@@ -62,6 +62,10 @@ final class HandlerDefinition
 
     public function __invoke(mixed ...$arguments): mixed
     {
+        if (array_is_list($arguments)) {
+            $arguments = WorkflowEntryArguments::bindMaps($this->contract, $arguments);
+        }
+
         return ($this->resolve())(...$arguments);
     }
 }

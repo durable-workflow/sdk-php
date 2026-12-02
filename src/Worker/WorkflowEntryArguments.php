@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Worker;
 
 use Closure;
+use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
 use ReflectionClass;
 use ReflectionFunction;
@@ -14,29 +15,49 @@ use ReflectionParameter;
 use ReflectionType;
 use ReflectionUnionType;
 
-/** @internal Match PHP's strict entry invocation without executing the handler. */
+/** @internal Bind Avro maps and match strict PHP entry invocation without executing the handler. */
 final class WorkflowEntryArguments
 {
-    /** @param list<mixed> $input */
-    public static function validate(callable $handler, array $input, string $workflowType, bool $hasContext = true): void
+    /**
+     * @param list<mixed> $input
+     * @return list<mixed>
+     */
+    public static function bindMaps(Closure $handler, array $input): array
+    {
+        $maps = array_filter($input, static fn (mixed $value): bool => $value instanceof AvroMapValue);
+        if ($maps === []) {
+            return $input;
+        }
+
+        $parameters = (new ReflectionFunction($handler))->getParameters();
+        $last = $parameters[count($parameters) - 1] ?? null;
+        $variadic = $last?->isVariadic() ? $last : null;
+        foreach ($maps as $index => $map) {
+            $input[$index] = self::bindValue($map, ($parameters[$index] ?? $variadic)?->getType());
+        }
+
+        return $input;
+    }
+
+    /**
+     * @param list<mixed> $input
+     * @return list<mixed>
+     */
+    public static function validate(callable $handler, array $input, string $workflowType, bool $hasContext = true): array
     {
         $contract = $handler instanceof HandlerDefinition ? $handler->contract() : Closure::fromCallable($handler);
         $entry = new ReflectionFunction($contract);
         $parameters = $entry->getParameters();
         if (($parameters[0] ?? null)?->isVariadic()) {
-            foreach ($input as $value) {
-                self::validateType($parameters[0], $value, $entry, $workflowType);
-            }
-
-            return;
+            $hasContext = false;
         }
         foreach ($hasContext ? array_slice($parameters, 1) : $parameters as $index => $parameter) {
             if ($parameter->isVariadic()) {
-                foreach (array_slice($input, $index) as $value) {
-                    self::validateType($parameter, $value, $entry, $workflowType);
+                foreach (array_slice($input, $index, preserve_keys: true) as $position => $value) {
+                    $input[$position] = self::bindAndValidateValue($parameter, $value, $entry, $workflowType);
                 }
 
-                return;
+                return $input;
             }
             if (!array_key_exists($index, $input)) {
                 if (!$parameter->isOptional()) {
@@ -44,17 +65,30 @@ final class WorkflowEntryArguments
                 }
                 continue;
             }
-            self::validateType($parameter, $input[$index], $entry, $workflowType);
+            $input[$index] = self::bindAndValidateValue($parameter, $input[$index], $entry, $workflowType);
         }
         // PHP permits extra trailing positional arguments. Preserve that contract.
+        return $input;
     }
 
-    private static function validateType(ReflectionParameter $parameter, mixed $value, ReflectionFunction $entry, string $workflowType): void
+    private static function bindValue(mixed $value, ?ReflectionType $type): mixed
+    {
+        if ($value instanceof AvroMapValue && $type instanceof ReflectionNamedType && $type->getName() === 'array') {
+            return $value->toArray();
+        }
+
+        return $value;
+    }
+
+    private static function bindAndValidateValue(ReflectionParameter $parameter, mixed $value, ReflectionFunction $entry, string $workflowType): mixed
     {
         $type = $parameter->getType();
+        $value = self::bindValue($value, $type);
         if ($type !== null && !self::matches($type, $value, $entry->getClosureScopeClass())) {
             throw new WorkflowEntryArgumentsMismatch($workflowType, 'argument_type_mismatch', $parameter->getName(), (string) $type, get_debug_type($value));
         }
+
+        return $value;
     }
 
     /** @param ReflectionClass<object>|null $scope */

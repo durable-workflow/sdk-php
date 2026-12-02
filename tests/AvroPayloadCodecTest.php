@@ -247,6 +247,52 @@ final class AvroPayloadCodecTest extends TestCase
         );
     }
 
+    public function testDecodedMapsSupportReadOnlyArrayOperations(): void
+    {
+        $empty = $this->codec->decode($this->codec->encode(AvroMapValue::fromPairs([])));
+        self::assertInstanceOf(AvroMapValue::class, $empty);
+        self::assertCount(0, $empty);
+        self::assertSame([], $empty->toArray());
+        self::assertNull($empty['missing'] ?? null);
+
+        $wire = $this->codec->encode(AvroMapValue::fromPairs([
+            ['42', 'answer'],
+            ['042', null],
+            ['nested', AvroMapValue::fromPairs([])],
+        ]));
+        $map = $this->codec->decode($wire);
+        self::assertInstanceOf(AvroMapValue::class, $map);
+        self::assertCount(3, $map);
+        self::assertSame('answer', $map['42'] ?? null);
+        self::assertSame('answer', $map[42]);
+        self::assertFalse(isset($map['042']));
+        self::assertInstanceOf(AvroMapValue::class, $map['nested']);
+
+        $keys = [];
+        foreach ($map as $key => $value) {
+            $keys[] = $key;
+        }
+        self::assertSame(['42', '042', 'nested'], $keys);
+        self::assertSame([42 => 'answer', '042' => null, 'nested' => $map['nested']], $map->toArray());
+        self::assertSame($wire, $this->codec->encode($map));
+    }
+
+    public function testDecodedMapsRefuseOffsetWritesAndUnsets(): void
+    {
+        $map = $this->codec->decode($this->codec->encode(AvroMapValue::fromPairs([['42', 'answer']])));
+        self::assertInstanceOf(AvroMapValue::class, $map);
+
+        try {
+            $map['42'] = 'replacement';
+            self::fail('Expected the decoded map to refuse an offset write.');
+        } catch (\LogicException) {
+            self::assertSame('answer', $map['42']);
+        }
+
+        $this->expectException(\LogicException::class);
+        unset($map['42']);
+    }
+
     public function testListsAndMapsAndPrimitiveKindsRemainDistinct(): void
     {
         $value = [

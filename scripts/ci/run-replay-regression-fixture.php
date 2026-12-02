@@ -573,7 +573,7 @@ final class ReplayRegressionConsumer
             return;
         }
 
-        if ($workflowType === 'golden.selection-child-group-await') {
+        if (in_array($workflowType, ['golden.selection-child-group-await', 'golden.entry-avro-maps'], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
 
