@@ -18,6 +18,7 @@ use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
 use DurableWorkflow\Bridge\Laravel\WorkerFactory;
 use DurableWorkflow\Bridge\Laravel\WorkflowStartOptions;
 use DurableWorkflow\Client;
+use DurableWorkflow\Testing\TestWorkflowHandle;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker\ActivityContext;
@@ -281,11 +282,11 @@ if ($app->resolved(Client::class)
 ) {
     throw new RuntimeException('Laravel interface injection eagerly resolved the application client.');
 }
-if (interface_exists(LaravelWorkflowOperationsInterface::class)
-    && (!$app->make(LaravelWorkflowOperationsInterface::class) instanceof LaravelWorkflowOperationsInterface
-        || $app->resolved(Client::class))
-) {
-    throw new RuntimeException('Laravel workflow operations injection did not use a deferred client.');
+if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
+    $app->make(LaravelWorkflowOperationsInterface::class);
+    if ($app->resolved(Client::class)) {
+        throw new RuntimeException('Laravel workflow operations injection did not use a deferred client.');
+    }
 }
 $registeredClient = $app->make(Client::class);
 $handle = $applicationService->client->workflowHandle('laravel-interface-probe');
@@ -615,7 +616,9 @@ if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
     $fake->setQueryResult($id, 'status', 'open')->setUpdateResult($id, 'revise', 'revised');
     DurableWorkflowFacade::start('billing.close_invoice', ['invoice-1'], workflowId: $id);
     DurableWorkflowFacade::signal($id, 'approve', ['Grace']);
-    if (DurableWorkflowFacade::workflow($id, 'invoice-run')->selectedRunId !== 'invoice-run'
+    /** @var TestWorkflowHandle $selected */
+    $selected = DurableWorkflowFacade::workflow($id, 'invoice-run');
+    if ($selected->selectedRunId !== 'invoice-run'
         || DurableWorkflowFacade::query($id, 'status') !== 'open'
         || DurableWorkflowFacade::update($id, 'revise', ['new-date']) !== 'revised'
     ) {
