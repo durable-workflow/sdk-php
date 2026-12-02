@@ -178,6 +178,8 @@ final class LaravelBridgeLogger extends AbstractLogger
 
 final class LaravelBridgeTransport implements Transport
 {
+    public array $requests = [];
+
     /** @param list<array<string, mixed>> $responses */
     public function __construct(private array $responses)
     {
@@ -185,6 +187,8 @@ final class LaravelBridgeTransport implements Transport
 
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
+        $this->requests[] = ['uri' => $uri, 'body' => $body];
+
         return array_shift($this->responses);
     }
 }
@@ -595,5 +599,47 @@ $fake->assertWorkflowStarted(
     workflowId: 'laravel-greeting-priority',
     options: new WorkflowStartOptions(taskQueue: 'priority-laravel-workers'),
 );
+
+// The installed compatibility probe also runs against published SDKs that predate the worker ID option.
+if ((new ReflectionMethod(WorkerFactory::class, 'make'))->getNumberOfParameters() > 1) {
+    $app->make('config')->set('durable-workflow.poll_timeout_seconds', '7');
+    $app->forgetInstance(\DurableWorkflow\Bridge\ServiceConfiguration::class);
+    $configuration = $app->make(\DurableWorkflow\Bridge\ServiceConfiguration::class);
+    foreach ([
+        ['durable-workflow:work', [], 'configured-worker', 7],
+        ['durable-workflow:worker', ['--worker-id' => 'flag-worker', '--poll-timeout' => '9'], 'flag-worker', 9],
+    ] as [$name, $flags, $workerId, $timeout]) {
+        $transport = new LaravelBridgeTransport([
+            ['registered' => true],
+            ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
+        ]);
+        $consoleEvents = new Dispatcher($app);
+        $app->instance(WorkerFactory::class, new WorkerFactory(
+            $app, $configuration, $configuration->workerClient($transport),
+            new LaravelBridgeLogger(), $consoleEvents, workerId: 'configured-worker',
+        ));
+        $command = new \DurableWorkflow\Bridge\Laravel\WorkerCommand($app, $consoleEvents);
+        $artisan = new \Illuminate\Console\Application($app, $consoleEvents, 'compat');
+        $artisan->addCommands([$command]);
+        $status = $artisan->call($name, $flags);
+        if ($status !== 0 || ($transport->requests[0]['body']['worker_id'] ?? null) !== $workerId
+            || ($transport->requests[1]['body']['timeout_seconds'] ?? null) !== $timeout) {
+            throw new RuntimeException('Laravel Artisan worker did not use the configured or overridden worker options.');
+        }
+        if ($command->getName() !== 'durable-workflow:work' || ! str_contains($command->getHelp(), 'durable-workflow:worker alias is deprecated')) {
+            throw new RuntimeException('Laravel Artisan worker did not advertise the canonical command and deprecated alias.');
+        }
+    }
+    $app->make('config')->set('durable-workflow.poll_timeout_seconds', '61');
+    $app->forgetInstance(\DurableWorkflow\Bridge\ServiceConfiguration::class);
+    try {
+        $app->make(\DurableWorkflow\Bridge\ServiceConfiguration::class);
+        throw new RuntimeException('Laravel accepted an out-of-range poll timeout.');
+    } catch (InvalidArgumentException $error) {
+        if (! str_contains($error->getMessage(), 'DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS')) {
+            throw $error;
+        }
+    }
+}
 
 fwrite(STDOUT, 'Laravel bridge compatibility passed.'.PHP_EOL);
