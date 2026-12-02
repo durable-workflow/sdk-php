@@ -4,25 +4,37 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Bridge\Laravel\Testing;
 
+use DateInterval;
+use DateTimeInterface;
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClient;
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
+use DurableWorkflow\Bridge\Laravel\SignedSignal;
+use DurableWorkflow\Bridge\Laravel\SignalUrlRuntime;
+use DurableWorkflow\Bridge\Laravel\SignalUrlSigner;
 use DurableWorkflow\Bridge\Laravel\WorkflowServiceResolver;
 use DurableWorkflow\Bridge\Laravel\WorkflowStartOptions;
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\Testing\AssertionFailed;
 use DurableWorkflow\Testing\WorkflowClientFake;
 use DurableWorkflow\WorkflowHandleInterface;
 
 /** Laravel-native fake for workflow starts and operations. */
-final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterface
+final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterface, SignalUrlRuntime
 {
     private readonly WorkflowClientFake $client;
     private readonly WorkflowServiceResolver $services;
     private readonly LaravelWorkflowClient $workflows;
+    /** @var list<string> */
+    private array $mintedSignalUrls = [];
+    /** @var array<string, true> */
+    private array $deliveredSignalRequests = [];
+    private bool $supportsSignalUrls = true;
 
     public function __construct(
         private readonly ServiceConfiguration $configuration,
         ?WorkflowClientFake $client = null,
         ?WorkflowServiceResolver $services = null,
+        private readonly ?SignalUrlSigner $signalUrls = null,
     ) {
         $this->client = $client ?? new WorkflowClientFake();
         $this->services = $services ?? new WorkflowServiceResolver($this->configuration);
@@ -30,6 +42,7 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
             $this->client,
             $this->configuration,
             $this->services,
+            $this->signalUrls,
         );
     }
 
@@ -84,6 +97,48 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
     public function cancel(string $workflowId, ?string $reason = null): void
     {
         $this->workflows->cancel($workflowId, $reason);
+    }
+
+    public function signalUrl(
+        string $workflowId,
+        string $runId,
+        string $signal,
+        array $arguments,
+        DateTimeInterface|DateInterval|int $expires,
+    ): string {
+        $url = $this->workflows->signalUrl($workflowId, $runId, $signal, $arguments, $expires);
+        $this->mintedSignalUrls[] = $url;
+
+        return $url;
+    }
+
+    public function signalUrlsSupported(): bool
+    {
+        return $this->supportsSignalUrls && $this->signalUrls?->enabled === true;
+    }
+
+    public function setSignalUrlsSupported(bool $supported): self
+    {
+        $this->supportsSignalUrls = $supported;
+
+        return $this;
+    }
+
+    /** @internal */
+    public function deliverSignedSignal(SignedSignal $signal): void
+    {
+        if (isset($this->deliveredSignalRequests[$signal->requestId])) {
+            return;
+        }
+        $this->client->signal($signal->workflowId, $signal->signal, $signal->arguments);
+        $this->deliveredSignalRequests[$signal->requestId] = true;
+    }
+
+    public function assertSignalUrlMinted(string $url): void
+    {
+        if (!in_array($url, $this->mintedSignalUrls, true)) {
+            throw new AssertionFailed('The expected workflow signal URL was not minted.');
+        }
     }
 
     public function setWorkflowResult(string $workflowId, mixed $result): self

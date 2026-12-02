@@ -4,21 +4,28 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Bridge\Laravel;
 
+use Closure;
+use DateInterval;
+use DateTimeInterface;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\CancellableWorkflowHandle;
+use DurableWorkflow\Client;
 use DurableWorkflow\WorkflowClientInterface;
 use DurableWorkflow\WorkflowHandleInterface;
 use LogicException;
 
 /** Resolves configured Laravel workflow services to their public protocol types. */
-final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface
+final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface, SignalUrlRuntime
 {
     private readonly WorkflowServiceResolver $services;
 
+    /** @param (Closure(): Client)|null $runtimeClient */
     public function __construct(
         private readonly WorkflowClientInterface $client,
         private readonly ServiceConfiguration $configuration,
         ?WorkflowServiceResolver $services = null,
+        private readonly ?SignalUrlSigner $signalUrls = null,
+        private readonly ?Closure $runtimeClient = null,
     ) {
         $this->services = $services ?? new WorkflowServiceResolver($this->configuration);
     }
@@ -98,6 +105,31 @@ final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface
             throw new LogicException('The configured Laravel workflow client does not provide cancellable workflow handles.');
         }
         $handle->cancel($reason);
+    }
+
+    public function signalUrl(
+        string $workflowId,
+        string $runId,
+        string $signal,
+        array $arguments,
+        DateTimeInterface|DateInterval|int $expires,
+    ): string {
+        $urls = $this->signalUrls ?? throw new LogicException('Laravel signal URL signing is unavailable.');
+
+        return $urls->mint($workflowId, $runId, $signal, $arguments, $expires);
+    }
+
+    public function signalUrlsSupported(): bool
+    {
+        return $this->signalUrls?->enabled === true && $this->runtimeClient !== null
+            && ($this->runtimeClient)()->clusterInfo()->supportsCommandRequestKeys();
+    }
+
+    /** @internal */
+    public function deliverSignedSignal(SignedSignal $signal): void
+    {
+        $runtime = $this->runtimeClient ?? throw new LogicException('Laravel signal URL delivery is unavailable.');
+        $runtime()->signalWorkflow($signal->workflowId, $signal->signal, $signal->arguments, $signal->runId, $signal->requestId);
     }
 
     private function workflowId(string $workflowType): string
