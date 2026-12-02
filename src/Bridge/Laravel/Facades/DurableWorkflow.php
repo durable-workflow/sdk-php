@@ -7,6 +7,7 @@ namespace DurableWorkflow\Bridge\Laravel\Facades;
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface;
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
 use DurableWorkflow\Bridge\Laravel\Testing\LaravelWorkflowClientFake;
+use DurableWorkflow\Bridge\Laravel\WorkflowServiceResolver;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\WorkflowClientInterface;
 use DurableWorkflow\WorkflowHandleInterface;
@@ -32,7 +33,10 @@ final class DurableWorkflow extends Facade
         if (!$application instanceof Application) {
             throw new \RuntimeException('A Laravel application must be bootstrapped before DurableWorkflow::fake().');
         }
-        $fake ??= new LaravelWorkflowClientFake($application->make(ServiceConfiguration::class));
+        $fake ??= new LaravelWorkflowClientFake(
+            $application->make(ServiceConfiguration::class),
+            services: $application->make(WorkflowServiceResolver::class),
+        );
         $application->instance(WorkflowClientInterface::class, $fake->workflowClient());
         $application->instance(LaravelWorkflowClientInterface::class, $fake);
         $application->instance(LaravelWorkflowOperationsInterface::class, $fake);

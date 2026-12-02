@@ -27,6 +27,7 @@ final class WorkerFactory
         private readonly string $credentialRole = 'worker',
         private readonly ?ExecutionTelemetry $telemetry = null,
         private readonly ?string $workerId = null,
+        private readonly ?HandlerRegistry $registry = null,
     ) {
         if (!in_array($this->credentialRole, ['worker', 'shared'], true)) {
             throw new InvalidArgumentException('The Laravel worker credential role must be worker or shared.');
@@ -35,9 +36,10 @@ final class WorkerFactory
 
     public function make(?string $taskQueue = null, ?string $workerId = null): Worker
     {
-        if ($this->configuration->handlers === []) {
+        $registered = $this->registry?->registered() ?? $this->configuration->handlers;
+        if ($registered === []) {
             throw new InvalidArgumentException(
-                'No Durable Workflow handlers are configured. Add attributed service classes to durable-workflow.handlers.',
+                'No Durable Workflow handlers are configured. Add service classes to durable-workflow.handlers or configure their directories in durable-workflow.discover.',
             );
         }
 
@@ -78,11 +80,20 @@ final class WorkerFactory
         );
 
         $handlers = [];
-        foreach ($this->configuration->handlers as $handler) {
+        foreach ($registered as $handler) {
             $handlers[] = new WorkflowFactory(fn (): object => $this->container->make($handler));
         }
 
         return $worker->register(...$handlers);
+    }
+
+    /**
+     * @internal
+     * @return list<string>
+     */
+    public function unregisteredHandlers(): array
+    {
+        return $this->registry?->unregistered() ?? [];
     }
 
     public function pollTimeoutSeconds(): int

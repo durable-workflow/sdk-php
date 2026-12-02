@@ -12,10 +12,18 @@ return [
     // reads them from the process environment when it constructs each role client,
     // keeping secrets out of the artifact produced by `php artisan config:cache`.
 
+    'discover' => [
+        app_path('Workflows'),
+        app_path('Activities'),
+    ],
+
     'handlers' => [
         // App\Workflows\OrderWorkflow::class,
         // App\Activities\OrderActivities::class,
     ],
+
+    // Optional application directories to check for attributed classes outside the registry.
+    'warn_unregistered_handlers_in' => [],
 
     'poll_timeout_seconds' => env('DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS', 5),
     'worker_id' => env('DURABLE_WORKFLOW_WORKER_ID'),

@@ -144,8 +144,8 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
-        if ($workflowType === 'golden.local-activity-exact-retry-type') {
-            $commands = self::executeLocalActivityRetry();
+        if (in_array($workflowType, ['golden.local-activity-exact-retry-type', 'golden.local-activity-argument-mismatch'], true)) {
+            $commands = self::executeLocalActivityFailure($workflowType);
             self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
@@ -1626,12 +1626,13 @@ final class ReplayRegressionFixture
     }
 
     /** @return list<array<string, mixed>> */
-    private static function executeLocalActivityRetry(): array
+    private static function executeLocalActivityFailure(string $workflowType): array
     {
+        $argumentMismatch = $workflowType === 'golden.local-activity-argument-mismatch';
         $task = [
             'task_id' => 'retry-task', 'workflow_task_attempt' => 1, 'lease_owner' => 'retry-worker',
             'workflow_id' => 'retry-workflow', 'run_id' => 'retry-run',
-            'workflow_type' => 'golden.local-activity-exact-retry-type', 'payload_codec' => 'avro', 'history_events' => [],
+            'workflow_type' => $workflowType, 'payload_codec' => 'avro', 'history_events' => [],
         ];
         $commands = [];
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
@@ -1653,7 +1654,7 @@ final class ReplayRegressionFixture
         $codec = new AvroPayloadCodec();
         $worker = new Worker(new Client('https://replay.invalid', transport: $transport, codec: $codec), 'regression-corpus',
             workerId: 'retry-worker');
-        $worker->registerWorkflow('golden.local-activity-exact-retry-type', static function (WorkflowContext $context): bool {
+        $worker->registerWorkflow($workflowType, static function (WorkflowContext $context): bool {
             try {
                 $context->localActivity('local.fail', options: [
                     'retry_policy' => ['max_attempts' => 3, 'non_retryable_error_types' => ['CodecException']],
@@ -1664,9 +1665,11 @@ final class ReplayRegressionFixture
 
             throw new RuntimeException('Expected a recorded local activity failure.');
         });
-        $worker->registerActivity('local.fail', static function (ActivityContext $context): never {
-            throw new CodecException('The activity failed.');
-        });
+        $worker->registerActivity('local.fail', $argumentMismatch
+            ? static fn (ActivityContext $context, int $amount): int => $amount
+            : static function (ActivityContext $context): never {
+                throw new CodecException('The activity failed.');
+            });
         $worker->tick(0);
 
         return array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $commands);

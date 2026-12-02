@@ -578,6 +578,7 @@ final class ReplayRegressionConsumer
             'golden.entry-avro-maps',
             'golden.catchable-command-payload',
             'golden.local-activity-exact-retry-type',
+            'golden.local-activity-argument-mismatch',
             'golden.local-activity-failure-details',
             'golden.typed-activity-timeout',
             'golden.workflow-completion-rejection',

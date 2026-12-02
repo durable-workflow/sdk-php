@@ -6684,11 +6684,11 @@ final class Worker
         foreach ($discoveries as $discovery) {
             try {
                 foreach ($discovery->workflows as $name => $handler) {
-                    $this->assertUnique($workflows, (string) $name, 'workflow');
+                    $this->assertUniqueHandlerService($workflows, (string) $name, 'workflow');
                     $workflows[$name] = $handler;
                 }
                 foreach ($discovery->activities as $name => $handler) {
-                    $this->assertUnique($activities, (string) $name, 'activity');
+                    $this->assertUniqueHandlerService($activities, (string) $name, 'activity');
                     $activities[$name] = $handler;
                 }
                 foreach ($discovery->queries as $workflowType => $handlers) {
@@ -6727,6 +6727,18 @@ final class Worker
                 );
             }
         }
+    }
+
+    /** @param array<array-key, HandlerDefinition> $registry */
+    private function assertUniqueHandlerService(array $registry, string $name, string $kind): void
+    {
+        if (!isset($registry[$name])) {
+            return;
+        }
+
+        $owner = (new \ReflectionFunction($registry[$name]->contract()))->getClosureThis();
+        $registered = $owner === null ? '' : ' Already registered by '.$owner::class.'.';
+        throw new \InvalidArgumentException("Duplicate {$kind} registration: {$name}.".$registered);
     }
 
     private function hasUpdateValidators(): bool
@@ -6819,16 +6831,36 @@ final class Worker
      */
     private function invokeActivity(callable $handler, ActivityContext $context, array $arguments, array $fields, bool $local = false, ?array $authorizedTask = null): mixed
     {
+        $invoke = static function (ActivityContext $activityContext, array $values) use ($handler): mixed {
+            $activityType = $activityContext->activityType;
+            try {
+                $values = WorkflowEntryArguments::validate($handler, $values, $activityType);
+            } catch (WorkflowEntryArgumentsMismatch $failure) {
+                throw ActivityFailure::nonRetryable(
+                    'ActivityArgumentsMismatch',
+                    sprintf(
+                        'Activity %s argument $%s expects %s, received %s.',
+                        $activityType,
+                        $failure->parameter,
+                        $failure->expectedType,
+                        $failure->actualType,
+                    ),
+                );
+            }
+
+            return $handler($activityContext, ...$values);
+        };
+        $run = static fn (): mixed => $invoke($context, $arguments);
         if (!$this->interceptors->isEmpty()) {
             $intercepted = new ActivityInterceptorContext($this->workerId, $this->taskQueue, $this->client->namespace,
                 $local ? [] : ($authorizedTask ?? []), $context->activityType, $arguments, $context->attemptNumber,
                 $context->taskId, $context->activityAttemptId, $context->workflowId, $context->runId, $local, $context,
                 $this->client->observabilityContextAvailable());
-            $handler = fn (ActivityContext $context, mixed ...$arguments): mixed => $this->interceptors->activity(
-                $intercepted, static fn (ActivityInterceptorContext $ctx): mixed => $handler($ctx->activityContext, ...$ctx->arguments));
+            $run = fn (): mixed => $this->interceptors->activity(
+                $intercepted, static fn (ActivityInterceptorContext $ctx): mixed => $invoke($ctx->activityContext, $ctx->arguments));
         }
         if ($this->telemetry === null) {
-            return $handler($context, ...$arguments);
+            return $run();
         }
         $fields['activity_type'] = $context->activityType;
         $fields['activity_attempt_id'] = $context->activityAttemptId;
@@ -6837,7 +6869,7 @@ final class Worker
         $scope = !$local && $authorizedTask !== null && $this->client->observabilityContextAvailable()
             ? $this->telemetry->enterTask('activity', $authorizedTask, $this->client->namespace, $this->taskQueue) : null;
         try {
-            return $this->telemetry->activity($fields, fn () => $handler($context, ...$arguments), $local);
+            return $this->telemetry->activity($fields, $run, $local);
         } finally {
             $scope?->__invoke();
         }
