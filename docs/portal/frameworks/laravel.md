@@ -184,7 +184,7 @@ The SDK can be installed while v1 remains present and draining.
    ```bash
    env -u DURABLE_WORKFLOW_CLIENT_TOKEN \
      DURABLE_WORKFLOW_WORKER_TOKEN="$WORKER_SECRET" \
-     php artisan durable-workflow:worker
+     php artisan durable-workflow:work
 
    env -u DURABLE_WORKFLOW_WORKER_TOKEN \
      DURABLE_WORKFLOW_CLIENT_TOKEN="$CLIENT_SECRET" \
@@ -233,6 +233,30 @@ embedded v2, while service workers finish or explicitly terminate the runs that
 the service namespace already owns.
 
 <span id="service-mode"></span>
+
+## Run the service-mode app locally
+
+Start the local runtime with `dw server:start-dev`. A Laravel app in the
+`local` environment can use the default loopback URL and `default` namespace
+without setting a Durable Workflow credential. The bridge uses the local
+runtime's `dev-token` only for `localhost`, `127.0.0.1`, or `::1`, and logs
+once when it selects that credential. An explicitly configured credential
+takes precedence.
+
+Add `php artisan durable-workflow:work` as another process in the `dev`
+script in `composer.json`, then run `composer run dev`. Restart the worker
+after changing workflow or activity code so it loads the new handlers.
+
+Set `DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS` to an integer from 0 through 60
+to change the default five-second poll, or pass `--poll-timeout` for one
+invocation. Set `DURABLE_WORKFLOW_WORKER_ID` for a stable worker identity, or
+override it with `--worker-id`. The `durable-workflow:worker` alias is
+deprecated and remains available in this major version.
+
+For a separate runtime, set `DURABLE_WORKFLOW_RUNTIME_URL` and use
+`DURABLE_WORKFLOW_CLIENT_TOKEN` for the application and
+`DURABLE_WORKFLOW_WORKER_TOKEN` for the worker, or set a shared
+`DURABLE_WORKFLOW_TOKEN` for a self-hosted runtime that uses one credential.
 
 ## Build the service-mode form as Laravel services
 
@@ -476,14 +500,11 @@ Pass `WorkflowStartOptions` when an
 application needs a queue override, timeouts, duplicate policy, memo, search
 attributes, priority, fairness, or build ID. `handle(GreetingWorkflow::class,
 $workflowId)` returns the existing workflow handle after validating the same
-configured attributed class. The lower-level `WorkflowClientInterface` and
-`Client` bindings remain available when a cross-language contract intentionally
-uses explicit string types and queues. Prefer `WorkflowClientInterface` for
-normal dependency injection: both documented interfaces defer application
-credential resolution until their first client operation, so services may be
-discovered during worker-only Artisan bootstrap. Direct `Client` injection is
-the explicit eager surface and validates the application credential as soon as
-Laravel resolves it.
+configured attributed class. The Laravel client interfaces and the
+framework-neutral `WorkflowClientInterface` defer application credentials
+until the first client operation, so Laravel can discover services during
+worker-only Artisan bootstrap. Direct `Client` injection validates the
+application credential as soon as Laravel resolves it.
 
 Expose that injected action through an ordinary application command:
 
@@ -498,6 +519,44 @@ Artisan::command('app:start-greeting {id} {name}', function (): void {
     ));
 });
 ```
+
+### Start and signal a workflow served by another language
+
+Pass the workflow type registered by the other worker to Laravel's
+`start()`. Laravel uses its configured queue and generates a workflow ID
+when you omit it. The Rust worker in this example polls that queue and
+registers `billing.close_invoice`. The Laravel application can start this
+workflow with an empty `durable-workflow.handlers` list.
+
+```php
+use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
+use Illuminate\Http\JsonResponse;
+
+final class InvoiceCloseController
+{
+    public function __construct(private LaravelWorkflowOperationsInterface $workflows) {}
+
+    public function start(string $invoiceId): JsonResponse
+    {
+        $handle = $this->workflows->start('billing.close_invoice', [$invoiceId]);
+
+        return response()->json(['workflow_id' => $handle->workflowId], 202);
+    }
+
+    public function approve(string $workflowId): JsonResponse
+    {
+        $this->workflows->signal($workflowId, 'approved');
+
+        return response()->json(['workflow_id' => $workflowId], 202);
+    }
+}
+```
+
+The injected client and the `DurableWorkflow` facade also provide
+`query($workflowId, $name, $arguments)`, `update($workflowId, $name, $arguments)`,
+and `cancel($workflowId, $reason)`. Use `workflow($workflowId)` to get a handle
+for result or history operations. Pass the optional run ID to obtain a handle
+whose explicit selected-run methods address that run.
 
 Worker diagnostics use Laravel's PSR logger and dispatch
 `WorkerDiagnosticEvent` through Laravel events. Configuration contains no
@@ -542,7 +601,7 @@ for a complete Laravel HTTP application with a normal Composer lock, explicit
 resource limits, request-context controls and a separately supervised Artisan
 worker. The recipe records its runtime/tool images and qualification outcomes.
 
-HTTP workers submit and inspect workflows. Run `durable-workflow:worker` in its
+HTTP workers submit and inspect workflows. Run `durable-workflow:work` in its
 own process with `ext-pcntl` loaded; Server or Cloud owns durable state, timers
 and task leases. The HTTP processes do not need `ext-pcntl`. Keep
 each process's endpoint, namespace and credential authority fixed, and pass

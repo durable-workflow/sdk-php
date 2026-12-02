@@ -56,7 +56,7 @@ upgrade order and static credential validation before replacing workers.
 
 Laravel applications can keep Durable Workflow embedded or move execution to
 Cloud or Server. The service-mode bridge supplies container bindings, config,
-an Artisan worker command, diagnostics, a facade, and a test fake. Symfony gets
+`php artisan durable-workflow:work`, diagnostics, a facade, and a test fake. Symfony gets
 the same application-shaped experience through its bundle and Console worker.
 
 ## Author a Workflow

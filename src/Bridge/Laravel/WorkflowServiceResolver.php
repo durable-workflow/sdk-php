@@ -17,7 +17,18 @@ final class WorkflowServiceResolver
     {
     }
 
-    /** @param class-string $workflowService */
+    public function startType(string $workflowService, ?string $override = null): string
+    {
+        if (str_contains($workflowService, '\\') || class_exists($workflowService)) {
+            return $this->workflowType($workflowService, $override);
+        }
+        if (!$this->validType($workflowService)) {
+            throw new InvalidArgumentException('The Laravel workflow type must be non-empty without surrounding whitespace.');
+        }
+
+        return $this->typeOverride($workflowService, $override);
+    }
+
     public function workflowType(string $workflowService, ?string $override = null): string
     {
         if (!class_exists($workflowService)) {
@@ -40,13 +51,19 @@ final class WorkflowServiceResolver
                 "Laravel workflow service {$workflowService} must declare exactly one non-empty #[Workflow] type.",
             );
         }
+
+        return $this->typeOverride($types[0], $override);
+    }
+
+    private function typeOverride(string $type, ?string $override): string
+    {
         if ($override !== null && !$this->validType($override)) {
             throw new InvalidArgumentException(
                 'The Laravel workflow type override must be non-empty without surrounding whitespace.',
             );
         }
 
-        return $override ?? $types[0];
+        return $override ?? $type;
     }
 
     private function validType(string $type): bool
