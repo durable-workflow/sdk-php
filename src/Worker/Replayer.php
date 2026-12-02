@@ -225,6 +225,9 @@ final class Replayer
 
     private ?BusinessReplayClock $lastBusinessReplayClock = null;
 
+    /** The physical wait this replay confirmed satisfied in the task that first ran past it (.github#525). */
+    private ?string $conditionClockConfirmation = null;
+
     /**
      * Send the applied-only signal marker once, the first time that view
      * changed a live decision of this task (sdk-php#434).
@@ -247,6 +250,12 @@ final class Replayer
         ++$nextSequence;
 
         return $failure;
+    }
+
+    /** @internal The marked wait the most recent replay pass confirmed, even when the pass stopped early. */
+    public function conditionClockConfirmation(): ?string
+    {
+        return $this->conditionClockConfirmation;
     }
 
     /** @internal Whether the most recent replay asked for business time it could not have. */
@@ -297,6 +306,7 @@ final class Replayer
         $this->durableProgress = null;
         $this->lastSuspended = null;
         $this->lastExecution = null;
+        $this->conditionClockConfirmation = null;
         WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
         $this->validateParallelPolicyHistory($history);
         $hasScopes = $this->assertCancellationScopeReplaySupported($history, $allowCancellationScopeAuthoring, $task, $replayCommittedCancellationScopes);
@@ -546,7 +556,8 @@ final class Replayer
                             return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
                                 cancellationScopeDelivery: new CancellationScopeDeliveryIntent($request, $boundary,
                                     $preparation['event']['id'] ?? null,
-                                    $preparation === null ? null : new \DateTimeImmutable($preparation['event']['payload']['authority_deadline_at'])));
+                                    $preparation === null ? null : new \DateTimeImmutable($preparation['event']['payload']['authority_deadline_at'])),
+                                conditionWaitResolutionClockWaitId: $this->conditionClockConfirmation);
                         }
                     }
                 }
@@ -592,6 +603,7 @@ final class Replayer
                             return new ReplayResult(
                                 $commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
                                 cancellationDelivery: $boundary,
+                                conditionWaitResolutionClockWaitId: $this->conditionClockConfirmation,
                             );
                         }
                         if ($context->currentCancellationScopeId() === 'root') {
@@ -1132,6 +1144,10 @@ final class Replayer
                                 return $this->result($commands, $context);
                             }
                             $commands[] = $decision;
+                            if ($decision['satisfied'] === true) {
+                                // An explicit positive resolution records the candidate the claim bound to this wait.
+                                $businessReplayClock->consumeConditionResolution($step, $this->liveConditionResolution($step, $task, $history));
+                            }
                             $suspended = $this->resumeCondition($execution, $businessReplayClock, $decision['satisfied']);
                             continue;
                         }
@@ -1140,6 +1156,9 @@ final class Replayer
                             return $encodingFailure;
                         }
                         if ($satisfied) {
+                            // Recorded steps after this root wait mean its continuation already
+                            // committed in an earlier task, so this task must not confirm it late.
+                            $this->confirmConditionResolution($step, $task, $history, $businessReplayClock, $replaying());
                             $consumedConditionTail = $this->conditionTailAfterConsumption($step, $suspended, true);
                             $suspended = $this->resumeCondition($execution, $businessReplayClock, true);
                             continue;
@@ -1147,7 +1166,7 @@ final class Replayer
 
                         if (($encodingFailure = $this->appendWorkflowCommand(
                             $commands,
-                            $this->conditionReopen($suspended, $step, $history),
+                            $this->conditionReopen($suspended, $step, $history, $task),
                             $taskQueue,
                             $context,
                         )) !== null) {
@@ -1227,7 +1246,8 @@ final class Replayer
                     continue;
                 }
                 if ($suspended->type === 'open_condition_wait') {
-                    $suspended = $this->anchorNewConditionChain($suspended, $authorOrderedConditions);
+                    $suspended = ConditionWaitResolutionClock::author(
+                        $this->anchorNewConditionChain($suspended, $authorOrderedConditions), $task);
                 }
                 if (($encodingFailure = $this->appendWorkflowCommand(
                     $commands,
@@ -1429,7 +1449,53 @@ final class Replayer
             preparedLocalActivityGroup: $preparedLocalActivityGroup,
             cancellationScopeOpening: $cancellationScopeOpening,
             selectionChildAwait: $context?->selectionChildAwait(),
+            conditionWaitResolutionClockWaitId: $this->conditionClockConfirmation,
         );
+    }
+
+    /**
+     * The task that first runs past a marked wait confirms the exact physical
+     * wait, whatever resumed it (server#1424 rules 2 and 7). The candidate the
+     * claim bound to that wait becomes the portable time; without one the
+     * clock keeps its value, as the confirmation then records no clock
+     * (.github#525). A wait whose continuation already committed in an earlier
+     * task is never confirmed late (rules 3 and 4): its recorded following
+     * steps replay with the prior value.
+     *
+     * @param array<string, mixed> $step
+     * @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
+     */
+    private function confirmConditionResolution(
+        array $step,
+        array $task,
+        array $history,
+        BusinessReplayClock $clock,
+        bool $continuationCommitted,
+    ): void {
+        $waitId = $this->stringValue($step['condition_wait_id'] ?? null);
+        if ($waitId === null || ($step['resolution_clock_policy'] ?? false) !== true || $continuationCommitted
+            || !ConditionWaitResolutionClock::authoring($task)) {
+            return;
+        }
+        $this->conditionClockConfirmation = $waitId;
+        $clock->consumeConditionResolution($step, $this->liveConditionResolution($step, $task, $history));
+    }
+
+    /**
+     * @param array<string, mixed> $step
+     * @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
+     */
+    private function liveConditionResolution(array $step, array $task, array $history): \DateTimeImmutable|false|null
+    {
+        $waitId = $this->stringValue($step['condition_wait_id'] ?? null);
+        if ($waitId === null || ($step['resolution_clock_policy'] ?? false) !== true || !ConditionWaitResolutionClock::authoring($task)) {
+            return false;
+        }
+        $candidate = ConditionWaitResolutionClock::candidate($task, $waitId);
+
+        return $candidate === null ? false : ConditionWaitResolutionClock::liveEvidence($history, $step, $candidate);
     }
 
     /**
@@ -1796,6 +1862,11 @@ final class Replayer
             throw new NonDeterministicWorkflow('Condition wait reopen changed its occurrence deadline policy or budget.',
                 $reopen['sequence'], reason: 'condition_wait_occurrence_mismatch');
         }
+        // Every physical open of a chain keeps its first open's resolution clock policy (.github#525).
+        if (($reopen['resolution_clock_policy'] ?? false) !== ($first['resolution_clock_policy'] ?? false)) {
+            throw new NonDeterministicWorkflow('Condition wait reopen changed its resolution clock policy.',
+                $reopen['sequence'], reason: 'condition_wait_occurrence_mismatch');
+        }
     }
 
     /**
@@ -1941,13 +2012,26 @@ final class Replayer
      * original deadline as embedded await($condition, $timeout) is. The Server
      * satisfies an open wait on any signal and starts a new timer from each
      * physical open, so the full timeout would move the deadline forward.
+     * A chain with the resolution clock policy keeps it on every reopen.
      *
      * @param array<string, mixed> $step
      * @param list<array<string, mixed>> $history
+     * @param array<string, mixed> $task
      */
-    private function conditionReopen(WorkflowCommand $command, array $step, array $history): WorkflowCommand
+    private function conditionReopen(WorkflowCommand $command, array $step, array $history, array $task): WorkflowCommand
     {
         $command = $this->remainingConditionReopen($command, $step, $history);
+        if (($step['resolution_clock_policy'] ?? false) === true) {
+            if (!ConditionWaitResolutionClock::authoring($task)) {
+                // A lease that may not author the policy cannot reopen this chain
+                // without changing it. Leave the claim for a capable lease, as an
+                // anchored chain does when its capability is withdrawn.
+                throw new WorkflowClaimDeferred('condition_wait_resolution_clock_authoring_unavailable: a condition wait '
+                    .'with the resolution clock policy cannot reopen on a lease that may not author it.');
+            }
+            // The same occurrence keeps its recorded policy (.github#525).
+            $command = $command->withAttributes([ConditionWaitResolutionClock::POLICY_FIELD => ConditionWaitResolutionClock::POLICY]);
+        }
         if (($step['deadline_policy'] ?? null) === self::CONDITION_DEADLINE_POLICY && is_int($step['timeout_budget'] ?? null)) {
             if (!$this->conditionOccurrenceDeadline) {
                 // A Server that does not advertise the capability on this task
@@ -2096,6 +2180,7 @@ final class Replayer
         $conditionWaitIds = [];
         $conditionOpenSequences = [];
         $conditionDeadlinePolicies = [];
+        $conditionClockPolicies = [];
         $conditionTerminals = [];
         $versionMarkerSequences = [];
         $versionMarkerChangeIds = [];
@@ -2623,6 +2708,7 @@ final class Replayer
                 $conditionOccurrences[$key] ??= $occurrence;
                 $conditionOpenSequences[$key] ??= $this->sequence($payload);
                 $conditionDeadlinePolicies[$key] ??= $this->recordedConditionDeadlinePolicy($payload, $sequence);
+                $conditionClockPolicies[$key] ??= ConditionWaitResolutionClock::marked($payload);
             } elseif (in_array($type, ['ConditionWaitSatisfied', 'ConditionWaitTimedOut'], true)
                 || ($type === 'ConditionWaitCancelled' && isset($payload['parallel_group_cancellation']))) {
                 $conditionStepKey = $this->conditionStepKey($payload, $conditionStepsByWaitId);
@@ -2685,6 +2771,7 @@ final class Replayer
                 $steps[$key]['condition_terminal'] = $conditionTerminals[$key] ?? null;
                 $steps[$key]['deadline_policy'] = $conditionDeadlinePolicies[$key]['policy'] ?? null;
                 $steps[$key]['timeout_budget'] = $conditionDeadlinePolicies[$key]['budget'] ?? null;
+                $steps[$key]['resolution_clock_policy'] = $conditionClockPolicies[$key] ?? false;
                 // Snapshot before bindConditionReopens changes timeout/opening
                 // metadata. This is internal replay state, never a wire field.
                 $steps[$key]['physical_condition_steps'] = [$steps[$key]];
@@ -3200,6 +3287,9 @@ final class Replayer
         }
         if ($value === false && $step !== null) {
             $clock->consumeConditionTimeout($step);
+        } elseif ($step !== null) {
+            // A recorded resolution clock advances the clock; an absent one keeps it (.github#525).
+            $clock->consumeConditionResolution($step, $clock->recordedConditionResolution($step));
         }
 
         return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));

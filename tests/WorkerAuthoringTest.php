@@ -173,6 +173,7 @@ final class WorkerAuthoringTest extends TestCase
                     'workflow_updates',
                     'durable_history_replay',
                     'condition_wait_input_order',
+                    'condition_wait_resolution_clock',
                     'grouped_condition_wait_replay',
                     'workflow_entry_arguments_validation',
                     'graceful_shutdown',

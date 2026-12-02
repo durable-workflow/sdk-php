@@ -377,3 +377,24 @@ flight. A later `work` phase with the same state file, task queue and another
 SDK or Server version finishes them. `replay` replays every prefix of each run
 that ends in an activity result with the loading SDK's `Replayer` and checks the
 command the Server recorded next and the run's result.
+
+# Condition-wait resolution clock
+
+`ConditionWaitResolutionClockTest.php` runs managed PHP workers against a
+disposable Native Server that carries the v1 resolution clock
+(server#1424, .github#525). Start it with `DW_ORDERED_CONDITION_WAIT_AUTHORING=1`
+so the ordered-update case runs, then:
+
+```sh
+export DURABLE_WORKFLOW_CONDITION_CLOCK_QUALIFICATION=1
+export DURABLE_WORKFLOW_RUNTIME_URL=http://127.0.0.1:8080
+export DURABLE_WORKFLOW_AUTH_TOKEN=test-token
+vendor/bin/phpunit tests/Integration/ConditionWaitResolutionClockTest.php
+```
+
+The cases cover the registered capability and authored policy, a signal
+confirmation read on the first execution by a replacement worker, a cold
+replacement and an offline replay of the exported history reading the same
+instant, the Server refusing `complete_workflow` without the confirmation, an
+unconfirmed `fail_workflow` from a throwing predicate, and an ordered update
+resolution. Each case uses its own task queue and reaps its forked workers.

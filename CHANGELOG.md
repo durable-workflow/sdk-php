@@ -6,6 +6,41 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The worker registers `condition_wait_resolution_clock`
+  (durable-workflow/.github#525, server#1424). On a lease that allows it, a new
+  root condition wait records the `task_start_v1` policy, and every reopen of
+  the same occurrence keeps it. The task that first runs past a marked wait,
+  whatever resumed it, confirms the exact physical wait
+  (`condition_wait_resolution_clock_wait_id`) on its completion, or on the
+  retained scope checkpoint when that commits first. It confirms even when it
+  has no new commands. A wait whose continuation already committed is never
+  confirmed late. `replayNow()` then returns the instant the task bound to that
+  wait, on the first execution and on replay; without one it keeps its value.
+  An ordered-input wait resolved as satisfied uses the instant bound to it.
+  A Server that refuses the bare confirmation (`422 validation_failed` on
+  `commands`) gets the earlier waiting-for-history report instead.
+- Replay reads a valid v1 `condition_wait_resolution_clock` on
+  `ConditionWaitSatisfied`. An absent value keeps the previous clock. A value
+  that is not a v1 object, names another wait, follows a duplicated opening,
+  predates its opening, comes from reused evidence, or belongs to an
+  ordered-input wait without the policy makes the clock unavailable, as Core
+  does.
+- `Client::completeWorkflowTask()` accepts `conditionWaitResolutionClockWaitId`.
+- A `condition_wait_resolution_clock_*` refusal no longer stops the Worker. It
+  logs `worker.claim_aborted` with the reason, leaves the claim to its lease and
+  keeps polling. When Core refuses a retained scope checkpoint or local
+  activity preparation with `condition_wait_resolution_clock_requires_completion`,
+  the Worker completes the task with its commands and the confirmation instead.
+- A claim that confirmed a wait and has no commands yet completes with the
+  bare confirmation instead of crossing a mid-claim boundary: a scope opening
+  or delivery, a cooperative cancellation refresh (including one observed
+  inside a local callback), prepared local admission or a root cancellation
+  delivery at a later call. A cancellation delivered at the wait itself is not
+  a satisfaction and carries no confirmation. The next claim replays the
+  settled wait and reaches the boundary again.
+
 ## [3.38.0] - 2026-12-02
 
 ### Changed

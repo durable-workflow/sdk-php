@@ -154,7 +154,8 @@ final class BusinessReplayClock
      * A scalar condition wait never reads ConditionWaitSatisfied time (#215).
      * The Server writes that row, and an ordered-input timeout, when the task
      * that resumes the workflow completes, so the first execution cannot read
-     * it. Those outcomes resume without consume() and keep the prior value.
+     * it. Those outcomes resume without consume() and keep the prior value,
+     * unless the row carries the resolution clock (consumeConditionResolution).
      * Only a non-ordered timeout reads its condition-timeout TimerFired.
      *
      * @param array<string, mixed> $step The timed-out logical wait, including its physical reopens.
@@ -179,6 +180,40 @@ final class BusinessReplayClock
         }
         $time = ConditionReplayClockEvidence::timeoutTime($this->history, $fired, $sequence, $waitId);
         $this->time = $time === false ? $prior : $time;
+    }
+
+    /**
+     * A satisfied scalar wait under the resolution clock (.github#525). An
+     * absent clock (false) keeps the prior value, as for legacy history. A
+     * valid v1 instant becomes the portable time. Invalid evidence (null),
+     * an unproved redrive or a reused prefix leaves time unavailable. The
+     * first execution passes the evidence its confirmation will record, and
+     * replay passes the recorded event's, so both read the same instant.
+     *
+     * @param array<string, mixed> $step The satisfied logical wait.
+     */
+    public function consumeConditionResolution(array $step, DateTimeImmutable|false|null $time): void
+    {
+        if ($time === false) {
+            return;
+        }
+        $this->time = null;
+        if ($time === null || !ReplayClockHistory::identity($this->workflowId) || !ReplayClockHistory::identity($this->runId)
+            || ($this->redriveClaimed && $this->sourceRun === null) || !is_int($step['sequence'] ?? null)
+            || ($this->sourceRun !== null && $this->resumeStep !== null && $step['sequence'] < $this->resumeStep)) {
+            return;
+        }
+        $this->time = $time;
+    }
+
+    /** The recorded resolution-clock evidence of a satisfied wait.
+     * @param array<string, mixed> $step
+     */
+    public function recordedConditionResolution(array $step): DateTimeImmutable|false|null
+    {
+        $index = $step['resolution_order'] ?? null;
+
+        return is_int($index) ? ConditionWaitResolutionClock::evidence($this->history, $index) : false;
     }
 
     /** The SDK resolves an ordered-input wait at task completion, including its timeout. */

@@ -3080,6 +3080,9 @@ final class Client implements WorkflowClientInterface
      * @param array<string, int|string>|null $selectionChildAwait
      * @param array{version: int}|null $continuationTail Server #1181: ask for the history after the
      *     sticky_cache boundary, read after this completion's writes. Requires history_last_sequence.
+     * @param string|null $conditionWaitResolutionClockWaitId The physical condition wait the task that first
+     *     ran past it confirms satisfied (worker capability condition_wait_resolution_clock, .github#525).
+     *     With no commands it is sent as a bare confirmation.
      * @return array<string, mixed>
      */
     public function completeWorkflowTask(
@@ -3094,11 +3097,35 @@ final class Client implements WorkflowClientInterface
         ?array $workflowPoll = null,
         ?array $selectionChildAwait = null,
         ?array $continuationTail = null,
+        ?string $conditionWaitResolutionClockWaitId = null,
     ): array {
         if (($messageStreamCursors !== [] || $messageStreamWaits !== []) && !Version::supportsMessageStreams()) {
             throw new InvalidArgumentException('Message stream completion metadata requires worker protocol 1.15 or newer.');
         }
 
+        if ($commands === [] && $conditionWaitResolutionClockWaitId !== null) {
+            // A task that satisfies a marked wait without new commands still confirms
+            // it (server#1424 rule 1). Until a Server accepts the bare confirmation it
+            // refuses it before recording anything, and the task reports waiting for
+            // history as before (rule 10).
+            try {
+                return $this->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).self::TASK_COMPLETION_SUFFIX, array_filter([
+                    'lease_owner' => $leaseOwner,
+                    'workflow_task_attempt' => $attempt,
+                    'commands' => [],
+                    'message_stream_cursors' => $messageStreamCursors,
+                    'message_stream_waits' => $messageStreamWaits,
+                    'sticky_cache' => $stickyCache,
+                    'selection_handle' => $selectionChildAwait,
+                    'condition_wait_resolution_clock_wait_id' => $conditionWaitResolutionClockWaitId,
+                ], static fn (mixed $value, string $key): bool => $key === 'commands' || ($value !== [] && $value !== null),
+                    ARRAY_FILTER_USE_BOTH));
+            } catch (ServerException $refused) {
+                if (!self::refusesBareConfirmation($refused)) {
+                    throw $refused;
+                }
+            }
+        }
         if ($commands === []) {
             return $this->failWorkflowTask(
                 $taskId,
@@ -3152,7 +3179,17 @@ final class Client implements WorkflowClientInterface
             'workflow_poll' => $workflowPoll,
             'selection_handle' => $selectionChildAwait,
             'continuation_tail' => $continuationTail,
+            'condition_wait_resolution_clock_wait_id' => $conditionWaitResolutionClockWaitId,
         ], static fn (mixed $value): bool => $value !== [] && $value !== null));
+    }
+
+    /** Native before bare confirmations refuses empty completion commands as a validation failure. */
+    private static function refusesBareConfirmation(ServerException $refused): bool
+    {
+        $errors = $refused->details['errors'] ?? null;
+
+        return $refused->status === 422 && $refused->reason === 'validation_failed'
+            && is_array($errors) && array_key_exists('commands', $errors);
     }
 
     /**
