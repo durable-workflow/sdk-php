@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Bridge\Laravel;
 
+use DateInterval;
+use DateTimeInterface;
 use DurableWorkflow\WorkflowHandleInterface;
 
 /** Laravel workflow operations addressed by durable workflow ID. */
@@ -28,4 +30,15 @@ interface LaravelWorkflowOperationsInterface extends LaravelWorkflowClientInterf
     ): mixed;
 
     public function cancel(string $workflowId, ?string $reason = null): void;
+
+    /** @param list<mixed> $arguments */
+    public function signalUrl(
+        string $workflowId,
+        string $runId,
+        string $signal,
+        array $arguments,
+        DateTimeInterface|DateInterval|int $expires,
+    ): string;
+
+    public function signalUrlsSupported(): bool;
 }

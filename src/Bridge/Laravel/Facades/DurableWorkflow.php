@@ -6,6 +6,8 @@ namespace DurableWorkflow\Bridge\Laravel\Facades;
 
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface;
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
+use DurableWorkflow\Bridge\Laravel\SignalUrlRuntime;
+use DurableWorkflow\Bridge\Laravel\SignalUrlSigner;
 use DurableWorkflow\Bridge\Laravel\Testing\LaravelWorkflowClientFake;
 use DurableWorkflow\Bridge\Laravel\WorkflowServiceResolver;
 use DurableWorkflow\Bridge\ServiceConfiguration;
@@ -24,6 +26,8 @@ use Illuminate\Support\Facades\Facade;
  * @method static mixed query(string $workflowId, string $name, list<mixed> $arguments = [])
  * @method static mixed update(string $workflowId, string $name, list<mixed> $arguments = [], string $waitFor = 'completed', ?int $waitTimeoutSeconds = null, ?string $requestId = null)
  * @method static void cancel(string $workflowId, ?string $reason = null)
+ * @method static string signalUrl(string $workflowId, string $runId, string $signal, list<mixed> $arguments, \DateTimeInterface|\DateInterval|int $expires)
+ * @method static bool signalUrlsSupported()
  */
 final class DurableWorkflow extends Facade
 {
@@ -36,10 +40,12 @@ final class DurableWorkflow extends Facade
         $fake ??= new LaravelWorkflowClientFake(
             $application->make(ServiceConfiguration::class),
             services: $application->make(WorkflowServiceResolver::class),
+            signalUrls: $application->make(SignalUrlSigner::class),
         );
         $application->instance(WorkflowClientInterface::class, $fake->workflowClient());
         $application->instance(LaravelWorkflowClientInterface::class, $fake);
         $application->instance(LaravelWorkflowOperationsInterface::class, $fake);
+        $application->instance(SignalUrlRuntime::class, $fake);
         static::clearResolvedInstance(WorkflowClientInterface::class);
         static::clearResolvedInstance(LaravelWorkflowClientInterface::class);
         static::clearResolvedInstance(LaravelWorkflowOperationsInterface::class);

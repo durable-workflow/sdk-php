@@ -1,0 +1,39 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-local-activity-details-first-catch-and-cold-replay",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.local-activity-failure-details", "input": ["ÿ"]},
+  "command_sequence": [
+    {
+      "type": "record_local_activity",
+      "activity_type": "ledger.close",
+      "exception_type": "ledger.period_closed",
+      "non_retryable": true,
+      "failure_details": {"codec": "avro", "blob": "wwHioz3/VYAiNw4CCHRleHQKBMO/AA=="}
+    },
+    {"type": "complete_workflow"}
+  ],
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "record_local_activity",
+        "activity_type": "ledger.close",
+        "exception_type": "ledger.period_closed",
+        "non_retryable": true,
+        "failure_details": {"codec": "avro", "blob": "wwHioz3/VYAiNw4CCHRleHQKBMO/AA=="}
+      },
+      {
+        "type": "complete_workflow",
+        "result": {
+          "class": "DurableWorkflow\\Exception\\ActivityFailed",
+          "type": "ledger.period_closed",
+          "non_retryable": true,
+          "codec": "avro",
+          "details_hash": "ea47fa96cf6d727d3068913da9193fef44aec4ee2c5972e9ac50cf7d637a56cf"
+        }
+      }
+    ]
+  }
+}

@@ -23,6 +23,7 @@ use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
+use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityHeartbeatResume;
 use DurableWorkflow\Worker\ActivityLeaseProcess;
@@ -201,6 +202,7 @@ final class Worker
     private string|false|null $nativeServerVersion = null;
     private bool $groupedConditionWaitsAdvertised = false;
     private bool $selectionChildAwaitAdvertised = false;
+    private ?int $localActivityFailureDetailsMaxBytes = null;
     private ?ActivityLeaseProcess $activityLeaseProcess = null;
     private ?ActivityLeaseProcess $activityLeaseHelper = null;
     /** @var array<string, mixed>|null The activity claim whose lease maintenance is starting. */
@@ -1623,6 +1625,7 @@ final class Worker
     {
         $this->rememberWorkflowMemoCapability($response);
         $capabilities = $response['server_capabilities'] ?? null;
+        $this->localActivityFailureDetailsMaxBytes = LocalActivityFailureDetails::limit($capabilities);
         $this->rememberCarriedPollCapabilities($response);
         $supportedCommands = is_array($capabilities) ? ($capabilities['supported_workflow_task_commands'] ?? null) : null;
         $this->serviceOperationsSupported = is_array($supportedCommands)
@@ -5676,6 +5679,7 @@ final class Worker
         if ($this->client->payloadProtection() !== null) {
             throw new PayloadProtectionException('payload_envelope_unsupported');
         }
+        $failureDetailsMaxBytes = $this->localActivityFailureDetailsMaxBytes;
         $this->workflowExecutedLocalActivity = true;
         $options = WorkflowCommand::canonicalLocalActivityOptions($options);
         $handler = $this->activities[$activityType] ?? null;
@@ -5863,7 +5867,9 @@ final class Worker
                             throw new WorkflowClaimAborted('Worker registration heartbeat failed during local execution.', previous: $error);
                         }
                     };
-                    $result = (new CooperativeActivityExecutor($this->client->payloadCodec()))->execute(
+                    $result = (new CooperativeActivityExecutor(
+                        $this->client->payloadCodec(), localFailureDetailsMaxBytes: $failureDetailsMaxBytes,
+                    ))->execute(
                         $callback,
                         static function (array $details) use ($localHeartbeat): mixed {
                             $localHeartbeat($details);
@@ -6012,12 +6018,21 @@ final class Worker
                 }
 
                 $localFailureSizes['message'] = $localFailureSizes['attempts'][$attemptNumber - 1];
+                $failureDetails = match (true) {
+                    $failureDetailsMaxBytes === null || $timedOut || $cancelled || $invalidReport => null,
+                    $exception instanceof ActivityExecutionFailure => $exception->localFailureDetails,
+                    $exception instanceof ActivityFailure => LocalActivityFailureDetails::encode(
+                        $this->client->payloadCodec(), $exception->details, $failureDetailsMaxBytes,
+                    ),
+                    default => null,
+                };
                 return $this->client->normalizeLocalFailure([
                     'outcome' => $cancelled ? 'cancelled' : ($timedOut ? 'timed_out' : 'failed'),
                     'message' => $message,
                     'exception_type' => $type,
                     'non_retryable' => $isNonRetryable,
                     ...($timeoutKind === null ? [] : ['timeout_kind' => $timeoutKind]),
+                    ...($failureDetails === null ? [] : ['failure_details' => $failureDetails]),
                     'attempts' => $attempts,
                 ], $localFailureSizes);
             }

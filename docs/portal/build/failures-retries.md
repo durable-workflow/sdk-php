@@ -83,7 +83,14 @@ short class name to use the fully qualified class name.
 
 Remote activities can attach optional Avro details. The worker omits details
 if they cannot be encoded or the namespace requires payload protection.
-Local activity records carry the type, retry classification and message.
+Volatile local activities can also attach details when the Server advertises
+support. The worker selects one inline Avro envelope before workflow code catches
+the failure and keeps it unchanged on replay. Inspect it through
+`$failure->failure['exception']['details']`, as for remote failures. An
+unencodable value or an envelope outside the negotiated encoded limit, at most
+64 KiB, is omitted. Version 1 also bounds the Avro structure at 16,384 Values
+and nesting depth 64, with the root at depth zero. Prepared local activities
+keep their existing report format.
 
 A missing required argument or a value that does not match the activity
 handler's parameter type is reported as the non-retryable

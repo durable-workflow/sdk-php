@@ -12,6 +12,7 @@ use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\FailureReportLimiter;
 use DurableWorkflow\Failure\FailureReportLimits;
+use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\LocalActivityTimedOut;
@@ -32,8 +33,11 @@ final class CooperativeActivityExecutor
     private const CHECK_INTERVAL_SECONDS = 0.1;
     private readonly int $maxFrameBytes;
 
-    public function __construct(private readonly PayloadCodec $codec, int $maxPayloadBytes = 67108864)
-    {
+    public function __construct(
+        private readonly PayloadCodec $codec,
+        int $maxPayloadBytes = 67108864,
+        private readonly ?int $localFailureDetailsMaxBytes = null,
+    ) {
         if ($maxPayloadBytes < 1 || $maxPayloadBytes > intdiv(min(PHP_INT_MAX, 4294967295) - 65536, 2)) {
             throw new InvalidArgumentException('Activity IPC payload bound must be positive and finite.');
         }
@@ -388,9 +392,15 @@ final class CooperativeActivityExecutor
             }
         }
 
+        $localFailureDetails = $message['local_failure_details'] ?? null;
+        if ($localFailureDetails !== null && ($this->localFailureDetailsMaxBytes === null
+            || !LocalActivityFailureDetails::fits($localFailureDetails, $this->localFailureDetailsMaxBytes))) {
+            throw new WorkflowClaimAborted('Activity IPC returned malformed local failure details.');
+        }
+
         return new ActivityExecutionFailure($message['message'], $message['type'], $message['encoding'],
             $message['cancelled'], $message['invalid_report'], $message['timeout_kind'], $message['storage_admission_failure'],
-            $message['stack_trace'] ?? null, $message['diagnostics'] ?? null, $message['non_retryable'], $details);
+            $message['stack_trace'] ?? null, $message['diagnostics'] ?? null, $message['non_retryable'], $details, $localFailureDetails);
     }
 
     /** @param resource $owner
@@ -514,7 +524,12 @@ final class CooperativeActivityExecutor
                 $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $error->getMessage()) !== 1;
                 $typed = $error instanceof ActivityFailure ? $error : null;
                 $details = null;
-                if ($typed?->details !== null) {
+                $localFailureDetails = null;
+                if ($this->localFailureDetailsMaxBytes !== null) {
+                    $localFailureDetails = LocalActivityFailureDetails::encode(
+                        $this->codec, $typed?->details, $this->localFailureDetailsMaxBytes,
+                    );
+                } elseif ($typed?->details !== null) {
                     try {
                         $details = $this->codec->envelope($typed->details);
                     } catch (CodecException) {
@@ -530,6 +545,8 @@ final class CooperativeActivityExecutor
                     'invalid_report' => $invalid,
                     'timeout_kind' => !$invalid && $error instanceof LocalActivityTimedOut ? $error->timeoutKind : null,
                     'storage_admission_failure' => $error instanceof ServerException && $error->isStorageAdmissionFailure(),
+                    // The local envelope has a separate negotiated limit. The IPC request budget still includes it.
+                    ...($localFailureDetails === null ? [] : ['local_failure_details' => $localFailureDetails]),
                 ]);
                 $failure = $body['failure'];
                 unset($body['failure']);

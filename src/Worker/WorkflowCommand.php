@@ -610,6 +610,14 @@ final class WorkflowCommand
 
         $outcome = LocalFailureReports::bound($outcome);
         $failureClass = $status === 'timed_out' ? ActivityTimedOut::class : ActivityFailed::class;
+        $failure = $outcome;
+        if (isset($outcome['failure_details'])) {
+            unset($failure['failure_details']);
+            $failure['exception'] = [
+                'details' => $outcome['failure_details'],
+                'details_payload_codec' => 'avro',
+            ];
+        }
         $result = $status === 'completed'
             ? ($outcome['result'] ?? null)
             : new $failureClass(
@@ -617,7 +625,7 @@ final class WorkflowCommand
                 $activityType,
                 is_string($outcome['exception_type'] ?? null) ? $outcome['exception_type'] : null,
                 (bool) ($outcome['non_retryable'] ?? false),
-                $outcome,
+                $failure,
             );
 
         $attributes = array_merge($outcome, $this->attributes);
