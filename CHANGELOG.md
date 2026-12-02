@@ -28,6 +28,11 @@ project follows [Semantic Versioning](https://semver.org/).
   ordered-input wait without the policy makes the clock unavailable, as Core
   does.
 - `Client::completeWorkflowTask()` accepts `conditionWaitResolutionClockWaitId`.
+- A `condition_wait_resolution_clock_*` refusal no longer stops the Worker. It
+  logs `worker.claim_aborted` with the reason, leaves the claim to its lease and
+  keeps polling. When Core refuses a retained scope checkpoint or local
+  activity preparation with `condition_wait_resolution_clock_requires_completion`,
+  the Worker completes the task with its commands and the confirmation instead.
 
 ## [3.38.0] - 2026-12-02
 

@@ -127,6 +127,26 @@ final class ConditionWaitResolutionClockTest extends TestCase
     }
 
     /**
+     * A candidate earlier than the wait's opening is invalid evidence. The first
+     * run judges it as replay will judge the recorded value, so both make the
+     * clock unavailable after the wait, and the wait is still confirmed.
+     */
+    public function testAnEarlyCandidateIsUnavailableOnTheFirstRunAndOnReplay(): void
+    {
+        $predicate = $this->signalled();
+        $handler = $this->workflow($predicate);
+        $open = self::history([...self::wait($predicate), ...self::timerScheduled($predicate), self::signal()]);
+        $early = self::clock('2026-11-06T04:00:00.299999Z');
+
+        $first = self::execute($handler, $open, [...self::signalTask(), ConditionWaitResolutionClock::CLOCK_FIELD => $early]);
+        self::assertSame('wait', $first->conditionWaitResolutionClockWaitId);
+        $expected = [true, self::ANCHOR, null];
+        self::assertSame($expected, self::echoed($first));
+        $recorded = self::satisfied($open, $predicate, [ConditionWaitResolutionClock::CLOCK_FIELD => $early]);
+        self::assertSame($expected, $this->completed($handler, $recorded, $expected)['reads']);
+    }
+
+    /**
      * A marked wait confirms even when the lease offers no usable candidate.
      * The Server then records the satisfaction without a clock, and both runs
      * keep the prior value.
