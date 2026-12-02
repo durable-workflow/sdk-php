@@ -9,6 +9,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
@@ -152,8 +153,14 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
-        if ($workflowType === 'golden.local-activity-failure-details') {
-            $observed = LocalActivityFailureDetailsScenario::run(['text' => $input[0]]);
+        if (in_array($workflowType, ['golden.local-activity-failure-details', 'golden.local-activity-nested-failure'], true)) {
+            $observed = match ($workflowType) {
+                'golden.local-activity-nested-failure' => LocalActivityFailureDetailsScenario::runFailure(new RuntimeException(
+                    'Failed to post invoice',
+                    previous: ActivityFailure::nonRetryable($input[0], $input[1]),
+                )),
+                default => LocalActivityFailureDetailsScenario::run(['text' => $input[0]]),
+            };
             $commands = $observed['commands'];
             $cold = $observed['cold_commands'];
             $codec = new AvroPayloadCodec();

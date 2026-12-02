@@ -1,0 +1,135 @@
+{
+  "fixture_schema": "durable-workflow.failure-envelope-fixtures/v1",
+  "application_cases": [
+    {
+      "id": "application_failure_with_avro_details",
+      "input": {
+        "exception_type": "ledger.limit_exceeded",
+        "message": "The ledger limit was exceeded",
+        "non_retryable": false,
+        "wrappers": [],
+        "details_golden_case": "long_7"
+      },
+      "expected": {
+        "exception_type": "ledger.limit_exceeded",
+        "message": "The ledger limit was exceeded",
+        "non_retryable": false,
+        "details": {"codec": "avro", "blob": "wwHioz3/VYAiNwQO"}
+      }
+    },
+    {
+      "id": "wrapped_non_retryable_failure",
+      "input": {
+        "exception_type": "ledger.period_closed",
+        "message": "The ledger period is closed",
+        "non_retryable": true,
+        "wrappers": ["Failed to commit posting", "Failed to post invoice"],
+        "details_golden_case": null
+      },
+      "expected": {
+        "exception_type": "ledger.period_closed",
+        "message": "The ledger period is closed",
+        "non_retryable": true,
+        "details": null
+      }
+    },
+    {
+      "id": "outer_classification_stops_retry",
+      "input": {
+        "exception_type": "ledger.check_failed",
+        "message": "The ledger check failed",
+        "non_retryable": false,
+        "wrappers": ["Failed to post invoice"],
+        "details_golden_case": null,
+        "classified_wrappers": [
+          {
+            "exception_type": "billing.outcome_final",
+            "message": "The invoice outcome is final",
+            "non_retryable": true,
+            "details_golden_case": "long_7"
+          }
+        ]
+      },
+      "expected": {
+        "exception_type": "ledger.check_failed",
+        "message": "The ledger check failed",
+        "non_retryable": true,
+        "details": null
+      }
+    },
+    {
+      "id": "retryable_outer_classification_keeps_inner_stop",
+      "input": {
+        "exception_type": "ledger.period_closed",
+        "message": "The ledger period is closed",
+        "non_retryable": true,
+        "wrappers": ["Failed to check ledger"],
+        "details_golden_case": "long_7",
+        "classified_wrappers": [
+          {
+            "exception_type": "billing.invoice_error",
+            "message": "The invoice could not be posted",
+            "non_retryable": false,
+            "details_golden_case": null
+          }
+        ]
+      },
+      "expected": {
+        "exception_type": "ledger.period_closed",
+        "message": "The ledger period is closed",
+        "non_retryable": true,
+        "details": {"codec": "avro", "blob": "wwHioz3/VYAiNwQO"}
+      }
+    }
+  ],
+  "runtime_cases": [
+    {
+      "id": "activity_cancelled",
+      "history": {"event_type": "ActivityCancelled", "payload": {}},
+      "expected": {"outcome": "cancelled", "timeout_kind": null}
+    },
+    {
+      "id": "activity_schedule_to_start",
+      "history": {"event_type": "ActivityTimedOut", "payload": {"timeout_kind": "schedule_to_start"}},
+      "expected": {"outcome": "timed_out", "timeout_kind": "schedule_to_start"}
+    },
+    {
+      "id": "activity_start_to_close",
+      "history": {"event_type": "ActivityTimedOut", "payload": {"timeout_kind": "start_to_close"}},
+      "expected": {"outcome": "timed_out", "timeout_kind": "start_to_close"}
+    },
+    {
+      "id": "activity_schedule_to_close",
+      "history": {"event_type": "ActivityTimedOut", "payload": {"timeout_kind": "schedule_to_close"}},
+      "expected": {"outcome": "timed_out", "timeout_kind": "schedule_to_close"}
+    },
+    {
+      "id": "activity_heartbeat",
+      "history": {"event_type": "ActivityTimedOut", "payload": {"timeout_kind": "heartbeat"}},
+      "expected": {"outcome": "timed_out", "timeout_kind": "heartbeat"}
+    },
+    {
+      "id": "workflow_cancelled",
+      "history": {"event_type": "WorkflowCancelled", "payload": {}},
+      "expected": {"outcome": "cancelled", "timeout_kind": null}
+    },
+    {
+      "id": "workflow_execution_timeout",
+      "history": {"event_type": "WorkflowTimedOut", "payload": {"timeout_kind": "execution_timeout"}},
+      "expected": {"outcome": "timed_out", "timeout_kind": "execution_timeout"}
+    },
+    {
+      "id": "workflow_run_timeout",
+      "history": {"event_type": "WorkflowTimedOut", "payload": {"timeout_kind": "run_timeout"}},
+      "expected": {"outcome": "timed_out", "timeout_kind": "run_timeout"}
+    }
+  ],
+  "shutdown_cases": [
+    {
+      "id": "shutdown_preserves_non_retryable_failure",
+      "application_case": "wrapped_non_retryable_failure",
+      "when": "after_outcome_selected_before_report_completes",
+      "expected": "preserve_selected_application_failure"
+    }
+  ]
+}

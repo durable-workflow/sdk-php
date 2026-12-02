@@ -29,10 +29,9 @@ final class LocalActivityFailureDetails
     }
 
     /**
-     * @param array<array-key, mixed>|null $details
      * @return array{codec: 'avro', blob: string}|null
      */
-    public static function encode(PayloadCodec $codec, ?array $details, int $maximum): ?array
+    public static function encode(PayloadCodec $codec, mixed $details, int $maximum): ?array
     {
         if ($details === null || $codec->name() !== 'avro') {
             return null;

@@ -3360,7 +3360,6 @@ final class Client implements WorkflowClientInterface
     }
 
     /**
-     * @param array<string, mixed>|null $details
      * @param array<string, mixed>|null $diagnostics
      * @return array<string, mixed>
      */
@@ -3371,7 +3370,7 @@ final class Client implements WorkflowClientInterface
         string $message,
         string $failureType = 'PhpActivityFailure',
         bool $nonRetryable = false,
-        ?array $details = null,
+        mixed $details = null,
         ?string $stackTrace = null,
         ?array $diagnostics = null,
         ?RequestBudget $budget = null,
