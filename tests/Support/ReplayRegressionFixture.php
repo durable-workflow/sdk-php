@@ -189,6 +189,13 @@ final class ReplayRegressionFixture
             return [];
         }
 
+        if ($workflowType === 'golden.workflow-completion-rejection') {
+            $observed = WorkflowCompletionRejectionScenario::run(history: $history);
+            self::assertMatches($fixture['expected'], $observed, $identity.'.expected');
+
+            return $observed['commands'];
+        }
+
         if ($workflowType === 'golden.workflow-fresh-grant') {
             return self::executeFreshWorkflowPoll($identity, $input, $history, $fixture);
         }
