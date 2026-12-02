@@ -6669,11 +6669,11 @@ final class Worker
         foreach ($discoveries as $discovery) {
             try {
                 foreach ($discovery->workflows as $name => $handler) {
-                    $this->assertUnique($workflows, (string) $name, 'workflow');
+                    $this->assertUniqueHandlerService($workflows, (string) $name, 'workflow');
                     $workflows[$name] = $handler;
                 }
                 foreach ($discovery->activities as $name => $handler) {
-                    $this->assertUnique($activities, (string) $name, 'activity');
+                    $this->assertUniqueHandlerService($activities, (string) $name, 'activity');
                     $activities[$name] = $handler;
                 }
                 foreach ($discovery->queries as $workflowType => $handlers) {
@@ -6712,6 +6712,18 @@ final class Worker
                 );
             }
         }
+    }
+
+    /** @param array<array-key, HandlerDefinition> $registry */
+    private function assertUniqueHandlerService(array $registry, string $name, string $kind): void
+    {
+        if (!isset($registry[$name])) {
+            return;
+        }
+
+        $owner = (new \ReflectionFunction($registry[$name]->contract()))->getClosureThis();
+        $registered = $owner === null ? '' : ' Already registered by '.$owner::class.'.';
+        throw new \InvalidArgumentException("Duplicate {$kind} registration: {$name}.".$registered);
     }
 
     private function hasUpdateValidators(): bool
