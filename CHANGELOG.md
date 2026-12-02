@@ -6,6 +6,23 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.41.0] - 2026-12-02
+
+### Added
+
+- Catch `ActivityTimedOut` in workflow code to handle an activity deadline.
+  It extends `ActivityFailed` and exposes the recorded `ActivityTimeoutKind`
+  for schedule to start, start to close, schedule to close, or heartbeat
+  deadlines. Older histories without a recorded kind leave it unset (#552).
+
+### Changed
+
+- Laravel and Symfony use the shared `default` queue when no queue is
+  configured. Set `DURABLE_WORKFLOW_TASK_QUEUE=php-workers` before updating
+  an application that relies on the previous implicit queue. Explicit
+  settings take precedence, and Symfony reports the queue and registered
+  types on worker startup (#557).
+
 ## [3.40.0] - 2026-12-02
 
 ### Added
