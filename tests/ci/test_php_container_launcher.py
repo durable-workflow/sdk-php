@@ -94,6 +94,109 @@ class PhpContainerLauncherTests(unittest.TestCase):
             self.assertEqual(arguments.count(mount), 1)
         self.assertEqual(arguments[-3:], ["php", "/reviewed/verify.php", "/usr/local/bin/composer"])
 
+    def composer_responses(self, *responses):
+        self.attempts = self.state / "attempts"
+        self.delays = self.state / "delays"
+        self.attempts.write_text("")
+        self.delays.write_text("")
+        self.environment.update({
+            "SDK_PHP_CI_TEST_ATTEMPTS": str(self.attempts),
+            "SDK_PHP_CI_TEST_DELAYS": str(self.delays),
+            "SDK_PHP_CI_TEST_RESPONSES": json.dumps(responses),
+        })
+        docker = self.binary / "docker"
+        docker.write_text("""#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+attempts = Path(os.environ["SDK_PHP_CI_TEST_ATTEMPTS"])
+previous = attempts.read_text().splitlines()
+with attempts.open("a") as stream:
+    print(sys.argv[sys.argv.index("--name") + 1], file=stream)
+code, stdout, stderr = json.loads(os.environ["SDK_PHP_CI_TEST_RESPONSES"])[len(previous)]
+print(stdout)
+if stderr:
+    print(stderr, file=sys.stderr)
+sys.exit(code)
+""")
+        sleep = self.binary / "sleep"
+        sleep.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "$SDK_PHP_CI_TEST_DELAYS"\n')
+        sleep.chmod(0o755)
+
+    def test_composer_retries_wrapped_http_and_curl_transport_errors(self):
+        self.composer_responses(
+            (18, "first stdout", "dist could not be downloaded (HTTP \n  /2 429 )"),
+            (19, "second stdout", "curl error 56 while downloading https://example.test/dist"),
+            (0, "third stdout", ""),
+        )
+        result = self.invoke("composer", "--working-dir", "/consumer", "require", "--no-interaction", "pkg/test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["first stdout", "second stdout", "third stdout"])
+        self.assertIn("HTTP \n  /2 429", result.stderr)
+        self.assertIn("curl error 56", result.stderr)
+        self.assertEqual(self.delays.read_text().splitlines(), ["20", "40"])
+        attempts = self.attempts.read_text().splitlines()
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(set(attempts)), 3)
+
+    def test_composer_stops_after_three_http_service_failures_with_final_status(self):
+        self.composer_responses(*[
+            (status, "", "dist could not be downloaded (HTTP/1.1 504 Gateway Timeout)")
+            for status in (17, 19, 21)
+        ])
+        result = self.invoke("composer", "update", "--no-interaction")
+        self.assertEqual(result.returncode, 21)
+        self.assertEqual(self.delays.read_text().splitlines(), ["20", "40"])
+        self.assertEqual(result.stderr.count("504 Gateway Timeout"), 3)
+
+    def test_composer_does_not_retry_tls_or_other_failures(self):
+        transient = "dist could not be downloaded (HTTP/2 429 )"
+        for diagnostic in (
+            "curl error 35 while downloading https://example.test/dist",
+            "curl error 60 while downloading https://example.test/dist",
+            transient + "\ncurl error 60 while downloading https://example.test/dist",
+            "curl error 56 while downloading https://example.test/dist: OpenSSL SSL_read: TLS alert",
+            "dist could not be downloaded (HTTP/2 404 )",
+            "Your requirements could not be resolved to an installable set of packages.",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.composer_responses((17, "", diagnostic))
+                result = self.invoke("composer", "install", "--no-interaction")
+                self.assertEqual(result.returncode, 17)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(len(self.attempts.read_text().splitlines()), 1)
+                self.assertEqual(self.delays.read_text(), "")
+
+    def test_composer_leaves_project_creation_and_scripts_single_attempt(self):
+        for command in ("create-project", "test"):
+            with self.subTest(command=command):
+                self.composer_responses((17, "", "dist could not be downloaded (HTTP/2 503 )"))
+                result = self.invoke("composer", command, "--no-interaction")
+                self.assertEqual(result.returncode, 17)
+                self.assertEqual(len(self.attempts.read_text().splitlines()), 1)
+                self.assertEqual(self.delays.read_text(), "")
+
+    def test_cache_binds_only_the_stable_dist_archive_directory(self):
+        runner_temp = self.state / "runner-temp"
+        dist = runner_temp / "sdk-php-composer-dist"
+        dist.mkdir(parents=True)
+        self.environment.update({
+            "RUNNER_TEMP": str(runner_temp), "SDK_PHP_CI_COMPOSER_DIST_DIR": str(dist),
+        })
+        result = self.invoke("composer", "install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            f"type=bind,source={dist},target={self.state}/data/composer-home/cache/files",
+            self.arguments(),
+        )
+        self.log.unlink()
+        self.environment["SDK_PHP_CI_COMPOSER_DIST_DIR"] = str(runner_temp)
+        result = self.invoke("composer", "install")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.log.exists())
+
     def test_host_selector_ignores_workspace_and_pythonpath_modules_before_apt(self):
         for location in ("workspace", "pythonpath"):
             with self.subTest(location=location):
