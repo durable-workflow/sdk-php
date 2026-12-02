@@ -9,6 +9,7 @@ use DurableWorkflow\Bridge\Laravel\HandlerClearCommand;
 use DurableWorkflow\Bridge\Laravel\HandlerRegistry;
 use DurableWorkflow\Bridge\Laravel\WorkerCommand;
 use DurableWorkflow\Bridge\Laravel\WorkerFactory;
+use DurableWorkflow\Bridge\Laravel\WorkflowServiceResolver;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Exception\InvalidWorkerDefinition;
 use Illuminate\Config\Repository;
@@ -24,10 +25,14 @@ function qualifyLaravelHandlerDiscovery(array $defaultConfig): void
         return;
     }
 
+    // Published-package jobs also load versions from before the cache diagnostics.
+    $supportsCacheDiagnostics = method_exists(HandlerRegistry::class, 'usingCache'); // @phpstan-ignore function.alreadyNarrowedType
+
     $root = sys_get_temp_dir().'/durable-workflow-discovery-'.bin2hex(random_bytes(8));
     $outside = 'DiscoveryApp\\Other\\Outside';
     $greeting = 'DiscoveryApp\\Workflows\\Greeting';
     $duplicate = 'DiscoveryApp\\Workflows\\Duplicate';
+    $fresh = 'DiscoveryApp\\Workflows\\FreshGreeting';
     $autoload = static function (string $class) use ($root): void {
         $prefix = 'DiscoveryApp\\';
         if (str_starts_with($class, $prefix)) {
@@ -72,6 +77,16 @@ function qualifyLaravelHandlerDiscovery(array $defaultConfig): void
             'discover' => $template['discover'],
             'warn_unregistered_handlers_in' => ['Workflows', 'Other'],
         ];
+        if ($supportsCacheDiagnostics) {
+            $app = $bootstrap(['handlers' => [$outside]] + $config, 'production');
+            Facade::setFacadeApplication($app);
+            $fake = DurableWorkflow::fake();
+            DurableWorkflow::start($outside, workflowId: 'explicit-production');
+            DurableWorkflow::start('billing.close_invoice', workflowId: 'wire-production');
+            $fake->assertWorkflowStarted($outside, workflowId: 'explicit-production');
+            $fake->assertWorkflowStarted('billing.close_invoice', workflowId: 'wire-production');
+            Facade::clearResolvedInstances();
+        }
         $app = $bootstrap($config, 'local');
         $factory = $app->make(WorkerFactory::class);
         $contracts = $factory->make()->contracts();
@@ -112,10 +127,21 @@ function qualifyLaravelHandlerDiscovery(array $defaultConfig): void
         if ($artisan->call('durable-workflow:cache') !== 0) {
             throw new RuntimeException('Laravel could not cache handler discovery.');
         }
-        putDiscoveryFixture($root, 'Workflows', 'Duplicate', 'Workflow', 'discovered.greet');
+        putDiscoveryFixture($root, 'Workflows', 'FreshGreeting', 'Workflow', 'discovered.fresh');
         $app = $bootstrap($config, 'production');
         if ($app->make(WorkerFactory::class)->make()->contracts() !== $contracts) {
             throw new RuntimeException('The production Laravel worker did not use the cached handler set.');
+        }
+        if ($supportsCacheDiagnostics) {
+            $app = $bootstrap($config, 'local');
+            try {
+                $app->make(WorkflowServiceResolver::class)->startType($fresh);
+                throw new RuntimeException('The new handler was already present in the old cache.');
+            } catch (InvalidArgumentException $error) {
+                if (!str_contains($error->getMessage(), 'php artisan durable-workflow:clear')) {
+                    throw $error;
+                }
+            }
         }
         if ($artisan->call('durable-workflow:clear') !== 0) {
             throw new RuntimeException('Laravel could not clear its handler cache.');
@@ -129,6 +155,15 @@ function qualifyLaravelHandlerDiscovery(array $defaultConfig): void
                 throw $error;
             }
         }
+        $app = $bootstrap($config, 'local');
+        if ($supportsCacheDiagnostics) {
+            Facade::setFacadeApplication($app);
+            $fake = DurableWorkflow::fake();
+            DurableWorkflow::start($fresh, workflowId: 'fresh-local');
+            $fake->assertWorkflowStarted($fresh, workflowId: 'fresh-local');
+            Facade::clearResolvedInstances();
+        }
+        putDiscoveryFixture($root, 'Workflows', 'Duplicate', 'Workflow', 'discovered.greet');
         $app = $bootstrap($config, 'local');
         try {
             $app->make(WorkerFactory::class)->make();
