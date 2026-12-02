@@ -9,6 +9,8 @@ use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
+use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidSignalName;
 use DurableWorkflow\Exception\ServerException;
@@ -60,6 +62,11 @@ final class WorkflowCommand
         'backoff_seconds',
         'non_retryable_error_types',
     ];
+
+    private ?PayloadCodec $preparedPayloadCodec = null;
+
+    /** @var array<string, array{codec: string, blob: string}> */
+    private array $preparedPayloads = [];
 
     /**
      * @param array<string, mixed> $attributes
@@ -526,7 +533,7 @@ final class WorkflowCommand
         // Materialize the durable input before invoking application code. If
         // the value is unsupported, no local side effect has run and task
         // redelivery remains safe.
-        $argumentsEnvelope = $codec->envelope($arguments);
+        $argumentsEnvelope = $this->payloadEnvelope($codec, 'arguments_value', $arguments);
         $preExecutionWire = $this->attributes;
         unset($preExecutionWire['arguments_value']);
         $preExecutionWire = array_merge(
@@ -597,9 +604,10 @@ final class WorkflowCommand
         }
 
         $outcome = LocalFailureReports::bound($outcome);
+        $failureClass = $status === 'timed_out' ? ActivityTimedOut::class : ActivityFailed::class;
         $result = $status === 'completed'
             ? ($outcome['result'] ?? null)
-            : new \DurableWorkflow\Exception\ActivityFailed(
+            : new $failureClass(
                 is_string($outcome['message'] ?? null) ? $outcome['message'] : 'Local activity failed.',
                 $activityType,
                 is_string($outcome['exception_type'] ?? null) ? $outcome['exception_type'] : null,
@@ -768,7 +776,7 @@ final class WorkflowCommand
     /** @param array<string, mixed> $attributes */
     private function copyWithAttributes(array $attributes): self
     {
-        return new self(
+        $copy = new self(
             $this->type,
             $this->historyShape,
             $attributes,
@@ -780,6 +788,14 @@ final class WorkflowCommand
             $this->localActivityArgumentsEnvelope,
             $this->localActivityResultEnvelope,
         );
+        $copy->preparedPayloadCodec = $this->preparedPayloadCodec;
+        foreach ($this->preparedPayloads as $field => $envelope) {
+            if (array_key_exists($field, $attributes) && $attributes[$field] === $this->attributes[$field]) {
+                $copy->preparedPayloads[$field] = $envelope;
+            }
+        }
+
+        return $copy;
     }
 
     public static function versionMarker(
@@ -938,6 +954,33 @@ final class WorkflowCommand
         return strlen($bytes);
     }
 
+    /** @internal Materialize authored payloads while the workflow can still catch a codec failure. */
+    public function preparePayloads(PayloadCodec $codec): self
+    {
+        if ($this->preparedPayloadCodec !== $codec) {
+            $this->preparedPayloads = [];
+            $this->preparedPayloadCodec = $codec;
+        }
+        $fields = $this->type === 'upsert_memo' ? ['entries'] : ['arguments_value', 'request_payload_value'];
+        foreach ($fields as $field) {
+            if (array_key_exists($field, $this->attributes)) {
+                $this->preparedPayloads[$field] ??= $codec->envelope($this->attributes[$field]);
+            }
+        }
+
+        return $this;
+    }
+
+    /** @return array{codec: string, blob: string} */
+    private function payloadEnvelope(PayloadCodec $codec, string $field, mixed $value): array
+    {
+        if ($this->preparedPayloadCodec === $codec && isset($this->preparedPayloads[$field])) {
+            return $this->preparedPayloads[$field];
+        }
+
+        return $codec->envelope($value);
+    }
+
     /** @return array<string, mixed> */
     public function toWire(PayloadCodec $codec, string $defaultTaskQueue): array
     {
@@ -949,14 +992,14 @@ final class WorkflowCommand
                 continue;
             }
             if ($key === 'request_payload_value') {
-                $wire['request_payload'] = $codec->envelope($value);
+                $wire['request_payload'] = $this->payloadEnvelope($codec, $key, $value);
                 continue;
             }
             if ($key === 'arguments_value') {
                 $wire['arguments'] = $this->type === 'record_local_activity'
                     && $this->localActivityArgumentsEnvelope !== null
                     ? $this->localActivityArgumentsEnvelope
-                    : $codec->envelope($value);
+                    : $this->payloadEnvelope($codec, $key, $value);
                 continue;
             }
             if ($key === 'result_value') {
@@ -969,7 +1012,7 @@ final class WorkflowCommand
                 continue;
             }
             if ($this->type === 'upsert_memo' && $key === 'entries') {
-                $wire['entries'] = $codec->envelope($value);
+                $wire['entries'] = $this->payloadEnvelope($codec, $key, $value);
                 continue;
             }
             if ($value === null) {

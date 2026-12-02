@@ -9,6 +9,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
@@ -659,6 +660,24 @@ final class ReplayRegressionFixture
             'golden.entry-avro-maps' => static fn (WorkflowContext $context, array $empty, array $numeric): array => [
                 count($empty), $numeric[42],
             ],
+            'golden.catchable-command-payload' => static function (WorkflowContext $context): string {
+                try {
+                    $context->activity('billing.render_invoice_pdf', [[1 => 'a']]);
+                } catch (CodecException) {
+                    return 'caught';
+                }
+
+                return 'unexpected';
+            },
+            'golden.typed-activity-timeout' => static function (WorkflowContext $context): ?string {
+                try {
+                    $context->activity('work');
+                } catch (ActivityTimedOut $failure) {
+                    return $failure->timeoutKind?->value;
+                }
+
+                throw new RuntimeException('Expected the recorded timeout.');
+            },
             'golden.nexus-caller' => static function (WorkflowContext $context): mixed {
                 return $context->serviceOperation('billing', 'invoices', 'create', ['invoice_id' => 42],
                     ['idempotency_key' => 'call-key'])->responsePayload;

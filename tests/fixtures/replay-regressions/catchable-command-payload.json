@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-catchable-command-payload",
+  "protocol_version": "1.20",
+  "fixture_revision": 1,
+  "bindings": ["php"],
+  "workflow": {"type": "golden.catchable-command-payload", "input": []},
+  "command_sequence": [{"type": "complete_workflow", "result": "caught"}],
+  "expected": {"type": "complete_workflow", "result": "caught"}
+}
