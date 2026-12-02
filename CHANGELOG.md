@@ -6,6 +6,21 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.40.0] - 2026-12-02
+
+### Added
+
+- Iterate, count and read offsets on decoded Avro maps. A worker passes a
+  shallow PHP array to handlers with `array` parameters. Use `AvroMapValue`
+  to keep an empty map or the original string keys when forwarding a map (#548).
+- Throw `ActivityFailure` from PHP activities to report a portable failure type
+  and mark it non-retryable. Remote failures can attach Avro details (#549).
+
+### Changed
+
+- Local activity retry policies match the exact reported type. If a policy
+  lists a short PHP exception class name, use the fully qualified name.
+
 ## [3.39.0] - 2026-12-02
 
 ### Added
@@ -2164,7 +2179,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.39.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.40.0...HEAD
+[3.40.0]: https://github.com/durable-workflow/sdk-php/compare/3.39.0...3.40.0
 [3.39.0]: https://github.com/durable-workflow/sdk-php/compare/3.38.0...3.39.0
 [3.34.0]: https://github.com/durable-workflow/sdk-php/compare/3.33.0...3.34.0
 [3.3.0]: https://github.com/durable-workflow/sdk-php/compare/3.2.1...3.3.0
