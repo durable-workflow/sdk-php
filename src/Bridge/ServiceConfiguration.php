@@ -16,6 +16,8 @@ final class ServiceConfiguration
     /**
      * @param list<string> $handlers
      * @param list<string> $interceptors ordered worker interceptor service names
+     * @param bool|null $activityContinuation the Worker's enableActivityContinuation; null uses v2 only
+     *     when the Server negotiates it, false keeps the ordinary activity completion
      */
     public function __construct(
         public readonly string $endpoint,
@@ -31,6 +33,7 @@ final class ServiceConfiguration
         public readonly ?float $requestTimeoutSeconds = null,
         public readonly ?float $workerRequestTimeoutSeconds = null,
         public readonly array $interceptors = [],
+        public readonly ?bool $activityContinuation = null,
     ) {
         foreach (['token' => $this->token, 'control_token' => $this->controlToken, 'worker_token' => $this->workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, 'credentials.'.$setting);
@@ -65,6 +68,10 @@ final class ServiceConfiguration
         if (!is_array($stickyCache)) {
             throw new InvalidArgumentException('Durable Workflow worker.sticky_cache settings must be an array.');
         }
+        $activityContinuation = $worker['activity_continuation'] ?? null;
+        if ($activityContinuation !== null && !is_bool($activityContinuation)) {
+            throw new InvalidArgumentException('Durable Workflow worker.activity_continuation must be true, false or null.');
+        }
 
         return new self(
             self::string($values, 'endpoint'),
@@ -80,6 +87,7 @@ final class ServiceConfiguration
             self::requestTimeout($values),
             self::requestTimeout($values, 'worker_request_timeout_seconds'),
             self::interceptors($interceptors),
+            $activityContinuation,
         );
     }
 

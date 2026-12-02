@@ -111,49 +111,60 @@ An untyped outage does not stop the Worker either. That covers a connection that
 
 ### Activity continuations
 
-Activity continuations are an explicit constructor opt-in:
+After a successful activity, a worker can replay the run with that result and
+send the next workflow commands with the activity completion. The Server
+commits the result and the commands together when the run's history still
+matches, so a step needs one write instead of two.
+
+The `enableActivityContinuation` option of `Worker::create()` and the `Worker`
+constructor selects the behavior. Laravel and Symfony workers read it from
+`worker.activity_continuation`:
+
+| Value | Server advertises v1 and v2 | Server advertises only v1 | Server without the capability |
+| --- | --- | --- | --- |
+| omitted (`null`, the default) | version 2 | ordinary completion | ordinary completion |
+| `true` | version 2 | version 1 | ordinary completion |
+| `false` | ordinary completion | ordinary completion | ordinary completion |
+
+With the option omitted, the worker uses version 2 only when the Server
+negotiates it, as described in
+[Activity continuation version 2](#activity-continuation-version-2). In every
+other case it completes activities the ordinary way and never sends a
+version 1 request. Set `false` to keep the ordinary completion everywhere:
 
 ```php
-$worker = new Worker(
-    client: $client,
-    taskQueue: 'orders',
-    enableActivityContinuation: true,
-);
-
-$worker->register(OrderWorkflow::class, OrderActivities::class);
-$worker->run();
+$worker = Worker::create($client, 'orders', enableActivityContinuation: false);
 ```
 
-The default is `false`. A supporting native Server advertises
-`activity_workflow_continuation`. After a successful activity, the worker may
-replay the run's bounded history with that result and propose the next workflow
-commands on its completion. The Server validates the authoritative history and
-original authority, then commits the result and eligible commands together.
-An exact completion retry recovers the original decision.
+In Laravel, set `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION=false` or
+`worker.activity_continuation` in `config/durable-workflow.php`. In Symfony, set
+`activity_continuation: false` under `durable_workflow.worker`.
 
-The initial contract supports sequential remote activities, timers, workflow
-completion and version markers. Local activities, parallel groups, selections,
-cancellation scopes, message cursors/waits and update/cancellation state retain
-ordinary execution. If workflow code reads business time at or after the
-speculative result, the worker abandons speculation because only the Server can
-assign that event's time. It does not repeat the activity callback.
-
-Missing or older capability, unsupported replay state and a documented Server
-decline preserve ordinary completion and polling. Backend faults and unknown
-completion outcomes follow completion error/recovery rules. They do not become
-eligibility declines. Drain or disable opted-in workers before downgrading a
-producer or introducing older serving nodes.
-
-Version 1 raised batch wall time by 24–49% under load.
+Set `true` only when you also want version 1 on a Server that does not
+advertise version 2. Version 1 raised batch wall time by 24–49% under load.
 [Version 1 benchmark](https://github.com/durable-workflow/server/issues/1078#issuecomment-6827690149)
 
-Version 2 reduced median wall time by 26–28% and cut database commits per
-workflow roughly in half in the measured 200-workflow batches. Sequential
-workflow latency also fell in that experiment.
-[Version 2 benchmark](https://github.com/durable-workflow/server/issues/1181#issuecomment-7234206731)
+In the published-artifact benchmark of 200 five-step workflows on MySQL with
+six workers, version 2 cut median batch wall time by 27–29% and median commits
+per workflow from about 26 to 12. Thirty sequential workflows finished 8–18%
+faster.
+[Version 2 benchmark](https://github.com/durable-workflow/server/issues/1181#issuecomment-7236357754)
 
-The option remains off by default. Verify that every serving node advertises
-v2 before enabling it on a queue.
+Continuations support sequential remote activities, timers, workflow
+completion and version markers. Local activities, parallel groups, selections,
+cancellation scopes, message cursors/waits and update/cancellation state keep
+ordinary execution. If workflow code reads business time at or after the
+speculative result, the worker abandons speculation because only the Server can
+assign that event's time. It does not repeat the activity callback. Workers
+with interceptors and workers with payload protection also keep the ordinary
+completion, whatever the option says.
+
+A continuation changes how the worker reports a step, not the history it
+records. Runs started with any setting replay with any other setting, and
+workers with different settings can serve one queue. A Server that does not
+implement version 2 refuses a version 2 request before writing anything, and
+the worker then sends the ordinary completion. You can upgrade or downgrade
+the Server while workers run with the default.
 
 ### Activity continuation version 2
 
@@ -161,16 +172,19 @@ A native Server that implements version 2 advertises it inside the same
 capability, as `supported_versions` containing `2` and a `v2` member. The
 worker uses version 2 when all of these hold:
 
-- `enableActivityContinuation` is on;
+- `enableActivityContinuation` is not `false`;
 - the `v2` member is well formed, with `version` exactly `2` and the expected
   `complete_endpoint`;
 - the registration negotiated sticky history suffixes;
-- no worker interceptors are configured.
+- no worker interceptors are configured;
+- the client has no payload protection;
+- the worker registers at least one activity.
 
-A malformed `v2` member turns off version 2 only. Version 1 stays the fallback
-when version 2 is not advertised, or after a Server refuses it with
-`unsupported_continuation_version`. That refusal holds until the worker
-registers again.
+A malformed `v2` member turns off version 2 only. A Server refusal with
+`unsupported_continuation_version` turns off version 2 until the worker
+registers again. In both cases, and when version 2 is not advertised, the
+worker falls back to version 1 only when `enableActivityContinuation` is
+`true`. Otherwise it sends the ordinary completion.
 
 Version 2 speculates from the worker's sticky cache and never asks the Server
 for history:

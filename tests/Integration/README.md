@@ -349,3 +349,31 @@ result and carried workflow poll.
 
 See server#1181 for the throughput benchmark.
 
+
+## The default continuation option across Server and SDK versions
+
+`tests/smoke/activity-continuation-default.php` drives a managed Worker over
+real HTTP and reports which completion path it took: requests that asked for a
+tail, continuation history reads, version 1 and version 2 continuation
+requests, and ordinary activity completions. It uses only APIs that released
+SDKs share, so the same file drives the source checkout and a published SDK
+installed with Composer (server#1435).
+
+Point it at a disposable native Server. Run it once against a release that
+advertises the `v2` member and once against one that advertises only version
+1. Set `CONTINUATION_OPTION` to `omitted`, `true` or `false`:
+
+```sh
+export DURABLE_WORKFLOW_SERVER_URL=http://127.0.0.1:8080
+export DURABLE_WORKFLOW_AUTH_TOKEN=test-token
+CONTINUATION_OPTION=omitted php tests/smoke/activity-continuation-default.php \
+  vendor/autoload.php start /tmp/default.json
+php tests/smoke/activity-continuation-default.php vendor/autoload.php replay /tmp/default.json
+```
+
+`start` runs five-step workflows to completion. With `STOP_AFTER_ACTIVITIES`
+set, the Worker shuts down after that many activities and leaves the runs in
+flight. A later `work` phase with the same state file, task queue and another
+SDK or Server version finishes them. `replay` replays every prefix of each run
+that ends in an activity result with the loading SDK's `Replayer` and checks the
+command the Server recorded next and the run's result.

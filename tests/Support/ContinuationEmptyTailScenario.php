@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests\Support;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use RuntimeException;
 
@@ -94,6 +95,8 @@ final class ContinuationEmptyTailScenario
             enableActivityContinuation: true);
         $worker->registerWorkflow('golden.continuation-empty-tail', static fn (WorkflowContext $context): mixed
             => $context->activity('golden.first'));
+        // Only a worker that runs activities asks for a continuation tail.
+        $worker->registerActivity('golden.first', static fn (ActivityContext $context): string => 'unused');
         // Registration is what learns the Server's sticky_history_suffix capability.
         (new \ReflectionProperty($worker, 'stickyHistorySuffixSupported'))->setValue($worker, true);
         $worker->tick(0);

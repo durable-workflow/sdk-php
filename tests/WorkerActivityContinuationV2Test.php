@@ -144,8 +144,170 @@ final class WorkerActivityContinuationV2Test extends TestCase
         yield 'bad byte budget' => [$with('tail_max_bytes', '262144')];
     }
 
+    /**
+     * Server #1435: the option against each Server capability. Omitted selects v2 only when the
+     * Server negotiates it and otherwise completes the ordinary way. True keeps v1 as the fallback.
+     * False never continues. A released SDK, whose option defaults to off, behaves as false.
+     */
+    #[DataProvider('optionMatrix')]
+    public function testTheOptionSelectsTheContinuationPathTheServerNegotiates(mixed $capability, ?bool $option, string $path): void
+    {
+        $transport = $this->transport(capability: $capability);
+        $calls = [];
+        $worker = $this->worker($transport, $calls, enabled: $option);
+        self::assertTrue($worker->tick(0));
+        $completed = self::requests($transport, '/workflow-tasks/wf-1/complete');
+        self::assertCount(1, $completed);
+        $history = self::requests($transport, '/continuation/history');
+        $continued = self::requests($transport, '/continuation/complete');
+        $ordinary = self::requests($transport, '/act-1/complete');
+        if ($path === 'v2') {
+            self::assertSame(['version' => 2], $completed[0]['body']['continuation_tail']);
+            self::assertSame([], $history, 'v2 never asks for history.');
+            self::assertSame([2, 2], array_map(static fn (array $request): int => $request['body']['continuation']['version'], $continued));
+            self::assertSame([], $ordinary);
+            self::assertSame(['activity', 'activity'], $calls);
+            self::assertSame(['accepted', 'accepted'], array_column($this->events('worker.activity_continuation'), 'outcome'));
+
+            return;
+        }
+        self::assertArrayNotHasKey('continuation_tail', $completed[0]['body']);
+        self::assertSame([], $continued);
+        self::assertSame(['activity'], $calls);
+        self::assertCount(1, $ordinary);
+        self::assertArrayNotHasKey('continuation', $ordinary[0]['body']);
+        // The fixture's v1 history answer is ineligible, so a v1 attempt also ends in the ordinary completion.
+        self::assertCount($path === 'v1' ? 1 : 0, $history);
+        self::assertSame([], $this->events('worker.activity_continuation'));
+    }
+
+    public static function optionMatrix(): iterable
+    {
+        $current = self::capability();
+        $v1Only = array_diff_key($current, ['supported_versions' => true, 'v2' => true]);
+        $invalidV2 = $current;
+        $invalidV2['v2']['version'] = '2';
+        $servers = [
+            'v1 and v2 Server' => [$current, ['omitted' => 'v2', 'true' => 'v2', 'false' => 'ordinary']],
+            'v1-only Server' => [$v1Only, ['omitted' => 'ordinary', 'true' => 'v1', 'false' => 'ordinary']],
+            'Server without the capability' => [null, ['omitted' => 'ordinary', 'true' => 'ordinary', 'false' => 'ordinary']],
+            'Server with an invalid v2 member' => [$invalidV2, ['omitted' => 'ordinary', 'true' => 'v1', 'false' => 'ordinary']],
+        ];
+        foreach ($servers as $server => [$capability, $paths]) {
+            foreach (['omitted' => null, 'true' => true, 'false' => false] as $name => $option) {
+                yield "{$server}, option {$name}" => [$capability, $option, $paths[$name]];
+            }
+        }
+    }
+
+    /**
+     * Server #1435: a Server that advertises v2 but refuses the version. Nothing was written, so the
+     * activity completes the ordinary way with the same workflow poll. v2 stays off until the Worker
+     * registers again. Only the explicit option then falls back to v1.
+     */
+    #[DataProvider('refusedVersionOptions')]
+    public function testARefusedVersionFallsBackToV1OnlyWithTheExplicitOption(?bool $option, bool $v1): void
+    {
+        $transport = $this->transport(continuation: static fn (array $body): TransportException => new TransportException(
+            'unsupported_continuation_version', 422, ['reason' => 'unsupported_continuation_version']));
+        $calls = [];
+        $worker = $this->worker($transport, $calls, enabled: $option);
+        self::assertTrue($worker->tick(0));
+        $sent = self::requests($transport, '/act-1/continuation/complete');
+        self::assertCount(1, $sent);
+        self::assertSame(2, $sent[0]['body']['continuation']['version']);
+        $ordinary = self::requests($transport, '/act-1/complete');
+        self::assertCount(1, $ordinary);
+        self::assertSame($sent[0]['body']['workflow_poll'], $ordinary[0]['body']['workflow_poll']);
+        self::assertTrue(self::property($worker, 'activityContinuationV2Refused'));
+        self::assertFalse((new \ReflectionMethod($worker, 'activityContinuationV2Selected'))->invoke($worker));
+
+        // The next activity on this registration.
+        $speculation = (new \ReflectionMethod($worker, 'speculateActivityContinuation'))->invoke($worker, ['task_id' => 'act-2',
+            'activity_attempt_id' => 'attempt-2', 'activity_execution_id' => 'execution-2', 'lease_owner' => 'worker'], 7);
+        self::assertNull($speculation, 'The fixture\'s v1 history answer is ineligible.');
+        self::assertCount($v1 ? 1 : 0, self::requests($transport, '/act-2/continuation/history'));
+    }
+
+    public static function refusedVersionOptions(): iterable
+    {
+        yield 'option omitted' => [null, false];
+        yield 'option true' => [true, true];
+    }
+
+    /** server#1435: create() passes the option through; omitting it keeps the negotiated default. */
+    public function testCreatePassesTheContinuationOptionThrough(): void
+    {
+        $client = new Client('https://continuation.invalid', transport: $this->transport());
+        foreach ([[null, []], [false, ['enableActivityContinuation' => false]], [true, ['enableActivityContinuation' => true]]] as [$expected, $arguments]) {
+            $worker = Worker::create($client, 'queue', ...$arguments);
+            self::assertSame($expected, self::property($worker, 'enableActivityContinuation'));
+        }
+    }
+
+    /**
+     * server#1435: a continuation carries a plain result envelope, so a worker with payload
+     * protection keeps the ordinary completion and asks for no tail, whatever the option says.
+     */
+    #[DataProvider('protectedWorkers')]
+    public function testAProtectedWorkerNeitherContinuesNorAsksForATail(mixed $capability, ?bool $option): void
+    {
+        $transport = $this->transport(capability: $capability);
+        $calls = [];
+        $protection = new \DurableWorkflow\PayloadProtection(['unit' => str_repeat('k', 32)], 'unit', allowPlaintext: true);
+        $worker = $this->worker($transport, $calls, enabled: $option, protection: $protection);
+        self::assertTrue($worker->tick(0));
+        $completed = self::requests($transport, '/workflow-tasks/wf-1/complete');
+        self::assertCount(1, $completed);
+        self::assertArrayNotHasKey('continuation_tail', $completed[0]['body']);
+        self::assertSame(['activity'], $calls);
+        self::assertSame([], self::requests($transport, '/continuation/complete'));
+        self::assertSame([], self::requests($transport, '/continuation/history'));
+        $ordinary = self::requests($transport, '/act-1/complete');
+        self::assertCount(1, $ordinary);
+        self::assertArrayNotHasKey('continuation', $ordinary[0]['body']);
+    }
+
+    public static function protectedWorkers(): iterable
+    {
+        $current = self::capability();
+        yield 'v1 and v2 Server, option omitted' => [$current, null];
+        yield 'v1 and v2 Server, option true' => [$current, true];
+        yield 'v1-only Server, option true' => [array_diff_key($current, ['supported_versions' => true, 'v2' => true]), true];
+    }
+
+    /** server#1435: only a worker that runs activities can use a tail, so others never ask for one. */
+    public function testAWorkerWithoutActivitiesAsksForNoTail(): void
+    {
+        $transport = $this->transport();
+        $calls = [];
+        $worker = $this->worker($transport, $calls, enabled: null, activities: false);
+        self::assertTrue($worker->tick(0));
+        $completed = self::requests($transport, '/workflow-tasks/wf-1/complete');
+        self::assertCount(1, $completed);
+        self::assertArrayNotHasKey('continuation_tail', $completed[0]['body']);
+    }
+
+    /** server#1435: a version refusal lasts only until the Worker registers again. */
+    public function testRegisteringAgainClearsAVersionRefusal(): void
+    {
+        $transport = $this->transport();
+        $calls = [];
+        $worker = $this->worker($transport, $calls, enabled: null);
+        self::assertTrue($worker->tick(0));
+        $selected = new \ReflectionMethod($worker, 'activityContinuationV2Selected');
+        self::assertTrue($selected->invoke($worker));
+        (new \ReflectionProperty($worker, 'activityContinuationV2Refused'))->setValue($worker, true);
+        self::assertFalse($selected->invoke($worker));
+        (new \ReflectionMethod($worker, 'establishRegistration'))->invoke($worker, ['server_capabilities' => [
+            'sticky_history_suffix' => ['supported' => true, 'version' => 1],
+        ]]);
+        self::assertFalse(self::property($worker, 'activityContinuationV2Refused'));
+        self::assertTrue($selected->invoke($worker));
+    }
+
     #[DataProvider('workerConditions')]
-    public function testV2NeedsEveryWorkerCondition(bool $enabled, bool $suffixes, bool $interceptors, bool $v1): void
+    public function testV2NeedsEveryWorkerCondition(?bool $enabled, bool $suffixes, bool $interceptors, bool $v1): void
     {
         $transport = $this->transport();
         $calls = [];
@@ -160,9 +322,11 @@ final class WorkerActivityContinuationV2Test extends TestCase
 
     public static function workerConditions(): iterable
     {
-        yield 'option off (the default)' => [false, true, false, false];
+        yield 'option off' => [false, true, false, false];
         yield 'no sticky history suffixes' => [true, false, false, true];
+        yield 'option omitted, no sticky history suffixes' => [null, false, false, false];
         yield 'worker interceptors' => [true, true, true, false];
+        yield 'option omitted, worker interceptors' => [null, true, true, false];
     }
 
     #[DataProvider('unusableTails')]
@@ -551,12 +715,13 @@ final class WorkerActivityContinuationV2Test extends TestCase
     }
 
     /** @param list<string> $calls */
-    private function worker(FakeTransport $transport, array &$calls, bool $enabled = true, bool $suffixes = true,
-        bool $interceptors = false): Worker
+    private function worker(FakeTransport $transport, array &$calls, ?bool $enabled = true, bool $suffixes = true,
+        bool $interceptors = false, ?\DurableWorkflow\PayloadProtection $protection = null, bool $activities = true): Worker
     {
         // Retry backoff advances a test clock instead of sleeping.
         $now = microtime(true);
-        $worker = new Worker(new Client('https://continuation.invalid', transport: $transport), 'queue', workerId: 'worker',
+        $worker = new Worker(new Client('https://continuation.invalid', transport: $transport, payloadProtection: $protection),
+            'queue', workerId: 'worker',
             buildId: self::BUILD_ID, clock: static function () use (&$now): float {
                 return $now;
             }, sleeper: static function (int $microseconds) use (&$now): void {
@@ -571,11 +736,13 @@ final class WorkerActivityContinuationV2Test extends TestCase
         (new \ReflectionProperty($worker, 'stickyHistorySuffixSupported'))->setValue($worker, $suffixes);
         $worker->registerWorkflow('test.workflow', static fn (WorkflowContext $context): int
             => $context->activity('test.activity') + $context->activity('test.activity'));
-        $worker->registerActivity('test.activity', static function (ActivityContext $context) use (&$calls): int {
-            $calls[] = 'activity';
+        if ($activities) {
+            $worker->registerActivity('test.activity', static function (ActivityContext $context) use (&$calls): int {
+                $calls[] = 'activity';
 
-            return 7;
-        });
+                return 7;
+            });
+        }
 
         return $worker;
     }
@@ -735,7 +902,7 @@ final class WorkerActivityContinuationV2Test extends TestCase
     {
         return ['task' => ['task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'activity_execution_id' => $executionId,
             'attempt_number' => 1, 'lease_owner' => 'worker', 'activity_type' => 'test.activity', 'payload_codec' => 'avro',
-            'workflow_id' => self::WORKFLOW_ID, 'run_id' => self::RUN_ID],
+            'arguments' => (new AvroPayloadCodec())->envelope([]), 'workflow_id' => self::WORKFLOW_ID, 'run_id' => self::RUN_ID],
             'poll_status' => 'leased', 'protocol_version' => '1.20', 'server_capabilities' => $caps,
             'server_time' => self::now()->format('Y-m-d\TH:i:s.u\Z')];
     }

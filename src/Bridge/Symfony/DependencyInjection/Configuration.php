@@ -45,6 +45,13 @@ final class Configuration implements ConfigurationInterface
         $cacheChildren = $stickyCache->children();
         $cacheChildren->integerNode('capacity')->defaultValue(100)->min(1);
         $cacheChildren->integerNode('ttl_seconds')->defaultValue(300)->min(1)->max(3600);
+        $worker->children()->scalarNode('activity_continuation')
+            ->defaultNull()
+            ->info('Null uses activity continuation v2 only when the Server negotiates it. False keeps the ordinary activity completion.')
+            ->validate()
+            ->ifTrue(static fn (mixed $value): bool => $value !== null && !is_bool($value))
+            ->thenInvalid('durable_workflow.worker.activity_continuation must be true, false or null.')
+            ->end();
         $worker->children()->arrayNode('interceptors')
             ->info('Ordered worker interceptor service IDs or classes; the first is outermost.')
             ->defaultValue([])

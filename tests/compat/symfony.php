@@ -148,6 +148,23 @@ $diagnostics = [];
 $events->addListener('worker.shutdown_requested', static function (WorkerDiagnosticEvent $event) use (&$diagnostics): void {
     $diagnostics[] = $event->name;
 });
+/** server#1435: worker.activity_continuation reaches the Worker; older SDKs have no such setting. */
+function activityContinuationSettingSupported(): bool
+{
+    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'activityContinuation');
+}
+
+function assertWorkerActivityContinuation(DurableWorkflow\Worker $worker, ?bool $expected, string $bridge): void
+{
+    if (!activityContinuationSettingSupported()) {
+        return;
+    }
+    $actual = (new ReflectionProperty($worker, 'enableActivityContinuation'))->getValue($worker);
+    if ($actual !== $expected) {
+        throw new RuntimeException($bridge.' worker.activity_continuation did not reach the worker.');
+    }
+}
+
 $container = new ContainerBuilder();
 $container->register(SymfonyGreetingDependency::class, SymfonyGreetingDependency::class)->setPublic(true);
 $container->register(CompatAuditSink::class, CompatAuditSink::class)->setPublic(true);
@@ -160,7 +177,8 @@ $extension->load([[
     'endpoint' => 'http://localhost:8080',
     'namespace' => 'default',
     'task_queue' => 'symfony-workers',
-    'worker' => ['sticky_cache' => ['capacity' => 1, 'ttl_seconds' => 37], 'interceptors' => [CompatAuditInterceptor::class]],
+    'worker' => ['sticky_cache' => ['capacity' => 1, 'ttl_seconds' => 37], 'interceptors' => [CompatAuditInterceptor::class]]
+        + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : []),
     'credentials' => [
         'control_token' => 'control-secret',
         'worker_token' => 'worker-secret',
@@ -208,12 +226,16 @@ if (($controlAuthentication->headers(false)['Authorization'] ?? null) !== 'Beare
     throw new RuntimeException('Symfony extension did not preserve role-specific client credentials.');
 }
 $worker = $factory->make();
+assertWorkerActivityContinuation($worker, false, 'Symfony');
 verifyConfiguredInterceptors($worker, $container->get(CompatAuditSink::class));
 verifyFrameworkExecutionTelemetry(static function (Client $client, ?\DurableWorkflow\Telemetry\ExecutionTelemetry $telemetry): \DurableWorkflow\Worker {
     $configuration = new \DurableWorkflow\Bridge\ServiceConfiguration('https://framework.invalid', 'framework-namespace',
         'framework-queue', [FrameworkTelemetryHandler::class]);
 
-    return (new WorkerFactory($configuration, $client, [new FrameworkTelemetryHandler()], telemetry: $telemetry))->make();
+    $worker = (new WorkerFactory($configuration, $client, [new FrameworkTelemetryHandler()], telemetry: $telemetry))->make();
+    assertWorkerActivityContinuation($worker, null, 'Symfony default');
+
+    return $worker;
 });
 $cacheStoppedContext = null;
 $cacheEvents = new EventDispatcher();

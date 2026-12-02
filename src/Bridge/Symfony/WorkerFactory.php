@@ -47,6 +47,7 @@ final class WorkerFactory
             stickyCacheCapacity: $this->configuration->stickyCacheCapacity,
             stickyCacheTtlSeconds: $this->configuration->stickyCacheTtlSeconds,
             telemetry: $this->telemetry,
+            enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: $this->interceptors,
         );
 

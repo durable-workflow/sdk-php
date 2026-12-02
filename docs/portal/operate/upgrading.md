@@ -22,6 +22,21 @@ Workflow 2.20.x applications must also apply Laravel security updates while upgr
 Stable-v1 authority remains unchanged. SDK 3.11 adds the occurrence-deadline
 rollout below.
 
+## Activity continuations by default
+
+A worker that omits `enableActivityContinuation` now uses activity
+continuation version 2 when the Server advertises it. Against a Server that
+does not, it keeps the ordinary activity completion and never uses version 1.
+An explicit `true` or `false` behaves as before. See
+[Activity continuations](/build/workers/#activity-continuations).
+
+The setting does not change recorded history. Runs started before the upgrade
+replay on upgraded workers, runs started after it replay on older workers, and
+old and new workers can serve the same queue during a rolling upgrade. To keep
+the ordinary completion, pass `enableActivityContinuation: false` to
+`Worker::create()` or the `Worker` constructor. Laravel and Symfony workers use
+`worker.activity_continuation: false`.
+
 ## Condition-wait occurrence deadlines
 
 From 3.11, when the Server advertises `condition_wait_occurrence_deadline`

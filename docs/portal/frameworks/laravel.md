@@ -323,6 +323,12 @@ These values survive `php artisan config:cache`. Expiry, eviction and worker
 replacement fetch authoritative history and replay it; a cache hit also replays
 the workflow. This cache does not retain live workflow execution or results.
 
+`worker.activity_continuation` selects
+[activity continuations](/build/workers/#activity-continuations). The published
+configuration reads `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION`. Leave it unset to
+use version 2 when the Server negotiates it, or set it to `false` to keep the
+ordinary activity completion.
+
 Container resolution is unchanged for a concurrent journey. A workflow service can fan out without giving up constructor injection or straight-line Fiber code:
 
 ```php

@@ -283,12 +283,15 @@ final class Worker
         /** Opt-in. Changes when completion failures become visible; never applies to public tick(). */
         private readonly bool $enableCompletionPipelining = false,
         /**
-         * Opt-in (Server #1078, #1181). After an activity succeeds, replay its run with the result and send
-         * the next workflow commands with the completion. Used only when the server advertises
-         * activity_workflow_continuation; v2 is preferred when advertised and v1 is the fallback.
-         * Anything unsupported falls back to the ordinary path. Unqualified: it may cost throughput.
+         * Server #1078, #1181. After an activity succeeds, replay its run with the result and send the
+         * next workflow commands with the completion.
+         * - null (the default): use v2 only when the Server negotiates it. Otherwise, including after the
+         *   Server refuses version 2, complete activities the ordinary way. v1 is never used.
+         * - true: v2 when negotiated, with v1 as the fallback when the Server advertises only v1.
+         * - false: always complete activities the ordinary way.
+         * Anything unsupported falls back to the ordinary path.
          */
-        private readonly bool $enableActivityContinuation = false,
+        private readonly ?bool $enableActivityContinuation = null,
         /**
          * When the Server answers 409 stale_worker_registration, run() drops the fenced claims and
          * re-registers as a new incarnation. Set true to keep the pre-3.13 behavior and stop instead.
@@ -343,6 +346,8 @@ final class Worker
      * @param (callable(string, array<string, mixed>): void)|null $diagnosticListener
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
      * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
+     * @param bool|null $enableActivityContinuation See the constructor: null uses v2 only when the Server
+     *     negotiates it, true also falls back to v1, false keeps the ordinary activity completion.
      */
     public static function create(
         Client $client,
@@ -358,6 +363,7 @@ final class Worker
         bool $enableCompletionPipelining = false,
         iterable $interceptors = [],
         array $parallelGroupPolicies = [],
+        ?bool $enableActivityContinuation = null,
     ): self {
         return new self(
             $client,
@@ -373,6 +379,7 @@ final class Worker
             enableCompletionPipelining: $enableCompletionPipelining,
             interceptors: $interceptors,
             parallelGroupPolicies: $parallelGroupPolicies,
+            enableActivityContinuation: $enableActivityContinuation,
         );
     }
 
@@ -1679,15 +1686,18 @@ final class Worker
     }
 
     /**
-     * Server #1181: v2 is used only when the option is on, the Server advertises a well-formed v2
-     * member and has not refused its version, and this registration takes sticky history suffixes.
-     * Worker interceptors wrap every workflow task, so they keep the ordinary path, as in v1.
+     * Server #1181: v2 is used only when the option is not false, the Server advertises a well-formed
+     * v2 member and has not refused its version, and this registration takes sticky history suffixes.
+     * Worker interceptors wrap every workflow task, so they keep the ordinary path, as in v1. A
+     * continuation carries a plain result envelope, so payload protection keeps the ordinary path too.
+     * A worker without activities never speculates, so it asks for no tail either.
      */
     private function activityContinuationV2Selected(): bool
     {
-        return $this->enableActivityContinuation && $this->activityContinuationV2 !== null
+        return $this->enableActivityContinuation !== false && $this->activityContinuationV2 !== null
             && !$this->activityContinuationV2Refused && $this->stickyHistorySuffixSupported
-            && $this->interceptors->isEmpty();
+            && $this->interceptors->isEmpty() && $this->client->payloadProtection() === null
+            && $this->activities !== [];
     }
 
     private function observeCarriedWorkflowCompletion(): void
@@ -2886,8 +2896,9 @@ final class Worker
     {
         $contract = $this->activityContinuation;
         $executionId = $task['activity_execution_id'] ?? null;
-        // Interceptors wrap every workflow task, so keep the ordinary completion and workflow poll.
-        if (!$this->enableActivityContinuation || $contract === null || !is_string($executionId) || $executionId === ''
+        // v1 needs the explicit option. Interceptors wrap every workflow task, so keep the ordinary
+        // completion and workflow poll.
+        if ($this->enableActivityContinuation !== true || $contract === null || !is_string($executionId) || $executionId === ''
             || !$this->interceptors->isEmpty()) {
             return null;
         }
