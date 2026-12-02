@@ -580,7 +580,7 @@ final class ReplayRegressionConsumer
             return;
         }
 
-        if ($workflowType === 'golden.local-activity-exact-retry-type') {
+        if (in_array($workflowType, ['golden.local-activity-exact-retry-type', 'golden.local-activity-argument-mismatch'], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
 

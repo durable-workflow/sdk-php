@@ -85,6 +85,12 @@ Remote activities can attach optional Avro details. The worker omits details
 if they cannot be encoded or the namespace requires payload protection.
 Local activity records carry the type, retry classification and message.
 
+A missing required argument or a value that does not match the activity
+handler's parameter type is reported as the non-retryable
+`ActivityArgumentsMismatch` failure type. The message identifies the parameter
+and its expected and received types. Exceptions raised inside the activity
+body, including a `TypeError`, keep the usual retry behavior.
+
 Older SDKs forwarded unsupported names and the runtime applied its defaults.
 Correcting those names changes the durable activity policy. For existing runs,
 keep the previously recorded policy in a replay-compatible version branch, or
