@@ -78,6 +78,9 @@ final class ReplayRegressionFixture
         if (!is_array($input) || !array_is_list($input)) {
             throw new RuntimeException("{$identity}.workflow.input must be a list.");
         }
+        if ($workflowType === 'golden.entry-avro-maps') {
+            $input = array_map((new AvroPayloadCodec())->decode(...), $input);
+        }
 
         $history = $fixture['history'] ?? [];
         if (!is_array($history) || !array_is_list($history)) {
@@ -644,6 +647,9 @@ final class ReplayRegressionFixture
                     'namespace' => $fields['namespace'] ?? null, 'result' => $result];
             },
             'golden.entry-arguments-required' => static fn (WorkflowContext $context, int $amount, int $required): int => $amount + $required,
+            'golden.entry-avro-maps' => static fn (WorkflowContext $context, array $empty, array $numeric): array => [
+                count($empty), $numeric[42],
+            ],
             'golden.nexus-caller' => static function (WorkflowContext $context): mixed {
                 return $context->serviceOperation('billing', 'invoices', 'create', ['invoice_id' => 42],
                     ['idempotency_key' => 'call-key'])->responsePayload;

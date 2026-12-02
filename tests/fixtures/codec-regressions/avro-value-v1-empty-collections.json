@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.codec-regression/v1",
+  "id": "avro-value-v1-empty-collections",
+  "protocol": {"codec": "avro", "schema": "durable_workflow.protocol.Value", "version": "1", "fingerprint": "e2a33dff55802237"},
+  "bindings": ["php", "python", "rust"],
+  "value": {
+    "type": "map",
+    "entries": [
+      {"key": "list", "value": {"type": "array", "items": []}},
+      {"key": "map", "value": {"type": "map", "entries": []}}
+    ]
+  },
+  "framing": {"encoding": "avro-single-object", "wire_base64": "wwHioz3/VYAiNw4ECGxpc3QMAAZtYXAOAAA="},
+  "failure_policy": {"operation": "round_trip", "error": null}
+}

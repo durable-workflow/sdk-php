@@ -64,11 +64,8 @@ final class AvroPayloadCodecTest extends TestCase
             'array' => [null, true, 7, 7.0, AvroBinaryValue::fromBytes("\x00\xFF"), 'text'],
             'map' => ['a' => 1, 'b' => [false]],
             'map_empty' => AvroMapValue::fromPairs([]),
-            'list_empty' => [],
             'map_key_0' => AvroMapValue::fromPairs([['0', 'zero']]),
-            'map_key_42' => AvroMapValue::fromPairs([['42', 'answer']]),
             'map_keys_0_1' => AvroMapValue::fromPairs([['0', 'zero'], ['1', 'one']]),
-            'nested_empty_collections' => ['list' => [], 'map' => AvroMapValue::fromPairs([])],
             'nested' => [
                 'items' => [
                     ['enabled' => true],
