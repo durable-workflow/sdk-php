@@ -144,3 +144,5 @@ fi
   php "$test_driver" "$application" --assert-probes "$role_probe_log"
 
 echo 'Fresh Laravel cached role isolation passed.'
+
+php "$(dirname "$test_driver")/laravel-signal-urls.php" "$application"

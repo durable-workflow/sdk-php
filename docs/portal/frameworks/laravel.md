@@ -272,6 +272,12 @@ PSR-4 class in each matching file. Deploy with `php artisan optimize` or
 production worker starts. Rebuild that cache whenever handlers move or change.
 `php artisan optimize:clear` and `php artisan durable-workflow:clear` remove it.
 
+In production, a start by protocol type or by an explicitly listed PHP class
+can run before the cache is built. Starting by a class found through discovery
+still requires the cache. During local development, run
+`php artisan durable-workflow:clear` and restart any long-running PHP processes
+if an existing cache hides a newly added handler.
+
 Both handler classes are resolved from Laravel's container. Constructor
 injection is ordinary application code. Workflow and activity bodies use the
 straight-line v2 authoring model.
@@ -577,6 +583,37 @@ The injected client and the `DurableWorkflow` facade also provide
 and `cancel($workflowId, $reason)`. Use `workflow($workflowId)` to get a handle
 for result or history operations. Pass the optional run ID to obtain a handle
 whose explicit selected-run methods address that run.
+
+### Send a signed approval link
+
+Mint a link for one workflow run with the `DurableWorkflow` facade or the
+injected Laravel workflow operations interface. Use the run ID from the start
+receipt or a selected-run handle.
+
+```php
+use DurableWorkflow\Bridge\Laravel\Facades\DurableWorkflow;
+
+$approvalUrl = DurableWorkflow::signalUrl(
+    workflowId: $workflowId,
+    runId: $runId,
+    signal: 'approved',
+    arguments: [$invoiceId],
+    expires: new \DateInterval('PT24H'),
+);
+```
+
+Opening the link shows a confirmation page. A `GET` or `HEAD` request leaves
+the workflow untouched. Submitting the form sends the signal to the signed
+run. Repeating the `POST` uses the same command request ID. The Server records
+one signal for that key and intent. `signalUrlsSupported()` checks for that
+Server capability. The endpoint returns HTTP 501 when it is unavailable.
+
+Laravel signs the run, arguments, expiry, and request ID with `APP_KEY`.
+Anyone holding the link can send the signal before expiry and read its
+arguments. Keep the arguments free of secrets and at or below 2 KiB of JSON.
+Set `durable-workflow.signal_urls.enabled` to `false` to disable the route, then
+rebuild the Laravel route cache if you use it. Publish the confirmation view
+with `php artisan vendor:publish --tag=durable-workflow-views`.
 
 Worker diagnostics use Laravel's PSR logger and dispatch
 `WorkerDiagnosticEvent` through Laravel events. Configuration contains no

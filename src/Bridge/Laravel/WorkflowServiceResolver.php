@@ -19,6 +19,7 @@ final class WorkflowServiceResolver
     ) {
     }
 
+    /** @throws InvalidArgumentException If the type or service is invalid or unregistered. */
     public function startType(string $workflowService, ?string $override = null): string
     {
         if (str_contains($workflowService, '\\') || class_exists($workflowService)) {
@@ -36,11 +37,15 @@ final class WorkflowServiceResolver
         if (!class_exists($workflowService)) {
             throw new InvalidArgumentException("Laravel workflow service {$workflowService} does not exist.");
         }
-        $handlers = $this->registry?->registered() ?? $this->configuration->handlers;
-        if (!in_array($workflowService, $handlers, true)) {
-            throw new InvalidArgumentException(
-                "Laravel workflow service {$workflowService} is not registered. Add it to durable-workflow.handlers or configure its directory in durable-workflow.discover.",
-            );
+        if (!in_array($workflowService, $this->configuration->handlers, true)
+            && !in_array($workflowService, $this->registry?->registered() ?? [], true)
+        ) {
+            $message = "Laravel workflow service {$workflowService} is not registered. Add it to durable-workflow.handlers or configure its directory in durable-workflow.discover.";
+            if ($this->registry?->usingCache() === true) {
+                $message .= ' A handler cache is active. Run php artisan durable-workflow:clear in development'
+                    .' or php artisan durable-workflow:cache in production, then restart long-running PHP processes.';
+            }
+            throw new InvalidArgumentException($message);
         }
 
         $types = [];

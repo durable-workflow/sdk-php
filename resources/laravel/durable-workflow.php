@@ -25,6 +25,10 @@ return [
     // Optional application directories to check for attributed classes outside the registry.
     'warn_unregistered_handlers_in' => [],
 
+    'signal_urls' => [
+        'enabled' => true,
+    ],
+
     'poll_timeout_seconds' => env('DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS', 5),
     'worker_id' => env('DURABLE_WORKFLOW_WORKER_ID'),
 
