@@ -9,6 +9,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
@@ -21,6 +22,7 @@ use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\Replayer;
@@ -148,6 +150,27 @@ final class ReplayRegressionFixture
             $commands = self::executeLocalActivityFailure($workflowType);
             self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
+        if ($workflowType === 'golden.activity-result-kind-mismatch') {
+            $replayer = new Replayer(new AvroPayloadCodec());
+            $workflow = static fn (ActivityResultKind $kind): \Closure => static function (WorkflowContext $context) use ($kind): mixed {
+                try {
+                    return $context->activity('echo', resultKind: $kind);
+                } catch (\Throwable) {
+                    return 'caught in workflow';
+                }
+            };
+            $failure = null;
+            try {
+                $replayer->replay($workflow(ActivityResultKind::Long), $history, [], 'regression-corpus');
+            } catch (ActivityResultTypeMismatch $error) {
+                $failure = ['type' => $error::class, 'reason' => $error::REASON, 'sequence' => $error->sequence];
+            }
+            $commands = $replayer->replay($workflow(ActivityResultKind::Map), $history, [], 'regression-corpus')->commands;
+            self::assertMatches($fixture['expected'], ['task_failure' => $failure, 'command_sequence' => $commands], $identity.'.expected');
 
             return $commands;
         }

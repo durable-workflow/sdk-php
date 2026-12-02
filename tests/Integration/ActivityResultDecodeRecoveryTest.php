@@ -109,10 +109,11 @@ final class ActivityResultDecodeRecoveryTest extends TestCase
 
     private function startWorker(string $url, string $id, string $state, AvroMapValue $map, ActivityResultKind $kind): int
     {
+        $transport = new RecoveryFenceTransport($state.'.failure');
         $workerClient = (new Client(
             $url,
             workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker',
-            transport: new RecoveryFenceTransport($state.'.failure'),
+            transport: $transport,
         ))->withActivityLeaseBootstrap($state.'.bootstrap.php');
         $worker = new Worker(
             $workerClient,
@@ -126,8 +127,8 @@ final class ActivityResultDecodeRecoveryTest extends TestCase
                 }
                 file_put_contents($state.'.diagnostics', json_encode([$event, $fields], JSON_THROW_ON_ERROR)."\n", FILE_APPEND | LOCK_EX);
             },
-            enableActivityContinuation: false,
         );
+        $transport->stopAfterFailure($worker);
         $worker->registerWorkflow('result-recovery.run', static function (WorkflowContext $context) use ($kind): mixed {
             try {
                 $result = $context->activity('result-recovery.echo', resultKind: $kind);
@@ -203,6 +204,7 @@ final class ActivityResultDecodeRecoveryTest extends TestCase
 final class RecoveryFenceTransport implements BoundedTransport
 {
     private readonly Psr18Transport $native;
+    private ?Worker $worker = null;
     /** @var array<string, array<string, mixed>> */
     private array $tasks = [];
 
@@ -219,6 +221,11 @@ final class RecoveryFenceTransport implements BoundedTransport
     public function supportsBoundedRequests(): bool
     {
         return $this->native->supportsBoundedRequests();
+    }
+
+    public function stopAfterFailure(Worker $worker): void
+    {
+        $this->worker = $worker;
     }
 
     public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
@@ -248,6 +255,7 @@ final class RecoveryFenceTransport implements BoundedTransport
             file_put_contents($this->path, json_encode([
                 'uri' => $uri, 'task' => $fence, 'request' => $body,
             ], JSON_THROW_ON_ERROR)."\n", FILE_APPEND | LOCK_EX);
+            $this->worker?->requestShutdown();
         }
 
         return $response;
