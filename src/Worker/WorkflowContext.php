@@ -523,7 +523,7 @@ final class WorkflowContext
                 .'. A negotiated original claim requires prepared_local_activity_cancellation_policies.');
         }
         if ($this->prepareLocalActivities && $this->isCapturing()) {
-            $operation = new DeferredWorkflowOperation($command);
+            $operation = new DeferredWorkflowOperation($command->preparePayloads($this->codec));
             $this->capture($operation);
 
             return $operation;
@@ -730,7 +730,9 @@ final class WorkflowContext
     {
         $this->assertActiveFiber();
 
-        return new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::activity($activityType, $arguments, $options)));
+        $command = $this->withCancellationScope(WorkflowCommand::activity($activityType, $arguments, $options));
+
+        return new DeferredWorkflowOperation($command->preparePayloads($this->codec));
     }
 
     /**
@@ -763,7 +765,9 @@ final class WorkflowContext
     ): DeferredWorkflowOperation {
         $this->assertActiveFiber();
 
-        return new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::childWorkflow($workflowType, $arguments, $options)));
+        $command = $this->withCancellationScope(WorkflowCommand::childWorkflow($workflowType, $arguments, $options));
+
+        return new DeferredWorkflowOperation($command->preparePayloads($this->codec));
     }
 
     /**
@@ -1226,6 +1230,10 @@ final class WorkflowContext
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
             && !($command instanceof WorkflowCommand && $this->isScopeCleanup($command))) {
             throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new command.');
+        }
+
+        if ($command instanceof WorkflowCommand) {
+            $command->preparePayloads($this->codec);
         }
 
         return WorkflowFiberSuspension::suspend($command);

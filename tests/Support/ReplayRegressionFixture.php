@@ -10,6 +10,7 @@ use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
+use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
@@ -644,6 +645,15 @@ final class ReplayRegressionFixture
                     'namespace' => $fields['namespace'] ?? null, 'result' => $result];
             },
             'golden.entry-arguments-required' => static fn (WorkflowContext $context, int $amount, int $required): int => $amount + $required,
+            'golden.catchable-command-payload' => static function (WorkflowContext $context): string {
+                try {
+                    $context->activity('billing.render_invoice_pdf', [[1 => 'a']]);
+                } catch (CodecException) {
+                    return 'caught';
+                }
+
+                return 'unexpected';
+            },
             'golden.nexus-caller' => static function (WorkflowContext $context): mixed {
                 return $context->serviceOperation('billing', 'invoices', 'create', ['invoice_id' => 42],
                     ['idempotency_key' => 'call-key'])->responsePayload;
