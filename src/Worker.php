@@ -2677,34 +2677,51 @@ final class Worker
                     }
                 }, ['task_id' => $taskId, 'lease_owner' => $leaseOwner, 'attempt' => $attempt]);
             try {
-                $completion = $complete($commands, $messageStreamCursors, $messageStreamWaits, $selectionChildAwait);
-            } catch (WorkflowTaskCompletionTooLarge|WorkflowTaskHistoryLimitExceeded $tooLarge) {
-                // .github#228: the Server refused the whole completion before reading it
-                // (413) or rolled its history transaction back over the history budget
-                // (409), so nothing was recorded and the lease is unchanged. Replaying
-                // gives the same commands, and a task failure would only be retried into
-                // the same refusal. Never send the refused completion again: fail the run
-                // with a structural-limit failure on the same lease instead.
-                $commands = [$tooLarge->failWorkflowCommand()];
-                $fields = ['worker_id' => $this->workerId, 'task_id' => $taskId, 'workflow_task_attempt' => $attempt,
-                    'workflow_id' => $task['workflow_id'] ?? null, 'run_id' => $task['run_id'] ?? null,
-                    'workflow_type' => $workflowType];
-                if ($tooLarge instanceof WorkflowTaskCompletionTooLarge) {
-                    $this->diagnostic('worker.workflow_task_completion_too_large', $fields + [
-                        'limit_kind' => WorkflowTaskCompletionTooLarge::LIMIT_KIND,
-                        'limit_bytes' => $tooLarge->limitBytes, 'size_bytes' => $tooLarge->sizeBytes,
-                        'message' => $tooLarge->getMessage(), 'exception' => $tooLarge,
-                    ], 'error');
-                } else {
-                    $this->diagnostic('worker.workflow_task_history_limit_exceeded', $fields + [
-                        'reason' => $tooLarge->reason, 'limit_kind' => $tooLarge->limitKind,
-                        'current_value' => $tooLarge->currentValue, 'configured_limit' => $tooLarge->configuredLimit,
-                        'message' => $tooLarge->getMessage(), 'exception' => $tooLarge,
-                    ], 'error');
+                try {
+                    $completion = $complete($commands, $messageStreamCursors, $messageStreamWaits, $selectionChildAwait);
+                } catch (WorkflowTaskCompletionTooLarge|WorkflowTaskHistoryLimitExceeded $tooLarge) {
+                    // .github#228: the Server refused the whole completion before reading it
+                    // (413) or rolled its history transaction back over the history budget
+                    // (409), so nothing was recorded and the lease is unchanged. Replaying
+                    // gives the same commands, and a task failure would only be retried into
+                    // the same refusal. Never send the refused completion again: fail the run
+                    // with a structural-limit failure on the same lease instead.
+                    $commands = [$tooLarge->failWorkflowCommand()];
+                    $fields = ['worker_id' => $this->workerId, 'task_id' => $taskId, 'workflow_task_attempt' => $attempt,
+                        'workflow_id' => $task['workflow_id'] ?? null, 'run_id' => $task['run_id'] ?? null,
+                        'workflow_type' => $workflowType];
+                    if ($tooLarge instanceof WorkflowTaskCompletionTooLarge) {
+                        $this->diagnostic('worker.workflow_task_completion_too_large', $fields + [
+                            'limit_kind' => WorkflowTaskCompletionTooLarge::LIMIT_KIND,
+                            'limit_bytes' => $tooLarge->limitBytes, 'size_bytes' => $tooLarge->sizeBytes,
+                            'message' => $tooLarge->getMessage(), 'exception' => $tooLarge,
+                        ], 'error');
+                    } else {
+                        $this->diagnostic('worker.workflow_task_history_limit_exceeded', $fields + [
+                            'reason' => $tooLarge->reason, 'limit_kind' => $tooLarge->limitKind,
+                            'current_value' => $tooLarge->currentValue, 'configured_limit' => $tooLarge->configuredLimit,
+                            'message' => $tooLarge->getMessage(), 'exception' => $tooLarge,
+                        ], 'error');
+                    }
+                    ExecutionTelemetry::failure($tooLarge);
+                    $this->notifyDeliveredWorkflowHistory('completion', $taskId, $attempt, $commands);
+                    $completion = $complete($commands, [], []);
                 }
-                ExecutionTelemetry::failure($tooLarge);
-                $this->notifyDeliveredWorkflowHistory('completion', $taskId, $attempt, $commands);
-                $completion = $complete($commands, [], []);
+            } catch (ServerException $error) {
+                if ($error->status !== 422 || self::conditionClockRefusal($error) !== null) {
+                    throw $error;
+                }
+
+                $this->forgetCachedRun($task);
+                $this->diagnostic('worker.claim_aborted', [
+                    'task_kind' => 'workflow', 'task_id' => $taskId, 'workflow_task_attempt' => $attempt,
+                    'workflow_id' => $task['workflow_id'] ?? null, 'run_id' => $task['run_id'] ?? null,
+                    'workflow_type' => $workflowType, 'status' => $error->status,
+                    'reason' => $error->reason ?? 'workflow_task_completion_rejected',
+                    'message' => 'The Server rejected workflow task completion. The claim will expire.',
+                ], 'warning');
+
+                return;
             }
             $this->notifyDeliveredWorkflowHistory('accepted', $taskId, $attempt, $commands);
             if ($continuationTail) {

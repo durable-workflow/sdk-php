@@ -124,7 +124,6 @@ final class WorkflowTaskCompletionTooLargeTest extends TestCase
             'server_error' => TransportException::fromResponse(500, ['message' => 'Server Error', 'retryable' => false],
                 '{"message":"Server Error","retryable":false}'),
             'invalid_commands' => TransportException::fromResponse(409, ['reason' => 'invalid_commands'], '{"reason":"invalid_commands"}'),
-            'validation_failed' => TransportException::fromResponse(422, ['reason' => 'validation_failed'], '{"reason":"validation_failed"}'),
             'second_typed_413' => self::typedRefusal(),
         };
         $transport = self::workflowTransport([self::typedRefusal(), $secondary]);
@@ -148,9 +147,27 @@ final class WorkflowTaskCompletionTooLargeTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function followUpRefusals(): iterable
     {
-        foreach (['server_error', 'invalid_commands', 'validation_failed', 'second_typed_413'] as $kind) {
+        foreach (['server_error', 'invalid_commands', 'second_typed_413'] as $kind) {
             yield $kind => [$kind];
         }
+    }
+
+    public function testAnUnprocessableStructuralFailureAbandonsTheTaskWithoutAnotherAttempt(): void
+    {
+        $events = [];
+        $refusal = TransportException::fromResponse(422, ['reason' => 'validation_failed'], '{"reason":"validation_failed"}');
+        $transport = self::workflowTransport([self::typedRefusal(), $refusal]);
+        $worker = self::fanOutWorker($transport, $events);
+
+        self::assertTrue($worker->tick(0));
+
+        $completions = self::requests($transport, '/workflow-tasks/workflow-task-1/complete');
+        self::assertCount(2, $completions);
+        self::assertSame('fail_workflow', $completions[1]['body']['commands'][0]['type']);
+        self::assertSame([], self::requests($transport, '/workflow-tasks/workflow-task-1/fail'));
+        $aborted = array_values(array_filter($events, static fn (array $event): bool => $event[0] === 'worker.claim_aborted'));
+        self::assertCount(1, $aborted);
+        self::assertSame('validation_failed', $aborted[0][1]['reason']);
     }
 
     public function testTheServerMessageIsCappedOnTheTypedError(): void
