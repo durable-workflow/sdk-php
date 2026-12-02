@@ -88,7 +88,9 @@ support. The worker selects one inline Avro envelope before workflow code catche
 the failure and keeps it unchanged on replay. Inspect it through
 `$failure->failure['exception']['details']`, as for remote failures. An
 unencodable value or an envelope outside the negotiated encoded limit, at most
-64 KiB, is omitted. Prepared local activities keep their existing report format.
+64 KiB, is omitted. Version 1 also bounds the Avro structure at 16,384 Values
+and nesting depth 64, with the root at depth zero. Prepared local activities
+keep their existing report format.
 
 Older SDKs forwarded unsupported names and the runtime applied its defaults.
 Correcting those names changes the durable activity policy. For existing runs,

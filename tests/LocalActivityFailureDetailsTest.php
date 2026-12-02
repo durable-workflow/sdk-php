@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Tests\Support\LocalActivityFailureDetailsScenario;
 use DurableWorkflow\Transport\JsonDocument;
@@ -58,6 +59,49 @@ final class LocalActivityFailureDetailsTest extends TestCase
         yield 'oversized' => [['text' => str_repeat('ÿ', 24555)], 1, 65536, null];
         yield 'invalid Avro value' => [['text' => new \stdClass()], 1, 65536, null];
         yield 'pre-observation transport limit' => [['text' => str_repeat('ÿ', 24554)], 1, 65536, 32768];
+    }
+
+    #[DataProvider('structuralLimits')]
+    public function testNativeV1StructuralLimitsAgreeAtBothCatches(array $details, bool $admitted, bool $cooperative): void
+    {
+        if ($cooperative && !CooperativeActivityExecutor::available()) {
+            self::markTestSkipped('Supervised callback requires Unix process control.');
+        }
+        $envelope = (new AvroPayloadCodec())->envelope($details);
+        self::assertLessThan(65536, JsonDocument::size($envelope));
+
+        $observed = LocalActivityFailureDetailsScenario::run($details, cooperative: $cooperative);
+        $caught = $this->assertFailureAndReplay($observed);
+        if ($admitted) {
+            self::assertSame($envelope, $observed['commands'][0]['failure_details']);
+            self::assertSame('avro', $caught['codec']);
+            self::assertSame(hash('sha256', 'closed'), $caught['details_hash']);
+        } else {
+            self::assertArrayNotHasKey('failure_details', $observed['commands'][0]);
+            self::assertNull($caught['codec']);
+            self::assertNull($caught['details_hash']);
+        }
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, bool, bool}> */
+    public static function structuralLimits(): iterable
+    {
+        $atDepth = null;
+        for ($depth = 1; $depth < 63; ++$depth) {
+            $atDepth = [$atDepth];
+        }
+        $belowDepth = $atDepth;
+        $atDepth = [$atDepth];
+        $aboveDepth = AvroMapValue::fromPairs([['child', $atDepth]]);
+        // The outer details map, text and inner array consume three Value visits.
+        foreach (self::callbackModes() as $mode => [$cooperative]) {
+            yield "{$mode} width below limit" => [['text' => 'closed', 'shape' => array_fill(0, 16380, null)], true, $cooperative];
+            yield "{$mode} width at limit" => [['text' => 'closed', 'shape' => array_fill(0, 16381, null)], true, $cooperative];
+            yield "{$mode} width above limit" => [['text' => 'closed', 'shape' => array_fill(0, 16382, null)], false, $cooperative];
+            yield "{$mode} depth below limit" => [['text' => 'closed', 'shape' => $belowDepth], true, $cooperative];
+            yield "{$mode} depth at limit" => [['text' => 'closed', 'shape' => $atDepth], true, $cooperative];
+            yield "{$mode} depth above limit" => [['text' => 'closed', 'shape' => $aboveDepth], false, $cooperative];
+        }
     }
 
     /** @param array{commands: list<array<string, mixed>>, cold_commands: list<array<string, mixed>>} $observed
