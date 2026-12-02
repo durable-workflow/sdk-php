@@ -6,6 +6,25 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The worker registers `condition_wait_resolution_clock`
+  (durable-workflow/.github#525, server#1424). On a lease that allows it, a new
+  root condition wait records the `task_start_v1` policy, and every reopen of
+  the same occurrence keeps it. When a signal-resumed task finds the predicate
+  true, the completion confirms the exact physical wait
+  (`condition_wait_resolution_clock_wait_id`), or the retained scope checkpoint
+  does when it commits first. `replayNow()` then returns the instant the task
+  offered for that wait, on the first execution and on replay. An ordered-input
+  wait resolved as satisfied uses the instant the task offered for it.
+- Replay reads a valid v1 `condition_wait_resolution_clock` on
+  `ConditionWaitSatisfied`. An absent value keeps the previous clock. A value
+  that is not a v1 object, names another wait, follows a duplicated opening,
+  predates its opening, comes from reused evidence, or belongs to an
+  ordered-input wait without the policy makes the clock unavailable, as Core
+  does.
+- `Client::completeWorkflowTask()` accepts `conditionWaitResolutionClockWaitId`.
+
 ## [3.38.0] - 2026-12-02
 
 ### Changed

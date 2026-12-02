@@ -1107,6 +1107,14 @@ the same values, so workflow code can use it for deadlines and elapsed time.
   the wait, it stays unavailable. The Server records the satisfied time only
   when the next workflow task completes, so the first execution cannot read
   it, and replay never uses it.
+- **With the condition-wait resolution clock** (a Server that offers
+  `condition_wait_resolution_clock`, durable-workflow/.github#525), a new root
+  wait records the `task_start_v1` policy. When a signal satisfies that wait,
+  the worker confirms it and the clock returns the instant the Server fixed
+  for the resuming task. An ordered-input wait resolved by an update returns
+  that task's instant too. Replay reads the same instant from the
+  `ConditionWaitSatisfied` event. An event without that instant keeps the
+  previous value; an invalid one makes the clock unavailable.
 - **After a condition wait times out**, it returns the recorded time of the
   wait's fired timeout timer. That timer fires before the workflow task that
   resumes the workflow, so the first execution and every replay read the same

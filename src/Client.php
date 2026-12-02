@@ -3080,6 +3080,8 @@ final class Client implements WorkflowClientInterface
      * @param array<string, int|string>|null $selectionChildAwait
      * @param array{version: int}|null $continuationTail Server #1181: ask for the history after the
      *     sticky_cache boundary, read after this completion's writes. Requires history_last_sequence.
+     * @param string|null $conditionWaitResolutionClockWaitId The physical condition wait a signal-resumed
+     *     task confirms satisfied (worker capability condition_wait_resolution_clock, .github#525).
      * @return array<string, mixed>
      */
     public function completeWorkflowTask(
@@ -3094,6 +3096,7 @@ final class Client implements WorkflowClientInterface
         ?array $workflowPoll = null,
         ?array $selectionChildAwait = null,
         ?array $continuationTail = null,
+        ?string $conditionWaitResolutionClockWaitId = null,
     ): array {
         if (($messageStreamCursors !== [] || $messageStreamWaits !== []) && !Version::supportsMessageStreams()) {
             throw new InvalidArgumentException('Message stream completion metadata requires worker protocol 1.15 or newer.');
@@ -3152,6 +3155,7 @@ final class Client implements WorkflowClientInterface
             'workflow_poll' => $workflowPoll,
             'selection_handle' => $selectionChildAwait,
             'continuation_tail' => $continuationTail,
+            'condition_wait_resolution_clock_wait_id' => $conditionWaitResolutionClockWaitId,
         ], static fn (mixed $value): bool => $value !== [] && $value !== null));
     }
 
