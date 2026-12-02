@@ -277,17 +277,14 @@ $provider = new DurableWorkflowServiceProvider($app);
 $provider->register();
 
 $applicationService = $app->make(LaravelInjectedApplicationService::class);
+if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
+    $app->make(LaravelWorkflowOperationsInterface::class);
+}
 if ($app->resolved(Client::class)
     || $app->make(WorkflowClientInterface::class) !== $applicationService->client
     || $applicationService->client instanceof Client
 ) {
     throw new RuntimeException('Laravel interface injection eagerly resolved the application client.');
-}
-if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
-    $app->make(LaravelWorkflowOperationsInterface::class);
-    if ($app->resolved(Client::class)) {
-        throw new RuntimeException('Laravel workflow operations injection did not use a deferred client.');
-    }
 }
 $registeredClient = $app->make(Client::class);
 $handle = $applicationService->client->workflowHandle('laravel-interface-probe');
