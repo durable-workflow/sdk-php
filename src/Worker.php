@@ -6,6 +6,7 @@ namespace DurableWorkflow;
 
 use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\CodecException;
@@ -2569,7 +2570,7 @@ final class Worker
                             } else {
                                 $this->diagnoseWorkflowWait($task, $commands);
                             }
-                        } catch (NonDeterministicWorkflow|WorkflowClaimAborted $exception) {
+                        } catch (ActivityResultTypeMismatch|NonDeterministicWorkflow|WorkflowClaimAborted $exception) {
                             throw $exception;
                         } catch (Throwable $exception) {
                             if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
@@ -2777,10 +2778,14 @@ final class Worker
                         $failure::class,
                         match (true) {
                             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch => $failure->reason,
+                            $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
                             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
                             default => null,
                         },
-                        $failure instanceof NonDeterministicWorkflow ? $failure->sequence : null,
+                        match (true) {
+                            $failure instanceof NonDeterministicWorkflow, $failure instanceof ActivityResultTypeMismatch => $failure->sequence,
+                            default => null,
+                        },
                         $failure instanceof NonDeterministicWorkflow ? null : $failure->getTraceAsString(),
                     );
                 },

@@ -9,6 +9,7 @@ use DurableWorkflow\Codec\PayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
@@ -776,7 +777,7 @@ final class Replayer
                             continue;
                         }
 
-                        $results[$offset] = $step['value'];
+                        $results[$offset] = $this->activityResult($command, $step);
                     }
 
                     $stepCursor += $matched;
@@ -1208,7 +1209,7 @@ final class Replayer
                             throw $failure;
                         }
                     } else {
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $step['value'], $step);
+                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $this->activityResult($suspended, $step), $step);
                     }
                     continue;
                 }
@@ -2352,6 +2353,7 @@ final class Replayer
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
                 );
+                $steps[$key]['activity_result_event_sequence'] = is_int($event['sequence'] ?? null) ? $event['sequence'] : null;
             } elseif (in_array($type, ['ActivityFailed', 'ActivityTimedOut', 'ActivityCancelled'], true)
                 && !self::settledAtRunClose($type, $payload)) {
                 if (($steps[$key]['resolved'] ?? false) === true) {
@@ -4340,6 +4342,28 @@ final class Replayer
         };
 
         return $value === null ? null : (string) $value;
+    }
+
+    /** @param array<string, mixed> $step */
+    private function activityResult(WorkflowCommand $command, array $step): mixed
+    {
+        $value = $step['value'];
+        $expected = $command->activityResultKind;
+        if ($expected === null) {
+            return $value;
+        }
+
+        $actual = ActivityResultKind::forValue($value);
+        if ($actual !== $expected) {
+            throw new ActivityResultTypeMismatch(
+                (string) $command->attributes['activity_type'],
+                $step['activity_result_event_sequence'] ?? null,
+                $expected->value,
+                $actual->value ?? get_debug_type($value),
+            );
+        }
+
+        return $value;
     }
 
     /** @param array<string, mixed> $payload */

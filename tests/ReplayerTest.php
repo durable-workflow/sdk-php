@@ -11,9 +11,11 @@ use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
+use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -42,6 +44,36 @@ final class ReplayerTest extends TestCase
 
         self::assertSame('complete_workflow', $result->commands[0]['type']);
         self::assertSame(['message' => 'hello, Ada'], $codec->decodeEnvelope($result->commands[0]['result']));
+    }
+
+    public function testIncompatibleActivityResultStaysOutsideTheWorkflowCallback(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $envelope = $codec->envelope(['invoice' => 12]);
+        $history = [
+            ['event_type' => 'ActivityScheduled', 'payload' => ['sequence' => 1, 'activity_type' => 'load']],
+            ['event_type' => 'ActivityCompleted', 'sequence' => 5, 'payload' => ['sequence' => 1, 'result' => $envelope]],
+        ];
+        $workflow = static fn (ActivityResultKind $kind): \Closure => static function (WorkflowContext $context) use ($kind): mixed {
+            try {
+                return $context->activity('load', resultKind: $kind);
+            } catch (\Throwable) {
+                return 'caught in workflow';
+            }
+        };
+        $replayer = new Replayer($codec);
+        $scheduled = $replayer->replay($workflow(ActivityResultKind::Long), [], [], 'php-workers');
+        self::assertArrayNotHasKey('result_kind', $scheduled->commands[0]);
+        try {
+            $replayer->replay($workflow(ActivityResultKind::Long), $history, [], 'php-workers');
+            self::fail('The incompatible activity result did not fail the workflow task.');
+        } catch (ActivityResultTypeMismatch $error) {
+            self::assertSame(5, $error->sequence);
+            self::assertSame('long', $error->expected);
+            self::assertSame('map', $error->actual);
+        }
+        $completed = $replayer->replay($workflow(ActivityResultKind::Map), $history, [], 'php-workers');
+        self::assertSame($envelope, $completed->commands[0]['result']);
     }
 
     public function testRedrivenRunReusesCompletedActivityAndReschedulesOnlyFailedStep(): void
