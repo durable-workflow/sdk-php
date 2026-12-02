@@ -1440,7 +1440,9 @@ final class PortableWorkerAffinityTest extends TestCase
             self::assertSame($outcome, $initial[0]['attempts'][0]['outcome'] ?? null, $outcome);
             self::assertSame('fail_workflow', $initial[1]['type'] ?? null, $outcome);
             self::assertSame(
-                \DurableWorkflow\Exception\ActivityFailed::class,
+                $outcome === 'timed_out'
+                    ? \DurableWorkflow\Exception\ActivityTimedOut::class
+                    : \DurableWorkflow\Exception\ActivityFailed::class,
                 $initial[1]['exception_type'] ?? null,
                 $outcome,
             );

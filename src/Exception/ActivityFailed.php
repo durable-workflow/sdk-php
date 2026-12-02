@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Exception;
 
-final class ActivityFailed extends DurableWorkflowException
+class ActivityFailed extends DurableWorkflowException
 {
     /** The class the Server records when an attempt's task lease is lost. */
     public const SERVER_LEASE_LOST_TYPE = 'Workflow\\V2\\Exceptions\\ActivityLeaseExpiredException';

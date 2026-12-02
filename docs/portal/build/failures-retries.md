@@ -55,6 +55,28 @@ Correcting those names changes the durable activity policy. For existing runs,
 keep the previously recorded policy in a replay-compatible version branch, or
 finish those runs before deploying the changed policy.
 
+## Handle activity timeouts
+
+Catch `ActivityTimedOut` in workflow code to act on the deadline that expired.
+Its `timeoutKind` is an `ActivityTimeoutKind` enum for schedule-to-start,
+start-to-close, schedule-to-close and heartbeat timeouts. A history that lacks
+a recognized kind gives `null`. It is also catchable as `ActivityFailed`.
+
+```php
+use DurableWorkflow\Exception\ActivityTimedOut;
+use DurableWorkflow\Exception\ActivityTimeoutKind;
+
+try {
+    $receipt = $context->activity('payments.capture', [$orderId]);
+} catch (ActivityTimedOut $failure) {
+    if ($failure->timeoutKind === ActivityTimeoutKind::ScheduleToStart) {
+        return 'payment-worker-unavailable';
+    }
+
+    throw $failure;
+}
+```
+
 ## Durable cleanup
 
 Workflow `finally` blocks can await cleanup activities, timers, and metadata
