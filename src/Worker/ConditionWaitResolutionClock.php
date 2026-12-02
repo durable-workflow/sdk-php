@@ -10,10 +10,11 @@ use DateTimeImmutable;
  * @internal The condition-wait resolution clock, v1 (server#1424, .github#525).
  *
  * A capable lease may author the task_start_v1 policy on a root condition
- * wait. When a signal-resumed task offers a candidate instant bound to that
- * physical wait and the predicate is true, the worker confirms the wait and
- * the instant becomes the portable replay clock after it. Its
- * ConditionWaitSatisfied event records the same object for replay.
+ * wait. The task that first runs past that wait confirms it, whatever
+ * resumed it. When the task offers a candidate instant bound to that physical
+ * wait, the instant becomes the portable replay clock after it; otherwise the
+ * clock keeps its value. Its ConditionWaitSatisfied event records the same
+ * object for replay.
  */
 final class ConditionWaitResolutionClock
 {

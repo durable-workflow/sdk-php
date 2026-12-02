@@ -13,8 +13,9 @@ final class ReplayResult
      * @param list<array{stream_name: string, through_position: int}> $messageStreamCursors
      * @param list<array{stream_name: string, after_position: int}> $messageStreamWaits
      * @param array<string, int|string>|null $selectionChildAwait
-     * @param string|null $conditionWaitResolutionClockWaitId The marked wait a signal-resumed task confirmed
-     *     satisfied. The first write that commits work after the wait sends it (.github#525).
+     * @param string|null $conditionWaitResolutionClockWaitId The marked wait this pass confirmed satisfied.
+     *     The first write that commits work after the wait sends it, as a bare confirmation before any
+     *     mid-claim boundary when there are no commands yet (.github#525).
      */
     public function __construct(
         public readonly array $commands,

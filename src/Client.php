@@ -3080,8 +3080,9 @@ final class Client implements WorkflowClientInterface
      * @param array<string, int|string>|null $selectionChildAwait
      * @param array{version: int}|null $continuationTail Server #1181: ask for the history after the
      *     sticky_cache boundary, read after this completion's writes. Requires history_last_sequence.
-     * @param string|null $conditionWaitResolutionClockWaitId The physical condition wait a signal-resumed
-     *     task confirms satisfied (worker capability condition_wait_resolution_clock, .github#525).
+     * @param string|null $conditionWaitResolutionClockWaitId The physical condition wait the task that first
+     *     ran past it confirms satisfied (worker capability condition_wait_resolution_clock, .github#525).
+     *     With no commands it is sent as a bare confirmation.
      * @return array<string, mixed>
      */
     public function completeWorkflowTask(

@@ -33,11 +33,13 @@ project follows [Semantic Versioning](https://semver.org/).
   keeps polling. When Core refuses a retained scope checkpoint or local
   activity preparation with `condition_wait_resolution_clock_requires_completion`,
   the Worker completes the task with its commands and the confirmation instead.
-- A claim that confirmed a wait and has no commands yet sends the bare
-  confirmation before any mid-claim boundary: a scope opening or delivery, a
-  cooperative cancellation refresh, prepared local admission or a root
-  cancellation delivery. The next claim replays the settled wait and reaches
-  the boundary again.
+- A claim that confirmed a wait and has no commands yet completes with the
+  bare confirmation instead of crossing a mid-claim boundary: a scope opening
+  or delivery, a cooperative cancellation refresh (including one observed
+  inside a local callback), prepared local admission or a root cancellation
+  delivery at a later call. A cancellation delivered at the wait itself is not
+  a satisfaction and carries no confirmation. The next claim replays the
+  settled wait and reaches the boundary again.
 
 ## [3.38.0] - 2026-12-02
 

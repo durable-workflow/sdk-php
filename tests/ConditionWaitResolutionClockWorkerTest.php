@@ -115,9 +115,37 @@ final class ConditionWaitResolutionClockWorkerTest extends TestCase
     }
 
     /**
-     * Every mid-claim boundary is preceded by the bare confirmation: scope
-     * delivery, a cooperative cancellation refresh, a scope opening, prepared
-     * local admission and root cancellation delivery.
+     * A cooperative request observed while a local callback runs after the
+     * confirmed wait stops the replay pass with no commands. The claim settles
+     * the wait with the bare confirmation instead of refreshing past it.
+     */
+    public function testACooperativeRefreshAfterTheWaitSendsTheBareConfirmationFirst(): void
+    {
+        $transport = new ClockWorkerTransport(self::task(), self::history());
+        $transport->heartbeatCancellation = ['request_id' => 'request-1', 'requested_at' => '2026-11-06T04:00:02Z',
+            'cleanup_deadline_at' => '2099-01-01T00:00:00Z', 'history_refresh_page_token' => 'cancellation-cursor'];
+        $events = self::runWorker($transport, static function (WorkflowContext $context): string {
+            $context->waitCondition(self::predicate($context), key: 'clock-condition');
+
+            return (string) $context->localActivity('clock.local');
+        }, static function (Worker $worker): void {
+            $worker->registerActivity('clock.local', static fn (\DurableWorkflow\Worker\ActivityContext $context): string => 'local');
+        });
+
+        self::assertSame([], $transport->failures);
+        self::assertCount(1, $transport->completions);
+        self::assertSame([], $transport->completions[0]['commands']);
+        self::assertSame('wait', $transport->completions[0][ConditionWaitResolutionClock::WAIT_FIELD] ?? null);
+        self::assertContains(['worker.condition_wait_resolution_clock_confirmed_before_boundary', 'cooperative_cancellation_refresh'],
+            array_map(static fn (array $event): array => [$event[0], $event[1]['boundary'] ?? null], $events));
+    }
+
+    /**
+     * The Worker's boundary check names each kind of mid-claim boundary a
+     * replay pass can stop at, and settling it keeps only the confirmation.
+     * The scope opening, the thrown cooperative refresh (above) and the root
+     * cancellation delivery (ConditionWaitResolutionClockTest, through the real
+     * Replayer) are also covered end to end.
      */
     public function testEveryMidClaimBoundaryIsPrecededByTheBareConfirmation(): void
     {
@@ -203,7 +231,7 @@ final class ConditionWaitResolutionClockWorkerTest extends TestCase
     }
 
     /** @return list<array{string, array<string, mixed>}> */
-    private static function runWorker(ClockWorkerTransport $transport, \Closure $workflow): array
+    private static function runWorker(ClockWorkerTransport $transport, \Closure $workflow, ?\Closure $configure = null): array
     {
         $events = [];
         $worker = null;
@@ -214,6 +242,9 @@ final class ConditionWaitResolutionClockWorkerTest extends TestCase
             });
         $transport->stop = static function () use (&$worker): void { $worker?->requestShutdown(); };
         $worker->registerWorkflow('clock', $workflow)->declareSignal('clock', 'approve');
+        if ($configure !== null) {
+            $configure($worker);
+        }
         $worker->run(0);
 
         return $events;
@@ -234,6 +265,9 @@ final class ClockWorkerTransport implements BoundedTransport
     /** @var array<string, array{int, string}> */
     public array $refuse = [];
     public int $polls = 0;
+    /** @var array<string, mixed>|null */
+    public ?array $heartbeatCancellation = null;
+    public int $taskHeartbeats = 0;
     public ?\Closure $stop = null;
 
     /**
@@ -278,8 +312,14 @@ final class ClockWorkerTransport implements BoundedTransport
         if (str_ends_with($uri, '/activity-tasks/poll') || str_ends_with($uri, '/query-tasks/poll')) {
             return ['task' => null, 'poll_status' => 'empty'];
         }
+        if ($phase === 'heartbeat' && str_contains($uri, '/workflow-tasks/')) {
+            ++$this->taskHeartbeats;
+            return ['task_id' => 'task', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true,
+                // The first renewal confirms the poll grant; a later one runs inside the local callback.
+                'cancellation_request' => $this->taskHeartbeats > 1 ? $this->heartbeatCancellation : null];
+        }
         if ($phase === 'heartbeat') {
-            return ['task_id' => 'task', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];
+            return ['acknowledged' => true];
         }
         if (in_array($phase, ['complete', 'checkpoint'], true) && isset($this->refuse[$phase])) {
             if ($phase === 'checkpoint') {

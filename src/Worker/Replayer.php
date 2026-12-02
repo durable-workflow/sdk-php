@@ -225,7 +225,7 @@ final class Replayer
 
     private ?BusinessReplayClock $lastBusinessReplayClock = null;
 
-    /** The physical wait this replay confirmed satisfied on a signal-resumed task (.github#525). */
+    /** The physical wait this replay confirmed satisfied in the task that first ran past it (.github#525). */
     private ?string $conditionClockConfirmation = null;
 
     /**
@@ -603,6 +603,7 @@ final class Replayer
                             return new ReplayResult(
                                 $commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
                                 cancellationDelivery: $boundary,
+                                conditionWaitResolutionClockWaitId: $this->conditionClockConfirmation,
                             );
                         }
                         if ($context->currentCancellationScopeId() === 'root') {

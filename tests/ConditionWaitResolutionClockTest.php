@@ -299,6 +299,40 @@ final class ConditionWaitResolutionClockTest extends TestCase
         ];
     }
 
+    /**
+     * Through the real Replayer: a marked wait satisfied inside a shield, then a
+     * root cancellation delivered at the following timer. The delivery result
+     * carries the confirmation, so the Worker settles the wait before the
+     * delivery commits (no late confirmation). A delivery at the wait itself
+     * carries none.
+     */
+    public function testARootCancellationDeliveryAfterAConfirmedWaitCarriesTheConfirmation(): void
+    {
+        $predicate = $this->signalled();
+        $current = &$this->current;
+        $request = ['event_type' => 'CooperativeCancellationRequested', 'recorded_at' => '2026-11-06T04:00:01.550000+00:00',
+            'payload' => ['workflow_run_id' => 'run', 'workflow_command_id' => 'request-1', 'cleanup_deadline_at' => '2026-11-06T04:01:00Z']];
+        $history = self::history([...self::wait($predicate, self::MARKED, 1), ...self::timerScheduled($predicate, [], 1),
+            self::signal(), $request], anchored: false);
+        $shielded = static function (WorkflowContext $context) use (&$current, $predicate): void {
+            $current = $context;
+            $context->cancellationShield(static fn (): bool => $context->waitCondition($predicate, key: 'clock-condition', timeout: 5));
+            $context->sleep(10);
+        };
+        $delivered = self::execute($shielded, $history, self::signalTask());
+        self::assertSame([], $delivered->commands);
+        self::assertSame(['timer', 2], [$delivered->cancellationDelivery?->callKind, $delivered->cancellationDelivery?->sequence]);
+        self::assertSame('wait', $delivered->conditionWaitResolutionClockWaitId);
+
+        $atTheWait = self::execute(static function (WorkflowContext $context) use (&$current, $predicate): void {
+            $current = $context;
+            $context->waitCondition($predicate, key: 'clock-condition', timeout: 5);
+            $context->sleep(10);
+        }, $history, self::signalTask());
+        self::assertSame(['condition', 1], [$atTheWait->cancellationDelivery?->callKind, $atTheWait->cancellationDelivery?->sequence]);
+        self::assertNull($atTheWait->conditionWaitResolutionClockWaitId);
+    }
+
     /** A false wake reopens the same occurrence with its recorded policy and confirms nothing. */
     public function testAFalseWakeReopensTheSameOccurrenceWithItsPolicy(): void
     {
