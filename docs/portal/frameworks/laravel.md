@@ -500,14 +500,11 @@ Pass `WorkflowStartOptions` when an
 application needs a queue override, timeouts, duplicate policy, memo, search
 attributes, priority, fairness, or build ID. `handle(GreetingWorkflow::class,
 $workflowId)` returns the existing workflow handle after validating the same
-configured attributed class. The lower-level `WorkflowClientInterface` and
-`Client` bindings remain available when a cross-language contract intentionally
-uses explicit string types and queues. Prefer `WorkflowClientInterface` for
-normal dependency injection: both documented interfaces defer application
-credential resolution until their first client operation, so services may be
-discovered during worker-only Artisan bootstrap. Direct `Client` injection is
-the explicit eager surface and validates the application credential as soon as
-Laravel resolves it.
+configured attributed class. The Laravel client interfaces and the
+framework-neutral `WorkflowClientInterface` defer application credentials
+until the first client operation, so Laravel can discover services during
+worker-only Artisan bootstrap. Direct `Client` injection validates the
+application credential as soon as Laravel resolves it.
 
 Expose that injected action through an ordinary application command:
 
@@ -522,6 +519,44 @@ Artisan::command('app:start-greeting {id} {name}', function (): void {
     ));
 });
 ```
+
+### Start and signal a workflow served by another language
+
+Pass the workflow type registered by the other worker to Laravel's
+`start()`. Laravel uses its configured queue and generates a workflow ID
+when you omit it. The Rust worker in this example polls that queue and
+registers `billing.close_invoice`. The Laravel application can start this
+workflow with an empty `durable-workflow.handlers` list.
+
+```php
+use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
+use Illuminate\Http\JsonResponse;
+
+final class InvoiceCloseController
+{
+    public function __construct(private LaravelWorkflowOperationsInterface $workflows) {}
+
+    public function start(string $invoiceId): JsonResponse
+    {
+        $handle = $this->workflows->start('billing.close_invoice', [$invoiceId]);
+
+        return response()->json(['workflow_id' => $handle->workflowId], 202);
+    }
+
+    public function approve(string $workflowId): JsonResponse
+    {
+        $this->workflows->signal($workflowId, 'approved');
+
+        return response()->json(['workflow_id' => $workflowId], 202);
+    }
+}
+```
+
+The injected client and the `DurableWorkflow` facade also provide
+`query($workflowId, $name, $arguments)`, `update($workflowId, $name, $arguments)`,
+and `cancel($workflowId, $reason)`. Use `workflow($workflowId)` to get a handle
+for result or history operations. Pass the optional run ID to obtain a handle
+whose explicit selected-run methods address that run.
 
 Worker diagnostics use Laravel's PSR logger and dispatch
 `WorkerDiagnosticEvent` through Laravel events. Configuration contains no

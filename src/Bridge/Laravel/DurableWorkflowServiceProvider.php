@@ -77,6 +77,7 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
             ),
         );
         $this->app->alias(LaravelWorkflowClient::class, LaravelWorkflowClientInterface::class);
+        $this->app->alias(LaravelWorkflowClient::class, LaravelWorkflowOperationsInterface::class);
         $this->app->singleton(WorkerFactory::class, function ($app): WorkerFactory {
             $logger = $app->bound(LoggerInterface::class)
                 ? $app->make(LoggerInterface::class)

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Bridge\Laravel\Facades;
 
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface;
+use DurableWorkflow\Bridge\Laravel\LaravelWorkflowOperationsInterface;
 use DurableWorkflow\Bridge\Laravel\Testing\LaravelWorkflowClientFake;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\WorkflowClientInterface;
@@ -17,6 +18,11 @@ use Illuminate\Support\Facades\Facade;
  *
  * @method static WorkflowHandleInterface start(string $workflowService, list<mixed> $input = [], ?string $workflowId = null, ?\DurableWorkflow\Bridge\Laravel\WorkflowStartOptions $options = null)
  * @method static WorkflowHandleInterface handle(string $workflowService, string $workflowId, ?string $selectedRunId = null)
+ * @method static WorkflowHandleInterface workflow(string $workflowId, ?string $runId = null)
+ * @method static void signal(string $workflowId, string $name, list<mixed> $arguments = [])
+ * @method static mixed query(string $workflowId, string $name, list<mixed> $arguments = [])
+ * @method static mixed update(string $workflowId, string $name, list<mixed> $arguments = [], string $waitFor = 'completed', ?int $waitTimeoutSeconds = null, ?string $requestId = null)
+ * @method static void cancel(string $workflowId, ?string $reason = null)
  */
 final class DurableWorkflow extends Facade
 {
@@ -29,8 +35,10 @@ final class DurableWorkflow extends Facade
         $fake ??= new LaravelWorkflowClientFake($application->make(ServiceConfiguration::class));
         $application->instance(WorkflowClientInterface::class, $fake->workflowClient());
         $application->instance(LaravelWorkflowClientInterface::class, $fake);
+        $application->instance(LaravelWorkflowOperationsInterface::class, $fake);
         static::clearResolvedInstance(WorkflowClientInterface::class);
         static::clearResolvedInstance(LaravelWorkflowClientInterface::class);
+        static::clearResolvedInstance(LaravelWorkflowOperationsInterface::class);
 
         return $fake;
     }
