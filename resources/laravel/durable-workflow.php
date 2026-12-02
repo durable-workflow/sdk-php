@@ -17,6 +17,9 @@ return [
         // App\Activities\OrderActivities::class,
     ],
 
+    // App-relative PSR-4 directories to check for attributed classes at worker startup.
+    'warn_unregistered_handlers_in' => [],
+
     'poll_timeout_seconds' => 5,
 
     // Null uses the SDK's 60-second control-request budget. Worker/payload I/O is separate.

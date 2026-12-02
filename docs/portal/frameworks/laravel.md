@@ -503,6 +503,16 @@ runtime host, namespace, task queue, registered workflow and activity types, and
 credential role. Compare that line with the starter's explicit workflow type and
 task queue before treating a pending run as a runtime problem.
 
+To catch an omitted handler at startup, set `warn_unregistered_handlers_in` in
+`config/durable-workflow.php` to the app-relative PSR-4 directories to check.
+
+```php
+'warn_unregistered_handlers_in' => ['Workflows', 'Activities'],
+```
+
+Artisan warns when an attributed class in those directories is absent from
+`handlers`. Add the class to that list if this worker should serve it.
+
 ## Test through the Laravel fake
 
 ```php

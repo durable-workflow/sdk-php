@@ -10,6 +10,7 @@ use DurableWorkflow\Bridge\ServiceConfiguration;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Foundation\Application;
 use Throwable;
 
 /** Runs a supervised service-mode worker from Artisan. */
@@ -35,6 +36,7 @@ final class WorkerCommand extends Command
             $workers = $this->container->make(WorkerFactory::class);
             $queue = $this->option('queue');
             $timeout = $this->pollTimeout($workers);
+            $this->warnUnregisteredHandlers();
             $worker = $workers->make(is_string($queue) && $queue !== '' ? $queue : null);
             $this->events?->listen(WorkerDiagnosticEvent::class, function (WorkerDiagnosticEvent $event): void {
                 if ($event->name !== 'worker.registered_and_polling') {
@@ -67,6 +69,31 @@ final class WorkerCommand extends Command
             throw $exception;
         } catch (Throwable $exception) {
             throw FrameworkRuntimeException::fromThrowable($exception);
+        }
+    }
+
+    private function warnUnregisteredHandlers(): void
+    {
+        if (!$this->container instanceof Application) {
+            return;
+        }
+        $directories = $this->container->make('config')->get('durable-workflow.warn_unregistered_handlers_in', []);
+        if ($directories === []) {
+            return;
+        }
+        if (!is_array($directories) || !array_is_list($directories)) {
+            throw new \InvalidArgumentException('durable-workflow.warn_unregistered_handlers_in must be a list of app-relative directories.');
+        }
+
+        $configuration = $this->container->make(ServiceConfiguration::class);
+        $unregistered = UnregisteredHandlerFinder::find(
+            $this->container->path(),
+            $this->container->getNamespace(),
+            $directories,
+            $configuration->handlers,
+        );
+        foreach ($unregistered as $handler) {
+            $this->components->warn("Attributed handler {$handler} is missing from durable-workflow.handlers.");
         }
     }
 
