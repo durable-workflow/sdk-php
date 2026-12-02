@@ -6,6 +6,17 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.42.1] - 2026-12-02
+
+### Fixed
+
+- Activities fail without retrying when their arguments cannot bind to the
+  handler. A TypeError thrown by the handler still follows its retry policy (#551).
+- Laravel clients can start workflows by explicitly registered class or workflow
+  type before a discovery cache is generated (#588).
+- Laravel names the handler cache and its clear command when an existing cache
+  hides a newly added workflow class (#589).
+
 ## [3.42.0] - 2026-12-02
 
 ### Laravel
@@ -2224,7 +2235,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.42.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...HEAD
+[3.42.1]: https://github.com/durable-workflow/sdk-php/compare/3.42.0...3.42.1
 [3.42.0]: https://github.com/durable-workflow/sdk-php/compare/3.41.1...3.42.0
 [3.41.1]: https://github.com/durable-workflow/sdk-php/compare/3.41.0...3.41.1
 [3.41.0]: https://github.com/durable-workflow/sdk-php/compare/3.40.0...3.41.0
