@@ -584,6 +584,37 @@ and `cancel($workflowId, $reason)`. Use `workflow($workflowId)` to get a handle
 for result or history operations. Pass the optional run ID to obtain a handle
 whose explicit selected-run methods address that run.
 
+### Send a signed approval link
+
+Mint a link for one workflow run with the `DurableWorkflow` facade or the
+injected Laravel workflow operations interface. Use the run ID from the start
+receipt or a selected-run handle.
+
+```php
+use DurableWorkflow\Bridge\Laravel\Facades\DurableWorkflow;
+
+$approvalUrl = DurableWorkflow::signalUrl(
+    workflowId: $workflowId,
+    runId: $runId,
+    signal: 'approved',
+    arguments: [$invoiceId],
+    expires: new \DateInterval('PT24H'),
+);
+```
+
+Opening the link shows a confirmation page. A `GET` or `HEAD` request leaves
+the workflow untouched. Submitting the form sends the signal to the signed
+run. Repeating the `POST` uses the same command request ID. The Server records
+one signal for that key and intent. `signalUrlsSupported()` checks for that
+Server capability. The endpoint returns HTTP 501 when it is unavailable.
+
+Laravel signs the run, arguments, expiry, and request ID with `APP_KEY`.
+Anyone holding the link can send the signal before expiry and read its
+arguments. Keep the arguments free of secrets and at or below 2 KiB of JSON.
+Set `durable-workflow.signal_urls.enabled` to `false` to disable the route, then
+rebuild the Laravel route cache if you use it. Publish the confirmation view
+with `php artisan vendor:publish --tag=durable-workflow-views`.
+
 Worker diagnostics use Laravel's PSR logger and dispatch
 `WorkerDiagnosticEvent` through Laravel events. Configuration contains no
 credentials; the provider resolves the self-hosted shared token or scoped
