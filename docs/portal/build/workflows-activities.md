@@ -28,6 +28,22 @@ When sending an empty Avro map, use `AvroMapValue::fromPairs([])`. A plain
 `[]` encodes as a list. Keep the adapter if you plan to send the map again
 with its original keys and map identity.
 
+## Bind a remote activity result
+
+Pass `resultKind` to `activity()` or `deferActivity()` when a workflow
+requires a particular Avro Value kind.
+
+```php
+use DurableWorkflow\Worker\ActivityResultKind;
+
+$invoice = $context->activity('invoices.load', [$invoiceId], resultKind: ActivityResultKind::Map);
+```
+
+The worker checks the recorded result before resuming the workflow. If the
+kind differs, it fails the workflow task with `payload_type_mismatch` and
+leaves the run waiting. A compatible replacement worker can resume the same
+run using the original activity result.
+
 ## Keep workflow code deterministic
 
 A workflow handler runs as ordinary straight-line PHP inside an isolated Fiber. Calls on `WorkflowContext` pause internally when durable work is pending; on replay, the SDK walks committed history and returns recorded values directly from those calls.

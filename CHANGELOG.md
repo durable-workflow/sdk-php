@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- When an activity result cannot be converted to a workflow's declared
+  `resultKind`, the worker now fails the workflow task before the workflow
+  receives the result. The fenced failure reports `payload_type_mismatch`
+  and the history sequence, so a compatible worker can resume the original
+  run. Workflows that omit `resultKind` keep their existing behavior (#592).
+
 ## [3.42.1] - 2026-12-02
 
 ### Fixed
