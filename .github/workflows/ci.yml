@@ -98,7 +98,19 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+      # The source library resolves dependencies without a committed root lock.
+      # Include the job's matrix slot and its declared resolution inputs.
+      - &restore-composer-dist-cache
+        name: Restore Composer package downloads
+        id: composer-dist-cache
+        if: >-
+          ${{ github.event_name == 'push' ||
+              (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5
+        with:
+          path: ${{ runner.temp }}/sdk-php-composer-dist
+          key: sdk-php-composer-dist-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ strategy.job-index }}-${{ hashFiles('composer.json', 'scripts/ci/php-container-images.json', '.github/workflows/ci.yml', 'scripts/ci/laravel-service-transition-smoke.sh') }}
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist --no-progress
@@ -124,6 +136,16 @@ jobs:
           python3 -I -S -B tests/ci/test_command_key_containers.py
           python3 -I -S -B tests/ci/test_command_key_include_closure.py
           python3 -I -S -B tests/ci/test_command_key_mount_boundary.py
+      - &save-composer-dist-cache
+        name: Save Composer package downloads
+        if: >-
+          ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              steps.composer-dist-cache.outputs.cache-hit != 'true' &&
+              steps.composer-dist-cache.outputs.cache-primary-key != '' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5
+        with:
+          path: ${{ runner.temp }}/sdk-php-composer-dist
+          key: ${{ steps.composer-dist-cache.outputs.cache-primary-key }}
 
   test:
     name: PHP ${{ matrix.php }}
@@ -156,7 +178,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "${{ matrix.php }}"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "${{ matrix.php }}"
+      - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer validate --strict
@@ -187,6 +210,7 @@ jobs:
       - name: Preserve the HTTP-only PHP 8.1 platform
         if: matrix.php == '8.1'
         run: composer check-http-only-platform
+      - *save-composer-dist-cache
 
   test-php83:
     name: PHP 8.3
@@ -215,7 +239,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+      - *restore-composer-dist-cache
       - name: Require the existing process-control modules
         run: |
           php -r 'foreach (["pcntl", "posix"] as $extension) { if (!extension_loaded($extension)) { throw new RuntimeException("Missing extension: ".$extension); } }
@@ -257,6 +282,7 @@ jobs:
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer check-boundary
+      - *save-composer-dist-cache
 
   carbon-2:
     name: PHP 8.1 with Carbon 2
@@ -285,7 +311,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.1" carbon2
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.1" carbon2
+      - *restore-composer-dist-cache
       - name: Constrain the manifest to the oldest supported Carbon major
         run: |
           php -r '$path = "composer.json";
@@ -315,6 +342,7 @@ jobs:
           path: build/replay-clock-numbers.json
           if-no-files-found: error
           retention-days: 90
+      - *save-composer-dist-cache
 
   framework-compat:
     name: ${{ matrix.framework }} ${{ matrix.version }}
@@ -360,7 +388,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.2"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.2"
+      - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Install SDK into a clean framework consumer
@@ -480,6 +509,7 @@ jobs:
           DURABLE_WORKFLOW_CLIENT_TOKEN=client-secret \
             DURABLE_WORKFLOW_WORKER_TOKEN=worker-secret \
             php "tests/compat/${COMPAT_SCRIPT}" "$consumer/vendor/autoload.php"
+      - *save-composer-dist-cache
 
   framework-compat81:
     name: ${{ matrix.framework }} ${{ matrix.version }}
@@ -518,7 +548,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.1"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.1"
+      - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Install SDK into a clean framework consumer
@@ -638,6 +669,7 @@ jobs:
           DURABLE_WORKFLOW_CLIENT_TOKEN=client-secret \
             DURABLE_WORKFLOW_WORKER_TOKEN=worker-secret \
             php "tests/compat/${COMPAT_SCRIPT}" "$consumer/vendor/autoload.php"
+      - *save-composer-dist-cache
 
   framework-compat84:
     name: ${{ matrix.framework }} ${{ matrix.version }}
@@ -690,7 +722,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.4"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.4"
+      - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Install SDK into a clean framework consumer
@@ -810,6 +843,7 @@ jobs:
           DURABLE_WORKFLOW_CLIENT_TOKEN=client-secret \
             DURABLE_WORKFLOW_WORKER_TOKEN=worker-secret \
             php "tests/compat/${COMPAT_SCRIPT}" "$consumer/vendor/autoload.php"
+      - *save-composer-dist-cache
 
   framework-compat83:
     name: ${{ matrix.framework }} ${{ matrix.version }}
@@ -856,7 +890,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+      - *restore-composer-dist-cache
       - name: Require PHP 8.3 framework modules
         run: |
           php -r 'if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 3) { throw new RuntimeException("Expected PHP 8.3"); }
@@ -981,6 +1016,7 @@ jobs:
           DURABLE_WORKFLOW_CLIENT_TOKEN=client-secret \
             DURABLE_WORKFLOW_WORKER_TOKEN=worker-secret \
             php "tests/compat/${COMPAT_SCRIPT}" "$consumer/vendor/autoload.php"
+      - *save-composer-dist-cache
 
   laravel-transition-compat:
     name: Laravel ${{ matrix.source }} to service mode
@@ -1018,7 +1054,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.2"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.2"
+      - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Exercise the established Laravel application transition
@@ -1028,6 +1065,7 @@ jobs:
           SOURCE_MODE: ${{ matrix.source_mode }}
           WORKFLOW_REQUIREMENT: ${{ matrix.workflow }}
         run: scripts/ci/laravel-service-transition-smoke.sh
+      - *save-composer-dist-cache
 
   laravel-transition-compat83:
     name: Laravel ${{ matrix.source }} to service mode
@@ -1065,7 +1103,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+      - *restore-composer-dist-cache
       - name: Require PHP 8.3 transition modules
         run: |
           php -r 'if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 3) { throw new RuntimeException("Expected PHP 8.3"); }
@@ -1081,6 +1120,7 @@ jobs:
           SOURCE_MODE: ${{ matrix.source_mode }}
           WORKFLOW_REQUIREMENT: ${{ matrix.workflow }}
         run: scripts/ci/laravel-service-transition-smoke.sh
+      - *save-composer-dist-cache
 
   load-driver-drain:
     name: Laravel HTTP load-driver drain
@@ -1123,13 +1163,15 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+      - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer analyse
+      - *save-composer-dist-cache
 
   docs:
     name: ${{ matrix.source == 'current' && 'docs' || format('docs compatibility ({0})', matrix.source) }}
@@ -1320,7 +1362,8 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+      - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - name: Install into a clean consumer project
@@ -1348,6 +1391,7 @@ jobs:
           grep -F 'Installed Composer product-train identifies' "$RUNNER_TEMP/stale-release-metadata.log"
       - name: Reject Git metadata and CI tooling in real Composer archives
         run: python3 -I -S -B tests/ci/test_composer_archive.py
+      - *save-composer-dist-cache
 
   example-lock-audit:
     name: Laravel example lock audit
