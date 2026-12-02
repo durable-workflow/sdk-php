@@ -22,9 +22,10 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
     public function __construct(
         private readonly ServiceConfiguration $configuration,
         ?WorkflowClientFake $client = null,
+        ?WorkflowServiceResolver $services = null,
     ) {
         $this->client = $client ?? new WorkflowClientFake();
-        $this->services = new WorkflowServiceResolver($this->configuration);
+        $this->services = $services ?? new WorkflowServiceResolver($this->configuration);
         $this->workflows = new LaravelWorkflowClient(
             $this->client,
             $this->configuration,

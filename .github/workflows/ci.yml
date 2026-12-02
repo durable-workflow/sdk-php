@@ -471,6 +471,7 @@ jobs:
             compatibility_scripts=(
               "tests/compat/${COMPAT_SCRIPT}"
               tests/compat/laravel-config-cache.php
+              tests/compat/laravel-handler-discovery.php
               tests/compat/laravel-fresh-config-cache.php
               tests/compat/laravel-fresh-role-launch.php
             )
@@ -631,6 +632,7 @@ jobs:
             compatibility_scripts=(
               "tests/compat/${COMPAT_SCRIPT}"
               tests/compat/laravel-config-cache.php
+              tests/compat/laravel-handler-discovery.php
               tests/compat/laravel-fresh-config-cache.php
               tests/compat/laravel-fresh-role-launch.php
             )
@@ -805,6 +807,7 @@ jobs:
             compatibility_scripts=(
               "tests/compat/${COMPAT_SCRIPT}"
               tests/compat/laravel-config-cache.php
+              tests/compat/laravel-handler-discovery.php
               tests/compat/laravel-fresh-config-cache.php
               tests/compat/laravel-fresh-role-launch.php
             )
@@ -979,6 +982,7 @@ jobs:
             compatibility_scripts=(
               "tests/compat/${COMPAT_SCRIPT}"
               tests/compat/laravel-config-cache.php
+              tests/compat/laravel-handler-discovery.php
               tests/compat/laravel-fresh-config-cache.php
               tests/compat/laravel-fresh-role-launch.php
             )
