@@ -9,6 +9,8 @@ use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
+use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidSignalName;
 use DurableWorkflow\Exception\ServerException;
@@ -602,9 +604,10 @@ final class WorkflowCommand
         }
 
         $outcome = LocalFailureReports::bound($outcome);
+        $failureClass = $status === 'timed_out' ? ActivityTimedOut::class : ActivityFailed::class;
         $result = $status === 'completed'
             ? ($outcome['result'] ?? null)
-            : new \DurableWorkflow\Exception\ActivityFailed(
+            : new $failureClass(
                 is_string($outcome['message'] ?? null) ? $outcome['message'] : 'Local activity failed.',
                 $activityType,
                 is_string($outcome['exception_type'] ?? null) ? $outcome['exception_type'] : null,

@@ -578,6 +578,7 @@ final class ReplayRegressionConsumer
             'golden.entry-avro-maps',
             'golden.catchable-command-payload',
             'golden.local-activity-exact-retry-type',
+            'golden.typed-activity-timeout',
         ], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
