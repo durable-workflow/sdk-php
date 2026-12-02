@@ -1,0 +1,35 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-activity-result-kind-mismatch",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.activity-result-kind-mismatch"},
+  "history": [
+    {
+      "event_type": "ActivityScheduled",
+      "payload": {"sequence": 1, "activity_type": "echo"}
+    },
+    {
+      "event_type": "ActivityCompleted",
+      "sequence": 5,
+      "payload": {
+        "sequence": 1,
+        "result": {"codec": "avro", "blob": "wwHioz3/VYAiNw4EAjAKCHplcm8CMQoGb25lAA=="}
+      }
+    }
+  ],
+  "expected": {
+    "task_failure": {
+      "type": "DurableWorkflow\\Exception\\ActivityResultTypeMismatch",
+      "reason": "payload_type_mismatch",
+      "sequence": 5
+    },
+    "command_sequence": [
+      {
+        "type": "complete_workflow",
+        "result": {"codec": "avro", "blob": "wwHioz3/VYAiNw4EAjAKCHplcm8CMQoGb25lAA=="}
+      }
+    ]
+  }
+}

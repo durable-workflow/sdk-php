@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace DurableWorkflow;
 
 use DurableWorkflow\Exception\ActivityCancelled;
-use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\ActivityResultTooLarge;
+use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\FailureReportRefused;
@@ -22,6 +23,7 @@ use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
+use DurableWorkflow\Failure\ActivityFailureClassification;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityHeartbeatResume;
@@ -2572,7 +2574,7 @@ final class Worker
                             } else {
                                 $this->diagnoseWorkflowWait($task, $commands);
                             }
-                        } catch (NonDeterministicWorkflow|WorkflowClaimAborted $exception) {
+                        } catch (ActivityResultTypeMismatch|NonDeterministicWorkflow|WorkflowClaimAborted $exception) {
                             throw $exception;
                         } catch (Throwable $exception) {
                             if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
@@ -2780,10 +2782,14 @@ final class Worker
                         $failure::class,
                         match (true) {
                             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch => $failure->reason,
+                            $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
                             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
                             default => null,
                         },
-                        $failure instanceof NonDeterministicWorkflow ? $failure->sequence : null,
+                        match (true) {
+                            $failure instanceof NonDeterministicWorkflow, $failure instanceof ActivityResultTypeMismatch => $failure->sequence,
+                            default => null,
+                        },
                         $failure instanceof NonDeterministicWorkflow ? null : $failure->getTraceAsString(),
                     );
                 },
@@ -4761,10 +4767,11 @@ final class Worker
                 $taskId,
                 $exception,
                 function (Throwable $failure) use ($taskId, $attemptId, $leaseOwner): void {
-                    $details = match (true) {
-                        $failure instanceof ActivityExecutionFailure, $failure instanceof ActivityFailure => $failure->details,
-                        default => null,
-                    };
+                    $classification = $failure instanceof ActivityExecutionFailure
+                        || $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
+                        ? null : ActivityFailureClassification::fromThrowable($failure);
+                    $details = $failure instanceof ActivityExecutionFailure
+                        ? $failure->details : $classification?->cause->details;
                     if ($this->client->payloadProtection() !== null) {
                         $details = null;
                     } elseif ($details !== null) {
@@ -4778,15 +4785,15 @@ final class Worker
                         $taskId,
                         $attemptId,
                         $leaseOwner,
-                        $failure->getMessage(),
+                        $classification?->cause->getMessage() ?? $failure->getMessage(),
                         match (true) {
                             $failure instanceof ActivityExecutionFailure => $failure->originalType,
-                            $failure instanceof ActivityFailure => $failure->failureType,
+                            $classification !== null => $classification->cause->failureType,
                             $failure instanceof ActivityResultTooLarge => ActivityResultTooLarge::FAILURE_TYPE,
                             default => $failure::class,
                         },
                         $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
-                            || ($failure instanceof ActivityFailure && $failure->nonRetryable)
+                            || ($classification->nonRetryable ?? false)
                             || ($failure instanceof ActivityExecutionFailure && ($failure->cancelled || $failure->nonRetryable)),
                         details: $details,
                         stackTrace: $failure instanceof ActivityExecutionFailure ? $failure->originalStackTrace : $failure->getTraceAsString(),
@@ -5928,13 +5935,15 @@ final class Worker
                     || ($exception instanceof ActivityExecutionFailure && $exception->cancelled);
                 $invalidExecutionReport = $exception instanceof ActivityExecutionFailure
                     && ($exception->invalidReport || $exception->duringEncoding);
+                $classification = $exception instanceof ActivityExecutionFailure || $exception instanceof InvalidLocalActivityReport
+                    || $timedOut || $cancelled ? null : ActivityFailureClassification::fromThrowable($exception);
                 $type = match (true) {
                     $invalidExecutionReport => InvalidLocalActivityReport::class,
                     $exception instanceof ActivityExecutionFailure => $exception->originalType,
-                    $exception instanceof ActivityFailure => $exception->failureType,
+                    $classification !== null => $classification->cause->failureType,
                     default => $exception::class,
                 };
-                $message = trim($exception->getMessage());
+                $message = trim($classification?->cause->getMessage() ?? $exception->getMessage());
                 $invalidFailureMetadata = false;
                 try {
                     json_encode([
@@ -5958,8 +5967,8 @@ final class Worker
                     $timeoutKind = null;
                 }
                 $invalidReport = $exception instanceof InvalidLocalActivityReport || $invalidFailureMetadata || $invalidExecutionReport;
-                $applicationNonRetryable = ($exception instanceof ActivityFailure || $exception instanceof ActivityExecutionFailure)
-                    && $exception->nonRetryable;
+                $applicationNonRetryable = $exception instanceof ActivityExecutionFailure
+                    ? $exception->nonRetryable : ($classification->nonRetryable ?? false);
                 $isNonRetryable = $cancelled || $invalidReport || $applicationNonRetryable || in_array($type, $nonRetryable, true);
                 $retry = ! $cancelled && ! $isNonRetryable && $attemptNumber < $maxAttempts;
                 // Past the end of the list, repeat its final entry, as server-scheduled activities do.
@@ -6016,8 +6025,8 @@ final class Worker
                 $failureDetails = match (true) {
                     $failureDetailsMaxBytes === null || $timedOut || $cancelled || $invalidReport => null,
                     $exception instanceof ActivityExecutionFailure => $exception->localFailureDetails,
-                    $exception instanceof ActivityFailure => LocalActivityFailureDetails::encode(
-                        $this->client->payloadCodec(), $exception->details, $failureDetailsMaxBytes,
+                    $classification !== null => LocalActivityFailureDetails::encode(
+                        $this->client->payloadCodec(), $classification->cause->details, $failureDetailsMaxBytes,
                     ),
                     default => null,
                 };

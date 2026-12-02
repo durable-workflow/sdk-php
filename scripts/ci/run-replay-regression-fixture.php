@@ -577,9 +577,11 @@ final class ReplayRegressionConsumer
             'golden.selection-child-group-await',
             'golden.entry-avro-maps',
             'golden.catchable-command-payload',
+            'golden.activity-result-kind-mismatch',
             'golden.local-activity-exact-retry-type',
             'golden.local-activity-argument-mismatch',
             'golden.local-activity-failure-details',
+            'golden.local-activity-nested-failure',
             'golden.typed-activity-timeout',
             'golden.workflow-completion-rejection',
         ], true)) {

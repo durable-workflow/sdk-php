@@ -23,6 +23,17 @@ project follows [Semantic Versioning](https://semver.org/).
   worker can record an `ActivityFailure` with bounded Avro details. The
   workflow sees the same details in the first catch and on cold replay (#549).
 
+### Changed
+
+- Wrapped activity failures use the innermost `ActivityFailure` for the
+  reported type, message and details. An `ActivityFailure` anywhere in the
+  cause chain can mark the attempt non-retryable (#580).
+- When an activity result cannot be converted to a workflow's declared
+  `resultKind`, the worker now fails the workflow task before the workflow
+  receives the result. The fenced failure reports `payload_type_mismatch`
+  and the history sequence, so a compatible worker can resume the original
+  run. Workflows that omit `resultKind` keep their existing behavior (#592).
+
 ## [3.42.1] - 2026-12-02
 
 ### Fixed

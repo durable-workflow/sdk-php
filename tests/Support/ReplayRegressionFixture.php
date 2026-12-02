@@ -9,6 +9,8 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
@@ -21,6 +23,7 @@ use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\Replayer;
@@ -152,8 +155,35 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
-        if ($workflowType === 'golden.local-activity-failure-details') {
-            $observed = LocalActivityFailureDetailsScenario::run(['text' => $input[0]]);
+        if ($workflowType === 'golden.activity-result-kind-mismatch') {
+            $replayer = new Replayer(new AvroPayloadCodec());
+            $workflow = static fn (ActivityResultKind $kind): \Closure => static function (WorkflowContext $context) use ($kind): mixed {
+                try {
+                    return $context->activity('echo', resultKind: $kind);
+                } catch (\Throwable) {
+                    return 'caught in workflow';
+                }
+            };
+            $failure = null;
+            try {
+                $replayer->replay($workflow(ActivityResultKind::Long), $history, [], 'regression-corpus');
+            } catch (ActivityResultTypeMismatch $error) {
+                $failure = ['type' => $error::class, 'reason' => $error::REASON, 'sequence' => $error->sequence];
+            }
+            $commands = $replayer->replay($workflow(ActivityResultKind::Map), $history, [], 'regression-corpus')->commands;
+            self::assertMatches($fixture['expected'], ['task_failure' => $failure, 'command_sequence' => $commands], $identity.'.expected');
+
+            return $commands;
+        }
+
+        if (in_array($workflowType, ['golden.local-activity-failure-details', 'golden.local-activity-nested-failure'], true)) {
+            $observed = match ($workflowType) {
+                'golden.local-activity-nested-failure' => LocalActivityFailureDetailsScenario::runFailure(new RuntimeException(
+                    'Failed to post invoice',
+                    previous: ActivityFailure::nonRetryable($input[0], $input[1]),
+                )),
+                default => LocalActivityFailureDetailsScenario::run(['text' => $input[0]]),
+            };
             $commands = $observed['commands'];
             $cold = $observed['cold_commands'];
             $codec = new AvroPayloadCodec();
