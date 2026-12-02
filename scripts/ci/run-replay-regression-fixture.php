@@ -576,6 +576,7 @@ final class ReplayRegressionConsumer
         if (in_array($workflowType, [
             'golden.selection-child-group-await',
             'golden.entry-avro-maps',
+            'golden.catchable-command-payload',
             'golden.local-activity-exact-retry-type',
             'golden.typed-activity-timeout',
             'golden.workflow-completion-rejection',

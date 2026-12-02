@@ -667,6 +667,15 @@ final class ReplayRegressionFixture
             'golden.entry-avro-maps' => static fn (WorkflowContext $context, array $empty, array $numeric): array => [
                 count($empty), $numeric[42],
             ],
+            'golden.catchable-command-payload' => static function (WorkflowContext $context): string {
+                try {
+                    $context->activity('billing.render_invoice_pdf', [[1 => 'a']]);
+                } catch (CodecException) {
+                    return 'caught';
+                }
+
+                return 'unexpected';
+            },
             'golden.typed-activity-timeout' => static function (WorkflowContext $context): ?string {
                 try {
                     $context->activity('work');
