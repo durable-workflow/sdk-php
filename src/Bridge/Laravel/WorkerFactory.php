@@ -26,13 +26,14 @@ final class WorkerFactory
         private readonly ?Dispatcher $events = null,
         private readonly string $credentialRole = 'worker',
         private readonly ?ExecutionTelemetry $telemetry = null,
+        private readonly ?string $workerId = null,
     ) {
         if (!in_array($this->credentialRole, ['worker', 'shared'], true)) {
             throw new InvalidArgumentException('The Laravel worker credential role must be worker or shared.');
         }
     }
 
-    public function make(?string $taskQueue = null): Worker
+    public function make(?string $taskQueue = null, ?string $workerId = null): Worker
     {
         if ($this->configuration->handlers === []) {
             throw new InvalidArgumentException(
@@ -40,10 +41,15 @@ final class WorkerFactory
             );
         }
 
+        $workerId ??= $this->workerId;
+        if ($workerId !== null && ($workerId === '' || trim($workerId) !== $workerId)) {
+            throw new InvalidArgumentException('The worker ID must be nonempty and have no surrounding whitespace. Check --worker-id or DURABLE_WORKFLOW_WORKER_ID.');
+        }
         $worker = null;
-        $worker = Worker::create(
+        $worker = new Worker(
             $this->client,
             $this->configuration->taskQueue($taskQueue),
+            workerId: $workerId,
             logger: $this->logger,
             diagnosticListener: function (string $name, array $context) use (&$worker): void {
                 $this->events?->dispatch(new WorkerDiagnosticEvent($name, $context));
@@ -82,6 +88,12 @@ final class WorkerFactory
     public function pollTimeoutSeconds(): int
     {
         return $this->configuration->pollTimeoutSeconds;
+    }
+
+    /** @internal */
+    public function runtimeFailureMessage(int $status): ?string
+    {
+        return RuntimeDiagnostics::message($this->configuration, 'worker', $status);
     }
 
     private function runtimeHost(): string

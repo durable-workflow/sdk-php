@@ -138,6 +138,8 @@ final class Client implements WorkflowClientInterface
     private ?\Closure $workerPayloadObserver = null;
     /** @var (\Closure(array<string, mixed>): void)|null */
     private ?\Closure $workerPollCutoffObserver = null;
+    /** @var (\Closure(int): ?string)|null */
+    private ?\Closure $transportFailureMessage = null;
 
     public function __construct(
         string $baseUri,
@@ -3883,6 +3885,15 @@ final class Client implements WorkflowClientInterface
         return $copy;
     }
 
+    /** @internal @param \Closure(int): ?string $message */
+    public function withTransportFailureMessage(\Closure $message): self
+    {
+        $copy = clone $this;
+        $copy->transportFailureMessage = $message;
+
+        return $copy;
+    }
+
     /**
      * @param array<string, string> $headers
      * @param array<string, mixed>|null $body
@@ -4064,7 +4075,7 @@ final class Client implements WorkflowClientInterface
             $reason = is_array($details) && isset($details['reason'])
                 && ($responseValidator === null || is_string($details['reason'])) ? (string) $details['reason'] : null;
             $status = $exception->status ?? 0;
-            $message = $exception->getMessage();
+            $message = ($this->transportFailureMessage)?->__invoke($status) ?? $exception->getMessage();
             if ($operation === 'query') {
                 throw new QueryFailed($message, $status, $reason, $details, $exception);
             }

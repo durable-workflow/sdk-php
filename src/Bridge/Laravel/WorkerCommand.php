@@ -7,6 +7,7 @@ namespace DurableWorkflow\Bridge\Laravel;
 use DurableWorkflow\Bridge\Event\WorkerDiagnosticEvent;
 use DurableWorkflow\Bridge\FrameworkRuntimeException;
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\Exception\ServerException;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
@@ -15,11 +16,16 @@ use Throwable;
 /** Runs a supervised service-mode worker from Artisan. */
 final class WorkerCommand extends Command
 {
-    protected $signature = 'durable-workflow:worker
+    protected $signature = 'durable-workflow:work
         {--queue= : Override the configured task queue}
-        {--poll-timeout= : Long-poll timeout in seconds (0-60)}';
+        {--poll-timeout= : Long-poll timeout in seconds (0-60)}
+        {--worker-id= : Override the configured worker ID}';
 
     protected $description = 'Run the Durable Workflow service-mode worker';
+
+    protected $aliases = ['durable-workflow:worker'];
+
+    protected $help = 'The durable-workflow:worker alias is deprecated. Use durable-workflow:work.';
 
     public function __construct(
         private readonly Container $container,
@@ -30,12 +36,14 @@ final class WorkerCommand extends Command
 
     public function handle(): int
     {
+        $workers = null;
         try {
             ServiceConfiguration::assertWorkerExtensions();
             $workers = $this->container->make(WorkerFactory::class);
             $queue = $this->option('queue');
             $timeout = $this->pollTimeout($workers);
-            $worker = $workers->make(is_string($queue) && $queue !== '' ? $queue : null);
+            $workerId = $this->option('worker-id');
+            $worker = $workers->make(is_string($queue) && $queue !== '' ? $queue : null, is_string($workerId) ? $workerId : null);
             $this->events?->listen(WorkerDiagnosticEvent::class, function (WorkerDiagnosticEvent $event): void {
                 if ($event->name !== 'worker.registered_and_polling') {
                     return;
@@ -66,6 +74,10 @@ final class WorkerCommand extends Command
         } catch (FrameworkRuntimeException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
+            if ($exception instanceof ServerException && $workers !== null
+                && ($message = $workers->runtimeFailureMessage($exception->status)) !== null) {
+                throw new FrameworkRuntimeException($message, $exception->status, $exception);
+            }
             throw FrameworkRuntimeException::fromThrowable($exception);
         }
     }

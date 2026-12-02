@@ -29,7 +29,7 @@ final class LocalActivityFailureDetailsTest extends TestCase
         self::assertSame($envelope, $observed['commands'][0]['failure_details']);
         $caught = $this->assertFailureAndReplay($observed);
         self::assertSame('avro', $caught['codec']);
-        self::assertSame(hash('sha256', $envelope['blob']), $caught['details_hash']);
+        self::assertSame(hash('sha256', $text), $caught['details_hash']);
     }
 
     /** @return iterable<string, array{bool}> */
@@ -81,11 +81,11 @@ final class LocalActivityFailureDetailsTest extends TestCase
         if ($admitted) {
             self::assertSame($envelope, $observed['commands'][0]['failure_details']);
             self::assertSame('avro', $caught['codec']);
-            self::assertSame(hash('sha256', $envelope['blob']), $caught['details_hash']);
+            self::assertSame(hash('sha256', $envelope['blob']), $caught['details_avro_hash']);
         } else {
             self::assertArrayNotHasKey('failure_details', $observed['commands'][0]);
             self::assertNull($caught['codec']);
-            self::assertNull($caught['details_hash']);
+            self::assertNull($caught['details_avro_hash']);
         }
     }
 

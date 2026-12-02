@@ -17,7 +17,8 @@ return [
         // App\Activities\OrderActivities::class,
     ],
 
-    'poll_timeout_seconds' => 5,
+    'poll_timeout_seconds' => env('DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS', 5),
+    'worker_id' => env('DURABLE_WORKFLOW_WORKER_ID'),
 
     // Null uses the SDK's 60-second control-request budget. Worker/payload I/O is separate.
     'request_timeout_seconds' => env('DURABLE_WORKFLOW_REQUEST_TIMEOUT_SECONDS'),

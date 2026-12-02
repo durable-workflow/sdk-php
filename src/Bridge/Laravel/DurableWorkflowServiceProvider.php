@@ -16,6 +16,8 @@ use Psr\Log\NullLogger;
 /** Auto-discovered Laravel registration for the optional service-mode bridge. */
 final class DurableWorkflowServiceProvider extends ServiceProvider
 {
+    private bool $reportedDevelopmentCredential = false;
+
     public function register(): void
     {
         $version = InstalledVersions::isInstalled('laravel/framework')
@@ -39,14 +41,19 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
                 }
                 $values['endpoint'] = $runtimeUrl;
                 unset($values['runtime_url']);
+                if (array_key_exists('poll_timeout_seconds', $values)) {
+                    $values['poll_timeout_seconds'] = self::pollTimeout($values['poll_timeout_seconds']);
+                }
             }
 
             return ServiceConfiguration::fromArray(is_array($values) ? $values : []);
         });
         $this->app->singleton(
             Client::class,
-            static fn ($app): Client => ProcessCredentialResolver::applicationClient(
+            fn ($app): Client => ProcessCredentialResolver::applicationClient(
                 $app->make(ServiceConfiguration::class),
+                environment: $this->localEnvironment(),
+                onDevelopmentFallback: $this->reportDevelopmentCredential(...),
             ),
         );
         $this->app->singleton(
@@ -70,23 +77,64 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
             ),
         );
         $this->app->alias(LaravelWorkflowClient::class, LaravelWorkflowClientInterface::class);
+        $this->app->alias(LaravelWorkflowClient::class, LaravelWorkflowOperationsInterface::class);
         $this->app->singleton(WorkerFactory::class, function ($app): WorkerFactory {
             $logger = $app->bound(LoggerInterface::class)
                 ? $app->make(LoggerInterface::class)
                 : new NullLogger();
             $events = $app->bound(Dispatcher::class) ? $app->make(Dispatcher::class) : null;
+            $configuration = $app->make(ServiceConfiguration::class);
+            $environment = $this->localEnvironment();
+            $workerId = $app->make('config')->get('durable-workflow.worker_id');
+            if ($workerId !== null && !is_string($workerId)) {
+                throw new \InvalidArgumentException('DURABLE_WORKFLOW_WORKER_ID must be a string.');
+            }
 
             return new WorkerFactory(
                 $app,
-                $app->make(ServiceConfiguration::class),
-                ProcessCredentialResolver::workerClient($app->make(ServiceConfiguration::class)),
+                $configuration,
+                ProcessCredentialResolver::workerClient(
+                    $configuration,
+                    environment: $environment,
+                    onDevelopmentFallback: $this->reportDevelopmentCredential(...),
+                ),
                 $logger,
                 $events,
-                ProcessCredentialResolver::workerCredentialRole(),
+                ProcessCredentialResolver::workerCredentialRole($configuration, $environment),
                 $app->bound(\DurableWorkflow\Telemetry\ExecutionTelemetry::class)
                     ? $app->make(\DurableWorkflow\Telemetry\ExecutionTelemetry::class) : null,
+                workerId: $workerId,
             );
         });
+    }
+
+    private function localEnvironment(): ?string
+    {
+        return $this->app->bound('env') && $this->app->environment('local') ? 'local' : null;
+    }
+
+    private static function pollTimeout(mixed $value): int
+    {
+        if (is_string($value) && ctype_digit($value)) {
+            $value = (int) $value;
+        }
+        if (!is_int($value) || $value < 0 || $value > 60) {
+            throw new \InvalidArgumentException('DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS must be an integer between 0 and 60.');
+        }
+
+        return $value;
+    }
+
+    private function reportDevelopmentCredential(ServiceConfiguration $configuration): void
+    {
+        if ($this->reportedDevelopmentCredential || !$this->app->bound(LoggerInterface::class)) {
+            return;
+        }
+        $this->reportedDevelopmentCredential = true;
+        $this->app->make(LoggerInterface::class)->info(
+            'Durable Workflow is using the default credential for the loopback development Server.',
+            ['runtime_url' => RuntimeDiagnostics::displayUrl($configuration->endpoint), 'namespace' => $configuration->namespace],
+        );
     }
 
     public function boot(): void

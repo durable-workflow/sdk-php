@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Bridge\Laravel;
 
+use Closure;
 use DurableWorkflow\Auth\StaticCredential;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Client;
@@ -22,8 +23,10 @@ final class ProcessCredentialResolver
     public static function applicationClient(
         ServiceConfiguration $configuration,
         ?Transport $transport = null,
+        ?string $environment = null,
+        ?Closure $onDevelopmentFallback = null,
     ): Client {
-        [$token, $clientToken, $workerToken] = self::credentials();
+        [$token, $clientToken, $workerToken] = self::credentials($configuration, $environment, $onDevelopmentFallback);
         self::assertAuthenticationMode($token, $clientToken, $workerToken);
         if ($token === null && $clientToken === null && $workerToken !== null) {
             throw new InvalidArgumentException(
@@ -31,20 +34,22 @@ final class ProcessCredentialResolver
             );
         }
 
-        return new Client(
+        return (new Client(
             $configuration->endpoint,
             namespace: $configuration->namespace,
             transport: $transport,
             token: $token,
             controlToken: $clientToken,
-        );
+        ))->withTransportFailureMessage(static fn (int $status): ?string => RuntimeDiagnostics::message($configuration, 'client', $status));
     }
 
     public static function workerClient(
         ServiceConfiguration $configuration,
         ?Transport $transport = null,
+        ?string $environment = null,
+        ?Closure $onDevelopmentFallback = null,
     ): Client {
-        [$token, $clientToken, $workerToken] = self::credentials();
+        [$token, $clientToken, $workerToken] = self::credentials($configuration, $environment, $onDevelopmentFallback);
         self::assertAuthenticationMode($token, $clientToken, $workerToken);
         if ($token === null && $workerToken === null && $clientToken !== null) {
             throw new InvalidArgumentException(
@@ -52,26 +57,32 @@ final class ProcessCredentialResolver
             );
         }
 
-        return new Client(
+        return (new Client(
             $configuration->endpoint,
             namespace: $configuration->namespace,
             transport: $transport,
             token: $token,
             workerToken: $workerToken,
-        );
+        ))->withTransportFailureMessage(static fn (int $status): ?string => RuntimeDiagnostics::message($configuration, 'worker', $status));
     }
 
-    public static function workerCredentialRole(): string
+    public static function workerCredentialRole(?ServiceConfiguration $configuration = null, ?string $environment = null): string
     {
-        [$token, $clientToken, $workerToken] = self::credentials();
+        [$token, $clientToken, $workerToken] = self::credentials($configuration, $environment);
         self::assertAuthenticationMode($token, $clientToken, $workerToken);
 
         return $token === null ? 'worker' : 'shared';
     }
 
-    /** @return array{?string, ?string, ?string} */
-    private static function credentials(): array
-    {
+    /**
+     * @param (\Closure(ServiceConfiguration): void)|null $onDevelopmentFallback
+     * @return array{?string, ?string, ?string}
+     */
+    private static function credentials(
+        ?ServiceConfiguration $configuration = null,
+        ?string $environment = null,
+        ?Closure $onDevelopmentFallback = null,
+    ): array {
         $credentials = [
             self::credential(self::SHARED_TOKEN),
             self::credential(self::CLIENT_TOKEN),
@@ -85,6 +96,12 @@ final class ProcessCredentialResolver
             );
         }
         if ($processRole === null) {
+            if ($credentials === [null, null, null] && $environment === 'local'
+                && $configuration !== null && RuntimeDiagnostics::isLoopback($configuration->endpoint)) {
+                $onDevelopmentFallback?->__invoke($configuration);
+
+                return ['dev-token', null, null];
+            }
             return $credentials;
         }
         if (!in_array($processRole, ['client', 'worker'], true)) {
