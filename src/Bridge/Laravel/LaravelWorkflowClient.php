@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace DurableWorkflow\Bridge\Laravel;
 
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\CancellableWorkflowHandle;
 use DurableWorkflow\WorkflowClientInterface;
 use DurableWorkflow\WorkflowHandleInterface;
+use LogicException;
 
 /** Resolves configured Laravel workflow services to their public protocol types. */
-final class LaravelWorkflowClient implements LaravelWorkflowClientInterface
+final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface
 {
     private readonly WorkflowServiceResolver $services;
 
@@ -22,7 +24,7 @@ final class LaravelWorkflowClient implements LaravelWorkflowClientInterface
     }
 
     /**
-     * @param class-string $workflowService
+     * @param string $workflowService An attributed service class or a protocol workflow type.
      * @param list<mixed> $input
      */
     public function start(
@@ -32,7 +34,7 @@ final class LaravelWorkflowClient implements LaravelWorkflowClientInterface
         ?WorkflowStartOptions $options = null,
     ): WorkflowHandleInterface {
         $options ??= new WorkflowStartOptions();
-        $workflowType = $this->services->workflowType($workflowService, $options->workflowType);
+        $workflowType = $this->services->startType($workflowService, $options->workflowType);
         $workflowId ??= $this->workflowId($workflowType);
 
         return $this->client->startWorkflow(
@@ -60,7 +62,42 @@ final class LaravelWorkflowClient implements LaravelWorkflowClientInterface
     ): WorkflowHandleInterface {
         $this->services->workflowType($workflowService);
 
-        return $this->client->workflowHandle($workflowId, $selectedRunId);
+        return $this->workflow($workflowId, $selectedRunId);
+    }
+
+    public function workflow(string $workflowId, ?string $runId = null): WorkflowHandleInterface
+    {
+        return $this->client->workflowHandle($workflowId, $runId);
+    }
+
+    public function signal(string $workflowId, string $name, array $arguments = []): void
+    {
+        $this->workflow($workflowId)->signal($name, $arguments);
+    }
+
+    public function query(string $workflowId, string $name, array $arguments = []): mixed
+    {
+        return $this->workflow($workflowId)->query($name, $arguments);
+    }
+
+    public function update(
+        string $workflowId,
+        string $name,
+        array $arguments = [],
+        string $waitFor = 'completed',
+        ?int $waitTimeoutSeconds = null,
+        ?string $requestId = null,
+    ): mixed {
+        return $this->workflow($workflowId)->update($name, $arguments, $waitFor, $waitTimeoutSeconds, $requestId);
+    }
+
+    public function cancel(string $workflowId, ?string $reason = null): void
+    {
+        $handle = $this->workflow($workflowId);
+        if (!$handle instanceof CancellableWorkflowHandle) {
+            throw new LogicException('The configured Laravel workflow client does not provide cancellable workflow handles.');
+        }
+        $handle->cancel($reason);
     }
 
     private function workflowId(string $workflowType): string

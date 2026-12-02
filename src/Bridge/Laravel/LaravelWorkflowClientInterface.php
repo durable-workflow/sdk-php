@@ -6,11 +6,11 @@ namespace DurableWorkflow\Bridge\Laravel;
 
 use DurableWorkflow\WorkflowHandleInterface;
 
-/** Laravel-native workflow starts and handles resolved from attributed service classes. */
+/** Laravel workflow starts by service class or protocol type and class-shaped handles. */
 interface LaravelWorkflowClientInterface
 {
     /**
-     * @param class-string $workflowService
+     * @param string $workflowService An attributed service class or a protocol workflow type.
      * @param list<mixed> $input
      */
     public function start(

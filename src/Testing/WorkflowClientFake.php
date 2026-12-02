@@ -26,6 +26,8 @@ final class WorkflowClientFake implements WorkflowClientInterface
     private array $queries = [];
     /** @var list<array{workflow_id: string, name: string, arguments: list<mixed>}> */
     private array $updates = [];
+    /** @var list<array{workflow_id: string, reason: string|null}> */
+    private array $cancellations = [];
     /** @var list<string> */
     private array $results = [];
     /** @var array<string, mixed> */
@@ -321,6 +323,11 @@ final class WorkflowClientFake implements WorkflowClientInterface
         return $this->workflowResults[$workflowId];
     }
 
+    public function cancel(string $workflowId, ?string $reason = null): void
+    {
+        $this->cancellations[] = ['workflow_id' => $workflowId, 'reason' => $reason];
+    }
+
     /** @param list<mixed>|null $input */
     public function assertWorkflowStarted(
         string $workflowType,
@@ -383,6 +390,18 @@ final class WorkflowClientFake implements WorkflowClientInterface
         if (!in_array($workflowId, $this->results, true)) {
             throw new AssertionFailed("No result was requested for workflow {$workflowId}.");
         }
+    }
+
+    public function assertCancellationRequested(string $workflowId, ?string $reason = null): void
+    {
+        foreach ($this->cancellations as $cancellation) {
+            if ($cancellation['workflow_id'] === $workflowId
+                && ($reason === null || $cancellation['reason'] === $reason)) {
+                return;
+            }
+        }
+
+        throw new AssertionFailed("No cancellation was requested for workflow {$workflowId}.");
     }
 
     /**

@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Testing;
 
-use DurableWorkflow\WorkflowHandleInterface;
+use DurableWorkflow\CancellableWorkflowHandle;
 use InvalidArgumentException;
 
 /** In-memory workflow handle returned by WorkflowClientFake. */
-final class TestWorkflowHandle implements WorkflowHandleInterface
+final class TestWorkflowHandle implements CancellableWorkflowHandle
 {
     public function __construct(
         private readonly WorkflowClientFake $client,
@@ -59,5 +59,10 @@ final class TestWorkflowHandle implements WorkflowHandleInterface
     public function result(float $timeoutSeconds = 30.0, float $pollIntervalSeconds = 0.5): mixed
     {
         return $this->client->result($this->workflowId);
+    }
+
+    public function cancel(?string $reason = null): void
+    {
+        $this->client->cancel($this->workflowId, $reason);
     }
 }
