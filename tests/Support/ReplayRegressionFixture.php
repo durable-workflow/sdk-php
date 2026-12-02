@@ -152,6 +152,19 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.local-activity-failure-details') {
+            $observed = LocalActivityFailureDetailsScenario::run(['text' => $input[0]]);
+            $commands = $observed['commands'];
+            $cold = $observed['cold_commands'];
+            $codec = new AvroPayloadCodec();
+            $commands[1]['result'] = $codec->decodeEnvelope($commands[1]['result']);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $identity.'.expected');
+            self::assertMatches(['complete_workflow'], array_column($cold, 'type'), $identity.'.cold_commands');
+            self::assertMatches($commands[1]['result'], $codec->decodeEnvelope($cold[0]['result']), $identity.'.cold_result');
+
+            return $observed['commands'];
+        }
+
         if ($workflowType === 'golden.continuation-empty-tail') {
             $observed = ContinuationEmptyTailScenario::run();
             self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');
