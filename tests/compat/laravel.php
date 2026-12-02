@@ -6,6 +6,7 @@ require $argv[1];
 require __DIR__.'/history-cache.php';
 require __DIR__.'/execution-telemetry.php';
 require __DIR__.'/interceptors.php';
+require __DIR__.'/laravel-handler-discovery.php';
 
 use DurableWorkflow\Attribute\Activity;
 use DurableWorkflow\Attribute\Workflow;
@@ -235,13 +236,6 @@ function assertWorkerActivityContinuation(DurableWorkflow\Worker $worker, ?bool 
     }
 }
 
-if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_QUEUE')) {
-    $defaults = require dirname(__DIR__, 2).'/resources/laravel/durable-workflow.php';
-    if ($defaults['task_queue'] !== env('DURABLE_WORKFLOW_TASK_QUEUE', 'default')) {
-        throw new RuntimeException('Laravel did not use the shared service queue default.');
-    }
-}
-
 $values = [
     'runtime_url' => 'http://localhost:8080',
     'namespace' => 'default',
@@ -261,6 +255,12 @@ $values = [
         + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : []),
 ];
 $app = new Application(sys_get_temp_dir().'/durable-workflow-laravel-compat');
+if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_QUEUE')) {
+    $defaults = require dirname(__DIR__, 2).'/resources/laravel/durable-workflow.php';
+    if ($defaults['task_queue'] !== env('DURABLE_WORKFLOW_TASK_QUEUE', 'default')) {
+        throw new RuntimeException('Laravel did not use the shared service queue default.');
+    }
+}
 $app->instance('config', new Repository(['durable-workflow' => $values]));
 $app->instance(LaravelGreetingPrefix::class, new LaravelGreetingPrefix('hello from Laravel'));
 $app->instance(CompatAuditSink::class, new CompatAuditSink());
@@ -673,4 +673,5 @@ if ((new ReflectionMethod(WorkerFactory::class, 'make'))->getNumberOfParameters(
     }
 }
 
+qualifyLaravelHandlerDiscovery($values);
 fwrite(STDOUT, 'Laravel bridge compatibility passed.'.PHP_EOL);

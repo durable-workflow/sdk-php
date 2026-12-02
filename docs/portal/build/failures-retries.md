@@ -98,6 +98,12 @@ unencodable value or an envelope outside the negotiated encoded limit, at most
 and nesting depth 64, with the root at depth zero. Prepared local activities
 keep their existing report format.
 
+A missing required argument or a value that does not match the activity
+handler's parameter type is reported as the non-retryable
+`ActivityArgumentsMismatch` failure type. The message identifies the parameter
+and its expected and received types. Exceptions raised inside the activity
+body, including a `TypeError`, keep the usual retry behavior.
+
 Older SDKs forwarded unsupported names and the runtime applied its defaults.
 Correcting those names changes the durable activity policy. For existing runs,
 keep the previously recorded policy in a replay-compatible version branch, or

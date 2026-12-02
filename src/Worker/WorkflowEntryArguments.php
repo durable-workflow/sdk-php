@@ -61,7 +61,13 @@ final class WorkflowEntryArguments
             }
             if (!array_key_exists($index, $input)) {
                 if (!$parameter->isOptional()) {
-                    throw new WorkflowEntryArgumentsMismatch($workflowType, 'required_argument_missing', $parameter->getName());
+                    throw new WorkflowEntryArgumentsMismatch(
+                        $workflowType,
+                        'required_argument_missing',
+                        $parameter->getName(),
+                        $parameter->getType() === null ? 'mixed' : (string) $parameter->getType(),
+                        'missing',
+                    );
                 }
                 continue;
             }

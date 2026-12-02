@@ -145,12 +145,11 @@ The SDK can be installed while v1 remains present and draining.
    php artisan vendor:publish --tag=durable-workflow-config
    ```
 
-2. Add attributed service-mode workflow and activity classes, register them in
-   `config/durable-workflow.php`, and qualify them with the Laravel fake shown
-   below.
+2. Put attributed service-mode classes in `app/Workflows` and
+   `app/Activities`, then qualify them with the Laravel fake shown below.
 
 3. Provision a Server or Cloud namespace. Set its runtime URI, namespace, and
-   task queue, then cache configuration without credentials:
+   task queue, then cache configuration and the discovered handlers:
 
    ```bash
    export DURABLE_WORKFLOW_RUNTIME_URL='https://runtime.example'
@@ -160,7 +159,7 @@ The SDK can be installed while v1 remains present and draining.
    env -u DURABLE_WORKFLOW_TOKEN \
      -u DURABLE_WORKFLOW_CLIENT_TOKEN \
      -u DURABLE_WORKFLOW_WORKER_TOKEN \
-     php artisan config:cache
+     php artisan optimize
    ```
 
 4. Confirm the worker's PHP has `ext-pcntl`. The Artisan worker refuses to
@@ -266,19 +265,24 @@ default by setting `DURABLE_WORKFLOW_TASK_QUEUE=php-workers` or retaining that
 queue in published configuration. The worker's startup line shows the queue
 and the workflow and activity types it registered.
 
+The configuration published by `vendor:publish --tag=durable-workflow-config`
+discovers attributed classes in `app/Workflows` and `app/Activities`. Put one
+PSR-4 class in each matching file. Deploy with `php artisan optimize` or
+`php artisan durable-workflow:cache` to build the handler list before a
+production worker starts. Rebuild that cache whenever handlers move or change.
+`php artisan optimize:clear` and `php artisan durable-workflow:clear` remove it.
+
 Both handler classes are resolved from Laravel's container. Constructor
 injection is ordinary application code. Workflow and activity bodies use the
-same straight-line v2 authoring model; there is no generator/yield ceremony or
-standalone bootstrap script:
+straight-line v2 authoring model.
 
 ```php
+// app/Workflows/GreetingWorkflow.php
 namespace App\Workflows;
 
 use App\GreetingPrefix;
-use DurableWorkflow\Attribute\Activity;
 use DurableWorkflow\Attribute\Signal;
 use DurableWorkflow\Attribute\Workflow;
-use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowContext;
 
 final class GreetingWorkflow
@@ -310,6 +314,15 @@ final class GreetingWorkflow
         // The declaration is admitted by the worker; run() reads committed signal history.
     }
 }
+```
+
+```php
+// app/Activities/GreetingActivity.php
+namespace App\Activities;
+
+use App\GreetingPrefix;
+use DurableWorkflow\Attribute\Activity;
+use DurableWorkflow\Worker\ActivityContext;
 
 final class GreetingActivity
 {
@@ -323,21 +336,28 @@ final class GreetingActivity
 }
 ```
 
-Register both classes in the published configuration:
+### Choose an explicit list of classes
+
+Existing applications with no `discover` setting keep serving their explicit
+`handlers` list. Use the list alongside discovery for additional classes, or
+set `discover` to an empty array for exact-list registration.
 
 ```php
-// config/durable-workflow.php
-'runtime_url' => env('DURABLE_WORKFLOW_RUNTIME_URL', 'http://localhost:8080'),
-'namespace' => env('DURABLE_WORKFLOW_NAMESPACE', 'default'),
-'task_queue' => env('DURABLE_WORKFLOW_TASK_QUEUE', 'orders-service'),
+'discover' => [],
 'handlers' => [
     App\Workflows\GreetingWorkflow::class,
-    App\Workflows\GreetingActivity::class,
+    App\Activities\GreetingActivity::class,
 ],
 ```
 
-An empty handler list is a startup error. The worker resolves every configured
-class through the Laravel container before polling. Each workflow replay,
+Use `warn_unregistered_handlers_in` to check extra application directories.
+The worker prints each attributed class found there that is absent from both
+the explicit list and the discovery directories. If two registered classes
+serve the same workflow or activity type, startup names both classes.
+
+The worker needs at least one discovered or explicitly listed handler. It
+resolves every registered class through the Laravel container before polling.
+Each workflow replay,
 query and update resolves a fresh workflow instance. Use transient workflow
 bindings, such as `bind()`, rather than `singleton()` or `instance()`.
 Injected collaborators may retain their configured shared lifetime. Workflow

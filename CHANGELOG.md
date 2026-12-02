@@ -6,6 +6,24 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.42.0] - 2026-12-02
+
+### Laravel
+
+- Connect to `dw server:start-dev` from Laravel's local environment with the
+  default loopback URL and no credential setup. An authentication refusal
+  names the credential variable for the client or worker (#575).
+- Start the Artisan worker with `php artisan durable-workflow:work`. Set its
+  ID and poll timeout through environment variables or command options. The
+  previous `durable-workflow:worker` name remains an alias in this major (#573).
+- Start workflows by their registered type, including workflows served by
+  another language. Use a workflow ID to signal, query, update, or cancel
+  through the Laravel client and facade (#572).
+- Publish the configuration to discover handlers under `app/Workflows` and
+  `app/Activities`. Use `php artisan optimize` to cache the registry for
+  production. Explicit handler lists remain supported, and an optional
+  startup warning names attributed classes outside the registry (#574, #556).
+
 ## [3.41.1] - 2026-12-02
 
 ### Fixed
@@ -2206,7 +2224,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.41.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.42.0...HEAD
+[3.42.0]: https://github.com/durable-workflow/sdk-php/compare/3.41.1...3.42.0
 [3.41.1]: https://github.com/durable-workflow/sdk-php/compare/3.41.0...3.41.1
 [3.41.0]: https://github.com/durable-workflow/sdk-php/compare/3.40.0...3.41.0
 [3.40.0]: https://github.com/durable-workflow/sdk-php/compare/3.39.0...3.40.0
