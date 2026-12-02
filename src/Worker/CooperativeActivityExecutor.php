@@ -7,11 +7,11 @@ namespace DurableWorkflow\Worker;
 use Closure;
 use DurableWorkflow\Codec\PayloadCodec;
 use DurableWorkflow\Exception\ActivityCancelled;
-use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\FailureReportLimiter;
 use DurableWorkflow\Failure\FailureReportLimits;
+use DurableWorkflow\Failure\ActivityFailureClassification;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
@@ -387,9 +387,6 @@ final class CooperativeActivityExecutor
             } catch (CodecException $error) {
                 throw new WorkflowClaimAborted('Activity IPC returned malformed failure details.', previous: $error);
             }
-            if (!is_array($details)) {
-                throw new WorkflowClaimAborted('Activity IPC returned malformed failure details.');
-            }
         }
 
         $localFailureDetails = $message['local_failure_details'] ?? null;
@@ -521,8 +518,12 @@ final class CooperativeActivityExecutor
             $this->writeFrame($socket, ['kind' => 'result', 'value' => $this->codec->envelope($result)]);
         } catch (Throwable $error) {
             try {
-                $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $error->getMessage()) !== 1;
-                $typed = $error instanceof ActivityFailure ? $error : null;
+                $classification = $encoding || $error instanceof InvalidLocalActivityReport
+                    || $error instanceof ActivityCancelled || $error instanceof LocalActivityTimedOut
+                    ? null : ActivityFailureClassification::fromThrowable($error);
+                $typed = $classification?->cause;
+                $message = $typed?->getMessage() ?? $error->getMessage();
+                $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $message) !== 1;
                 $details = null;
                 $localFailureDetails = null;
                 if ($this->localFailureDetailsMaxBytes !== null) {
@@ -538,8 +539,8 @@ final class CooperativeActivityExecutor
                 }
                 $body = (new FailureReportLimiter(new FailureReportLimits()))->activityEnvelope([
                     'kind' => 'failure',
-                    'failure' => ['message' => $error->getMessage(), 'type' => $typed->failureType ?? $error::class,
-                        'stack_trace' => $error->getTraceAsString(), 'non_retryable' => $typed->nonRetryable ?? false,
+                    'failure' => ['message' => $message, 'type' => $typed->failureType ?? $error::class,
+                        'stack_trace' => $error->getTraceAsString(), 'non_retryable' => $classification->nonRetryable ?? false,
                         ...($details === null ? [] : ['details' => $details])],
                     'encoding' => $encoding, 'cancelled' => !$invalid && $error instanceof ActivityCancelled,
                     'invalid_report' => $invalid,

@@ -580,6 +580,7 @@ final class ReplayRegressionConsumer
             'golden.local-activity-exact-retry-type',
             'golden.local-activity-argument-mismatch',
             'golden.local-activity-failure-details',
+            'golden.local-activity-nested-failure',
             'golden.typed-activity-timeout',
             'golden.workflow-completion-rejection',
         ], true)) {
