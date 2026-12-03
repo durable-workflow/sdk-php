@@ -159,6 +159,7 @@ final class ClientPayloadProtectionTest extends TestCase
             'type' => ActivityResultTypeMismatch::class,
             'reason' => 'payload_type_mismatch',
             'sequence' => 5,
+            'codec_error' => 'value_kind_mismatch',
         ], $request['body']['failure']);
         self::assertStringNotContainsString($privateResult, json_encode($request['body'], JSON_THROW_ON_ERROR));
     }

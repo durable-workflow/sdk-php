@@ -3219,6 +3219,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?int $sequence = null,
         ?string $stackTrace = null,
         ?array $selectionChildAwait = null,
+        ?string $codecError = null,
     ): array {
         $client = $this;
         if ($reason === PromotedBuildUnavailable::REASON) {
@@ -3238,6 +3239,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'sequence' => $sequence,
                 'stack_trace' => $stackTrace,
                 'selection_handle' => $selectionChildAwait,
+                'codec_error' => $codecError,
             ], static fn (mixed $value): bool => $value !== null),
         ]);
     }

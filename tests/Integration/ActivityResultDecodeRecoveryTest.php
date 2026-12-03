@@ -64,6 +64,8 @@ final class ActivityResultDecodeRecoveryTest extends TestCase
                 self::assertSame($fixture['expected']['fault']['failure']['reason'], $request['failure']['reason']);
                 self::assertSame($fixture['expected']['fault']['failure']['sequence'], $request['failure']['sequence']);
                 self::assertSame(ActivityResultTypeMismatch::class, $request['failure']['type']);
+                self::assertSame(ActivityResultTypeMismatch::REASON, $request['failure']['reason']);
+                self::assertSame('value_kind_mismatch', $request['failure']['codec_error']);
                 self::assertStringContainsString('ActivityCompleted result for result-recovery.echo expected long, received map.', $request['failure']['message']);
                 self::assertSame($fixture['expected']['fault']['run_status'], $client->describeWorkflow($id, $runId)->status);
             } finally {
@@ -90,7 +92,7 @@ final class ActivityResultDecodeRecoveryTest extends TestCase
                 fwrite(STDOUT, json_encode([
                     'run_id' => $runId,
                     'task_fence' => array_intersect_key($task, array_flip(['task_id', 'lease_owner', 'workflow_task_attempt'])),
-                    'failure' => array_intersect_key($request['failure'], array_flip(['type', 'reason', 'sequence'])),
+                    'failure' => array_intersect_key($request['failure'], array_flip(['type', 'reason', 'sequence', 'codec_error'])),
                     'waiting' => $fixture['expected']['fault']['run_status'],
                     'history' => $types,
                     'result_blob_sha256' => hash('sha256', $golden['blob']),

@@ -37,7 +37,8 @@
         "message": "Protected activity result could not be bound to declared kind long.",
         "type": "DurableWorkflow\\Exception\\ActivityResultTypeMismatch",
         "reason": "payload_type_mismatch",
-        "sequence": 5
+        "sequence": 5,
+        "codec_error": "value_kind_mismatch"
       }
     }
   }

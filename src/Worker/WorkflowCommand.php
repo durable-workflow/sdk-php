@@ -255,8 +255,12 @@ final class WorkflowCommand
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options
      */
-    public static function childWorkflow(string $workflowType, array $arguments, array $options = []): self
-    {
+    public static function childWorkflow(
+        string $workflowType,
+        array $arguments,
+        array $options = [],
+        ?ActivityResultKind $resultKind = null,
+    ): self {
         if (array_key_exists('await', $options)) {
             throw new InvalidArgumentException('Child workflow await is chosen by the API: use startChildWorkflow() for a committed start handle.');
         }
@@ -277,16 +281,16 @@ final class WorkflowCommand
         return new self('start_child_workflow', 'child_workflow', array_merge($options, $policies, [
             'workflow_type' => $workflowType,
             'arguments_value' => $arguments,
-        ]));
+        ]), activityResultKind: $resultKind);
     }
 
     /**
      * @internal Waits on a started child's recorded resolution. The replayer
      * resolves it from history; it is never sent to the runtime.
      */
-    public static function awaitChildWorkflow(int $sequence): self
+    public static function awaitChildWorkflow(int $sequence, ?ActivityResultKind $resultKind = null): self
     {
-        return new self('await_child_workflow', 'child_workflow', ['sequence' => $sequence]);
+        return new self('await_child_workflow', 'child_workflow', ['sequence' => $sequence], activityResultKind: $resultKind);
     }
 
     /**

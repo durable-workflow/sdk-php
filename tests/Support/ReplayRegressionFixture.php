@@ -14,6 +14,7 @@ use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
@@ -172,6 +173,26 @@ final class ReplayRegressionFixture
             return [];
         }
 
+        if ($workflowType === 'golden.history-result-undecodable') {
+            $replayer = new Replayer(new AvroPayloadCodec());
+            $failure = null;
+            try {
+                $replayer->replay(static function (WorkflowContext $context): mixed {
+                    try {
+                        return [$context->activity('echo'), $context->childWorkflow('child')];
+                    } catch (\Throwable) {
+                        return 'caught in workflow';
+                    }
+                }, $history, [], 'regression-corpus');
+            } catch (HistoryPayloadTypeMismatch $error) {
+                $failure = ['type' => $error::class, 'reason' => $error::REASON, 'sequence' => $error->sequence,
+                    'codec_error' => $error->codecError];
+            }
+            self::assertMatches($fixture['expected'], ['task_failure' => $failure], $identity.'.expected');
+
+            return [];
+        }
+
         if ($workflowType === 'golden.activity-result-kind-mismatch') {
             $replayer = new Replayer(new AvroPayloadCodec());
             $workflow = static fn (ActivityResultKind $kind): \Closure => static function (WorkflowContext $context) use ($kind): mixed {
@@ -185,7 +206,8 @@ final class ReplayRegressionFixture
             try {
                 $replayer->replay($workflow(ActivityResultKind::Long), $history, [], 'regression-corpus');
             } catch (ActivityResultTypeMismatch $error) {
-                $failure = ['type' => $error::class, 'reason' => $error::REASON, 'sequence' => $error->sequence];
+                $failure = ['type' => $error::class, 'reason' => $error::REASON, 'sequence' => $error->sequence,
+                    'codec_error' => $error->codecError];
             }
             $commands = $replayer->replay($workflow(ActivityResultKind::Map), $history, [], 'regression-corpus')->commands;
             self::assertMatches($fixture['expected'], ['task_failure' => $failure, 'command_sequence' => $commands], $identity.'.expected');

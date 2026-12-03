@@ -23,7 +23,8 @@
     "task_failure": {
       "type": "DurableWorkflow\\Exception\\ActivityResultTypeMismatch",
       "reason": "payload_type_mismatch",
-      "sequence": 5
+      "sequence": 5,
+      "codec_error": "value_kind_mismatch"
     },
     "command_sequence": [
       {

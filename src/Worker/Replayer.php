@@ -16,11 +16,13 @@ use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\DurableOperationCancelled;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
+use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
 use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
+use DurableWorkflow\Transport\RuntimePayloads;
 use Closure;
 use Fiber;
 use LogicException;
@@ -2374,12 +2376,12 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'activity',
-                    $this->decodeResult($payload, 'activity_result'),
+                    $this->decodeResult($payload, 'activity_result', $type, self::eventSequence($event)),
                     detail: $this->payloadDetail($payload, 'activity') ?? ($steps[$key]['detail'] ?? null),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
                 );
-                $steps[$key]['activity_result_event_sequence'] = is_int($event['sequence'] ?? null) ? $event['sequence'] : null;
+                $steps[$key]['result_event_sequence'] = self::eventSequence($event);
             } elseif (in_array($type, ['ActivityFailed', 'ActivityTimedOut', 'ActivityCancelled'], true)
                 && !self::settledAtRunClose($type, $payload)) {
                 if (($steps[$key]['resolved'] ?? false) === true) {
@@ -2498,11 +2500,12 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'child_workflow',
-                    $this->decodeResult($payload, 'workflow_result'),
+                    $this->decodeResult($payload, 'workflow_result', $type, self::eventSequence($event)),
                     detail: $this->payloadDetail($payload, 'child_workflow') ?? ($steps[$key]['detail'] ?? null),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
                 );
+                $steps[$key]['result_event_sequence'] = self::eventSequence($event);
             } elseif (in_array($type, ['ChildRunFailed', 'ChildRunCancelled', 'ChildRunTerminated'], true)) {
                 if (($steps[$key]['resolved'] ?? false) === true) {
                     continue;
@@ -2525,7 +2528,7 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'side_effect',
-                    $this->decodeResult($payload, 'side_effect_result'),
+                    $this->decodeResult($payload, 'side_effect_result', $type, self::eventSequence($event)),
                     resolutionOrder: $resolutionOrder,
                 );
             } elseif ($type === 'ExternalSignalRequested') {
@@ -4370,7 +4373,13 @@ final class Replayer
         return $value === null ? null : (string) $value;
     }
 
-    /** @param array<string, mixed> $step */
+    /**
+     * Bind a recorded activity or child-workflow result to the kind the workflow declared.
+     *
+     * Runs before the result reaches workflow code, so the fault cannot be caught there.
+     *
+     * @param array<string, mixed> $step
+     */
     private function activityResult(WorkflowCommand $command, array $step): mixed
     {
         $value = $step['value'];
@@ -4381,9 +4390,13 @@ final class Replayer
 
         $actual = ActivityResultKind::forValue($value);
         if ($actual !== $expected) {
+            if ($command->historyShape === 'child_workflow') {
+                throw new HistoryPayloadTypeMismatch('ChildRunCompleted', $step['result_event_sequence'] ?? null,
+                    HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
+            }
             throw new ActivityResultTypeMismatch(
                 (string) $command->attributes['activity_type'],
-                $step['activity_result_event_sequence'] ?? null,
+                $step['result_event_sequence'] ?? null,
                 $expected->value,
                 $actual->value ?? get_debug_type($value),
             );
@@ -4392,15 +4405,36 @@ final class Replayer
         return $value;
     }
 
-    /** @param array<string, mixed> $payload */
-    private function decodeResult(array $payload, string $boundary = 'workflow_result'): mixed
+    /** @param array<string, mixed> $event */
+    private static function eventSequence(array $event): ?int
+    {
+        return is_int($event['sequence'] ?? null) ? $event['sequence'] : null;
+    }
+
+    /**
+     * Decode a recorded activity, child-workflow or side-effect result.
+     *
+     * Bytes this worker cannot decode or open, and an external object whose
+     * bytes differ from its recorded SHA-256, fault the workflow task at the
+     * event's sequence instead of failing the workflow.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function decodeResult(array $payload, string $boundary, string $event, ?int $sequence): mixed
     {
         $raw = $payload['result'] ?? $payload['output'] ?? null;
-        if ($this->payloadProtection !== null) {
-            return $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->namespace, $boundary));
+        if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
+            throw new HistoryPayloadTypeMismatch($event, $sequence, HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH);
         }
-        if (is_array($raw) || is_string($raw)) {
-            return $this->codec->decodeEnvelope($raw);
+        try {
+            if ($this->payloadProtection !== null) {
+                return $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->namespace, $boundary));
+            }
+            if (is_array($raw) || is_string($raw)) {
+                return $this->codec->decodeEnvelope($raw);
+            }
+        } catch (CodecException|PayloadProtectionException) {
+            throw new HistoryPayloadTypeMismatch($event, $sequence);
         }
 
         return $raw;

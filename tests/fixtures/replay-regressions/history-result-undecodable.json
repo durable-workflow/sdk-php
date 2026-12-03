@@ -1,0 +1,52 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-history-result-undecodable",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.history-result-undecodable"},
+  "history": [
+    {
+      "sequence": 3,
+      "event_type": "ActivityScheduled",
+      "payload": {"sequence": 1, "activity_type": "echo"}
+    },
+    {
+      "sequence": 4,
+      "event_type": "ActivityCompleted",
+      "payload": {
+        "sequence": 1,
+        "activity_type": "echo",
+        "result": {"codec": "avro", "blob": "wwHioz3/VYAiNw4EAjAKCHplcm8CMQoGb25lAA=="}
+      }
+    },
+    {
+      "sequence": 5,
+      "event_type": "ChildWorkflowScheduled",
+      "payload": {"sequence": 2, "child_call_id": "child-call-2", "child_workflow_type": "child"}
+    },
+    {
+      "sequence": 6,
+      "event_type": "ChildRunStarted",
+      "payload": {"sequence": 2, "child_call_id": "child-call-2", "child_workflow_type": "child"}
+    },
+    {
+      "sequence": 7,
+      "event_type": "ChildRunCompleted",
+      "payload": {
+        "sequence": 2,
+        "child_call_id": "child-call-2",
+        "child_workflow_type": "child",
+        "result": {"codec": "avro", "blob": "bm90IGFuIGF2cm8gc2luZ2xlLW9iamVjdCBmcmFtZQ=="}
+      }
+    }
+  ],
+  "expected": {
+    "task_failure": {
+      "type": "DurableWorkflow\\Exception\\HistoryPayloadTypeMismatch",
+      "reason": "payload_type_mismatch",
+      "sequence": 7,
+      "codec_error": "payload_decode_failed"
+    }
+  }
+}

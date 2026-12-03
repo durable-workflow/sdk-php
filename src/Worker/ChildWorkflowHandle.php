@@ -33,10 +33,14 @@ final class ChildWorkflowHandle
         return $this->identity;
     }
 
-    /** Wait for the child's result in this workflow execution. */
-    public function await(): mixed
+    /**
+     * Wait for the child's result in this workflow execution.
+     *
+     * $resultKind declares the result's value kind, as for WorkflowContext::childWorkflow().
+     */
+    public function await(?ActivityResultKind $resultKind = null): mixed
     {
-        return $this->context->awaitChildWorkflow($this);
+        return $this->context->awaitChildWorkflow($this, $resultKind);
     }
 
     /**

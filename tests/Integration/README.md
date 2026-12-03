@@ -460,3 +460,24 @@ The PHP workflow calls `shared-default.rust-activity` and should receive
 `rust`. Start `shared-default.rust-workflow` through the Rust Laravel
 integration. It calls `shared-default.php-activity` and should receive
 `php`. Neither activity call supplies a queue.
+
+# Recoverable history payload faults
+
+`ActivityResultDecodeRecoveryTest` and `ExternalPayloadDecodeRecoveryTest` run
+the activity-result and external-payload cases of the
+[payload decode recovery corpus](../fixtures/payload-decode-recovery/README.md)
+against a disposable Native Server. Each checks the fenced workflow-task fault,
+its `failure.sequence` and `failure.codec_error`, an open run and completion of
+the same run after the repair.
+
+Set `DURABLE_WORKFLOW_RUNTIME_URL`, `DURABLE_WORKFLOW_CLIENT_TOKEN` and
+`DURABLE_WORKFLOW_WORKER_TOKEN`. The client token also creates the test
+namespace. Set `DURABLE_WORKFLOW_ACTIVITY_FAILURE_QUALIFICATION=1` for the
+activity result. For the external payload, set
+`DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_QUALIFICATION=1` and
+`DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT` to a directory mounted at the same path
+in the Server and the test. The test enables local external storage there,
+replaces the stored activity result with same-size bytes for two fenced
+attempts, restores it and checks that the activity ran once. Both tests need
+`pcntl` and `posix`. Native backoff between the faulted attempts needs a Server
+with server#1501.
