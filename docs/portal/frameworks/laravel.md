@@ -66,6 +66,56 @@ derives `laravel.greeting` from the workflow service's attribute and the queue
 from `config/durable-workflow.php`; application code supplies those strings only
 when it intentionally overrides the Laravel defaults.
 
+## Run a first workflow in a new Laravel app
+
+Create a Laravel app, install the SDK, and start the development runtime. The
+Artisan worker needs PHP's `pcntl` extension.
+
+```bash
+laravel new durable-greeting
+cd durable-greeting
+{{ release.composerCommand }}
+dw server:start-dev
+```
+
+Leave `dw` running. In another terminal, save this class as
+`app/Workflows/GreetingWorkflow.php`.
+
+```php
+<?php
+
+namespace App\Workflows;
+
+use DurableWorkflow\Attribute\Workflow;
+use DurableWorkflow\Worker\WorkflowContext;
+
+final class GreetingWorkflow
+{
+    #[Workflow('laravel.greeting')]
+    public function run(WorkflowContext $context, string $name): string
+    {
+        return "Hello, {$name}!";
+    }
+}
+```
+
+Add a command to `routes/console.php` to start the workflow with Laravel's client
+and read the persisted result.
+
+```php
+Artisan::command('app:greet {name}', function (): void {
+    $workflows = app(\DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface::class);
+    $handle = $workflows->start(\App\Workflows\GreetingWorkflow::class, [$this->argument('name')]);
+    $this->line($handle->result(15));
+});
+```
+
+On SDK 3.46.0, run `php artisan vendor:publish --tag=durable-workflow-config`
+once to enable discovery. Start `php artisan durable-workflow:work` and wait for
+`Registered and polling`. In another terminal, run `php artisan app:greet Ada`.
+The command prints `Hello, Ada!`. A fresh app using `APP_ENV=local` can connect
+to the default loopback runtime without setting a Durable Workflow token.
+
 ## Supported transition matrix
 
 | Starting point | Destination | State owner after the change | Open-run choices | History rule |
@@ -242,9 +292,17 @@ runtime's `dev-token` only for `localhost`, `127.0.0.1`, or `::1`, and logs
 once when it selects that credential. An explicitly configured credential
 takes precedence.
 
-Add `php artisan durable-workflow:work` as another process in the `dev`
-script in `composer.json`, then run `composer run dev`. Restart the worker
-after changing workflow or activity code so it loads the new handlers.
+If the `dev` script in `composer.json` runs `@php artisan dev`, register the
+worker in `routes/console.php` and run `composer run dev`.
+
+```php
+\Illuminate\Foundation\DevCommands::artisan('durable-workflow:work', 'durable-workflow');
+```
+
+On apps whose `dev` script launches `concurrently`, add
+`php artisan durable-workflow:work` to the commands passed to `concurrently`.
+Restart the worker after changing workflow or activity code so it loads the
+new handlers.
 
 Set `DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS` to an integer from 0 through 60
 to change the default five-second poll, or pass `--poll-timeout` for one
