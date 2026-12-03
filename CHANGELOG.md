@@ -6,6 +6,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.46.1] - 2026-12-03
+
+### Upgrade
+
+- If your app still uses configuration cached on 3.46.0 without publishing the
+  SDK config, run `php artisan config:cache` again after updating.
+
 ### Fixed
 
 - A fresh Laravel app discovers handlers in `app/Workflows` and `app/Activities`
@@ -2412,7 +2419,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.46.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.46.1...HEAD
+[3.46.1]: https://github.com/durable-workflow/sdk-php/compare/3.46.0...3.46.1
 [3.46.0]: https://github.com/durable-workflow/sdk-php/compare/3.45.1...3.46.0
 [3.45.1]: https://github.com/durable-workflow/sdk-php/compare/3.45.0...3.45.1
 [3.45.0]: https://github.com/durable-workflow/sdk-php/compare/3.44.0...3.45.0
