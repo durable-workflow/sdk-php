@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -70,7 +71,20 @@ class ImageAptNetworkRetryTest(unittest.TestCase):
         (self.inputs / 'version').write_text(self.version)
         self.environment = dict(os.environ, PATH=f'{self.directory}{os.pathsep}{os.environ["PATH"]}',
                                 APT_TEST_DIRECTORY=str(self.directory))
-        self.write_command('apt-get', f'''#!{sys.executable}
+        # Rebase only the two state paths so an unprivileged test never
+        # depends on or changes the host's APT partial directories.
+        installer = (ROOT / 'docker/brotli/install-vendor.sh').read_text()
+        cleanup = []
+        for path in ('/var/cache/apt/archives/partial', '/var/lib/apt/lists/partial'):
+            partial = self.directory / path.lstrip('/')
+            partial.mkdir(parents=True)
+            installer = installer.replace(path, shlex.quote(str(partial)))
+            cleanup.append(['find', str(partial), '-mindepth', '1', '-delete'])
+        self.installer = self.directory / 'install-vendor.sh'
+        self.installer.write_text(installer)
+        self.retry = [*cleanup, ['sleep', '5']]
+
+        self.write_command('record-command', f'''#!{sys.executable}
 import json
 import os
 from pathlib import Path
@@ -78,19 +92,23 @@ import sys
 
 directory = Path(os.environ['APT_TEST_DIRECTORY'])
 log = directory / 'calls'
-attempt = len(log.read_text().splitlines()) if log.exists() else 0
+command = Path(sys.argv[0]).name
+arguments = [os.environ.get('LC_ALL'), *sys.argv[1:]] if command == 'apt-get' else sys.argv[1:]
+previous = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 with log.open('a') as stream:
-    print(json.dumps([os.environ.get('LC_ALL'), *sys.argv[1:]]), file=stream)
+    print(json.dumps([command, *arguments]), file=stream)
+if command != 'apt-get':
+    sys.exit(0)
+attempt = sum(call[0] == 'apt-get' for call in previous)
 results = json.loads((directory / 'results').read_text())
 status, diagnostic = results[min(attempt, len(results) - 1)]
 print(diagnostic, end='', file=sys.stderr)
 sys.exit(status)
 ''')
-        self.write_command('sleep', '#!/bin/sh\nprintf "%s\\n" "$@" >> "$APT_TEST_DIRECTORY/delays"\n')
-        # The test never removes real APT files, even when run as root.
-        self.write_command('find', '#!/bin/sh\nexit 0\n')
-        self.update = ['C', '-o', 'Acquire::Retries=0', '--error-on=any', 'update']
-        self.install = ['C', '-o', 'Acquire::Retries=0', 'install', '-y', '--no-install-recommends',
+        for name in ('apt-get', 'find', 'sleep'):
+            (self.directory / name).symlink_to('record-command')
+        self.update = ['apt-get', 'C', '-o', 'Acquire::Retries=0', '--error-on=any', 'update']
+        self.install = ['apt-get', 'C', '-o', 'Acquire::Retries=0', 'install', '-y', '--no-install-recommends',
                         f'libbrotli1={self.version}', f'libbrotli-dev={self.version}', 'git']
 
     def write_command(self, name, source):
@@ -98,26 +116,24 @@ sys.exit(status)
         path.write_text(source)
         path.chmod(0o755)
 
-    def run_install(self, results, *, status, calls, delays=()):
-        for name in ('calls', 'delays'):
-            (self.directory / name).unlink(missing_ok=True)
+    def run_install(self, results, *, status, calls):
+        (self.directory / 'calls').unlink(missing_ok=True)
         (self.directory / 'results').write_text(json.dumps(results))
-        result = subprocess.run(['sh', str(ROOT / 'docker/brotli/install-vendor.sh'), str(self.inputs), 'git'],
+        result = subprocess.run(['sh', str(self.installer), str(self.inputs), 'git'],
                                 env=self.environment, capture_output=True, text=True, timeout=10)
         self.assertEqual(status, result.returncode, result.stderr)
         self.assertEqual(calls, [json.loads(line) for line in (self.directory / 'calls').read_text().splitlines()])
-        delay_log = self.directory / 'delays'
-        self.assertEqual(list(delays), delay_log.read_text().splitlines() if delay_log.exists() else [])
         return result.stderr
 
     def test_update_and_install_each_retry_a_transport_failure(self):
         self.run_install([(100, self.RESET + self.UPDATE_SUMMARY), (0, ''),
                           (100, self.RESET + self.INSTALL_SUMMARY), (0, '')],
-                         status=0, calls=[self.update, self.update, self.install, self.install], delays=['5', '5'])
+                         status=0, calls=[self.update, *self.retry, self.update, self.install, *self.retry, self.install])
 
     def test_exhaustion_returns_last_apt_error_after_three_install_attempts(self):
         diagnostics = self.run_install([(0, ''), (100, self.RESET + self.INSTALL_SUMMARY)],
-                                       status=100, calls=[self.update] + [self.install] * 3, delays=['5', '5'])
+                                       status=100,
+                                       calls=[self.update, self.install, *self.retry, self.install, *self.retry, self.install])
         self.assertEqual(3, diagnostics.count('Connection reset by peer'))
 
     def test_only_transport_failures_with_exit_100_retry(self):
