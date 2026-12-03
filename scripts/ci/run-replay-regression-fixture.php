@@ -578,6 +578,7 @@ final class ReplayRegressionConsumer
             'golden.entry-avro-maps',
             'golden.catchable-command-payload',
             'golden.activity-result-kind-mismatch',
+            'golden.child-result-kind-mismatch',
             'golden.protected-activity-result-kind-mismatch',
             'golden.update-committed-history',
             'golden.local-activity-exact-retry-type',

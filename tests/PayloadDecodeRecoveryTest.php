@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
@@ -207,6 +208,41 @@ final class PayloadDecodeRecoveryTest extends TestCase
         $this->assertFencedFault($case, $requests, 'owner-compatible', 2);
     }
 
+    /** @return iterable<string, array{array<string, mixed>|AvroMapValue, bool}> */
+    public static function nullableRecordArguments(): iterable
+    {
+        yield 'ordinary map with null' => [['Value' => null], true];
+        yield 'ordinary map with field missing' => [['Other' => null], false];
+        yield 'preserved map with null' => [AvroMapValue::fromPairs([['0', true], ['Value', null]]), true];
+        yield 'preserved map with field missing' => [AvroMapValue::fromPairs([['0', true]]), false];
+    }
+
+    /** @param array<string, mixed>|AvroMapValue $record */
+    #[DataProvider('nullableRecordArguments')]
+    public function testRecordBindingDistinguishesNullFromMissingField(array|AvroMapValue $record, bool $present): void
+    {
+        $case = self::caseById('update_input');
+        $codec = new AvroPayloadCodec();
+        $requests = $this->runTask($case, self::faultTaskThrough($case), compatible: true,
+            replace: $codec->envelope([$record]),
+            workflow: static function (WorkflowContext $context): mixed {
+                $context->sleep(1);
+
+                return $context->updates(self::UPDATE, ['Value' => ActivityResultKind::NullValue])[0][0]['Value'];
+            });
+
+        if (!$present) {
+            $this->assertFencedFault($case, $requests, 'owner-compatible', 2);
+
+            return;
+        }
+
+        self::assertSame([], self::faults($requests));
+        $commands = self::onlyCompletion($requests, 'owner-compatible')['commands'];
+        self::assertSame(['complete_workflow'], array_column($commands, 'type'));
+        self::assertSame($codec->envelope(null), $commands[0]['result']);
+    }
+
     /**
      * @param array<string, mixed> $case
      * @param list<array{uri: string, body: array<string, mixed>|null}> $requests
@@ -269,6 +305,7 @@ final class PayloadDecodeRecoveryTest extends TestCase
         ?PayloadProtection $protection = null,
         ?array $replace = null,
         bool $refuseExternal = false,
+        ?\Closure $workflow = null,
     ): array {
         $owner ??= $compatible ? 'owner-compatible' : 'owner-incompatible';
         $codec = new AvroPayloadCodec();
@@ -324,7 +361,7 @@ final class PayloadDecodeRecoveryTest extends TestCase
             'decode-recovery',
             workerId: $owner,
         );
-        $worker->registerWorkflow(self::WORKFLOW, self::workflow($case, $compatible, $catching));
+        $worker->registerWorkflow(self::WORKFLOW, $workflow ?? self::workflow($case, $compatible, $catching));
         self::assertTrue($worker->tick(0));
 
         return array_values(array_filter($requests, static fn (array $row): bool => !str_contains($row['uri'], '/external-payloads/')));

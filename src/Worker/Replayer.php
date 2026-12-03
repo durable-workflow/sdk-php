@@ -784,7 +784,7 @@ final class Replayer
                             continue;
                         }
 
-                        $results[$offset] = $this->activityResult($command, $step);
+                        $results[$offset] = $this->bindRecordedResult($command, $step);
                     }
 
                     $stepCursor += $matched;
@@ -1101,7 +1101,7 @@ final class Replayer
                     $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($awaited));
                     $suspended = $awaited['failure'] instanceof Throwable
                         ? $this->throwIntoExecution($execution, $businessReplayClock, $awaited['failure'], $awaited)
-                        : $this->resumeExecution($execution, $businessReplayClock, $awaited['value'], $awaited);
+                        : $this->resumeExecution($execution, $businessReplayClock, $this->bindRecordedResult($suspended, $awaited), $awaited);
                     continue;
                 }
 
@@ -1216,7 +1216,7 @@ final class Replayer
                             throw $failure;
                         }
                     } else {
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $this->activityResult($suspended, $step), $step);
+                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $this->bindRecordedResult($suspended, $step), $step);
                     }
                     continue;
                 }
@@ -4380,7 +4380,7 @@ final class Replayer
      *
      * @param array<string, mixed> $step
      */
-    private function activityResult(WorkflowCommand $command, array $step): mixed
+    private function bindRecordedResult(WorkflowCommand $command, array $step): mixed
     {
         $value = $step['value'];
         $expected = $command->activityResultKind;
@@ -4420,8 +4420,12 @@ final class Replayer
      *
      * @param array<string, mixed> $payload
      */
-    private function decodeResult(array $payload, string $boundary, string $event, ?int $sequence): mixed
-    {
+    private function decodeResult(
+        array $payload,
+        string $boundary = 'workflow_result',
+        string $event = 'ChildRunCompleted',
+        ?int $sequence = null,
+    ): mixed {
         $raw = $payload['result'] ?? $payload['output'] ?? null;
         if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
             throw new HistoryPayloadTypeMismatch($event, $sequence, HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH);

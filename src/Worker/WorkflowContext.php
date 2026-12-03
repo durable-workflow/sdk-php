@@ -1272,9 +1272,9 @@ final class WorkflowContext
         if (ActivityResultKind::forValue($argument) !== ActivityResultKind::Map) {
             return false;
         }
+        $record = $argument instanceof AvroMapValue ? $argument->toArray() : $argument;
         foreach ($kind as $field => $fieldKind) {
-            $present = $argument instanceof AvroMapValue ? $argument->offsetExists($field) : array_key_exists($field, $argument);
-            if (!$present || ActivityResultKind::forValue($argument[$field]) !== $fieldKind) {
+            if (!array_key_exists($field, $record) || ActivityResultKind::forValue($record[$field]) !== $fieldKind) {
                 return false;
             }
         }

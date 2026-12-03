@@ -1,0 +1,71 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-child-result-kind-mismatch",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.child-result-kind-mismatch"
+  },
+  "history": [
+    {
+      "sequence": 3,
+      "event_type": "ChildWorkflowScheduled",
+      "payload": {
+        "sequence": 1,
+        "child_call_id": "child-call-1",
+        "workflow_link_id": "child-call-1",
+        "child_workflow_instance_id": "child-instance",
+        "child_workflow_run_id": "child-run-1",
+        "child_workflow_type": "child"
+      }
+    },
+    {
+      "sequence": 4,
+      "event_type": "ChildRunStarted",
+      "payload": {
+        "sequence": 1,
+        "child_call_id": "child-call-1",
+        "workflow_link_id": "child-call-1",
+        "child_workflow_instance_id": "child-instance",
+        "child_workflow_run_id": "child-run-1",
+        "child_workflow_type": "child"
+      }
+    },
+    {
+      "sequence": 5,
+      "event_type": "ChildRunCompleted",
+      "payload": {
+        "sequence": 1,
+        "child_call_id": "child-call-1",
+        "workflow_link_id": "child-call-1",
+        "child_workflow_instance_id": "child-instance",
+        "child_workflow_run_id": "child-run-1",
+        "child_workflow_type": "child",
+        "result": {
+          "codec": "avro",
+          "blob": "wwHioz3/VYAiNw4EAjAKCHplcm8CMQoGb25lAA=="
+        }
+      }
+    }
+  ],
+  "expected": {
+    "task_failure": {
+      "type": "DurableWorkflow\\Exception\\HistoryPayloadTypeMismatch",
+      "reason": "payload_type_mismatch",
+      "sequence": 5,
+      "codec_error": "value_kind_mismatch"
+    },
+    "command_sequence": [
+      {
+        "type": "complete_workflow",
+        "result": {
+          "codec": "avro",
+          "blob": "wwHioz3/VYAiNw4EAjAKCHplcm8CMQoGb25lAA=="
+        }
+      }
+    ]
+  }
+}
