@@ -466,9 +466,13 @@ final class WorkflowContext
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options
      */
-    public function activity(string $activityType, array $arguments = [], array $options = []): mixed
-    {
-        $operation = $this->deferActivity($activityType, $arguments, $options);
+    public function activity(
+        string $activityType,
+        array $arguments = [],
+        array $options = [],
+        ?ActivityResultKind $resultKind = null,
+    ): mixed {
+        $operation = $this->deferActivity($activityType, $arguments, $options, $resultKind);
         if ($this->isCapturing()) {
             $this->capture($operation);
 
@@ -726,11 +730,15 @@ final class WorkflowContext
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options
      */
-    public function deferActivity(string $activityType, array $arguments = [], array $options = []): DeferredWorkflowOperation
-    {
+    public function deferActivity(
+        string $activityType,
+        array $arguments = [],
+        array $options = [],
+        ?ActivityResultKind $resultKind = null,
+    ): DeferredWorkflowOperation {
         $this->assertActiveFiber();
 
-        $command = $this->withCancellationScope(WorkflowCommand::activity($activityType, $arguments, $options));
+        $command = $this->withCancellationScope(WorkflowCommand::activity($activityType, $arguments, $options, $resultKind));
 
         return new DeferredWorkflowOperation($command->preparePayloads($this->codec));
     }

@@ -9,6 +9,8 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
@@ -21,6 +23,7 @@ use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\Replayer;
@@ -152,8 +155,44 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
-        if ($workflowType === 'golden.local-activity-failure-details') {
-            $observed = LocalActivityFailureDetailsScenario::run(['text' => $input[0]]);
+        if ($workflowType === 'golden.protected-activity-result-kind-mismatch') {
+            $request = self::protectedActivityResultFailure($workflowType, $input, $history);
+            if ($request !== ($fixture['expected']['task_failure'] ?? null)) {
+                throw new RuntimeException("{$identity}.expected.task_failure does not match the fenced report.");
+            }
+
+            return [];
+        }
+
+        if ($workflowType === 'golden.activity-result-kind-mismatch') {
+            $replayer = new Replayer(new AvroPayloadCodec());
+            $workflow = static fn (ActivityResultKind $kind): \Closure => static function (WorkflowContext $context) use ($kind): mixed {
+                try {
+                    return $context->activity('echo', resultKind: $kind);
+                } catch (\Throwable) {
+                    return 'caught in workflow';
+                }
+            };
+            $failure = null;
+            try {
+                $replayer->replay($workflow(ActivityResultKind::Long), $history, [], 'regression-corpus');
+            } catch (ActivityResultTypeMismatch $error) {
+                $failure = ['type' => $error::class, 'reason' => $error::REASON, 'sequence' => $error->sequence];
+            }
+            $commands = $replayer->replay($workflow(ActivityResultKind::Map), $history, [], 'regression-corpus')->commands;
+            self::assertMatches($fixture['expected'], ['task_failure' => $failure, 'command_sequence' => $commands], $identity.'.expected');
+
+            return $commands;
+        }
+
+        if (in_array($workflowType, ['golden.local-activity-failure-details', 'golden.local-activity-nested-failure'], true)) {
+            $observed = match ($workflowType) {
+                'golden.local-activity-nested-failure' => LocalActivityFailureDetailsScenario::runFailure(new RuntimeException(
+                    'Failed to post invoice',
+                    previous: ActivityFailure::nonRetryable($input[0], $input[1]),
+                )),
+                default => LocalActivityFailureDetailsScenario::run(['text' => $input[0]]),
+            };
             $commands = $observed['commands'];
             $cold = $observed['cold_commands'];
             $codec = new AvroPayloadCodec();
@@ -531,6 +570,38 @@ final class ReplayRegressionFixture
         self::assertMatches($expected, $observed, "{$identity}.expected");
 
         return $commands;
+    }
+
+    /**
+     * @param list<mixed> $fixtureInput
+     * @param list<array<string, mixed>> $history
+     * @return array<string, mixed>
+     */
+    private static function protectedActivityResultFailure(string $workflowType, array $fixtureInput, array $history): array
+    {
+        [$namespace, $keyId, $keyHex] = $fixtureInput;
+        $key = hex2bin($keyHex);
+        if ($key === false) {
+            throw new RuntimeException('The protected failure fixture key is invalid.');
+        }
+        $fence = ['task_id' => 'claim', 'lease_owner' => 'fixture-worker', 'workflow_task_attempt' => 2];
+        $transport = new FakeTransport([$fence + ['renewed' => true], ['recorded' => true]]);
+        $client = new Client('https://replay.invalid', namespace: $namespace, transport: $transport,
+            payloadProtection: new PayloadProtection([$keyId => $key], $keyId));
+        $worker = new Worker($client, 'regression-corpus', workerId: $fence['lease_owner']);
+        $worker->registerWorkflow($workflowType, static fn (WorkflowContext $context): mixed =>
+            $context->activity('echo', resultKind: ActivityResultKind::Long));
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, $fence + [
+            'workflow_type' => $workflowType,
+            'arguments' => $client->encodePayload([], 'workflow_input'),
+            'history_events' => $history,
+        ]);
+        $request = $transport->requests[array_key_last($transport->requests)];
+        if (!str_ends_with($request['uri'], '/worker/workflow-tasks/claim/fail') || $request['body'] === null) {
+            throw new RuntimeException('The protected replay did not report a workflow task failure.');
+        }
+
+        return $request['body'];
     }
 
     /**

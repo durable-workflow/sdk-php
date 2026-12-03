@@ -13,6 +13,52 @@ project follows [Semantic Versioning](https://semver.org/).
   `runTimeoutSeconds: 600` and `executionTimeoutSeconds: 3600` to keep the old
   ten-minute run and one-hour execution cutoffs (#576).
 
+## [3.43.0] - 2026-12-03
+
+### Security
+
+- Workers with payload protection use fixed failure messages and omit PHP
+  exception traces when reporting failures to Server. Task fences, failure
+  types, retryability, and history sequences are still reported (#597).
+- The Laravel bridge requires Laravel 12.74.0 or 13.43.0, or a later release
+  of the same major (`^12.74.0|^13.43.0`). These floors include the fixes for
+  [GHSA-cq3g-fj94-c8p3](https://github.com/advisories/GHSA-cq3g-fj94-c8p3) and
+  [GHSA-8h64-cpq2-9h2g](https://github.com/advisories/GHSA-8h64-cpq2-9h2g).
+  On older Laravel releases the bridge's service provider throws during
+  registration with an upgrade message, so the application does not boot.
+  Update Laravel before updating the SDK (#599).
+
+### Laravel
+
+- Use `DurableWorkflow::signalUrl()` to create expiring links for a specific
+  workflow run. GET and HEAD show a confirmation page. POST delivers the
+  signal with a durable request ID so repeated submissions record it once.
+  Delivery requires a Server that deduplicates command request IDs; otherwise
+  POST returns HTTP 501. The route is registered by default. Set
+  `durable-workflow.signal_urls.enabled` to `false` to turn it off (#571).
+- Failed signed-link deliveries log the workflow ID, run ID, signal, and
+  reason. Signal arguments and signatures stay out of diagnostic logs (#593).
+
+### Activity failures
+
+- When application code wraps an `ActivityFailure`, the innermost classified
+  cause supplies the reported failure type, message, and details. Retries
+  stop if any classified cause is non-retryable. `ActivityFailure` accepts the
+  original exception as `previous:` and any Avro value, including a scalar, as
+  details. Exceptions with no classified cause still report their class name
+  (#580).
+- On Native servers that advertise local activity failure details v1, the
+  worker can record an `ActivityFailure` with bounded Avro details. The
+  workflow sees the same details in the first catch and on cold replay (#549).
+
+### Changed
+
+- When an activity result cannot be converted to a workflow's declared
+  `resultKind`, the worker now fails the workflow task before the workflow
+  receives the result. The fenced failure reports `payload_type_mismatch`
+  and the history sequence, so a compatible worker can resume the original
+  run. Workflows that omit `resultKind` keep their existing behavior (#592).
+
 ## [3.42.1] - 2026-12-02
 
 ### Fixed
@@ -2242,7 +2288,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.43.0...HEAD
+[3.43.0]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...3.43.0
 [3.42.1]: https://github.com/durable-workflow/sdk-php/compare/3.42.0...3.42.1
 [3.42.0]: https://github.com/durable-workflow/sdk-php/compare/3.41.1...3.42.0
 [3.41.1]: https://github.com/durable-workflow/sdk-php/compare/3.41.0...3.41.1

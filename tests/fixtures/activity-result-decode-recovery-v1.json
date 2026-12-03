@@ -1,0 +1,36 @@
+{
+  "fixture_schema": "durable-workflow.activity-result-decode-recovery/v1",
+  "id": "activity_result_incompatible_type",
+  "input": {
+    "activity_result_golden_case": "map_keys_0_1",
+    "incompatible_result_kind": "long",
+    "compatible_result_kind": "map"
+  },
+  "expected": {
+    "fault": {
+      "scope": "workflow_task",
+      "event": "ActivityCompleted",
+      "failure": {
+        "reason": "payload_type_mismatch",
+        "sequence": 5
+      },
+      "run_status": "waiting"
+    },
+    "recovery": {
+      "same_run": true,
+      "activity_invocations": 1,
+      "run_status": "completed",
+      "result_golden_case": "map_keys_0_1",
+      "history": [
+        "StartAccepted",
+        "WorkflowStarted",
+        "ActivityScheduled",
+        "ActivityStarted",
+        "ActivityCompleted",
+        "TimerScheduled",
+        "TimerFired",
+        "WorkflowCompleted"
+      ]
+    }
+  }
+}

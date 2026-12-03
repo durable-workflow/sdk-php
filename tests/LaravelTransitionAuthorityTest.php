@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
  * The embedded-v2 to service-mode transition check CI runs against the
  * installed Workflow package. Versioned fixtures retain the exact published
  * resources/laravel-embedded-upgrade-contract.json bytes. Historical authorities
- * cannot qualify a newer floor; Workflow 2.28.1 supplies the patched boundary.
+ * cannot qualify a newer floor; Workflow 2.48.2 supplies the patched boundary.
  */
 final class LaravelTransitionAuthorityTest extends TestCase
 {
@@ -20,6 +20,8 @@ final class LaravelTransitionAuthorityTest extends TestCase
     private const WORKFLOW_2_21_0 = __DIR__.'/fixtures/laravel-transition/workflow-2.21.0';
 
     private const WORKFLOW_2_28_1 = __DIR__.'/fixtures/laravel-transition/workflow-2.28.1';
+
+    private const WORKFLOW_2_48_2 = __DIR__.'/fixtures/laravel-transition/workflow-2.48.2';
 
     private string $directory;
 
@@ -39,10 +41,12 @@ final class LaravelTransitionAuthorityTest extends TestCase
 
     public function testHistoricalPublishedAuthorityCannotAuthorizeTheNewPatchedServiceFloor(): void
     {
-        [$status, $errors] = $this->check(dirname(__DIR__).'/docs/laravel-adoption-contract.json', self::WORKFLOW_2_21_0);
+        foreach ([self::WORKFLOW_2_21_0, self::WORKFLOW_2_28_1] as $workflow) {
+            [$status, $errors] = $this->check(dirname(__DIR__).'/docs/laravel-adoption-contract.json', $workflow);
 
-        self::assertSame(1, $status);
-        self::assertStringContainsString('Embedded and service modes publish different Laravel constraints.', $errors);
+            self::assertSame(1, $status);
+            self::assertStringContainsString('Embedded and service modes publish different Laravel constraints.', $errors);
+        }
     }
 
     public function testHistoricalMatchingSupportStillPassesTheUnchangedChecker(): void
@@ -76,10 +80,10 @@ final class LaravelTransitionAuthorityTest extends TestCase
 
     public function testCurrentPublishedAuthorityMatchesThePatchedServiceBoundary(): void
     {
-        $path = self::WORKFLOW_2_28_1.'/resources/laravel-embedded-upgrade-contract.json';
-        self::assertSame('153a261371272e0fa8e0a6e79dbe425b9adc311cbe596ce0237575a78b0828a7', hash_file('sha256', $path));
+        $path = self::WORKFLOW_2_48_2.'/resources/laravel-embedded-upgrade-contract.json';
+        self::assertSame('b7669b8ff8c48f3016b327b2294f706899b2cbd8835408e3b2c20fd7b92f16a1', hash_file('sha256', $path));
         $published = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
-        $historical = json_decode((string) file_get_contents(self::WORKFLOW_2_21_0.'/resources/laravel-embedded-upgrade-contract.json'),
+        $historical = json_decode((string) file_get_contents(self::WORKFLOW_2_28_1.'/resources/laravel-embedded-upgrade-contract.json'),
             true, 512, JSON_THROW_ON_ERROR);
         self::assertSame($historical['supported_intersection']['authority']['stable_v1'],
             $published['supported_intersection']['authority']['stable_v1']);
@@ -136,17 +140,17 @@ final class LaravelTransitionAuthorityTest extends TestCase
             return $contract;
         }, 'Laravel 12 on PHP 8.2 does not qualify the published floor.'];
         yield 'cell exercises a later release than its floor' => [static function (array $contract): array {
-            $contract['framework']['qualification_matrix'][0]['exercised_package'] = 'laravel/framework:12.73.0';
+            $contract['framework']['qualification_matrix'][0]['exercised_package'] = 'laravel/framework:12.75.0';
 
             return $contract;
         }, 'Laravel 12 on PHP 8.2 does not exercise exactly the published floor.'];
         yield 'cell exercises its caret range' => [static function (array $contract): array {
-            $contract['framework']['qualification_matrix'][0]['exercised_package'] = 'laravel/framework:^12.72.0';
+            $contract['framework']['qualification_matrix'][0]['exercised_package'] = 'laravel/framework:^12.74.0';
 
             return $contract;
         }, 'Laravel 12 on PHP 8.2 does not exercise exactly the published floor.'];
         yield 'pre-fix floor' => [static function (array $contract): array {
-            $contract['framework']['constraint'] = '^12.68.0|^13.41.0';
+            $contract['framework']['constraint'] = '^12.72.0|^13.41.0';
 
             return $contract;
         }, 'Embedded and service modes publish different Laravel constraints.'];
@@ -176,7 +180,7 @@ final class LaravelTransitionAuthorityTest extends TestCase
     }
 
     /** @return array{int, string} */
-    private function check(string $contract, string $workflow = self::WORKFLOW_2_28_1): array
+    private function check(string $contract, string $workflow = self::WORKFLOW_2_48_2): array
     {
         $process = proc_open([PHP_BINARY, dirname(__DIR__).'/scripts/ci/check-laravel-transition-authority.php',
             $contract, $workflow], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
