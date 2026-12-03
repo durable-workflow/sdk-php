@@ -14,6 +14,12 @@ project follows [Semantic Versioning](https://semver.org/).
   and the history sequence, so a compatible worker can resume the original
   run. Workflows that omit `resultKind` keep their existing behavior (#592).
 
+### Fixed
+
+- Workers with payload protection use fixed failure messages and omit PHP
+  exception traces when reporting failures to Server. Task fences, failure
+  types, retryability, and history sequences are still reported (#597).
+
 ## [3.42.1] - 2026-12-02
 
 ### Fixed
