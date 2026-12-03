@@ -478,6 +478,15 @@ activity result. For the external payload, set
 `DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT` to a directory mounted at the same path
 in the Server and the test. The test enables local external storage there,
 replaces the stored activity result with same-size bytes for two fenced
-attempts, restores it and checks that the activity ran once. Both tests need
-`pcntl` and `posix`. Native backoff between the faulted attempts needs a Server
-with server#1501.
+attempts, checks that Native refuses failures from obsolete leases with HTTP
+409, restores the object and checks that the activity ran once. Both tests need
+`pcntl` and `posix`.
+
+For the Native backoff receipt, run the test on the same host as the disposable
+Server and also set `DURABLE_WORKFLOW_NATIVE_RETRY_QUALIFICATION=1`. This requires
+Native 3.35.1 or a release that includes server#1501. The test verifies that the
+retry disclosed by describe advances from one to two consecutive faults and that
+its first `available_at` is at least 1,000 ms after the initial failure request
+started. The next claimed task must match that retry and arrive no earlier than
+the disclosed availability. The JSON receipt records both faults and their retry
+diagnostics.
