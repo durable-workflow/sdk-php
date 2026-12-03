@@ -1482,6 +1482,12 @@ final class Worker
                     $pollTimeoutSeconds = 0;
                 }
                 $activityTask = $this->taskFromPoll($activityPoll);
+                if ($activityTask !== null && $this->shutdownRequested && !$this->drainingCarriedLease) {
+                    // SIGINT or SIGTERM arrived while this poll was in flight. Drain finishes
+                    // work that was already running and starts none (.github#536).
+                    $this->leaveActivityClaimForShutdown($activityTask);
+                    $activityTask = null;
+                }
                 if ($activityTask !== null) {
                     // Only the poll response carries server_capabilities; the claim alone cannot
                     // distinguish an older Server from a supported claim without a checkpoint.
@@ -6415,6 +6421,27 @@ final class Worker
             throw new ActivityLeaseMaintenanceException('Automatic activity lease maintenance requires PHP CLI proc_open.');
         }
         $this->client->activityLeaseProcessConfiguration();
+    }
+
+    /**
+     * An activity claim delivered after shutdown began is never started, so its
+     * callback count stays zero. Its lease binding stops now; run() then
+     * deregisters, and the Server settles the attempt through its retry policy
+     * as `worker_deregistered` (or as `lease_expired` if the Worker is stopped
+     * first). The replacement attempt keeps the activity's identity.
+     *
+     * @param array<string, mixed> $task
+     */
+    private function leaveActivityClaimForShutdown(array $task): void
+    {
+        $this->stopActivityLease();
+        $this->claimingActivityTask = null;
+        $this->diagnostic('worker.shutdown_claim_unstarted', [
+            'worker_id' => $this->workerId,
+            'task_kind' => 'activity',
+            'task_id' => $task['task_id'] ?? null,
+            'activity_attempt_id' => $task['activity_attempt_id'] ?? $task['attempt_id'] ?? null,
+        ], 'warning');
     }
 
     /**

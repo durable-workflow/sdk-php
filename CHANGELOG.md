@@ -32,6 +32,25 @@ project follows [Semantic Versioning](https://semver.org/).
   its lease expires. Restoring the original object lets the next attempt
   complete the same run (#610).
 
+## [3.45.1] - 2026-12-03
+
+### Fixed
+
+- A worker that receives SIGINT or SIGTERM while an activity poll is in flight
+  no longer starts the activity that poll then delivers. It stops that claim's
+  lease maintenance, logs `worker.shutdown_claim_unstarted` and deregisters, so
+  the Server retries the attempt as `worker_deregistered` with the same
+  activity identity. Before, the worker ran the callback after shutdown had
+  started. This applies to `Worker::run()` and to the Laravel and Symfony
+  worker commands (#611).
+
+### Added
+
+- `scripts/ci/worker-lifecycle/run.py` runs the seven shared worker
+  lifecycle cases against an installed SDK and published Server and writes
+  receipts for the `.github` lifecycle validator. The `Published worker
+  lifecycle` workflow runs it in CI (#611).
+
 ## [3.45.0] - 2026-12-03
 
 ### Upgrade
@@ -2385,7 +2404,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.45.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.45.1...HEAD
+[3.45.1]: https://github.com/durable-workflow/sdk-php/compare/3.45.0...3.45.1
 [3.45.0]: https://github.com/durable-workflow/sdk-php/compare/3.44.0...3.45.0
 [3.44.0]: https://github.com/durable-workflow/sdk-php/compare/3.43.0...3.44.0
 [3.43.0]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...3.43.0
