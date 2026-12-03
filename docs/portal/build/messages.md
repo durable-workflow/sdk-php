@@ -157,6 +157,24 @@ This read requires the `update_outcome_reads` capability (native Server 3.6 and 
 
 A pending read preserves the stable update ID. The producer may omit the original request key on this GET path; `$pending->requestId` is then an empty string for an unknown key. Continue with `updateOutcome()` and that update ID. Never submit another update using an empty, inferred or internal hashed key.
 
+### Update input the handler can't accept
+
+The worker decodes a new update's arguments and checks them against the handler's declared parameter types before it calls the handler. If the envelope doesn't decode, or a value doesn't match its parameter, the worker fails that update. It doesn't fail the workflow task. The caller's `UpdateFailed` has exception type `update_argument_decode_failed` and a fixed message that never contains the submitted value, with or without payload protection. The run continues, and later updates and workflow tasks proceed normally.
+
+An exception thrown by the handler after its arguments bind is still the handler's own failure. It reports the exception's class and message, or a fixed message under payload protection.
+
+### Successful updates in replayed history
+
+Each workflow task re-runs the handler for every update that history records as successful, with the committed history up to that update's application. A handler that reads anything other than its arguments and that history can make replay fail, so keep update handlers deterministic and free of side effects. The workflow task fails, and the run stays open, in these cases:
+
+| What this worker finds | Failure reason | Replay |
+| --- | --- | --- |
+| No handler registered for the update | `update_handler_unavailable` | A worker that registers the handler continues the run |
+| The recorded arguments or result don't decode, or the arguments don't match the handler's parameter types | `payload_type_mismatch` | A compatible worker continues the run |
+| The handler now throws, or its result can't be encoded | `recorded_command_detail_mismatch` | Blocked until the run is repaired |
+
+The failure is fenced to the claimed task and reports the history sequence as an integer: the update's `UpdateAccepted` for a missing handler or its arguments, and its `UpdateCompleted` for its result or a changed outcome. The handler's return value isn't compared with the recorded result, because the claim-time history that the handler originally read isn't part of the recorded history. Updates that history records as failed aren't re-run and don't need a handler.
+
 ## Follow run transitions deliberately
 
 Ordinary handle methods target the current run. `signalSelectedRun()`, `querySelectedRun()`, and `updateSelectedRun()` preserve the selected run guard. Choose selected-run methods for administrative tools whose answer must refer to one immutable run.
