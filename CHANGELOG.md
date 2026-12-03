@@ -8,6 +8,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [3.43.0] - 2026-12-03
 
+### Upgrade
+
+- Use PHP 8.2 or newer with the Laravel 12 bridge and PHP 8.3 or newer with
+  the Laravel 13 bridge. The core SDK supports PHP 8.1 and later PHP 8 releases.
+- In production, workers require a current handler cache when
+  `durable-workflow.discover` or `durable-workflow.warn_unregistered_handlers_in`
+  contains directories. After deploying the code and configuration, run
+  `php artisan durable-workflow:cache` or `php artisan optimize` before starting
+  `php artisan durable-workflow:work` (also available as `durable-workflow:worker`).
+
 ### Security
 
 - Workers with payload protection use fixed failure messages and omit PHP
