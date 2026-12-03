@@ -32,7 +32,7 @@
     },
     "service_v2": {
       "package": "durable-workflow/sdk",
-      "channel": "^3.45",
+      "channel": "^3.46",
       "state_owner": "server_or_cloud"
     }
   },
