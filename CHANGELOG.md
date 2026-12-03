@@ -6,12 +6,38 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Upgrade
+
+- Workflow starts no longer default to a ten-minute run timeout and a one-hour
+  execution timeout. Callers that relied on either cutoff must now set it
+  explicitly, for example `runTimeoutSeconds: 600` and
+  `executionTimeoutSeconds: 3600`, including in Laravel `WorkflowStartOptions`
+  (#576).
+
+### Added
+
+- `WorkflowClientWithOptionalTimeouts` extends `WorkflowClientInterface` with a
+  `startWorkflow()` that accepts unset run and execution timeouts. `Client`,
+  `WorkflowClientFake` and the client that the Laravel bridge binds to
+  `WorkflowClientInterface` implement it (#576).
+- `WorkflowClientFake` and `LaravelWorkflowClientFake` record each start's
+  timeouts, with `null` for an unset timeout, and
+  `assertWorkflowStartTimeouts()` checks them (#576).
+
 ### Changed
 
-- New workflow starts omit the run and execution timeouts unless callers set
-  them. The runtime applies any namespace limits. Pass
-  `runTimeoutSeconds: 600` and `executionTimeoutSeconds: 3600` to keep the old
-  ten-minute run and one-hour execution cutoffs (#576).
+- `startWorkflow()`, `signalWithStart()`, `prepareSignalWithStart()` and the
+  Laravel bridge's `start()` leave the run and execution timeouts unset unless
+  the caller sets them, and the request omits both fields. An unset timeout has
+  no deadline unless the namespace sets a maximum (#576).
+- Explicit timeouts are sent as given. A timeout of `0` does not mean
+  unbounded: the Server rejects the start with a 422 validation error and
+  creates no run. Leave the option unset for no deadline (#576).
+- `WorkflowClientInterface::startWorkflow()` keeps its integer timeout
+  parameters and defaults, so existing implementations still load. When the
+  Laravel bridge is bound to a client that implements only
+  `WorkflowClientInterface`, it still passes 3600 and 600 for unset timeouts
+  (#576).
 
 ## [3.44.0] - 2026-12-03
 
