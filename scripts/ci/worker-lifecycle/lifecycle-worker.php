@@ -17,7 +17,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowContext;
 
-require $argv[1];
+require_once $argv[1];
 
 const WORKFLOW = 'lifecycle.workflow';
 const ACTIVITY = 'lifecycle.activity';

@@ -12,7 +12,7 @@ import http.client
 import http.server
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
@@ -26,7 +26,7 @@ import fcntl
 HERE = Path(__file__).resolve().parent
 POLL = re.compile(r"^/api/worker/(workflow|activity|query|update-validation)-tasks/poll$")
 ACTIVITY_TASK = re.compile(r"^/api/worker/activity-tasks/([^/]+)/([a-z-]+)$")
-# Declared before any case runs; see README.md for each source in the PHP SDK.
+# Declared before any case runs and recorded with each receipt.
 CANCELLATION_BUDGET_MS = {
     "observation_interval_ms": 1000,
     "observation_request_timeout_ms": 5000,
@@ -84,6 +84,7 @@ class Proxy:
             protocol_version = "HTTP/1.1"
 
             def log_message(self, *args):
+                # The receipt records sanitized request timing separately.
                 pass
 
             def handle_one(self):
@@ -758,19 +759,27 @@ CELLS = {"sigterm_drain": sigterm_drain, "shutdown_deregistration": shutdown_der
          "cancellation_latency": cancellation_latency}
 
 
-def sdk_artifact(consumer, archive):
-    """The installed dist archive, bound to the installed package tree file by file."""
+def sdk_artifact(consumer):
+    """Bind the exact dist in the isolated consumer to the installed package."""
     import zipfile
-    root = consumer / "vendor" / "durable-workflow" / "sdk"
+    archive = consumer / "sdk-dist.zip"
+    if archive.is_symlink() or not archive.is_file():
+        raise Failure("the consumer must contain its regular SDK dist archive")
+    root = (consumer / "vendor" / "durable-workflow" / "sdk").resolve()
+    if not root.is_relative_to(consumer):
+        raise Failure("the installed SDK must be inside the consumer")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     compared = 0
     with zipfile.ZipFile(archive) as package:
         for item in package.infolist():
-            if item.is_dir() or "/" not in item.filename:
+            if item.is_dir():
                 continue
-            relative = item.filename.split("/", 1)[1]
+            member = PurePosixPath(item.filename)
+            if member.is_absolute() or len(member.parts) < 2 or ".." in member.parts or "\\" in item.filename:
+                raise Failure("the SDK dist contains an invalid archive path")
+            relative = Path(*member.parts[1:])
             installed = root / relative
-            if not installed.is_file() or installed.is_symlink():
+            if installed.is_symlink() or not installed.resolve().is_relative_to(root) or not installed.is_file():
                 raise Failure(f"installed package lacks archive file {relative}")
             if hashlib.sha256(package.read(item)).digest() != hashlib.sha256(installed.read_bytes()).digest():
                 raise Failure(f"installed package differs from the archive at {relative}")
@@ -784,7 +793,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="PHP CLI image (with pcntl) that runs every role")
     parser.add_argument("--consumer", required=True, help="Composer project with the installed SDK")
-    parser.add_argument("--sdk-archive", required=True, help="the dist archive Composer installed")
     parser.add_argument("--runtime-image", required=True, help="durableworkflow/server@sha256:<digest>")
     parser.add_argument("--runtime-port", type=int, required=True)
     parser.add_argument("--token", default=os.environ.get("LIFECYCLE_TOKEN", ""))
@@ -796,7 +804,7 @@ def main():
     if runtime is None or not options.token:
         parser.error("select an immutable runtime digest and a disposable token")
     harness = Harness(options)
-    digest, compared = sdk_artifact(harness.consumer, Path(options.sdk_archive))
+    digest, compared = sdk_artifact(harness.consumer)
     cases, details, failures = {}, {}, {}
     try:
         harness.reset_control()

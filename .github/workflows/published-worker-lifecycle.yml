@@ -80,18 +80,6 @@ jobs:
               || extension_loaded("pcov") || extension_loaded("xdebug")) {
             throw new RuntimeException("Unexpected PHP runtime profile");
           }'
-      - name: Verify Composer trust before requests
-        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
-        with:
-          working-directory: ${{ env.CONSUMER }}
-      - name: Install only the published SDK
-        if: env.CANDIDATE_SOURCE == ''
-        run: |
-          composer init --working-dir="$CONSUMER" --name=durable-workflow/published-lifecycle --no-interaction
-          composer require --working-dir="$CONSUMER" "durable-workflow/sdk:$SDK_VERSION" --no-scripts --no-interaction --prefer-dist --no-progress
-          archives=("$COMPOSER_CACHE_DIR"/files/durable-workflow/sdk/*.zip)
-          [[ "${#archives[@]}" == 1 && -f "${archives[0]}" ]]
-          echo "SDK_ARCHIVE=${archives[0]}" >> "$GITHUB_ENV"
       - name: Check out only the selected SDK candidate
         if: env.CANDIDATE_SOURCE != ''
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -108,7 +96,7 @@ jobs:
           commit = os.environ['CANDIDATE_SOURCE']
           assert subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip() == commit
           consumer = pathlib.Path(os.environ['CONSUMER'])
-          archive = consumer / 'candidate.zip'
+          archive = consumer / 'sdk-dist.zip'
           subprocess.run(['git', '-C', str(source), 'archive', '--format=zip', '--prefix=sdk/', '--output', str(archive), commit], check=True)
           with zipfile.ZipFile(archive) as package:
               names = {name.removeprefix('sdk/') for name in package.namelist()}
@@ -120,17 +108,22 @@ jobs:
           (consumer / 'composer.json').write_text(json.dumps({'name': 'durable-workflow/candidate-lifecycle',
               'repositories': [{'type': 'package', 'package': manifest}],
               'require': {'durable-workflow/sdk': version}, 'config': {'allow-plugins': {}}}) + '\n')
-          with open(os.environ['GITHUB_ENV'], 'a') as env:
-              env.write(f'SDK_ARCHIVE={archive}\n')
           PY
-      - name: Verify Composer trust before candidate requests
-        if: env.CANDIDATE_SOURCE != ''
+      - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
         with:
           working-directory: ${{ env.CONSUMER }}
-      - name: Install only the selected candidate dist
-        if: env.CANDIDATE_SOURCE != ''
-        run: composer install --working-dir="$CONSUMER" --no-scripts --no-interaction --prefer-dist --no-progress
+      - name: Install the selected SDK dist
+        run: |
+          if [[ -n "$CANDIDATE_SOURCE" ]]; then
+            composer install --working-dir="$CONSUMER" --no-plugins --no-scripts --no-interaction --prefer-dist --no-progress
+          else
+            composer init --working-dir="$CONSUMER" --name=durable-workflow/published-lifecycle --no-interaction
+            composer require --working-dir="$CONSUMER" "durable-workflow/sdk:$SDK_VERSION" --no-plugins --no-scripts --no-interaction --prefer-dist --no-progress
+            archives=("$COMPOSER_CACHE_DIR"/files/durable-workflow/sdk/*.zip)
+            [[ "${#archives[@]}" == 1 && -f "${archives[0]}" ]]
+            cp -- "${archives[0]}" "$CONSUMER/sdk-dist.zip"
+          fi
       - name: Start the immutable published native Server
         run: |
           docker pull "$SERVER_IMAGE"
@@ -149,7 +142,7 @@ jobs:
       - name: Run the seven lifecycle cases against the installed SDK
         run: |
           python3 -I -B scripts/ci/worker-lifecycle/run.py --image "$SDK_PHP_SMOKE_IMAGE" \
-            --consumer "$CONSUMER" --sdk-archive "$SDK_ARCHIVE" --runtime-image "$SERVER_IMAGE" \
+            --consumer "$CONSUMER" --runtime-image "$SERVER_IMAGE" \
             --runtime-port 8080 --output build/worker-lifecycle --container-prefix sdk-php-lifecycle
       - name: Validate the receipts with the pinned lifecycle validator
         run: python3 -I -B .lifecycle-contract/conformance/lifecycle/check_receipts.py build/worker-lifecycle/worker-lifecycle-receipt.json
