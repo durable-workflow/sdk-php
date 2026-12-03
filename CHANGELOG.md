@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.45.1] - 2026-12-03
+
 ### Fixed
 
 - A worker that receives SIGINT or SIGTERM while an activity poll is in flight
@@ -2376,7 +2378,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.45.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.45.1...HEAD
+[3.45.1]: https://github.com/durable-workflow/sdk-php/compare/3.45.0...3.45.1
 [3.45.0]: https://github.com/durable-workflow/sdk-php/compare/3.44.0...3.45.0
 [3.44.0]: https://github.com/durable-workflow/sdk-php/compare/3.43.0...3.44.0
 [3.43.0]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...3.43.0
