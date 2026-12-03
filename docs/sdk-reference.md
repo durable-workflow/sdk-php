@@ -349,6 +349,13 @@ echo json_encode(
 The files above ship under [`examples/`](../examples/). Copy all three into the
 new project if you prefer not to create them from the visible blocks.
 
+`startWorkflow()`, `signalWithStart()`, and `prepareSignalWithStart()` leave
+workflow deadlines unset unless you pass `executionTimeoutSeconds` or
+`runTimeoutSeconds`. The runtime applies any namespace maxima. To retain the
+previous implicit cutoffs, pass `executionTimeoutSeconds: 3600` and
+`runTimeoutSeconds: 600`. The timeout passed to `result()` controls how long the
+caller waits for a result.
+
 ### Start the worker, workflow, and result read
 
 Run the worker in the first terminal with only its role credential:

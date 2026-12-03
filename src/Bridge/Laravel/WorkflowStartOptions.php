@@ -14,8 +14,8 @@ final class WorkflowStartOptions
     public function __construct(
         public readonly ?string $taskQueue = null,
         public readonly ?string $workflowType = null,
-        public readonly int $executionTimeoutSeconds = 3600,
-        public readonly int $runTimeoutSeconds = 600,
+        public readonly ?int $executionTimeoutSeconds = null,
+        public readonly ?int $runTimeoutSeconds = null,
         public readonly ?string $duplicatePolicy = null,
         public readonly ?array $memo = null,
         public readonly ?array $searchAttributes = null,

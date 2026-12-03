@@ -209,6 +209,11 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
         $this->client->assertCancellationRequested($workflowId, $reason);
     }
 
+    public function assertWorkflowStartTimeouts(string $workflowId, ?int $executionTimeoutSeconds, ?int $runTimeoutSeconds): void
+    {
+        $this->client->assertWorkflowStartTimeouts($workflowId, $executionTimeoutSeconds, $runTimeoutSeconds);
+    }
+
     /** Framework-neutral fake retained for the low-level injectable interface. */
     public function workflowClient(): WorkflowClientFake
     {

@@ -524,7 +524,10 @@ $handle = $this->workflows->start(GreetingWorkflow::class, [$name]);
 
 Pass `WorkflowStartOptions` when an
 application needs a queue override, timeouts, duplicate policy, memo, search
-attributes, priority, fairness, or build ID. `handle(GreetingWorkflow::class,
+attributes, priority, fairness, or build ID. The SDK leaves run and execution
+timeouts unset by default, so the runtime applies any namespace limits.
+Set `runTimeoutSeconds: 600` and `executionTimeoutSeconds: 3600` to preserve the
+previous implicit deadlines. `handle(GreetingWorkflow::class,
 $workflowId)` returns the existing workflow handle after validating the same
 configured attributed class. The Laravel client interfaces and the
 framework-neutral `WorkflowClientInterface` defer application credentials
