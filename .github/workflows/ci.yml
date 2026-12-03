@@ -1444,7 +1444,7 @@ jobs:
         with:
           repository: durable-workflow/.github
           # Advance after the retained set for the newly published release merges.
-          ref: 43e8bf1883dbaef5aff899677781de70dfcc6864
+          ref: 3db66e1ad1ff2f5ead34551fa7c8028dbf5fe981
           path: .cross-release-corpus
           sparse-checkout: conformance/cross-release-replay
           persist-credentials: false
@@ -1457,7 +1457,7 @@ jobs:
           REPLAY_MODE: ${{ steps.replay.outputs.mode }}
           REPLAY_VERSION: ${{ steps.replay.outputs.version }}
           REPLAY_REVISION: ${{ steps.replay.outputs.revision }}
-          CORPUS_REVISION: 43e8bf1883dbaef5aff899677781de70dfcc6864
+          CORPUS_REVISION: 3db66e1ad1ff2f5ead34551fa7c8028dbf5fe981
           SDK_PHP_CI_CONTAINER_PREFIX: sdk-rust-php-replay
         run: |
           set -euo pipefail
@@ -1465,9 +1465,9 @@ jobs:
           corpus=.cross-release-corpus/conformance/cross-release-replay
           args=()
           if [[ "$REPLAY_MODE" = reference ]]; then
-            REPLAY_VERSION=3.45.0
-            REPLAY_REVISION=a9bd03729a8575a07b13c630f36b4903267c0cb0
-            args+=(--candidate-sha256 90ab36d416b84f2e680a44c266a4433f113900f99909fdae1e7cea5c9b927ef9)
+            REPLAY_VERSION=3.45.1
+            REPLAY_REVISION=296f66945e027162f72b2961cbf673739653cdd0
+            args+=(--candidate-sha256 c8e66b1fa03a31dbaf3ff888fe2c30eb8358d7361b3c299e08fdb1bc3a795dde)
           fi
           python3 -I -S -B scripts/ci/cross-release-replay/qualify.py \
             --corpus "$corpus" --corpus-revision "$CORPUS_REVISION" \
