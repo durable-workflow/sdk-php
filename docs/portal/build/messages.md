@@ -157,6 +157,20 @@ This read requires the `update_outcome_reads` capability (native Server 3.6 and 
 
 A pending read preserves the stable update ID. The producer may omit the original request key on this GET path; `$pending->requestId` is then an empty string for an unknown key. Continue with `updateOutcome()` and that update ID. Never submit another update using an empty, inferred or internal hashed key.
 
+### Update input the handler can't accept
+
+The worker decodes a new update's arguments and checks them against the handler's declared parameter types before it calls the handler. If the envelope doesn't decode, or a value doesn't match its parameter, the worker fails that update. It doesn't fail the workflow task. The worker reports exception type `update_argument_decode_failed` and a fixed message that never contains the submitted value, with or without payload protection. Without payload protection, Native records that exception type on the update's `UpdateCompleted` history event, and the caller's update outcome carries the fixed message. With payload protection, Native Server 3.35.0 records and returns the refused update as the generic protected update failure, `ProtectedUpdateFailed` with the message "Protected update execution failed.", without the `update_argument_decode_failed` exception type, until Native preserves that code ([Server #1508](https://github.com/durable-workflow/server/issues/1508)). Either way, the handler doesn't run, the run continues, and later updates and workflow tasks proceed normally.
+
+Without payload protection, Native Server refuses arguments that don't match the run's handler contract when the update is submitted, with `invalid_update_arguments`, so no worker claims them. Native can't inspect protected arguments, so with payload protection the worker's refusal is the check. It also covers an accepted update that reaches a handler that can no longer accept it, for example after a deploy changed the handler's parameter types.
+
+An exception thrown by the handler after its arguments bind is still the handler's own failure. It reports the exception's class and message, or a fixed message under payload protection.
+
+### Committed signals and updates the worker can't decode
+
+Workflow code reads committed signal and update arguments from history through `signals()` and `updates()`. Replay never runs update handlers, so removing, retyping or changing a handler later doesn't affect runs that already recorded its updates.
+
+If this worker can't decode or open a recorded signal or update payload, for example because it was written under a payload key or codec this worker doesn't have, the workflow task fails with `failure.reason` `payload_type_mismatch` and that event's history sequence as an integer. The failure is fenced to the claimed task, and the run stays open for a compatible worker. Workflow code can't catch this failure, and its message is fixed text that never includes the payload, the workflow type or the message name.
+
 ## Follow run transitions deliberately
 
 Ordinary handle methods target the current run. `signalSelectedRun()`, `querySelectedRun()`, and `updateSelectedRun()` preserve the selected run guard. Choose selected-run methods for administrative tools whose answer must refer to one immutable run.

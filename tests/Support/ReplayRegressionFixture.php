@@ -26,6 +26,7 @@ use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
+use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\Saga;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -160,6 +161,13 @@ final class ReplayRegressionFixture
             if ($request !== ($fixture['expected']['task_failure'] ?? null)) {
                 throw new RuntimeException("{$identity}.expected.task_failure does not match the fenced report.");
             }
+
+            return [];
+        }
+
+        if ($workflowType === 'golden.update-committed-history') {
+            $observed = self::committedUpdateReplay($workflowType, $input, $history);
+            self::assertMatches($fixture['expected'], $observed, $identity.'.expected');
 
             return [];
         }
@@ -577,6 +585,81 @@ final class ReplayRegressionFixture
      * @param list<array<string, mixed>> $history
      * @return array<string, mixed>
      */
+    /**
+     * Committed update arguments an unprotected worker cannot open: the claimed update is refused,
+     * the workflow task faults at UpdateAccepted, and a worker holding the key completes without
+     * running any update handler.
+     *
+     * @param list<mixed> $fixtureInput
+     * @param list<array<string, mixed>> $history
+     * @return array{task_failure: mixed, claimed_update: mixed, recovered: array<string, mixed>}
+     */
+    private static function committedUpdateReplay(string $workflowType, array $fixtureInput, array $history): array
+    {
+        [$namespace, $keyId, $keyHex] = $fixtureInput;
+        $key = hex2bin($keyHex);
+        if ($key === false) {
+            throw new RuntimeException('The committed update fixture key is invalid.');
+        }
+        $calls = 0;
+        $run = static function (?PayloadProtection $protection, array $task) use ($workflowType, $namespace, &$calls): array {
+            $fence = ['task_id' => 'claim', 'lease_owner' => 'fixture-worker', 'workflow_task_attempt' => 2];
+            $transport = new FakeTransport(handler: static fn (string $method, string $uri): array => match (true) {
+                str_ends_with($uri, '/heartbeat') => $fence + ['renewed' => true],
+                str_ends_with($uri, '/complete') => ['completed' => true],
+                str_ends_with($uri, '/fail') => ['recorded' => true],
+                default => throw new RuntimeException("Unexpected committed update replay request {$method} {$uri}."),
+            });
+            $client = new Client('https://replay.invalid', namespace: $namespace, transport: $transport, payloadProtection: $protection);
+            $worker = new Worker($client, 'regression-corpus', workerId: $fence['lease_owner']);
+            $worker->registerWorkflow($workflowType, static function (WorkflowContext $context): array {
+                $context->sleep(10);
+
+                return ['Value' => $context->updates('record')[0][0] ?? null];
+            });
+            $worker->registerUpdate($workflowType, 'record', static function (QueryContext $context, int $value) use (&$calls): int {
+                ++$calls;
+
+                return $value;
+            });
+            (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, $fence + [
+                'workflow_id' => 'workflow-fixture', 'run_id' => 'run-fixture', 'workflow_type' => $workflowType,
+                'payload_codec' => 'avro', 'arguments' => $client->encodePayload([], 'workflow_input'),
+            ] + $task);
+
+            return [$transport->requests[array_key_last($transport->requests)], $client];
+        };
+
+        [$fault] = $run(null, ['history_events' => $history]);
+        if (!str_ends_with($fault['uri'], '/worker/workflow-tasks/claim/fail')) {
+            throw new RuntimeException('The committed update replay did not fault its workflow task.');
+        }
+        $accepted = array_values(array_filter($history, static fn (array $event): bool =>
+            ($event['event_type'] ?? null) === 'UpdateAccepted' && ($event['payload']['update_name'] ?? null) === 'record'))[0];
+        [$claim] = $run(null, ['workflow_update_id' => 'record-1', 'update_name' => 'record',
+            'history_events' => array_slice($history, 0, (int) $accepted['sequence'])]);
+        if (!str_ends_with($claim['uri'], '/worker/workflow-tasks/claim/complete')) {
+            throw new RuntimeException('The claimed update was not settled on its workflow task.');
+        }
+        $protection = new PayloadProtection([$keyId => $key], $keyId);
+        [$recovered, $client] = $run($protection, ['history_events' => $history]);
+        $command = $recovered['body']['commands'][0] ?? [];
+        $value = isset($command['result']) ? $client->decodePayload($command['result'], 'workflow_result') : null;
+        if ($value instanceof \DurableWorkflow\Codec\AvroMapValue) {
+            $value = $value->toArray();
+        }
+
+        return [
+            'task_failure' => array_intersect_key($fault['body']['failure'] ?? [], array_flip(['type', 'reason', 'sequence', 'message'])),
+            'claimed_update' => $claim['body']['commands'][0] ?? null,
+            'recovered' => [
+                'type' => $command['type'] ?? null,
+                'value_golden_case' => $value === ['Value' => PHP_INT_MAX] ? 'long_max' : 'other',
+                'update_handler_calls' => $calls,
+            ],
+        ];
+    }
+
     private static function protectedActivityResultFailure(string $workflowType, array $fixtureInput, array $history): array
     {
         [$namespace, $keyId, $keyHex] = $fixtureInput;

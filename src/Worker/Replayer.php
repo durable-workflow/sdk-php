@@ -10,6 +10,7 @@ use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
@@ -454,7 +455,11 @@ final class Replayer
         /** @var array<string, array{version: int, sequence: ?int}> $versionDecisions */
         $versionDecisions = [];
         $this->lastExecution = $execution;
-        $suspended = $this->lastSuspended = $businessReplayClock->invoke($execution->start(...));
+        try {
+            $suspended = $this->lastSuspended = $businessReplayClock->invoke($execution->start(...));
+        } catch (Throwable $failure) {
+            throw self::historyPayloadFault($context) ?? $failure;
+        }
         $cancellationConsumed = false;
         $consumedScopeDeliveries = [];
         $consumedConditionTail = null;
@@ -1276,7 +1281,14 @@ final class Replayer
                 $mismatch->recordWorkflowSource($source);
             }
 
-            throw $mismatch;
+            throw self::historyPayloadFault($context) ?? $mismatch;
+        } catch (Throwable $failure) {
+            throw self::historyPayloadFault($context) ?? $failure;
+        }
+        // Workflow code that caught the fault and then ended early must not look like a history mismatch.
+        $fault = self::historyPayloadFault($context);
+        if ($fault !== null) {
+            throw $fault;
         }
 
         $this->assertCancellationConsumed($cancellation, $cancellationConsumed);
@@ -1429,7 +1441,7 @@ final class Replayer
             }
         }
 
-        throw $failure;
+        throw self::historyPayloadFault($context) ?? $failure;
     }
 
     /** @param list<array<string, mixed>> $commands */
@@ -1443,6 +1455,11 @@ final class Replayer
         ?PreparedLocalActivityGroup $preparedLocalActivityGroup = null,
         ?CancellationScopeOpening $cancellationScopeOpening = null,
     ): ReplayResult {
+        $fault = self::historyPayloadFault($context);
+        if ($fault !== null) {
+            throw $fault;
+        }
+
         return new ReplayResult(
             $commands,
             $context?->messageStreamCursorAcknowledgements() ?? [],
@@ -1456,6 +1473,15 @@ final class Replayer
             selectionChildAwait: $context?->selectionChildAwait(),
             conditionWaitResolutionClockWaitId: $this->conditionClockConfirmation,
         );
+    }
+
+    /**
+     * A committed signal or update payload this worker could not decode outranks
+     * whatever workflow code did after reading it, including catching the fault.
+     */
+    private static function historyPayloadFault(?WorkflowContext $context): ?HistoryPayloadTypeMismatch
+    {
+        return $context?->historyPayloadFault();
     }
 
     /**

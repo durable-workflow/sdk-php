@@ -1,0 +1,63 @@
+{
+  "fixture_schema": "durable-workflow.update-argument-decode-recovery/v1",
+  "id": "update_input_and_committed_history_decode",
+  "input": {
+    "argument_field": "Value",
+    "argument_golden_case": "long_max",
+    "incompatible_field_kind": "map",
+    "compatible_field_kind": "long",
+    "bad_input_update": "reject-input",
+    "committed_update": "record",
+    "timer_delay_seconds": 10
+  },
+  "expected": {
+    "claimed_input": {
+      "command": "fail_update",
+      "exception_type": "update_argument_decode_failed",
+      "message_policy": "fixed_sdk_text",
+      "update_status": "failed",
+      "workflow_task_faults": 0,
+      "run_open": true
+    },
+    "committed_history": {
+      "scope": "workflow_task",
+      "event": "UpdateAccepted",
+      "failure": {
+        "reason": "payload_type_mismatch",
+        "sequence": 7
+      },
+      "update_commands": 0,
+      "run_open": true
+    },
+    "missing_handler": {
+      "scope": "workflow_task",
+      "event": "UpdateAccepted",
+      "failure": {
+        "reason": "update_handler_unavailable",
+        "sequence": 7
+      },
+      "update_commands": 0,
+      "run_open": true
+    },
+    "recovery": {
+      "same_run": true,
+      "successful_applications": 1,
+      "run_status": "completed",
+      "result_field_golden_case": "long_max",
+      "history": [
+        "StartAccepted",
+        "WorkflowStarted",
+        "TimerScheduled",
+        "UpdateAccepted",
+        "UpdateCompleted",
+        "MessageCursorAdvanced",
+        "UpdateAccepted",
+        "UpdateApplied",
+        "UpdateCompleted",
+        "MessageCursorAdvanced",
+        "TimerFired",
+        "WorkflowCompleted"
+      ]
+    }
+  }
+}
