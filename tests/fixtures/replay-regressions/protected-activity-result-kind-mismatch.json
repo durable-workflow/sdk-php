@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-protected-activity-result-kind-mismatch",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {
+    "type": "golden.protected-activity-result-kind-mismatch",
+    "input": [
+      "tenant-a",
+      "vector-key-1",
+      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    ]
+  },
+  "history": [
+    {
+      "event_type": "ActivityScheduled",
+      "payload": {"sequence": 1, "activity_type": "echo"}
+    },
+    {
+      "event_type": "ActivityCompleted",
+      "sequence": 5,
+      "payload": {
+        "sequence": 1,
+        "result": {
+          "codec": "avro",
+          "blob": "wwELpww/1sMRygIseGNoYWNoYTIwcG9seTEzMDUtaWV0Zhh2ZWN0b3Ita2V5LTEw6KkAbzd/sEsKpfpLpKiHVseib8zWIKhPYvDDJndCCsPEk+Raw2Eg31g53d0++P+9vEhxeJL8vja3XB/PJrVPF4f0f85+9GAd46o="
+        }
+      }
+    }
+  ],
+  "expected": {
+    "task_failure": {
+      "lease_owner": "fixture-worker",
+      "workflow_task_attempt": 2,
+      "failure": {
+        "message": "Protected activity result could not be bound to declared kind long.",
+        "type": "DurableWorkflow\\Exception\\ActivityResultTypeMismatch",
+        "reason": "payload_type_mismatch",
+        "sequence": 5
+      }
+    }
+  }
+}
