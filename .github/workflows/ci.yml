@@ -103,8 +103,9 @@ jobs:
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Verify APT retry controls (CVE-2026-109518)
         run: python -I scripts/ci/test-apt-no-retries.py
+      # The central trust catalog selects the revised recipe by its exact setup command.
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.3"
       # The source library resolves dependencies without a committed root lock.
       # Include the job's matrix slot and its declared resolution inputs.
       - &restore-composer-dist-cache
@@ -182,7 +183,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "${{ matrix.php }}"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "${{ matrix.php }}"
       - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
@@ -243,7 +244,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.3"
       - *restore-composer-dist-cache
       - name: Require the existing process-control modules
         run: |
@@ -315,7 +316,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.1" carbon2
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.1" carbon2
       - *restore-composer-dist-cache
       - name: Constrain the manifest to the oldest supported Carbon major
         run: |
@@ -392,7 +393,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.2"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.2"
       - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
@@ -553,7 +554,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.1"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.1"
       - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
@@ -728,7 +729,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.4"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.4"
       - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
@@ -897,7 +898,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.3"
       - *restore-composer-dist-cache
       - name: Require PHP 8.3 framework modules
         run: |
@@ -1062,7 +1063,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.2"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.2"
       - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
@@ -1111,7 +1112,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.3"
       - *restore-composer-dist-cache
       - name: Require PHP 8.3 transition modules
         run: |
@@ -1171,7 +1172,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.3"
       - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
@@ -1371,7 +1372,7 @@ jobs:
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
       - name: Prepare the reviewed PHP container runtime
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.3"
       - *restore-composer-dist-cache
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
