@@ -13,14 +13,24 @@ next:
 This guide covers PHP SDK {{ release.sdkVersion }} and its changes listed in the
 [changelog](https://github.com/durable-workflow/sdk-php/blob/main/CHANGELOG.md).
 The bare SDK retains PHP `^8.1`, and Symfony 6.4/7/8 support is unchanged.
-The Laravel bridge requires PHP `^8.2` and patched Laravel
-`^12.74.0|^13.43.0`, with PHP 8.3 or newer for Laravel 13. SDK 3.10 removes
-Laravel 10/11 bridge support. Its provider checks the installed framework and
-PHP before registering application bindings, including during auto-discovery.
+The Laravel bridge requires Laravel `^12.74.0` with PHP 8.2 or newer, or
+Laravel `^13.43.0` with PHP 8.3 or newer. SDK 3.10 removes Laravel 10/11 bridge
+support. Its provider checks the installed framework and PHP before registering
+application bindings, including during auto-discovery.
 Upgrade the platform before adopting this bridge; existing SDK 3.9.x and
 Workflow 2.20.x applications must also apply Laravel security updates while upgrading.
 Stable-v1 authority remains unchanged. SDK 3.11 adds the occurrence-deadline
 rollout below.
+
+## Build the Laravel handler cache before starting production workers
+
+When `durable-workflow.discover` or `durable-workflow.warn_unregistered_handlers_in`
+contains directories, Laravel workers in production require a current handler
+cache to start. After deploying the code and configuration, run
+`php artisan durable-workflow:cache` or `php artisan optimize` before starting
+`php artisan durable-workflow:work` (also available as `durable-workflow:worker`).
+Rebuild the cache after changing handlers or their configuration, then restart
+the workers.
 
 ## Activity continuations by default
 
