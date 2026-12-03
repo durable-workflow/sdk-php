@@ -8,6 +8,9 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
+use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\ActivityResultTypeMismatch;
+use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\SignalWithStartFailed;
 use DurableWorkflow\Exception\TransportException;
@@ -17,6 +20,9 @@ use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\PreparedPayloadCommand;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\ActivityResultKind;
+use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
 
@@ -123,6 +129,148 @@ final class ClientPayloadProtectionTest extends TestCase
         }
         self::assertSame('sensitive output', $application->describeWorkflow('wf', 'run')->output);
         self::assertFalse($keyless->describeWorkflowForObservation('wf', 'run')->output);
+    }
+
+    public function testProtectedActivityResultMismatchKeepsOnlySafeFailureDiagnostics(): void
+    {
+        $privateResult = 'private activity result sentinel';
+        $protection = $this->protection();
+        $transport = self::workflowFailureTransport();
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $protection);
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $worker->registerWorkflow('orders', static fn (WorkflowContext $context): mixed =>
+            $context->activity('echo', resultKind: ActivityResultKind::Long));
+        $task = self::protectedWorkflowTask($client) + ['history_events' => [
+            ['event_type' => 'ActivityScheduled', 'payload' => ['sequence' => 1, 'activity_type' => 'echo']],
+            ['event_type' => 'ActivityCompleted', 'sequence' => 5, 'payload' => [
+                'sequence' => 1,
+                'result' => $client->encodePayload($privateResult, 'activity_result'),
+            ]],
+        ]];
+
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, $task);
+
+        $request = $transport->requests[array_key_last($transport->requests)];
+        self::assertStringEndsWith('/worker/workflow-tasks/claim/fail', $request['uri']);
+        self::assertSame('worker-1', $request['body']['lease_owner']);
+        self::assertSame(2, $request['body']['workflow_task_attempt']);
+        self::assertSame([
+            'message' => 'Protected activity result could not be bound to declared kind long.',
+            'type' => ActivityResultTypeMismatch::class,
+            'reason' => 'payload_type_mismatch',
+            'sequence' => 5,
+        ], $request['body']['failure']);
+        self::assertStringNotContainsString($privateResult, json_encode($request['body'], JSON_THROW_ON_ERROR));
+    }
+
+    public function testProtectedWorkflowConversionFailureOmitsConverterMessageAndTrace(): void
+    {
+        $privateInput = 'private workflow input sentinel';
+        $protection = $this->protection();
+        $transport = self::workflowFailureTransport();
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $protection);
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $worker->registerWorkflow('orders', static function (WorkflowContext $context, string $input): never {
+            throw new CodecException("Application converter could not decode {$input}.");
+        });
+
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke(
+            $worker, self::protectedWorkflowTask($client, [$privateInput]),
+        );
+
+        $request = $transport->requests[array_key_last($transport->requests)];
+        self::assertStringEndsWith('/worker/workflow-tasks/claim/complete', $request['uri']);
+        self::assertSame([
+            'type' => 'fail_workflow',
+            'message' => 'Protected workflow failed.',
+            'exception_type' => CodecException::class,
+        ], $request['body']['commands'][0]);
+        self::assertStringNotContainsString($privateInput, json_encode($request['body'], JSON_THROW_ON_ERROR));
+    }
+
+    public function testProtectedActivityFailureKeepsTheTypeAndRetryFlag(): void
+    {
+        $privateInput = 'private activity input sentinel';
+        $transport = new FakeTransport();
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $worker->registerActivity('convert', static function (ActivityContext $context, string $value): never {
+            throw ActivityFailure::nonRetryable('orders.invalid', "Could not convert {$value}.");
+        });
+
+        (new \ReflectionMethod($worker, 'executeActivityTask'))->invoke($worker, [
+            'task_id' => 'claim',
+            'activity_attempt_id' => 'attempt',
+            'lease_owner' => 'worker-1',
+            'activity_type' => 'convert',
+            'arguments' => $client->encodePayload([$privateInput], 'activity_input'),
+        ]);
+
+        $request = $transport->requests[array_key_last($transport->requests)];
+        self::assertStringEndsWith('/worker/activity-tasks/claim/fail', $request['uri']);
+        self::assertSame('attempt', $request['body']['activity_attempt_id']);
+        self::assertSame([
+            'message' => 'Protected activity task failed.',
+            'type' => 'orders.invalid',
+            'non_retryable' => true,
+        ], $request['body']['failure']);
+        self::assertStringNotContainsString($privateInput, json_encode($request['body'], JSON_THROW_ON_ERROR));
+    }
+
+    public function testProtectedUpdateFailureOmitsConverterMessage(): void
+    {
+        $privateInput = 'private update input sentinel';
+        $transport = self::workflowFailureTransport();
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $worker->registerWorkflow('orders', static fn (WorkflowContext $context): string => 'waiting');
+        $worker->registerUpdate('orders', 'convert', static function (QueryContext $context, string $value): never {
+            throw new \RuntimeException("Could not convert {$value}.");
+        });
+
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, [
+            'workflow_update_id' => 'change',
+            'update_name' => 'convert',
+            'arguments' => $client->encodePayload([$privateInput], 'update_input'),
+        ] + self::protectedWorkflowTask($client));
+
+        $request = $transport->requests[array_key_last($transport->requests)];
+        self::assertStringEndsWith('/worker/workflow-tasks/claim/complete', $request['uri']);
+        self::assertSame([
+            'type' => 'fail_update',
+            'update_id' => 'change',
+            'message' => 'Protected update failed.',
+            'exception_type' => \RuntimeException::class,
+            'non_retryable' => true,
+        ], $request['body']['commands'][0]);
+        self::assertStringNotContainsString($privateInput, json_encode($request['body'], JSON_THROW_ON_ERROR));
+    }
+
+    private static function workflowFailureTransport(): FakeTransport
+    {
+        return new FakeTransport([[
+            'task_id' => 'claim',
+            'lease_owner' => 'worker-1',
+            'workflow_task_attempt' => 2,
+            'renewed' => true,
+        ], ['recorded' => true]]);
+    }
+
+    /**
+     * @param list<mixed> $input
+     * @return array<string, mixed>
+     */
+    private static function protectedWorkflowTask(Client $client, array $input = []): array
+    {
+        return [
+            'task_id' => 'claim',
+            'lease_owner' => 'worker-1',
+            'workflow_task_attempt' => 2,
+            'workflow_id' => 'wf',
+            'run_id' => 'run',
+            'workflow_type' => 'orders',
+            'arguments' => $client->encodePayload($input, 'workflow_input'),
+        ];
     }
 
     public function testPreparedUpdateCanBeRestoredAndSentWithoutAWriter(): void

@@ -14,10 +14,10 @@ class PublishedLaravelTest(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.version = "3.18.3"
         self.reference = "a" * 40
-        self.manifest = {"require": {"durable-workflow/sdk": self.version, "laravel/framework": "12.72.0"}}
+        self.manifest = {"require": {"durable-workflow/sdk": self.version, "laravel/framework": "12.74.0"}}
         self.rows = []
         for name, version, reference in [("durable-workflow/sdk", self.version, self.reference),
-                                         ("laravel/framework", "v12.72.0", FRAMEWORKS["12.72.0"])]:
+                                         ("laravel/framework", "v12.74.0", FRAMEWORKS["12.74.0"])]:
             self.rows.append({"name": name, "version": version, "source": {"reference": reference},
                               "dist": {"reference": reference, "type": "zip"}, "installation-source": "dist"})
 
@@ -32,7 +32,7 @@ class PublishedLaravelTest(unittest.TestCase):
 
     def test_matching_registry_install(self):
         self.write()
-        self.assertFalse(check(self.root, self.version, self.reference, "12.72.0")["source_fallback"])
+        self.assertFalse(check(self.root, self.version, self.reference, "12.74.0")["source_fallback"])
 
     def test_installed_metadata_cannot_borrow_the_lock_identity(self):
         for name in ["durable-workflow/sdk", "laravel/framework"]:
@@ -46,16 +46,16 @@ class PublishedLaravelTest(unittest.TestCase):
                         row[mutation] = "source" if mutation == "installation-source" else "99.0.0"
                     self.write(rows)
                     with self.assertRaises(ValueError):
-                        check(self.root, self.version, self.reference, "12.72.0")
+                        check(self.root, self.version, self.reference, "12.74.0")
 
     def test_duplicate_and_repository_override_refuse(self):
         self.write(self.rows + [self.rows[0]])
         with self.assertRaises(ValueError):
-            check(self.root, self.version, self.reference, "12.72.0")
+            check(self.root, self.version, self.reference, "12.74.0")
         self.manifest["repositories"] = [{"type": "path", "url": "/synthetic"}]
         self.write()
         with self.assertRaises(ValueError):
-            check(self.root, self.version, self.reference, "12.72.0")
+            check(self.root, self.version, self.reference, "12.74.0")
 
 
 if __name__ == "__main__":

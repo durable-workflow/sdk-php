@@ -77,11 +77,17 @@ let retry = ActivityRetryPolicy::new(3)
 
 PHP workflow code can catch `ActivityFailed` and read `failureType` and
 `nonRetryable`. Ordinary PHP exceptions continue to report their fully
-qualified class name. Local and remote activities match
+qualified class name if their cause chain has no classified application
+failure. When application code wraps an `ActivityFailure`, the innermost
+classified cause supplies the reported type, message, and details. Retries
+stop if any classified cause sets `nonRetryable`. Pass the original exception
+as `previous:` to preserve it in PHP.
+
+Local and remote activities match
 `non_retryable_error_types` exactly. Update existing local policies that use a
 short class name to use the fully qualified class name.
 
-Remote activities can attach optional Avro details. The worker omits details
+Remote activities can attach any optional Avro Value as details. The worker omits details
 if they cannot be encoded or the namespace requires payload protection.
 Volatile local activities can also attach details when the Server advertises
 support. The worker selects one inline Avro envelope before workflow code catches

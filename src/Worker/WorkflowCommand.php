@@ -85,6 +85,7 @@ final class WorkflowCommand
         public readonly ?string $versionResultKind = null,
         private readonly ?array $localActivityArgumentsEnvelope = null,
         private readonly ?array $localActivityResultEnvelope = null,
+        public readonly ?ActivityResultKind $activityResultKind = null,
     ) {
     }
 
@@ -92,12 +93,16 @@ final class WorkflowCommand
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options
      */
-    public static function activity(string $activityType, array $arguments, array $options = []): self
-    {
+    public static function activity(
+        string $activityType,
+        array $arguments,
+        array $options = [],
+        ?ActivityResultKind $resultKind = null,
+    ): self {
         return new self('schedule_activity', 'activity', array_merge(self::canonicalRemoteActivityOptions($options), [
             'activity_type' => $activityType,
             'arguments_value' => $arguments,
-        ]));
+        ]), activityResultKind: $resultKind);
     }
 
     /**
@@ -795,6 +800,7 @@ final class WorkflowCommand
             $this->versionResultKind,
             $this->localActivityArgumentsEnvelope,
             $this->localActivityResultEnvelope,
+            $this->activityResultKind,
         );
         $copy->preparedPayloadCodec = $this->preparedPayloadCodec;
         foreach ($this->preparedPayloads as $field => $envelope) {

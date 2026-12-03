@@ -356,8 +356,8 @@ jobs:
           - framework: Laravel
             version: '12'
             php: '8.2'
-            package: 'laravel/framework:^12.72.0'
-            exercised_package: 'laravel/framework:12.72.0'
+            package: 'laravel/framework:^12.74.0'
+            exercised_package: 'laravel/framework:12.74.0'
             bootstrap: fresh_supported_install
             script: laravel.php
           - framework: Symfony
@@ -685,15 +685,15 @@ jobs:
           - framework: Laravel
             version: '12'
             php: '8.4'
-            package: 'laravel/framework:^12.72.0'
-            exercised_package: 'laravel/framework:12.72.0'
+            package: 'laravel/framework:^12.74.0'
+            exercised_package: 'laravel/framework:12.74.0'
             bootstrap: fresh_supported_install
             script: laravel.php
           - framework: Laravel
             version: '13'
             php: '8.4'
-            package: 'laravel/framework:^13.41.0'
-            exercised_package: 'laravel/framework:13.41.0'
+            package: 'laravel/framework:^13.43.0'
+            exercised_package: 'laravel/framework:13.43.0'
             bootstrap: fresh_supported_install
             script: laravel.php
           - framework: Symfony
@@ -860,15 +860,15 @@ jobs:
           - framework: Laravel
             version: '12'
             php: '8.3'
-            package: 'laravel/framework:^12.72.0'
-            exercised_package: 'laravel/framework:12.72.0'
+            package: 'laravel/framework:^12.74.0'
+            exercised_package: 'laravel/framework:12.74.0'
             bootstrap: fresh_supported_install
             script: laravel.php
           - framework: Laravel
             version: '13'
             php: '8.3'
-            package: 'laravel/framework:^13.41.0'
-            exercised_package: 'laravel/framework:13.41.0'
+            package: 'laravel/framework:^13.43.0'
+            exercised_package: 'laravel/framework:13.43.0'
             bootstrap: fresh_supported_install
             script: laravel.php
     steps:
@@ -1084,7 +1084,7 @@ jobs:
             source_mode: embedded_v2
             php: '8.3'
             laravel: '^12.0'
-            workflow: '^2.21'
+            workflow: '2.48.2'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
