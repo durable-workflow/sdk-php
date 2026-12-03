@@ -4,14 +4,10 @@ This application runs with nginx/PHP-FPM or optional Laravel Octane and
 RoadRunner. The [qualification report](qualification/report.md) records the
 tested configuration, resource costs and limits.
 
-The report's measurements were taken with SDK 2.4.2 against Server 2.8.7. The
-application installs the published SDK version pinned in `composer.json` and
-`composer.lock`. That locked package retains its own released 3.9.x support
-metadata. The next-minor Laravel bridge boundary in the repository is a separate
-release contract. After that SDK is published, the [release follow-through](https://github.com/durable-workflow/sdk-php/issues/293)
-updates this example through the normal registry and verifies installation,
-boot and routes. Load, recovery and cache measurements retain their original
-tuple until repeated qualification.
+The application installs the published SDK pinned in `composer.json` and
+`composer.lock`. The release verification covers installation and worker boot
+with the shutdown fix. The report's load, recovery and cache measurements
+retain their original SDK 2.4.2 and Server 2.8.7 tuple. [Release evidence](https://github.com/durable-workflow/sdk-php/issues/611)
 
 Start with FPM for this recipe. Both documented two-CLI-worker profiles pass
 functional/recovery controls, three short comparison pairs, a baseline recheck
