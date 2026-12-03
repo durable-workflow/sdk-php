@@ -5580,43 +5580,52 @@ final class Worker
             $history,
             $task,
         );
+        $bound = false;
         try {
             $arguments = $this->bindUpdateArguments(
                 $handler, $workflowType, $updateName, $accepted['arguments'] ?? $task['arguments'] ?? null,
             );
-        } catch (CodecException|PayloadProtectionException|WorkflowEntryArgumentsMismatch $exception) {
-            if (self::isPayloadProtectionUnavailable($exception)) {
-                throw $exception;
-            }
-            // Caller input, not a worker fault: settle the update with fixed text and keep the run moving.
-            $failure = new UpdateArgumentDecodeFailed($workflowType, $updateName);
-            $this->handlerFailure('update', "{$workflowType}.{$updateName}", $failure);
+            $bound = true;
 
-            return [
-                'type' => 'fail_update',
-                'update_id' => $updateId,
-                'message' => UpdateArgumentDecodeFailed::MESSAGE,
-                'exception_type' => UpdateArgumentDecodeFailed::REASON,
-                'non_retryable' => true,
-            ];
-        }
-        try {
             return [
                 'type' => 'complete_update',
                 'update_id' => $updateId,
                 'result' => $this->client->payloadCodec()->envelope($handler($context, ...$arguments)),
             ];
         } catch (Throwable $exception) {
+            if (!$bound) {
+                // Caller input, not a worker fault: settle the update with fixed text and keep the run moving.
+                $exception = self::updateArgumentRefusal($exception, $workflowType, $updateName);
+            }
             $this->handlerFailure('update', "{$workflowType}.{$updateName}", $exception);
+
             return [
                 'type' => 'fail_update',
                 'update_id' => $updateId,
-                'message' => $this->client->payloadProtection() === null
-                    ? $exception->getMessage() : 'Protected update failed.',
-                'exception_type' => $exception::class,
+                'message' => match (true) {
+                    $exception instanceof UpdateArgumentDecodeFailed => UpdateArgumentDecodeFailed::MESSAGE,
+                    $this->client->payloadProtection() === null => $exception->getMessage(),
+                    default => 'Protected update failed.',
+                },
+                'exception_type' => $exception instanceof UpdateArgumentDecodeFailed
+                    ? UpdateArgumentDecodeFailed::REASON : $exception::class,
                 'non_retryable' => true,
             ];
         }
+    }
+
+    /**
+     * Turn an undecodable or unbindable claimed update input into its fixed refusal.
+     * Anything else, including a missing payload key, stays a workflow-task fault.
+     */
+    private static function updateArgumentRefusal(Throwable $exception, string $workflowType, string $updateName): UpdateArgumentDecodeFailed
+    {
+        if (!($exception instanceof CodecException || $exception instanceof PayloadProtectionException
+            || $exception instanceof WorkflowEntryArgumentsMismatch) || self::isPayloadProtectionUnavailable($exception)) {
+            throw $exception;
+        }
+
+        return new UpdateArgumentDecodeFailed($workflowType, $updateName);
     }
 
     /**

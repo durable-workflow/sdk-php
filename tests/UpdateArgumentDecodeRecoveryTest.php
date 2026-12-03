@@ -210,19 +210,39 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         self::assertFixedFaultText($requests);
     }
 
-    public function testWorkflowCodeCannotCatchTheCommittedDecodeFault(): void
+    /** @return iterable<string, array{bool, bool}> */
+    public static function catchingWorkflows(): iterable
+    {
+        yield 'caught after resume' => [true, false];
+        yield 'caught before the first command' => [false, false];
+        yield 'replaced by another exception after resume' => [true, true];
+        yield 'replaced by another exception before the first command' => [false, true];
+    }
+
+    #[DataProvider('catchingWorkflows')]
+    public function testWorkflowCodeCannotCatchTheCommittedDecodeFault(bool $afterResume, bool $rethrow): void
     {
         $record = self::$fixture['input']['committed_update'];
         $requests = $this->runResumedTask(
             $this->compatibleHandlers(),
             history: $this->historyWithRecordArguments(['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)]),
-            workflow: static function (WorkflowContext $context) use ($record): array {
-                $context->sleep(10);
-                try {
-                    return ['Value' => $context->updates($record)[0][0] ?? null];
-                } catch (\Throwable) {
-                    return ['Value' => 'caught in workflow'];
+            workflow: static function (WorkflowContext $context) use ($record, $afterResume, $rethrow): array {
+                if ($afterResume) {
+                    $context->sleep(10);
                 }
+                try {
+                    $value = $context->updates($record)[0][0] ?? null;
+                } catch (\Throwable) {
+                    if ($rethrow) {
+                        throw new \RuntimeException('workflow replaced the fault');
+                    }
+                    $value = 'caught in workflow';
+                }
+                if (!$afterResume) {
+                    $context->sleep(10);
+                }
+
+                return ['Value' => $value];
             },
         );
 
