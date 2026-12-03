@@ -430,7 +430,7 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
             ],
         ];
 
-        return $this->runTask($task, static fn (WorkflowContext $context): null => null, [$name => $handler], $protection);
+        return $this->runTask($task, static fn (WorkflowContext $context): mixed => null, [$name => $handler], $protection);
     }
 
     /**

@@ -26,6 +26,7 @@ use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
+use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\Saga;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -162,6 +163,13 @@ final class ReplayRegressionFixture
             }
 
             return [];
+        }
+
+        if ($workflowType === 'golden.update-committed-history') {
+            $observed = self::committedUpdateReplay($workflowType, $history);
+            self::assertMatches($fixture['expected'], $observed, $identity.'.expected');
+
+            return $observed['command_sequence'];
         }
 
         if ($workflowType === 'golden.activity-result-kind-mismatch') {
@@ -577,6 +585,62 @@ final class ReplayRegressionFixture
      * @param list<array<string, mixed>> $history
      * @return array<string, mixed>
      */
+    /**
+     * Replay committed update history under incompatible, handler-less, changed and compatible registries.
+     *
+     * @param list<array<string, mixed>> $history
+     * @return array{task_failure: mixed, handler_unavailable_failure: mixed, changed_success_failure: mixed, command_sequence: list<array<string, mixed>>}
+     */
+    private static function committedUpdateReplay(string $workflowType, array $history): array
+    {
+        $codec = new AvroPayloadCodec();
+        $run = static function (array $updates) use ($workflowType, $history, $codec): array {
+            $fence = ['task_id' => 'claim', 'lease_owner' => 'fixture-worker', 'workflow_task_attempt' => 2];
+            $transport = new FakeTransport(handler: static fn (string $method, string $uri): array => match (true) {
+                str_ends_with($uri, '/heartbeat') => $fence + ['renewed' => true],
+                str_ends_with($uri, '/complete') => ['completed' => true],
+                str_ends_with($uri, '/fail') => ['recorded' => true],
+                default => throw new RuntimeException("Unexpected committed update replay request {$method} {$uri}."),
+            });
+            $client = new Client('https://replay.invalid', transport: $transport, codec: $codec);
+            $worker = new Worker($client, 'regression-corpus', workerId: $fence['lease_owner']);
+            $worker->registerWorkflow($workflowType, static function (WorkflowContext $context): array {
+                $context->sleep(10);
+
+                return ['Value' => $context->updates('record')[0][0] ?? null];
+            });
+            foreach ($updates as $name => $handler) {
+                $worker->registerUpdate($workflowType, $name, $handler);
+            }
+            (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, $fence + [
+                'workflow_id' => 'workflow-fixture', 'run_id' => 'run-fixture', 'workflow_type' => $workflowType,
+                'payload_codec' => 'avro', 'arguments' => $codec->envelope([]), 'history_events' => $history,
+            ]);
+            $request = $transport->requests[array_key_last($transport->requests)];
+            if (str_ends_with($request['uri'], '/worker/workflow-tasks/claim/fail')) {
+                $failure = $request['body']['failure'] ?? [];
+
+                return ['failure' => array_intersect_key($failure, array_flip(['type', 'reason', 'sequence']))];
+            }
+            if (str_ends_with($request['uri'], '/worker/workflow-tasks/claim/complete')) {
+                return ['commands' => $request['body']['commands'] ?? []];
+            }
+
+            throw new RuntimeException('The committed update replay did not settle its workflow task.');
+        };
+        $refuse = static fn (QueryContext $context, array $value): array => $value;
+        $record = static fn (QueryContext $context, int $value): int => $value;
+
+        return [
+            'task_failure' => $run(['reject-input' => $refuse, 'record' => $refuse])['failure'] ?? null,
+            'handler_unavailable_failure' => $run(['reject-input' => $refuse])['failure'] ?? null,
+            'changed_success_failure' => $run(['record' => static function (QueryContext $context, int $value): never {
+                throw new RuntimeException('The handler no longer accepts this update.');
+            }])['failure'] ?? null,
+            'command_sequence' => $run(['record' => $record])['commands'] ?? [],
+        ];
+    }
+
     private static function protectedActivityResultFailure(string $workflowType, array $fixtureInput, array $history): array
     {
         [$namespace, $keyId, $keyHex] = $fixtureInput;

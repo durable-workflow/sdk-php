@@ -1,0 +1,84 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-update-committed-history-recovery",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.update-committed-history"},
+  "history": [
+    {"sequence": 1, "event_type": "StartAccepted", "payload": {}},
+    {"sequence": 2, "event_type": "WorkflowStarted", "payload": {"workflow_type": "golden.update-committed-history"}},
+    {"sequence": 3, "event_type": "TimerScheduled", "payload": {"sequence": 1, "delay_seconds": 10}},
+    {
+      "sequence": 4,
+      "event_type": "UpdateAccepted",
+      "payload": {
+        "update_id": "reject-1", "update_name": "reject-input", "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-reject-1",
+        "arguments": {"codec": "avro", "blob": "wwHioz3/VYAiNwwCBP7//////////wEA"}
+      }
+    },
+    {
+      "sequence": 5,
+      "event_type": "UpdateCompleted",
+      "payload": {
+        "update_id": "reject-1", "update_name": "reject-input", "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-reject-1", "failure_id": "failure-reject-1",
+        "exception_type": "update_argument_decode_failed",
+        "message": "PHP update arguments could not be decoded for the registered handler."
+      }
+    },
+    {"sequence": 6, "event_type": "MessageCursorAdvanced", "payload": {}},
+    {
+      "sequence": 7,
+      "event_type": "UpdateAccepted",
+      "payload": {
+        "update_id": "record-1", "update_name": "record", "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-record-1",
+        "arguments": {"codec": "avro", "blob": "wwHioz3/VYAiNwwCBP7//////////wEA"}
+      }
+    },
+    {
+      "sequence": 8,
+      "event_type": "UpdateApplied",
+      "payload": {
+        "update_id": "record-1", "update_name": "record", "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-record-1"
+      }
+    },
+    {
+      "sequence": 9,
+      "event_type": "UpdateCompleted",
+      "payload": {
+        "update_id": "record-1", "update_name": "record", "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-record-1",
+        "result": {"codec": "avro", "blob": "wwHioz3/VYAiNwT+//////////8B"}
+      }
+    },
+    {"sequence": 10, "event_type": "MessageCursorAdvanced", "payload": {}},
+    {"sequence": 11, "event_type": "TimerFired", "payload": {"sequence": 1, "delay_seconds": 10}}
+  ],
+  "expected": {
+    "task_failure": {
+      "type": "DurableWorkflow\\Exception\\UpdateHistoryTypeMismatch",
+      "reason": "payload_type_mismatch",
+      "sequence": 7
+    },
+    "handler_unavailable_failure": {
+      "type": "DurableWorkflow\\Exception\\UpdateHandlerUnavailable",
+      "reason": "update_handler_unavailable",
+      "sequence": 7
+    },
+    "changed_success_failure": {
+      "type": "DurableWorkflow\\Exception\\NonDeterministicWorkflow",
+      "reason": "recorded_command_detail_mismatch",
+      "sequence": 9
+    },
+    "command_sequence": [
+      {
+        "type": "complete_workflow",
+        "result": {"codec": "avro", "blob": "wwHioz3/VYAiNw4CClZhbHVlBP7//////////wEA"}
+      }
+    ]
+  }
+}
