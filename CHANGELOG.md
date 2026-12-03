@@ -17,15 +17,18 @@ project follows [Semantic Versioning](https://semver.org/).
   of the same major (`^12.74.0|^13.43.0`). These floors include the fixes for
   [GHSA-cq3g-fj94-c8p3](https://github.com/advisories/GHSA-cq3g-fj94-c8p3) and
   [GHSA-8h64-cpq2-9h2g](https://github.com/advisories/GHSA-8h64-cpq2-9h2g).
-  The bridge does not activate on older Laravel releases, so update Laravel
-  before updating the SDK (#599).
+  On older Laravel releases the bridge's service provider throws during
+  registration with an upgrade message, so the application does not boot.
+  Update Laravel before updating the SDK (#599).
 
 ### Laravel
 
 - Use `DurableWorkflow::signalUrl()` to create expiring links for a specific
   workflow run. GET and HEAD show a confirmation page. POST delivers the
-  signal with a durable request ID so repeated submissions record it once
-  (#571).
+  signal with a durable request ID so repeated submissions record it once.
+  Delivery requires a Server that deduplicates command request IDs; otherwise
+  POST returns HTTP 501. The route is registered by default. Set
+  `durable-workflow.signal_urls.enabled` to `false` to turn it off (#571).
 - Failed signed-link deliveries log the workflow ID, run ID, signal, and
   reason. Signal arguments and signatures stay out of diagnostic logs (#593).
 
