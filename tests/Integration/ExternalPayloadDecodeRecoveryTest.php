@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests\Integration;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
+use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Transport\BoundedPayloadTransport;
 use DurableWorkflow\Transport\BoundedPayloadUploadTransport;
 use DurableWorkflow\Transport\BoundedProgressPayloadTransport;
@@ -41,6 +42,7 @@ final class ExternalPayloadDecodeRecoveryTest extends TestCase
         $corpus = json_decode((string) file_get_contents(dirname(__DIR__).'/fixtures/payload-decode-recovery/payload-decode-recovery-v1.json'),
             true, flags: JSON_THROW_ON_ERROR);
         $case = array_values(array_filter($corpus['cases'], static fn (array $case): bool => $case['id'] === 'external_payload'))[0];
+        $qualifyBackoff = getenv('DURABLE_WORKFLOW_NATIVE_RETRY_QUALIFICATION') === '1';
         $token = getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client';
         $namespace = 'payload-recovery-'.bin2hex(random_bytes(4));
         $admin = new Client($url, token: $token);
@@ -78,9 +80,22 @@ final class ExternalPayloadDecodeRecoveryTest extends TestCase
             file_put_contents($object, $tampered);
 
             $expected = $case['expected_fault'];
+            $backoff = $corpus['repeated_faults']['native_backoff'];
+            $retryTaskId = null;
+            $retryAvailableAt = null;
             for ($attempt = 1; $attempt <= $corpus['repeated_faults']['minimum_fenced_attempts']; ++$attempt) {
                 $trace = $this->runUntil($this->worker($url, $namespace, $id, $state, 'workflow', $value), $state, 'fail', $attempt);
                 $failure = $trace['request']['failure'];
+                if ($retryTaskId !== null) {
+                    self::assertSame($retryTaskId, $trace['task']['task_id']);
+                }
+                if ($retryAvailableAt !== null) {
+                    self::assertGreaterThanOrEqual($retryAvailableAt, $trace['task']['claim_received_at']);
+                }
+                self::assertTrue($trace['response']['recorded']);
+                $retryTaskId = $trace['response']['next_task_id'];
+                self::assertIsString($retryTaskId);
+                self::assertNotSame($trace['task']['task_id'], $retryTaskId);
                 self::assertSame($trace['task']['lease_owner'], $trace['request']['lease_owner']);
                 self::assertSame($trace['task']['workflow_task_attempt'], $trace['request']['workflow_task_attempt']);
                 self::assertSame(HistoryPayloadTypeMismatch::class, $failure['type']);
@@ -89,10 +104,27 @@ final class ExternalPayloadDecodeRecoveryTest extends TestCase
                 self::assertSame($expected['failure']['codec_error'], $failure['codec_error']);
                 self::assertSame('PHP workflow task execution failed: ActivityCompleted payload at history sequence '
                     .$completed['sequence'].' could not be decoded by this worker.', $failure['message']);
-                self::assertSame('waiting', $client->describeWorkflow($id, $runId)->status);
-                self::assertSame($history, array_slice($raw(), 0, count($history)));
-                $evidence['faults'][] = ['workflow_task_attempt' => $trace['request']['workflow_task_attempt'],
+                $stale = self::refuseObsoleteFailure($url, $namespace, $runId, $trace['task'], $failure);
+                $description = $client->describeWorkflow($id, $runId);
+                self::assertSame('waiting', $description->status);
+                self::assertSame($history, $raw());
+                $faultEvidence = ['workflow_task_attempt' => $trace['request']['workflow_task_attempt'],
+                    'stale_failure_refusal' => $stale,
                     'failure' => array_intersect_key($failure, array_flip(['type', 'reason', 'sequence', 'codec_error']))];
+                if ($qualifyBackoff) {
+                    $retry = $description->raw['workflow_task_retry'] ?? null;
+                    self::assertIsArray($retry, 'Native did not report workflow_task_retry.');
+                    self::assertSame($retryTaskId, $retry['task_id']);
+                    self::assertSame($backoff['expected_fault_counts'][$attempt - 1], $retry['consecutive_fault_count']);
+                    self::assertIsString($retry['available_at']);
+                    $retryAvailableAt = (float) (new \DateTimeImmutable($retry['available_at']))->format('U.u');
+                    $delayMs = (int) floor(($retryAvailableAt - $trace['request_started_at']) * 1000);
+                    if ($attempt === 1) {
+                        self::assertGreaterThanOrEqual($backoff['minimum_second_attempt_delay_ms'], $delayMs);
+                    }
+                    $faultEvidence['workflow_task_retry'] = $retry + ['available_after_request_start_ms' => $delayMs];
+                }
+                $evidence['faults'][] = $faultEvidence;
             }
 
             file_put_contents($object, $original);
@@ -117,6 +149,30 @@ final class ExternalPayloadDecodeRecoveryTest extends TestCase
                 unlink($path);
             }
         }
+    }
+
+    /**
+     * @param array{task_id: string, lease_owner: string, workflow_task_attempt: int} $task
+     * @param array{message: string, type: string, reason: string, sequence: int, codec_error: string} $failure
+     * @return array{status: int, reason: string, recorded: false}
+     */
+    private static function refuseObsoleteFailure(string $url, string $namespace, string $runId, array $task, array $failure): array
+    {
+        $worker = new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker', namespace: $namespace);
+        try {
+            $worker->failWorkflowTask($task['task_id'], $task['lease_owner'], $task['workflow_task_attempt'],
+                $failure['message'], $failure['type'], $failure['reason'], $failure['sequence'], codecError: $failure['codec_error']);
+        } catch (ServerException $exception) {
+            self::assertSame(409, $exception->status);
+            self::assertSame('task_not_leased', $exception->reason);
+            self::assertSame(false, $exception->details['recorded'] ?? null);
+            self::assertSame($task['task_id'], $exception->details['task_id'] ?? null);
+            self::assertSame($task['workflow_task_attempt'], $exception->details['workflow_task_attempt'] ?? null);
+            self::assertSame($runId, $exception->details['run_id'] ?? null);
+
+            return ['status' => $exception->status, 'reason' => $exception->reason, 'recorded' => false];
+        }
+        self::fail('Native accepted a failure from an obsolete workflow task attempt.');
     }
 
     /**
@@ -249,7 +305,9 @@ final class ExternalRecoveryTransport implements BoundedPayloadTransport, Bounde
 
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
-        return $this->record($uri, $body, $this->native->send($method, $uri, $headers, $body));
+        $startedAt = microtime(true);
+
+        return $this->record($uri, $body, $this->native->send($method, $uri, $headers, $body), $startedAt);
     }
 
     public function supportsBoundedRequests(): bool
@@ -259,7 +317,9 @@ final class ExternalRecoveryTransport implements BoundedPayloadTransport, Bounde
 
     public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
     {
-        return $this->record($uri, $body, $this->native->sendBounded($method, $uri, $headers, $body, $timeoutSeconds));
+        $startedAt = microtime(true);
+
+        return $this->record($uri, $body, $this->native->sendBounded($method, $uri, $headers, $body, $timeoutSeconds), $startedAt);
     }
 
     public function fetchPayload(string $uri, array $headers, int $maxBytes): string
@@ -302,12 +362,13 @@ final class ExternalRecoveryTransport implements BoundedPayloadTransport, Bounde
      * @param array<string, mixed>|list<mixed>|null $response
      * @return array<string, mixed>|list<mixed>|null
      */
-    private function record(string $uri, ?array $body, ?array $response): ?array
+    private function record(string $uri, ?array $body, ?array $response, float $startedAt): ?array
     {
         $path = (string) parse_url($uri, PHP_URL_PATH);
         foreach ([$response['task'] ?? null, $response['workflow_poll']['answer']['task'] ?? null] as $task) {
             if (is_array($task) && is_string($task['task_id'] ?? null) && is_string($task['lease_owner'] ?? null)) {
-                $this->tasks[$task['task_id']] = array_intersect_key($task, array_flip(['task_id', 'lease_owner', 'workflow_task_attempt']));
+                $this->tasks[$task['task_id']] = array_intersect_key($task, array_flip(['task_id', 'lease_owner', 'workflow_task_attempt']))
+                    + ['claim_received_at' => microtime(true)];
             }
         }
         $kind = match (true) {
@@ -319,6 +380,7 @@ final class ExternalRecoveryTransport implements BoundedPayloadTransport, Bounde
         if ($kind !== null) {
             file_put_contents($this->state.'.'.$kind, json_encode([
                 'task' => $this->tasks[rawurldecode($match[1])] ?? [], 'request' => $body,
+                'response' => $response, 'request_started_at' => $startedAt,
             ], JSON_THROW_ON_ERROR)."\n", FILE_APPEND | LOCK_EX);
             $this->worker?->requestShutdown();
         }
