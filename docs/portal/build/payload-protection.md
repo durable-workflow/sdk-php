@@ -157,8 +157,10 @@ An external payload storage driver receives ciphertext. Operator tools can
 display a protected value and its public key ID.
 
 Identifiers, type and command names, queues, namespaces, searchable fields,
-memo, and application error text remain visible. Keep sensitive data out of
-those fields and logs. Activity heartbeat details, checkpoints, managed
+and memo remain visible. Automatic worker failure reports use fixed text and
+omit PHP exception traces. Failure types, retry flags, and history sequences
+remain visible. Keep sensitive data out of those fields and logs. Activity
+heartbeat details, checkpoints, managed
 ingress, and server-side projections have separate contracts and lie outside
 this scope. After an ambiguous signal or update response, retry a retained
 prepared command with its original request ID and envelope.

@@ -30,6 +30,7 @@ use DurableWorkflow\Worker\ActivityHeartbeatResume;
 use DurableWorkflow\Worker\ActivityLeaseProcess;
 use DurableWorkflow\Worker\ActivityLeaseAuthority;
 use DurableWorkflow\Worker\ActivityLeaseMaintenanceException;
+use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\TransientFailure;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
 use DurableWorkflow\Worker\CapabilityManifest;
@@ -96,6 +97,8 @@ use Throwable;
 /** Managed synchronous remote worker for workflow, activity, query, and update tasks. */
 final class Worker
 {
+    private const PROTECTED_ACTIVITY_FAILURE = 'Protected activity task failed.';
+
     private const DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30;
     /** Untyped-outage retries of one outcome without a maintained lease: up to about 15 s of jittered waits. */
     private const UNTYPED_OUTAGE_MAX_ATTEMPTS = 8;
@@ -2452,46 +2455,47 @@ final class Worker
     {
         $taskId = (string) ($task[$taskKind === 'query' ? 'query_task_id' : 'task_id'] ?? '');
         $leaseOwner = (string) ($task['lease_owner'] ?? $this->workerId);
+        $protected = $this->client->payloadProtection() !== null;
         $this->acknowledgeTaskFailure(
             $taskKind,
             $taskId,
             $exception,
             match ($taskKind) {
-                'workflow' => function (Throwable $failure) use ($taskId, $leaseOwner, $task): void {
+                'workflow' => function (Throwable $failure) use ($taskId, $leaseOwner, $task, $protected): void {
                     $this->client->failWorkflowTask(
                         $taskId,
                         $leaseOwner,
                         (int) ($task['workflow_task_attempt'] ?? 1),
-                        'PHP workflow task execution failed: '.$failure->getMessage(),
+                        $this->workflowTaskFailureMessage($failure),
                         $failure::class,
-                        stackTrace: $failure->getTraceAsString(),
+                        stackTrace: $protected ? null : $failure->getTraceAsString(),
                     );
                 },
-                'activity' => function (Throwable $failure) use ($taskId, $leaseOwner, $task): void {
+                'activity' => function (Throwable $failure) use ($taskId, $leaseOwner, $task, $protected): void {
                     $this->client->failActivityTask(
                         $taskId,
                         (string) ($task['activity_attempt_id'] ?? $task['attempt_id'] ?? ''),
                         $leaseOwner,
-                        $failure->getMessage(),
+                        $protected ? self::PROTECTED_ACTIVITY_FAILURE : $failure->getMessage(),
                         $failure::class,
                         nonRetryable: true,
-                        stackTrace: $failure->getTraceAsString(),
+                        stackTrace: $protected ? null : $failure->getTraceAsString(),
                     );
                 },
-                'query' => function (Throwable $failure) use ($taskId, $leaseOwner, $task): void {
+                'query' => function (Throwable $failure) use ($taskId, $leaseOwner, $task, $protected): void {
                     $this->client->failQueryTask(
                         $taskId,
                         $leaseOwner,
                         (int) ($task['query_task_attempt'] ?? 1),
-                        $failure->getMessage(),
+                        $protected ? 'Protected query failed.' : $failure->getMessage(),
                     );
                 },
-                'update_validation' => function (Throwable $failure) use ($leaseOwner, $task): void {
+                'update_validation' => function (Throwable $failure) use ($leaseOwner, $task, $protected): void {
                     $this->client->rejectUpdateValidationTask(
                         (string) ($task['update_validation_task_id'] ?? ''),
                         $leaseOwner,
                         (int) ($task['update_validation_attempt'] ?? 1),
-                        $failure->getMessage(),
+                        $protected ? 'Protected update validation failed.' : $failure->getMessage(),
                         'update_validation_worker_failed',
                         $failure::class,
                     );
@@ -2778,7 +2782,7 @@ final class Worker
                         $taskId,
                         $leaseOwner,
                         $attempt,
-                        'PHP workflow task execution failed: '.$failure->getMessage(),
+                        $this->workflowTaskFailureMessage($failure),
                         $failure::class,
                         match (true) {
                             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch => $failure->reason,
@@ -2790,7 +2794,8 @@ final class Worker
                             $failure instanceof NonDeterministicWorkflow, $failure instanceof ActivityResultTypeMismatch => $failure->sequence,
                             default => null,
                         },
-                        $failure instanceof NonDeterministicWorkflow ? null : $failure->getTraceAsString(),
+                        $failure instanceof NonDeterministicWorkflow || $this->client->payloadProtection() !== null
+                            ? null : $failure->getTraceAsString(),
                     );
                 },
                 $attempt,
@@ -4772,7 +4777,8 @@ final class Worker
                         ? null : ActivityFailureClassification::fromThrowable($failure);
                     $details = $failure instanceof ActivityExecutionFailure
                         ? $failure->details : $classification?->cause->details;
-                    if ($this->client->payloadProtection() !== null) {
+                    $protected = $this->client->payloadProtection() !== null;
+                    if ($protected) {
                         $details = null;
                     } elseif ($details !== null) {
                         try {
@@ -4785,7 +4791,9 @@ final class Worker
                         $taskId,
                         $attemptId,
                         $leaseOwner,
-                        $classification?->cause->getMessage() ?? $failure->getMessage(),
+                        $protected
+                            ? self::PROTECTED_ACTIVITY_FAILURE
+                            : ($classification?->cause->getMessage() ?? $failure->getMessage()),
                         match (true) {
                             $failure instanceof ActivityExecutionFailure => $failure->originalType,
                             $classification !== null => $classification->cause->failureType,
@@ -4796,8 +4804,9 @@ final class Worker
                             || ($classification->nonRetryable ?? false)
                             || ($failure instanceof ActivityExecutionFailure && ($failure->cancelled || $failure->nonRetryable)),
                         details: $details,
-                        stackTrace: $failure instanceof ActivityExecutionFailure ? $failure->originalStackTrace : $failure->getTraceAsString(),
-                        diagnostics: $failure instanceof ActivityExecutionFailure ? $failure->originalDiagnostics : null,
+                        stackTrace: $protected ? null
+                            : ($failure instanceof ActivityExecutionFailure ? $failure->originalStackTrace : $failure->getTraceAsString()),
+                        diagnostics: !$protected && $failure instanceof ActivityExecutionFailure ? $failure->originalDiagnostics : null,
                         failureClass: $failure instanceof ActivityResultTooLarge ? ActivityResultTooLarge::FAILURE_TYPE : null,
                     );
                 },
@@ -5578,7 +5587,8 @@ final class Worker
             return [
                 'type' => 'fail_update',
                 'update_id' => $updateId,
-                'message' => $exception->getMessage(),
+                'message' => $this->client->payloadProtection() === null
+                    ? $exception->getMessage() : 'Protected update failed.',
                 'exception_type' => $exception::class,
                 'non_retryable' => true,
             ];
@@ -6884,6 +6894,21 @@ final class Worker
         }
     }
 
+    private function workflowTaskFailureMessage(Throwable $failure): string
+    {
+        if ($this->client->payloadProtection() === null) {
+            return 'PHP workflow task execution failed: '.$failure->getMessage();
+        }
+        if ($failure instanceof ActivityResultTypeMismatch && ActivityResultKind::tryFrom($failure->expected) !== null) {
+            return "Protected activity result could not be bound to declared kind {$failure->expected}.";
+        }
+        if ($failure instanceof WorkflowEntryArgumentsMismatch && $failure->parameter !== null) {
+            return "Protected workflow input could not be bound at parameter {$failure->parameter}.";
+        }
+
+        return 'Protected PHP workflow task execution failed.';
+    }
+
     /** @return array<string, mixed> */
     private function workflowFailureCommand(
         Throwable $exception,
@@ -6895,12 +6920,16 @@ final class Worker
         if ($exception instanceof FailureReportRefused) {
             throw $exception;
         }
+        // A converter can throw any Throwable and PHP traces can contain decoded arguments.
+        $protected = $this->client->payloadProtection() !== null;
         $command = [
             'type' => 'fail_workflow',
-            'message' => $exception->getMessage(),
+            'message' => $protected ? 'Protected workflow failed.' : $exception->getMessage(),
             'exception_type' => $exception::class,
-            'exception' => ['stack_trace' => $exception->getTraceAsString()],
         ];
+        if (!$protected) {
+            $command['exception'] = ['stack_trace' => $exception->getTraceAsString()];
+        }
         if ($failedActivitySequence !== null && $failedActivityExecutionId !== null) {
             $command['failed_step_sequence'] = $failedActivitySequence;
             $command['failed_activity_execution_id'] = $failedActivityExecutionId;
