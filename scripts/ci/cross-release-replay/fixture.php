@@ -24,6 +24,10 @@ const FAMILIES = [
     'version-marker', 'saga-compensation', REORDER,
 ];
 
+final class ReplayFixtureFailure extends RuntimeException
+{
+}
+
 function jsonLine(mixed $value): void
 {
     echo json_encode($value, JSON_THROW_ON_ERROR), PHP_EOL;
@@ -37,8 +41,8 @@ function readJson(string $path): array
 function client(string $tokenPath): Client
 {
     $endpoint = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
-    if (!is_string($endpoint) || !preg_match('#^http://127\.0\.0\.1:[0-9]+$#D', $endpoint)) {
-        throw new RuntimeException('The specimen requires an isolated loopback Native runtime.');
+    if (!is_string($endpoint) || !preg_match('#^http://127\.0\.0\.1:\d+$#D', $endpoint)) {
+        throw new ReplayFixtureFailure('The specimen requires an isolated loopback Native runtime.');
     }
     $token = trim((string) file_get_contents($tokenPath));
 
@@ -59,7 +63,7 @@ function compensate(WorkflowContext $context): string
     } catch (ChildWorkflowFailed) {
         return $context->activity(ECHO_ACTIVITY, ['compensated']);
     }
-    throw new RuntimeException('The fixture child unexpectedly succeeded.');
+    throw new ReplayFixtureFailure('The fixture child unexpectedly succeeded.');
 }
 
 function waitForUpdate(WorkflowContext $context): array
@@ -121,7 +125,7 @@ function runWorker(Client $client, string $identifier, ?string $negativeResult):
     $codec = new AvroPayloadCodec();
     $control = $negativeResult === null ? null : $codec->decodeEnvelope(readJson($negativeResult));
     if ($negativeResult !== null && $control !== 'second') {
-        throw new RuntimeException('Invalid synthetic reorder value.');
+        throw new ReplayFixtureFailure('Invalid synthetic reorder value.');
     }
     $worker = new Worker(
         $client,
@@ -144,7 +148,7 @@ function runWorker(Client $client, string $identifier, ?string $negativeResult):
         $worker->registerActivity($activity, static fn (ActivityContext $_, mixed $input): mixed => $input);
     }
     $worker->registerWorkflow(FAILING_CHILD, static function (WorkflowContext $_): never {
-        throw new RuntimeException('Fixture child failure.');
+        throw new ReplayFixtureFailure('Fixture child failure.');
     });
     foreach (FAMILIES as $family) {
         $worker->registerWorkflow($family, handler($family, $codec, $family === REORDER ? $control : null));
@@ -163,9 +167,12 @@ function replay(array $history): array
     $workflow = $history['workflow'] ?? [];
     $family = $fixture ? REORDER : $workflow['workflow_type'];
     $rawInput = $history['payloads']['arguments']['data'] ?? null;
-    $input = $fixture ? [] : (is_string($rawInput) ? $codec->decode($rawInput) : $codec->decodeEnvelope($rawInput));
+    $input = [];
+    if (!$fixture) {
+        $input = is_string($rawInput) ? $codec->decode($rawInput) : $codec->decodeEnvelope($rawInput);
+    }
     if (!is_array($input)) {
-        throw new RuntimeException('Expected positional fixture workflow input.');
+        throw new ReplayFixtureFailure('Expected positional fixture workflow input.');
     }
     $observation = null;
     try {
@@ -190,7 +197,7 @@ function replay(array $history): array
     ];
 }
 
-require $argv[1];
+require_once $argv[1];
 $operation = $argv[2];
 $arguments = array_slice($argv, 3);
 if ($operation === 'replay') {
@@ -219,5 +226,5 @@ switch ($operation) {
         jsonLine($runtime->updateWorkflow($arguments[0], 'record', ['update-result'], waitTimeoutSeconds: 10, runId: $arguments[1]));
         break;
     default:
-        throw new RuntimeException('Unknown fixture operation.');
+        throw new ReplayFixtureFailure('Unknown fixture operation.');
 }

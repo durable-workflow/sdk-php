@@ -16,7 +16,7 @@ REGISTRY = "packagist"
 SOURCE = "https://github.com/durable-workflow/sdk-php.git"
 DIST = "https://api.github.com/repos/durable-workflow/sdk-php/zipball/"
 INDEX = "https://repo.packagist.org/p2/durable-workflow/sdk.json"
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
 REVISION = re.compile(r"[a-f0-9]{40}")
 CHECKSUM = re.compile(r"[a-f0-9]{64}")
 ARCHIVE_LIMIT = 32 * 1024 * 1024
@@ -68,7 +68,7 @@ def registry_revision(version, row):
         raise RuntimeError(f"Packagist source and distribution identities differ for {version}")
     tag = f"refs/tags/{version}"
     response = subprocess.check_output(
-        ["git", "-c", "credential.helper=", "ls-remote", SOURCE, tag, f"{tag}^{{}}"],
+        ["git", "-c", "credential.helper=", "ls-remote", "--tags", SOURCE],
         text=True, timeout=25, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     )
     refs = {ref: checksum for checksum, ref in (line.split() for line in response.splitlines())}

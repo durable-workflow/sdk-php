@@ -1,3 +1,4 @@
+from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -34,11 +35,12 @@ class QualificationTest(unittest.TestCase):
     def test_distribution_checksum_drift_refuses_the_archive(self):
         revision = "a" * 40
         old = b"retained zip"
+        fingerprint = sha256(old).hexdigest()
         with patch.object(package, "urlopen", return_value=BytesIO(old)):
-            self.assertEqual((old, sha256(old).hexdigest()), package.read_distribution(revision, sha256(old).hexdigest()))
+            self.assertEqual((old, fingerprint), package.read_distribution(revision, fingerprint))
         with patch.object(package, "urlopen", return_value=BytesIO(b"changed zip")):
             with self.assertRaisesRegex(RuntimeError, "checksum differs"):
-                package.read_distribution(revision, sha256(old).hexdigest())
+                package.read_distribution(revision, fingerprint)
 
     def test_distribution_must_name_the_tag_commit(self):
         revision = "a" * 40
@@ -57,13 +59,15 @@ class QualificationTest(unittest.TestCase):
         data = BytesIO()
         with ZipFile(data, "w") as archive:
             archive.writestr("sdk/composer.json", json.dumps(metadata))
-        self.assertEqual(metadata, package.archive_metadata(data.getvalue(), "3.44.0"))
+        normal = data.getvalue()
+        self.assertEqual(metadata, package.archive_metadata(normal, "3.44.0"))
         with self.assertRaisesRegex(RuntimeError, "does not identify"):
-            package.archive_metadata(data.getvalue(), "3.45.0")
+            package.archive_metadata(normal, "3.45.0")
         with ZipFile(data, "a") as archive:
             archive.writestr("sdk/../other", "fixture")
+        unsafe = data.getvalue()
         with self.assertRaisesRegex(RuntimeError, "unsafe PHP SDK archive"):
-            package.archive_metadata(data.getvalue(), "3.44.0")
+            package.archive_metadata(unsafe, "3.44.0")
 
     def test_retained_set_is_bound_to_registry_commit_and_runtime(self):
         with TemporaryDirectory() as temporary:
@@ -90,13 +94,35 @@ class QualificationTest(unittest.TestCase):
         }
         worker = run.command(consumer, "sdk-rust-replay-test", environment, "worker", ("local-worker",))
         worker_args = worker[worker.index(consumer.image) + 1:]
-        self.assertEqual(worker_args, [
+        self.assertEqual([
             "php", "/app/fixture/fixture.php", "/app/consumer/vendor/autoload.php",
             "worker", "/app/fixture-token", "local-worker",
-        ])
-        replay = run.command(consumer, "sdk-rust-replay-test", {}, "replay", ("/tmp/history.json",))
-        self.assertEqual(replay[replay.index("--network") + 1], "none")
-        self.assertEqual(replay[-1], "/app/history.json")
+        ], worker_args)
+        replay = run.command(consumer, "sdk-rust-replay-test", {}, "replay", (), data=Path("/tmp/control"))
+        self.assertEqual("none", replay[replay.index("--network") + 1])
+        self.assertEqual("/app/replay-data/history.json", replay[-1])
+
+    def test_candidate_cannot_change_the_first_activity_arguments(self):
+        family = "single-activity"
+        original = {
+            "checkpoint_history_sequence": 6,
+            "decisions": [{"commands": [{"authored": {"arguments": "original"}}]}],
+            "terminal": {"status": "completed", "result": "unchanged"},
+        }
+        candidate = deepcopy(original)
+        candidate["decisions"][0]["commands"][0]["authored"]["arguments"] = "changed"
+        baseline = {"cases": {family: original}}
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            with (
+                patch.object(run, "prepare", return_value=({}, {})),
+                patch.object(run, "finish", return_value={}),
+                patch.object(run, "decision_record", return_value=candidate),
+                patch.object(run, "assert_replay") as offline,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "differs from the retained predecessor"):
+                    run.record_cases("candidate", "predecessor", {}, output, [family], baseline)
+                offline.assert_not_called()
 
 
 if __name__ == "__main__":
