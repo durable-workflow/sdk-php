@@ -11,6 +11,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\Exception\CodecException;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\FailureReportLimiter;
@@ -3239,7 +3240,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'sequence' => $sequence,
                 'stack_trace' => $stackTrace,
                 'selection_handle' => $selectionChildAwait,
-                'codec_error' => $codecError,
+                'codec_error' => HistoryPayloadTypeMismatch::normalizeCodecError($codecError),
             ], static fn (mixed $value): bool => $value !== null),
         ]);
     }

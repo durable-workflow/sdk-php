@@ -29,15 +29,27 @@ final class HistoryPayloadTypeMismatch extends DurableWorkflowException
     /** Bytes this worker cannot decode or open, such as another codec or a missing protection key. */
     public const PAYLOAD_DECODE_FAILED = 'payload_decode_failed';
 
+    public readonly string $codecError;
+
     public function __construct(
         public readonly string $event,
         public readonly ?int $sequence,
-        public readonly string $codecError = self::PAYLOAD_DECODE_FAILED,
+        string $codecError = self::PAYLOAD_DECODE_FAILED,
     ) {
+        $this->codecError = self::normalizeCodecError($codecError) ?? self::PAYLOAD_DECODE_FAILED;
         parent::__construct(sprintf(
             '%s payload at history sequence %s could not be decoded by this worker.',
             $event,
             $sequence === null ? 'unknown' : (string) $sequence,
         ));
+    }
+
+    /** @internal Only portable, value-free codes may appear in task failure reports. */
+    public static function normalizeCodecError(?string $codecError): ?string
+    {
+        return match ($codecError) {
+            self::VALUE_KIND_MISMATCH, self::EXTERNAL_PAYLOAD_SHA256_MISMATCH, self::PAYLOAD_DECODE_FAILED => $codecError,
+            default => null,
+        };
     }
 }
