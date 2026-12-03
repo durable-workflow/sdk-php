@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.45.0] - 2026-12-03
+
 ### Upgrade
 
 - Workflow starts no longer default to a ten-minute run timeout and a one-hour
@@ -13,6 +15,9 @@ project follows [Semantic Versioning](https://semver.org/).
   explicitly, for example `runTimeoutSeconds: 600` and
   `executionTimeoutSeconds: 3600`, including in Laravel `WorkflowStartOptions`
   (#576).
+- A custom client bound to `WorkflowClientInterface` in Laravel keeps the
+  3600-second execution and 600-second run fallback until it implements
+  `WorkflowClientWithOptionalTimeouts` (#576).
 
 ### Added
 
@@ -2354,7 +2359,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.44.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.45.0...HEAD
+[3.45.0]: https://github.com/durable-workflow/sdk-php/compare/3.44.0...3.45.0
 [3.44.0]: https://github.com/durable-workflow/sdk-php/compare/3.43.0...3.44.0
 [3.43.0]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...3.43.0
 [3.42.1]: https://github.com/durable-workflow/sdk-php/compare/3.42.0...3.42.1
