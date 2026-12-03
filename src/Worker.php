@@ -12,6 +12,7 @@ use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\FailureReportRefused;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidWorkerDefinition;
 use DurableWorkflow\Exception\LocalActivityTimedOut;
@@ -20,6 +21,7 @@ use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
 use DurableWorkflow\Exception\SagaCompensationFailed;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
+use DurableWorkflow\Exception\UpdateArgumentDecodeFailed;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
@@ -2578,7 +2580,7 @@ final class Worker
                             } else {
                                 $this->diagnoseWorkflowWait($task, $commands);
                             }
-                        } catch (ActivityResultTypeMismatch|NonDeterministicWorkflow|WorkflowClaimAborted $exception) {
+                        } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|WorkflowClaimAborted $exception) {
                             throw $exception;
                         } catch (Throwable $exception) {
                             if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
@@ -2787,14 +2789,17 @@ final class Worker
                         match (true) {
                             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch => $failure->reason,
                             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
+                            $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
                             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
                             default => null,
                         },
                         match (true) {
-                            $failure instanceof NonDeterministicWorkflow, $failure instanceof ActivityResultTypeMismatch => $failure->sequence,
+                            $failure instanceof NonDeterministicWorkflow, $failure instanceof ActivityResultTypeMismatch,
+                            $failure instanceof HistoryPayloadTypeMismatch => $failure->sequence,
                             default => null,
                         },
-                        $failure instanceof NonDeterministicWorkflow || $this->client->payloadProtection() !== null
+                        $failure instanceof NonDeterministicWorkflow || $failure instanceof HistoryPayloadTypeMismatch
+                            || $this->client->payloadProtection() !== null
                             ? null : $failure->getTraceAsString(),
                     );
                 },
@@ -5575,24 +5580,71 @@ final class Worker
             $history,
             $task,
         );
-        $arguments = $this->decodeArguments($accepted['arguments'] ?? $task['arguments'] ?? null, 'update_input');
+        $bound = false;
         try {
+            $arguments = $this->bindUpdateArguments(
+                $handler, $workflowType, $updateName, $accepted['arguments'] ?? $task['arguments'] ?? null,
+            );
+            $bound = true;
+
             return [
                 'type' => 'complete_update',
                 'update_id' => $updateId,
                 'result' => $this->client->payloadCodec()->envelope($handler($context, ...$arguments)),
             ];
         } catch (Throwable $exception) {
+            if (!$bound) {
+                // Caller input, not a worker fault: settle the update with fixed text and keep the run moving.
+                $exception = self::updateArgumentRefusal($exception, $workflowType, $updateName);
+            }
             $this->handlerFailure('update', "{$workflowType}.{$updateName}", $exception);
+
             return [
                 'type' => 'fail_update',
                 'update_id' => $updateId,
-                'message' => $this->client->payloadProtection() === null
-                    ? $exception->getMessage() : 'Protected update failed.',
-                'exception_type' => $exception::class,
+                'message' => match (true) {
+                    $exception instanceof UpdateArgumentDecodeFailed => UpdateArgumentDecodeFailed::MESSAGE,
+                    $this->client->payloadProtection() === null => $exception->getMessage(),
+                    default => 'Protected update failed.',
+                },
+                'exception_type' => $exception instanceof UpdateArgumentDecodeFailed
+                    ? UpdateArgumentDecodeFailed::REASON : $exception::class,
                 'non_retryable' => true,
             ];
         }
+    }
+
+    /**
+     * Turn an undecodable or unbindable claimed update input into its fixed refusal.
+     * Anything else, including a missing payload key, stays a workflow-task fault.
+     */
+    private static function updateArgumentRefusal(Throwable $exception, string $workflowType, string $updateName): UpdateArgumentDecodeFailed
+    {
+        if (!($exception instanceof CodecException || $exception instanceof PayloadProtectionException
+            || $exception instanceof WorkflowEntryArgumentsMismatch) || self::isPayloadProtectionUnavailable($exception)) {
+            throw $exception;
+        }
+
+        return new UpdateArgumentDecodeFailed($workflowType, $updateName);
+    }
+
+    /**
+     * Decode an update's argument envelope and bind it to the handler's declared parameters.
+     *
+     * @return list<mixed>
+     */
+    private function bindUpdateArguments(callable $handler, string $workflowType, string $updateName, mixed $raw): array
+    {
+        return WorkflowEntryArguments::validate(
+            $handler, $this->decodeArguments($raw, 'update_input'), "{$workflowType}.{$updateName}",
+        );
+    }
+
+    /** Key or protection outages belong to this worker, not to the recorded payload. */
+    private static function isPayloadProtectionUnavailable(Throwable $exception): bool
+    {
+        return $exception instanceof PayloadProtectionException
+            && in_array($exception->getMessage(), ['payload_key_unavailable', 'payload_protection_unavailable'], true);
     }
 
     /**

@@ -6,6 +6,21 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- When a new update's argument envelope doesn't decode, or its arguments don't
+  match the handler's declared parameter types, the worker fails that update
+  instead of the workflow task. The update failure has exception type
+  `update_argument_decode_failed` and a fixed message that never includes the
+  submitted value. The handler doesn't run, and the workflow run continues.
+- When `signals()` or `updates()` reads a committed payload that this worker
+  can't decode or open, the workflow task now fails with
+  `payload_type_mismatch` and that event's integer history sequence, instead
+  of failing the workflow run. The failure is fenced to the claimed task,
+  workflow code can't catch it, and its fixed message never includes the
+  payload or the workflow or message name. The run stays open for a
+  compatible worker.
+
 ## [3.43.0] - 2026-12-03
 
 ### Upgrade

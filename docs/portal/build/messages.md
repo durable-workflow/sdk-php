@@ -157,6 +157,18 @@ This read requires the `update_outcome_reads` capability (native Server 3.6 and 
 
 A pending read preserves the stable update ID. The producer may omit the original request key on this GET path; `$pending->requestId` is then an empty string for an unknown key. Continue with `updateOutcome()` and that update ID. Never submit another update using an empty, inferred or internal hashed key.
 
+### Update input the handler can't accept
+
+The worker decodes a new update's arguments and checks them against the handler's declared parameter types before it calls the handler. If the envelope doesn't decode, or a value doesn't match its parameter, the worker fails that update. It doesn't fail the workflow task. The caller's `UpdateFailed` has exception type `update_argument_decode_failed` and a fixed message that never contains the submitted value, with or without payload protection. The run continues, and later updates and workflow tasks proceed normally.
+
+An exception thrown by the handler after its arguments bind is still the handler's own failure. It reports the exception's class and message, or a fixed message under payload protection.
+
+### Committed signals and updates the worker can't decode
+
+Workflow code reads committed signal and update arguments from history through `signals()` and `updates()`. Replay never runs update handlers, so removing, retyping or changing a handler later doesn't affect runs that already recorded its updates.
+
+If this worker can't decode or open a recorded signal or update payload, for example because it was written under a payload key or codec this worker doesn't have, the workflow task fails with `failure.reason` `payload_type_mismatch` and that event's history sequence as an integer. The failure is fenced to the claimed task, and the run stays open for a compatible worker. Workflow code can't catch this failure, and its message is fixed text that never includes the payload, the workflow type or the message name.
+
 ## Follow run transitions deliberately
 
 Ordinary handle methods target the current run. `signalSelectedRun()`, `querySelectedRun()`, and `updateSelectedRun()` preserve the selected run guard. Choose selected-run methods for administrative tools whose answer must refer to one immutable run.

@@ -1,0 +1,142 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-update-committed-history-recovery",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.update-committed-history",
+    "input": [
+      "default",
+      "vector-key-1",
+      "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    ]
+  },
+  "history": [
+    {
+      "sequence": 1,
+      "event_type": "StartAccepted",
+      "payload": {}
+    },
+    {
+      "sequence": 2,
+      "event_type": "WorkflowStarted",
+      "payload": {
+        "workflow_type": "golden.update-committed-history"
+      }
+    },
+    {
+      "sequence": 3,
+      "event_type": "TimerScheduled",
+      "payload": {
+        "sequence": 1,
+        "delay_seconds": 10
+      }
+    },
+    {
+      "sequence": 4,
+      "event_type": "UpdateAccepted",
+      "payload": {
+        "update_id": "reject-1",
+        "update_name": "reject-input",
+        "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-reject-1",
+        "arguments": {
+          "codec": "avro",
+          "blob": "wwHioz3/VYAiNwwCBP7//////////wEA"
+        }
+      }
+    },
+    {
+      "sequence": 5,
+      "event_type": "UpdateCompleted",
+      "payload": {
+        "update_id": "reject-1",
+        "update_name": "reject-input",
+        "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-reject-1",
+        "failure_id": "failure-reject-1",
+        "exception_type": "update_argument_decode_failed",
+        "message": "PHP update arguments could not be decoded for the registered handler."
+      }
+    },
+    {
+      "sequence": 6,
+      "event_type": "MessageCursorAdvanced",
+      "payload": {}
+    },
+    {
+      "sequence": 7,
+      "event_type": "UpdateAccepted",
+      "payload": {
+        "update_id": "record-1",
+        "update_name": "record",
+        "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-record-1",
+        "arguments": {
+          "codec": "avro",
+          "blob": "wwELpww/1sMRygIseGNoYWNoYTIwcG9seTEzMDUtaWV0Zhh2ZWN0b3Ita2V5LTEw+Xe0vB9boAVR/LtPw0EoEsPIQAJ2QP/NUMtnjmT/PP0gDCXeDg3Yt9q0UnpFhfDVR/jBam8duq2j562Mub69q2k="
+        }
+      }
+    },
+    {
+      "sequence": 8,
+      "event_type": "UpdateApplied",
+      "payload": {
+        "update_id": "record-1",
+        "update_name": "record",
+        "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-record-1"
+      }
+    },
+    {
+      "sequence": 9,
+      "event_type": "UpdateCompleted",
+      "payload": {
+        "update_id": "record-1",
+        "update_name": "record",
+        "workflow_run_id": "run-fixture",
+        "workflow_command_id": "command-record-1",
+        "result": {
+          "codec": "avro",
+          "blob": "wwELpww/1sMRygIseGNoYWNoYTIwcG9seTEzMDUtaWV0Zhh2ZWN0b3Ita2V5LTEwf4MdwGtVyyNuE+CTI1vRCMDExRZkcr/GSsfGU0RVvVLNzVgBPUXfXJZCoFU1zxcStdoWw0seDzpbQW+gNas="
+        }
+      }
+    },
+    {
+      "sequence": 10,
+      "event_type": "MessageCursorAdvanced",
+      "payload": {}
+    },
+    {
+      "sequence": 11,
+      "event_type": "TimerFired",
+      "payload": {
+        "sequence": 1,
+        "delay_seconds": 10
+      }
+    }
+  ],
+  "expected": {
+    "task_failure": {
+      "type": "DurableWorkflow\\Exception\\HistoryPayloadTypeMismatch",
+      "reason": "payload_type_mismatch",
+      "sequence": 7,
+      "message": "PHP workflow task execution failed: UpdateAccepted payload at history sequence 7 could not be decoded by this worker."
+    },
+    "claimed_update": {
+      "type": "fail_update",
+      "update_id": "record-1",
+      "exception_type": "update_argument_decode_failed",
+      "message": "PHP update arguments could not be decoded for the registered handler.",
+      "non_retryable": true
+    },
+    "recovered": {
+      "type": "complete_workflow",
+      "value_golden_case": "long_max",
+      "update_handler_calls": 0
+    }
+  }
+}

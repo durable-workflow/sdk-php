@@ -579,6 +579,7 @@ final class ReplayRegressionConsumer
             'golden.catchable-command-payload',
             'golden.activity-result-kind-mismatch',
             'golden.protected-activity-result-kind-mismatch',
+            'golden.update-committed-history',
             'golden.local-activity-exact-retry-type',
             'golden.local-activity-argument-mismatch',
             'golden.local-activity-failure-details',
