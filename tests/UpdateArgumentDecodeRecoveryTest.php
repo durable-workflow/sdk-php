@@ -250,6 +250,41 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         self::assertFixedFaultText($requests);
     }
 
+    /**
+     * Workflow code that catches the fault and then diverges from history.
+     *
+     * @return iterable<string, array{\Closure(WorkflowContext): mixed}>
+     */
+    public static function divergingAfterCatch(): iterable
+    {
+        yield 'a different timer' => [static fn (WorkflowContext $context): mixed => $context->sleep(99)];
+        yield 'an activity where history has a timer' => [static fn (WorkflowContext $context): mixed => $context->activity('fallback')];
+        yield 'returning before the recorded timer' => [static fn (WorkflowContext $context): mixed => null];
+    }
+
+    /** @param \Closure(WorkflowContext): mixed $diverge */
+    #[DataProvider('divergingAfterCatch')]
+    public function testDivergingAfterCatchingTheFaultStillReportsTheDecodeFault(\Closure $diverge): void
+    {
+        $record = self::$fixture['input']['committed_update'];
+        $requests = $this->runResumedTask(
+            $this->compatibleHandlers(),
+            history: $this->historyWithRecordArguments(['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)]),
+            workflow: static function (WorkflowContext $context) use ($record, $diverge): array {
+                try {
+                    return ['Value' => $context->updates($record)[0][0] ?? null];
+                } catch (\Throwable) {
+                    $diverge($context);
+
+                    return ['Value' => 'diverged'];
+                }
+            },
+        );
+
+        $this->assertFencedFault($requests, self::$fixture['expected']['committed_history']);
+        self::assertFixedFaultText($requests);
+    }
+
     public function testUndecodableCommittedSignalFaultsTheTaskAtItsReceipt(): void
     {
         $history = $this->history();

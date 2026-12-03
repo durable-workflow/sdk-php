@@ -1281,9 +1281,14 @@ final class Replayer
                 $mismatch->recordWorkflowSource($source);
             }
 
-            throw $mismatch;
+            throw self::historyPayloadFault($context) ?? $mismatch;
         } catch (Throwable $failure) {
             throw self::historyPayloadFault($context) ?? $failure;
+        }
+        // Workflow code that caught the fault and then ended early must not look like a history mismatch.
+        $fault = self::historyPayloadFault($context);
+        if ($fault !== null) {
+            throw $fault;
         }
 
         $this->assertCancellationConsumed($cancellation, $cancellationConsumed);
@@ -1436,7 +1441,7 @@ final class Replayer
             }
         }
 
-        throw $failure;
+        throw self::historyPayloadFault($context) ?? $failure;
     }
 
     /** @param list<array<string, mixed>> $commands */
