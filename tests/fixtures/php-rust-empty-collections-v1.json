@@ -1,0 +1,67 @@
+{
+  "schema": "durable-workflow.php-rust-empty-collections.v1",
+  "arguments": [
+    [],
+    {},
+    null,
+    {
+      "042": "padded",
+      "42": "answer"
+    },
+    {
+      "list": [],
+      "map": {},
+      "none": null
+    }
+  ],
+  "wire_base64": "wwHioz3/VYAiNwwKDAAOAAAOBAYwNDIKDHBhZGRlZAQ0MgoMYW5zd2VyAA4GCGxpc3QMAAZtYXAOAAhub25lAAAA",
+  "expected": {
+    "untyped_kinds": [
+      "list",
+      "map",
+      "null",
+      "map",
+      "map"
+    ],
+    "rust": {
+      "bound_arguments": [
+        {},
+        {},
+        null,
+        {
+          "042": "padded",
+          "42": "answer"
+        },
+        {
+          "list": [],
+          "map": {},
+          "none": null
+        }
+      ]
+    },
+    "php": {
+      "array_parameter": [],
+      "numeric_array_keys": [
+        "042",
+        42
+      ],
+      "numeric_map_pairs": [
+        [
+          "042",
+          "padded"
+        ],
+        [
+          "42",
+          "answer"
+        ]
+      ]
+    }
+  },
+  "nonempty_list_as_map": {
+    "value": [
+      "item"
+    ],
+    "wire_base64": "wwHioz3/VYAiNwwCCghpdGVtAA==",
+    "rust_error": "avro_value_type_mismatch"
+  }
+}
