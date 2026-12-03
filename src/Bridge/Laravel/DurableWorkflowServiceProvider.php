@@ -31,9 +31,13 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
         LaravelPlatform::assertSupported($version, PHP_VERSION_ID);
 
         $configuration = $this->app->make('config');
+        $hasApplicationConfiguration = $configuration->has('durable-workflow');
         $discovery = $configuration->get('durable-workflow.discover', []);
         $this->mergeConfigFrom($this->configPath(), 'durable-workflow');
-        $configuration->set('durable-workflow.discover', $discovery);
+        if ($hasApplicationConfiguration) {
+            // An existing configuration without discovery uses its explicit handler list.
+            $configuration->set('durable-workflow.discover', $discovery);
+        }
 
         $this->app->singleton(ServiceConfiguration::class, function (): ServiceConfiguration {
             $values = $this->app->make('config')->get('durable-workflow', []);

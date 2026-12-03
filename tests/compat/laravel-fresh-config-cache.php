@@ -235,8 +235,9 @@ function laravelFreshRunChild(string $basePath, string $role): void
     throw new RuntimeException('Unknown fresh Laravel role process.');
 }
 
-function laravelFreshAssertContainsNoCredentials(string $cachePath): void
+function laravelFreshAssertCachedConfiguration(string $basePath): void
 {
+    $cachePath = $basePath.'/bootstrap/cache/config.php';
     $contents = file_get_contents($cachePath);
     if (!is_string($contents)) {
         throw new RuntimeException('Fresh Laravel did not produce a readable configuration cache.');
@@ -260,6 +261,9 @@ function laravelFreshAssertContainsNoCredentials(string $cachePath): void
         || isset($configuration['durable-workflow']['credentials'])
     ) {
         throw new RuntimeException('Fresh Laravel cached Durable Workflow credentials.');
+    }
+    if (($configuration['durable-workflow']['discover'] ?? null) !== [$basePath.'/app/Workflows', $basePath.'/app/Activities']) {
+        throw new RuntimeException('Fresh Laravel did not cache the default handler directories without a published config.');
     }
 }
 
@@ -336,7 +340,7 @@ if (($argv[2] ?? null) === '--assert-invalid-handoff') {
     throw new RuntimeException('Fresh Laravel accepted an invalid explicit process credential handoff.');
 }
 if (($argv[2] ?? null) === '--assert-cache') {
-    laravelFreshAssertContainsNoCredentials($basePath.'/bootstrap/cache/config.php');
+    laravelFreshAssertCachedConfiguration($basePath);
     exit(0);
 }
 if (($argv[2] ?? null) === '--child') {
