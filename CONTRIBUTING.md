@@ -22,6 +22,13 @@ Protocol versions and the supported Server baseline are separate compatibility
 declarations. Align release metadata before tagging a stable patch, even when
 development previously reserved a future prerelease.
 
+Stable release PRs run cross-release replay as part of the required
+`package-smoke` job when they change `product-train`. After the merge,
+dispatch CI on the exact `main` commit with `cross_release_replay=true`.
+Before handing off the tag, require the successful run and confirm that
+`identity.json` in its artifact names the exact tag commit and version. See
+the [replay gate and corpus upkeep](scripts/ci/cross-release-replay/README.md).
+
 Replay and payload-codec fixes also follow the organization
 [regression-corpus contract](https://github.com/durable-workflow/.github/tree/main/regression-corpus).
 A replay fix adds one minimal history or command-sequence JSON fixture under
