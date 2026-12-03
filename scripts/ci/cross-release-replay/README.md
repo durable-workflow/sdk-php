@@ -20,19 +20,22 @@ Both package versions produce the six cases, and both complete decision
 records must match the retained predecessor. Each consumer replays the
 other package's export offline and replaces the other package's live
 worker after the recorded condition-wait checkpoint. The original run
-identity and history prefix persist through the handoff. The reorder
+identity and history prefix persist through the handoff. Workers use the
+fixed container paths `/app/fixture` and `/app/consumer`, so retained
+failure traces are independent of the host checkout. The reorder
 control feeds the second recorded activity result at the first result
 boundary in the live fixture and at the matching recorded position in
 the offline export. Both report the same portable shape mismatch.
 
-To reproduce the gate, use Linux with Docker, Python 3.11+, PHP 8.3 with
-`pcntl` and Composer. Use an isolated workspace and the pinned shared
-corpus commit in `.github/workflows/ci.yml`.
+To reproduce the gate, use Linux with Docker, Python 3.11+, Composer and
+the inspected image ID of the PHP 8.3 CI runtime. Use an isolated workspace
+and the pinned shared corpus commit in `.github/workflows/ci.yml`.
 
 ```sh
 python3 -I -S -B scripts/ci/cross-release-replay/qualify.py \
   --corpus "$CORPUS/conformance/cross-release-replay" \
   --corpus-revision "$CORPUS_REVISION" \
+  --php-image "$PHP_IMAGE_ID" \
   --version "$VERSION" --candidate-revision "$TAG_COMMIT" \
   --out "$REPLAY_EVIDENCE"
 ```

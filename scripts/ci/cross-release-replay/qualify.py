@@ -82,6 +82,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", required=True, type=Path)
     parser.add_argument("--corpus-revision", required=True)
+    parser.add_argument("--php-image", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--candidate-revision", required=True)
     parser.add_argument("--candidate-sha256")
@@ -128,6 +129,7 @@ def main():
         subprocess.run([
             sys.executable, "-I", "-S", "-B", str(HERE / "run.py"),
             "--image", "ghcr.io/durable-workflow/server@" + NATIVE_INDEX,
+            "--php-image", args.php_image,
             "--first", str(old), "--second", str(new),
             "--contract", str(contract), "--out", str(capture),
             *([] if bootstrap else ["--retained", str(retained)]),

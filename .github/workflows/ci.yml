@@ -1467,6 +1467,7 @@ jobs:
           fi
           python3 -I -S -B scripts/ci/cross-release-replay/qualify.py \
             --corpus "$corpus" --corpus-revision "$CORPUS_REVISION" \
+            --php-image "$SDK_PHP_CI_IMAGE" \
             --version "$REPLAY_VERSION" --candidate-revision "$REPLAY_REVISION" \
             --out build/php-cross-release-replay "${args[@]}"
       - name: Upload replay receipts and candidate history set

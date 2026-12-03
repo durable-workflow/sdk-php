@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 import package
 import qualify
+import run
 
 
 class QualificationTest(unittest.TestCase):
@@ -80,6 +81,22 @@ class QualificationTest(unittest.TestCase):
             self.assertEqual("b" * 64, qualify.retained_identity(directory, "3.44.0", revision))
             with self.assertRaisesRegex(RuntimeError, "differs from the registry tag"):
                 qualify.retained_identity(directory, "3.44.0", "c" * 40)
+
+    def test_worker_and_offline_replay_use_neutral_container_paths(self):
+        consumer = run.Consumer(Path("/home/build/package/vendor/autoload.php"), "sha256:" + "a" * 64)
+        environment = {
+            "DW_REPLAY_TOKEN_FILE": "/tmp/fixture-token",
+            "DURABLE_WORKFLOW_RUNTIME_URL": "http://127.0.0.1:8080",
+        }
+        worker = run.command(consumer, "sdk-rust-replay-test", environment, "worker", ("local-worker",))
+        worker_args = worker[worker.index(consumer.image) + 1:]
+        self.assertEqual(worker_args, [
+            "php", "/app/fixture/fixture.php", "/app/consumer/vendor/autoload.php",
+            "worker", "/app/fixture-token", "local-worker",
+        ])
+        replay = run.command(consumer, "sdk-rust-replay-test", {}, "replay", ("/tmp/history.json",))
+        self.assertEqual(replay[replay.index("--network") + 1], "none")
+        self.assertEqual(replay[-1], "/app/history.json")
 
 
 if __name__ == "__main__":

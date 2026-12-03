@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
@@ -29,6 +30,12 @@ ACTIVITY_OPTIONS = (
     "queue", "local_activity", "retry_policy", "cancellation_policy", "start_to_close_timeout",
     "schedule_to_start_timeout", "schedule_to_close_timeout", "heartbeat_timeout",
 )
+
+
+@dataclass(frozen=True)
+class Consumer:
+    autoload: Path
+    image: str
 
 
 def write_json(path, value):
@@ -90,18 +97,48 @@ def native(image):
                 time.sleep(0.2)
 
 
-def command(autoload, env, operation, arguments):
-    argv = ["php", str(FIXTURE), str(autoload), operation]
-    if operation != "replay":
-        argv.append(env["DW_REPLAY_TOKEN_FILE"])
-    return [*argv, *arguments]
+def command(consumer, name, env, operation, arguments):
+    # Failure stack traces are retained verbatim. Always use neutral paths
+    # for both worker code and installed SDK files.
+    mounts = [
+        (FIXTURE.parent, "/app/fixture"),
+        (consumer.autoload.parent.parent, "/app/consumer"),
+    ]
+    argv = ["php", "/app/fixture/fixture.php", "/app/consumer/vendor/autoload.php", operation]
+    network = "none"
+    runtime = []
+    if operation == "replay":
+        mounts.append((Path(arguments[0]).resolve(), "/app/history.json"))
+        argv.append("/app/history.json")
+    else:
+        network = "host"
+        endpoint = env["DURABLE_WORKFLOW_RUNTIME_URL"]
+        if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", endpoint):
+            raise RuntimeError("fixture endpoint must be disposable loopback Native")
+        runtime = ["--env", f"DURABLE_WORKFLOW_RUNTIME_URL={endpoint}"]
+        mounts.append((Path(env["DW_REPLAY_TOKEN_FILE"]), "/app/fixture-token"))
+        argv.append("/app/fixture-token")
+        if operation == "worker" and len(arguments) == 2:
+            mounts.append((Path(arguments[1]).resolve(), "/app/control.json"))
+            arguments = (arguments[0], "/app/control.json")
+        argv.extend(arguments)
+    return [
+        "docker", "run", "--rm", "--init", "--name", name, "--network", network,
+        "--user", f"{os.getuid()}:{os.getgid()}", "--cpus", "1", "--memory", "512m",
+        "--pids-limit", "128", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--read-only", "--tmpfs", "/tmp:rw,size=64m", "--workdir", "/app",
+        *runtime, *(arg for mount, target in mounts for arg in ("--mount", f"type=bind,src={mount},dst={target},readonly")),
+        consumer.image, *argv,
+    ]
 
 
-def invoke(autoload, env, *args):
-    response = subprocess.run(
-        command(autoload, env, args[0], args[1:]), text=True, capture_output=True,
-        env={**os.environ, **env}, timeout=25,
-    )
+def invoke(consumer, env, *args):
+    name = f"sdk-rust-php-replay-cli-{uuid4().hex[:12]}"
+    try:
+        response = subprocess.run(command(consumer, name, env, args[0], args[1:]), text=True, capture_output=True, timeout=25)
+    except subprocess.TimeoutExpired:
+        docker("stop", "-t", "3", name, check=False)
+        raise RuntimeError(f"fixture {args[0]} timed out") from None
     if response.returncode:
         message = response.stderr.strip()
         if token := env.get("DW_REPLAY_TOKEN_FILE"):
@@ -119,11 +156,12 @@ def read_worker_line(stream):
 
 
 @contextmanager
-def worker(autoload, env, control=None):
+def worker(consumer, env, control=None):
     worker_id = "php-replay-" + uuid4().hex[:12]
+    name = "sdk-rust-" + worker_id
     arguments = [worker_id, str(control)] if control else [worker_id]
     with subprocess.Popen(
-        command(autoload, env, "worker", arguments), env={**os.environ, **env},
+        command(consumer, name, env, "worker", arguments),
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     ) as process:
         try:
@@ -134,12 +172,14 @@ def worker(autoload, env, control=None):
                 raise RuntimeError(f"{worker_id} exited before the handoff")
         finally:
             if process.poll() is None:
-                process.terminate()
+                docker("stop", "-t", "5", name, check=False)
             try:
                 process.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
+            if docker("ps", "-aq", "--filter", f"name=^{name}$"):
+                raise RuntimeError("disposable PHP worker container was not removed")
 
 
 def wait_export(binary, env, run, predicate):
@@ -404,14 +444,17 @@ def run_reorder(producer, consumer, env, directory, retained=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
+    parser.add_argument("--php-image", required=True)
     parser.add_argument("--contract", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--first", type=Path, required=True)
     parser.add_argument("--second", type=Path, required=True)
     parser.add_argument("--retained", type=Path)
     args = parser.parse_args()
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", args.php_image):
+        parser.error("expected the immutable PHP fixture image config ID")
     families = json.loads(args.contract.read_text())["families"]
-    binaries = [args.first.resolve(), args.second.resolve()]
+    binaries = [Consumer(path.resolve(), args.php_image) for path in (args.first, args.second)]
     retained = None
     if args.retained:
         retained = json.loads((args.retained / "manifest.json").read_text())
