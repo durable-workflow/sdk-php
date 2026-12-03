@@ -5,9 +5,9 @@ RoadRunner. The [qualification report](qualification/report.md) records the
 tested configuration, resource costs and limits.
 
 The application installs the published SDK pinned in `composer.json` and
-`composer.lock`. The release verification covers installation and worker boot
-with the shutdown fix. The report's load, recovery and cache measurements
-retain their original SDK 2.4.2 and Server 2.8.7 tuple. [Release evidence](https://github.com/durable-workflow/sdk-php/issues/611)
+`composer.lock`. The release verification covers Composer installation, route
+loading and worker boot. The report's load, recovery and cache measurements
+use SDK 2.4.2 and Server 2.8.7. [Release evidence](https://github.com/durable-workflow/sdk-php/pull/618#issuecomment-7389062183)
 
 Start with FPM for this recipe. Both documented two-CLI-worker profiles pass
 functional/recovery controls, three short comparison pairs, a baseline recheck

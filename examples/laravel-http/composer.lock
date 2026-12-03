@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "079a48f59238a738958435eb400f75e0",
+    "content-hash": "54e8de8c5657d6b680c86f4a39cdd185",
     "packages": [
         {
             "name": "apache/avro",
@@ -585,16 +585,16 @@
         },
         {
             "name": "durable-workflow/sdk",
-            "version": "3.45.1",
+            "version": "3.46.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/durable-workflow/sdk-php.git",
-                "reference": "296f66945e027162f72b2961cbf673739653cdd0"
+                "reference": "bbb47d6a6fdb7f3a27e301584db8a7a1949ed253"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/durable-workflow/sdk-php/zipball/296f66945e027162f72b2961cbf673739653cdd0",
-                "reference": "296f66945e027162f72b2961cbf673739653cdd0",
+                "url": "https://api.github.com/repos/durable-workflow/sdk-php/zipball/bbb47d6a6fdb7f3a27e301584db8a7a1949ed253",
+                "reference": "bbb47d6a6fdb7f3a27e301584db8a7a1949ed253",
                 "shasum": ""
             },
             "require": {
@@ -647,7 +647,7 @@
                         "laravel": "^12.74.0|^13.43.0",
                         "symfony": "^6.4|^7.0|^8.0"
                     },
-                    "product-train": "3.45.1",
+                    "product-train": "3.46.0",
                     "payload-codecs": [
                         "avro"
                     ],
@@ -717,7 +717,7 @@
                 "issues": "https://github.com/durable-workflow/sdk-php/issues",
                 "source": "https://github.com/durable-workflow/sdk-php"
             },
-            "time": "2026-12-03T17:22:23+00:00"
+            "time": "2026-12-03T18:41:06+00:00"
         },
         {
             "name": "egulias/email-validator",
