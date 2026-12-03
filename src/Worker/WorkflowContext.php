@@ -7,7 +7,10 @@ namespace DurableWorkflow\Worker;
 use DurableWorkflow\Codec\PayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\PayloadProtection;
+use DurableWorkflow\Exception\CodecException;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
+use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Model\ExternalSignalResult;
@@ -160,6 +163,8 @@ final class WorkflowContext
 
     /** @var array<int, true>|null */
     private ?array $conditionInputReceipts = null;
+
+    private ?HistoryPayloadTypeMismatch $historyPayloadFault = null;
 
     /**
      * @internal Limit only a condition predicate's observations to the applied input prefix.
@@ -1099,12 +1104,14 @@ final class WorkflowContext
     private function receivedSignals(string $signalName, ?AppliedSignals $applied): array
     {
         $received = [];
+        $sequences = [];
         foreach ($this->history as $order => $event) {
             $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
             if (($event['event_type'] ?? $event['type'] ?? null) === 'SignalReceived'
                 && ($payload['signal_name'] ?? null) === $signalName
                 && $this->includesConditionReceipt($event)) {
                 $received[$order] = $payload;
+                $sequences[$order] = is_int($event['sequence'] ?? null) ? $event['sequence'] : null;
             }
         }
         if ($applied !== null && $this->conditionInputReceipts === null) {
@@ -1112,12 +1119,9 @@ final class WorkflowContext
                 static fn (array $payload): array => ['event_type' => 'SignalReceived', 'payload' => $payload], $received)));
         }
         $signals = [];
-        foreach ($received as $payload) {
+        foreach ($received as $order => $payload) {
             $raw = $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null;
-            $decoded = $this->payloadProtection !== null
-                ? $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->payloadNamespace, 'signal_input'))
-                : ((is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null);
-            $signals[] = is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
+            $signals[] = $this->committedArguments($raw, 'signal_input', 'SignalReceived', $sequences[$order] ?? null);
         }
 
         return $signals;
@@ -1144,14 +1148,43 @@ final class WorkflowContext
             if ($updateId !== '') {
                 $seen[$updateId] = true;
             }
-            $raw = $payload['arguments'];
-            $decoded = $this->payloadProtection !== null
-                ? $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->payloadNamespace, 'update_input'))
-                : ((is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null);
-            $updates[] = is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
+            $updates[] = $this->committedArguments(
+                $payload['arguments'],
+                'update_input',
+                (string) ($event['event_type'] ?? $event['type']),
+                is_int($event['sequence'] ?? null) ? $event['sequence'] : null,
+            );
         }
 
         return $updates;
+    }
+
+    /**
+     * Decode committed signal or update arguments from history.
+     *
+     * A payload this worker cannot decode or open faults the workflow task
+     * with payload_type_mismatch at that event's sequence. The fault survives a
+     * catch in workflow code, so a compatible worker can resume the run.
+     *
+     * @return list<mixed>
+     */
+    private function committedArguments(mixed $raw, string $boundary, string $event, ?int $sequence): array
+    {
+        try {
+            $decoded = $this->payloadProtection !== null
+                ? $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->payloadNamespace, $boundary))
+                : ((is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null);
+        } catch (CodecException|PayloadProtectionException) {
+            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence);
+        }
+
+        return is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
+    }
+
+    /** @internal The committed-history decode fault this replay raised, if any. */
+    public function historyPayloadFault(): ?HistoryPayloadTypeMismatch
+    {
+        return $this->historyPayloadFault;
     }
 
     /** @param array<string, mixed> $event */

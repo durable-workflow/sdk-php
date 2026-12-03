@@ -163,17 +163,11 @@ The worker decodes a new update's arguments and checks them against the handler'
 
 An exception thrown by the handler after its arguments bind is still the handler's own failure. It reports the exception's class and message, or a fixed message under payload protection.
 
-### Successful updates in replayed history
+### Committed signals and updates the worker can't decode
 
-Each workflow task re-runs the handler for every update that history records as successful, with the committed history up to that update's application. A handler that reads anything other than its arguments and that history can make replay fail, so keep update handlers deterministic and free of side effects. The workflow task fails, and the run stays open, in these cases:
+Workflow code reads committed signal and update arguments from history through `signals()` and `updates()`. Replay never runs update handlers, so removing, retyping or changing a handler later doesn't affect runs that already recorded its updates.
 
-| What this worker finds | Failure reason | Replay |
-| --- | --- | --- |
-| No handler registered for the update | `update_handler_unavailable` | A worker that registers the handler continues the run |
-| The recorded arguments or result don't decode, or the arguments don't match the handler's parameter types | `payload_type_mismatch` | A compatible worker continues the run |
-| The handler now throws, or its result can't be encoded | `recorded_command_detail_mismatch` | Blocked until the run is repaired |
-
-The failure is fenced to the claimed task and reports the history sequence as an integer: the update's `UpdateAccepted` for a missing handler or its arguments, and its `UpdateCompleted` for its result or a changed outcome. The handler's return value isn't compared with the recorded result, because the claim-time history that the handler originally read isn't part of the recorded history. Updates that history records as failed aren't re-run and don't need a handler.
+If this worker can't decode or open a recorded signal or update payload, for example because it was written under a payload key or codec this worker doesn't have, the workflow task fails with `failure.reason` `payload_type_mismatch` and that event's history sequence as an integer. The failure is fenced to the claimed task, and the run stays open for a compatible worker. Workflow code can't catch this failure, and its message is fixed text that never includes the payload, the workflow type or the message name.
 
 ## Follow run transitions deliberately
 

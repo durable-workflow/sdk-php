@@ -7,10 +7,8 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
-use DurableWorkflow\Exception\NonDeterministicWorkflow;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\UpdateArgumentDecodeFailed;
-use DurableWorkflow\Exception\UpdateHandlerUnavailable;
-use DurableWorkflow\Exception\UpdateHistoryTypeMismatch;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
@@ -21,7 +19,9 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Consumes durable-workflow.update-argument-decode-recovery/v1: caller input that cannot bind fails the
- * claimed update, while committed update history this worker cannot reproduce faults the workflow task.
+ * claimed update, while committed signal or update payloads this worker cannot decode fault the workflow task.
+ * PHP update handlers are stateless, so workflow replay never runs them and later handler deploys do not
+ * affect committed history; the fixture's missing_handler branch therefore has no PHP fault.
  */
 final class UpdateArgumentDecodeRecoveryTest extends TestCase
 {
@@ -165,149 +165,152 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         self::assertSame(PHP_INT_MAX, $codec->decodeEnvelope($command['result']));
     }
 
-    public function testIncompatibleReplacementFaultsTheTaskAtTheCommittedUpdate(): void
+    /**
+     * The committed update's arguments, as written by a worker this one cannot read.
+     *
+     * @return iterable<string, array{\Closure(): array{list<array<string, mixed>>, ?PayloadProtection}}>
+     */
+    public static function unreadableCommittedArguments(): iterable
     {
-        $expected = self::$fixture['expected']['committed_history'];
-        $requests = $this->runResumedTask([
-            'reject-input' => static fn (QueryContext $context, array $value): array => $value,
-            'record' => static fn (QueryContext $context, array $value): array => $value,
-        ]);
-
-        $this->assertFencedFault($requests, $expected, UpdateHistoryTypeMismatch::class);
-        self::assertStringContainsString(
-            'UpdateAccepted for committed update update.recovery.record at history sequence 7 could not be decoded for this worker.',
-            self::faults($requests)[0]['body']['failure']['message'],
-        );
+        yield 'raw JSON document' => [static fn (self $test): array => [
+            $test->historyWithRecordArguments(['codec' => 'avro', 'blob' => base64_encode('{"secret":"'.self::SECRET.'"}')]),
+            null,
+        ]];
+        yield 'malformed Avro framing' => [static fn (self $test): array => [
+            $test->historyWithRecordArguments(['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)]),
+            null,
+        ]];
+        yield 'protected history on an unprotected worker' => [static fn (self $test): array => [
+            $test->history(self::protection()),
+            null,
+        ]];
+        yield 'protected history under a key this worker lacks' => [static fn (self $test): array => [
+            $test->history(self::protection()),
+            new PayloadProtection(['other' => str_repeat('o', 32)], 'other'),
+        ]];
     }
 
-    public function testCommittedArgumentsThatDoNotDecodeFaultTheTaskAtTheCommittedUpdate(): void
+    /** @param \Closure(self): array{list<array<string, mixed>>, ?PayloadProtection} $case */
+    #[DataProvider('unreadableCommittedArguments')]
+    public function testUndecodableCommittedUpdateFaultsTheTaskAtItsAcceptance(\Closure $case): void
+    {
+        [$history, $protection] = $case($this);
+        $requests = $this->runResumedTask($this->compatibleHandlers(), $protection, $history);
+
+        $this->assertFencedFault($requests, self::$fixture['expected']['committed_history']);
+        $failure = self::faults($requests)[0]['body']['failure'];
+        if ($protection === null) {
+            self::assertSame(
+                'PHP workflow task execution failed: UpdateAccepted payload at history sequence 7 could not be decoded by this worker.',
+                $failure['message'],
+            );
+        } else {
+            self::assertSame('Protected PHP workflow task execution failed.', $failure['message']);
+        }
+        self::assertFixedFaultText($requests);
+    }
+
+    public function testWorkflowCodeCannotCatchTheCommittedDecodeFault(): void
+    {
+        $record = self::$fixture['input']['committed_update'];
+        $requests = $this->runResumedTask(
+            $this->compatibleHandlers(),
+            history: $this->historyWithRecordArguments(['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)]),
+            workflow: static function (WorkflowContext $context) use ($record): array {
+                $context->sleep(10);
+                try {
+                    return ['Value' => $context->updates($record)[0][0] ?? null];
+                } catch (\Throwable) {
+                    return ['Value' => 'caught in workflow'];
+                }
+            },
+        );
+
+        $this->assertFencedFault($requests, self::$fixture['expected']['committed_history']);
+        self::assertFixedFaultText($requests);
+    }
+
+    public function testUndecodableCommittedSignalFaultsTheTaskAtItsReceipt(): void
     {
         $history = $this->history();
-        $history[6]['payload']['arguments'] = ['codec' => 'avro', 'blob' => base64_encode('{"secret":"'.self::SECRET.'"}')];
-        $requests = $this->runResumedTask($this->compatibleHandlers(), history: $history);
+        array_splice($history, 10, 0, [[
+            'sequence' => 0, 'event_type' => 'SignalReceived',
+            'payload' => ['signal_name' => 'approve', 'value' => ['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)]],
+        ]]);
+        foreach ($history as $index => $event) {
+            $history[$index]['sequence'] = $index + 1;
+        }
+        $requests = $this->runResumedTask($this->compatibleHandlers(), history: $history, workflow: static function (WorkflowContext $context): array {
+            $context->sleep(10);
 
-        $this->assertFencedFault($requests, self::$fixture['expected']['committed_history'], UpdateHistoryTypeMismatch::class);
-        self::assertStringNotContainsString(self::SECRET, json_encode(self::faults($requests), JSON_THROW_ON_ERROR));
-    }
-
-    public function testCommittedResultThatDoesNotDecodeFaultsTheTaskAtItsCompletion(): void
-    {
-        $history = $this->history();
-        $history[8]['payload']['result'] = ['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)];
-        $requests = $this->runResumedTask($this->compatibleHandlers(), history: $history);
+            return ['Value' => $context->signals('approve')[0][0] ?? null];
+        });
 
         $expected = self::$fixture['expected']['committed_history'];
-        $expected['failure']['sequence'] = 9;
-        $this->assertFencedFault($requests, $expected, UpdateHistoryTypeMismatch::class);
-        self::assertStringContainsString('UpdateCompleted for committed update', self::faults($requests)[0]['body']['failure']['message']);
-        self::assertStringNotContainsString(self::SECRET, json_encode(self::faults($requests), JSON_THROW_ON_ERROR));
-    }
-
-    public function testReplacementWithoutTheHandlerFaultsTheTaskAtTheCommittedUpdate(): void
-    {
-        $expected = self::$fixture['expected']['missing_handler'];
-        $requests = $this->runResumedTask([
-            'reject-input' => static fn (QueryContext $context, array $value): array => $value,
-        ]);
-
-        $this->assertFencedFault($requests, $expected, UpdateHandlerUnavailable::class);
-        self::assertStringContainsString(
-            'No update handler is registered for committed update update.recovery.record at history sequence 7.',
+        $expected['failure']['sequence'] = 11;
+        $this->assertFencedFault($requests, $expected);
+        self::assertSame(
+            'PHP workflow task execution failed: SignalReceived payload at history sequence 11 could not be decoded by this worker.',
             self::faults($requests)[0]['body']['failure']['message'],
         );
+        self::assertFixedFaultText($requests);
     }
 
-    public function testCompatibleReplacementCompletesTheSameRun(): void
+    public function testCompatibleReplacementCompletesTheSameRunWithoutRunningHandlers(): void
     {
         $expected = self::$fixture['expected']['recovery'];
         $codec = new AvroPayloadCodec();
-        $calls = ['reject-input' => 0, 'record' => 0];
-        $requests = $this->runResumedTask([
-            'reject-input' => static function (QueryContext $context, array $value) use (&$calls): array {
-                ++$calls['reject-input'];
+        $calls = 0;
+        $count = static function (QueryContext $context, mixed $value) use (&$calls): mixed {
+            ++$calls;
 
-                return $value;
-            },
-            'record' => static function (QueryContext $context, int $value) use (&$calls): int {
-                ++$calls['record'];
-                self::assertSame('UpdateAccepted', $context->history[array_key_last($context->history)]['event_type']);
-
-                return $value;
-            },
-        ]);
+            return $value;
+        };
+        $requests = $this->runResumedTask(['reject-input' => $count, 'record' => $count]);
 
         self::assertSame([], self::faults($requests));
         $commands = self::completions($requests)[0]['body']['commands'];
         self::assertCount(1, $commands);
         self::assertSame('complete_workflow', $commands[0]['type']);
         self::assertSame(['Value' => PHP_INT_MAX], $this->decodedMap($codec->decodeEnvelope($commands[0]['result'])));
-        // A recorded failure is not reapplied; the recorded success is recomputed without a new command.
-        self::assertSame(['reject-input' => 0, 'record' => 1], $calls);
+        self::assertSame(0, $calls, 'Workflow replay reads update arguments from history, not from handlers.');
         $applied = array_filter($this->history(), static fn (array $event): bool => $event['event_type'] === 'UpdateApplied');
         self::assertCount($expected['successful_applications'], $applied);
         self::assertSame(array_slice($expected['history'], 0, 11), array_column($this->history(), 'event_type'));
     }
 
-    public function testRecordedFailedUpdateDoesNotRequireItsHandler(): void
+    /**
+     * Later deploys of a stateless update handler do not change how its committed history replays.
+     *
+     * @return iterable<string, array{array<string, \Closure>}>
+     */
+    public static function laterHandlerDeploys(): iterable
     {
-        $requests = $this->runResumedTask(['record' => static fn (QueryContext $context, int $value): int => $value]);
+        yield 'handler removed' => [[]];
+        yield 'parameter retyped' => [['record' => static fn (QueryContext $context, string $value): string => $value]];
+        yield 'handler now throws' => [['record' => static function (QueryContext $context, int $value): never {
+            throw new \RuntimeException('no longer accepted');
+        }]];
+        yield 'result no longer encodes' => [['record' => static fn (QueryContext $context, int $value): float => INF]];
+    }
+
+    /** @param array<string, \Closure> $updates */
+    #[DataProvider('laterHandlerDeploys')]
+    public function testLaterHandlerDeploysDoNotAffectCommittedReplay(array $updates): void
+    {
+        $codec = new AvroPayloadCodec();
+        $requests = $this->runResumedTask($updates);
 
         self::assertSame([], self::faults($requests));
-        self::assertSame('complete_workflow', self::completions($requests)[0]['body']['commands'][0]['type']);
-    }
-
-    /** @return iterable<string, array{\Closure}> */
-    public static function changedRecordedSuccesses(): iterable
-    {
-        yield 'handler now throws' => [static function (QueryContext $context, int $value): never {
-            throw new \RuntimeException(self::SECRET);
-        }];
-        yield 'handler now throws an error' => [static function (QueryContext $context, int $value): never {
-            throw new \Error(self::SECRET);
-        }];
-        yield 'result no longer encodes' => [static fn (QueryContext $context, int $value): float => INF];
-    }
-
-    #[DataProvider('changedRecordedSuccesses')]
-    public function testRecordedSuccessThatNoLongerReproducesIsReplayBlocking(\Closure $record): void
-    {
-        $requests = $this->runResumedTask(['record' => $record]);
-
-        self::assertSame([], self::completions($requests));
-        $faults = self::faults($requests);
-        self::assertCount(1, $faults);
-        self::assertSame('task-resume', $faults[0]['body']['task_id'] ?? 'task-resume');
-        self::assertSame('owner-original', $faults[0]['body']['lease_owner']);
-        self::assertSame(4, $faults[0]['body']['workflow_task_attempt']);
-        self::assertSame(NonDeterministicWorkflow::class, $faults[0]['body']['failure']['type']);
-        self::assertSame('recorded_command_detail_mismatch', $faults[0]['body']['failure']['reason']);
-        self::assertSame(9, $faults[0]['body']['failure']['sequence']);
-        self::assertStringNotContainsString(self::SECRET, json_encode($faults, JSON_THROW_ON_ERROR));
-    }
-
-    public function testProtectedCommittedHistoryFaultUsesFixedText(): void
-    {
-        $protection = self::protection();
-        $requests = $this->runResumedTask(
-            ['record' => static fn (QueryContext $context, array $value): array => $value],
-            $protection,
-            $this->history($protection),
-        );
-
-        $this->assertFencedFault($requests, self::$fixture['expected']['committed_history'], UpdateHistoryTypeMismatch::class);
-        $failure = self::faults($requests)[0]['body']['failure'];
-        self::assertSame('Protected PHP workflow task execution failed.', $failure['message']);
-        self::assertArrayNotHasKey('stack_trace', $failure);
+        $commands = self::completions($requests)[0]['body']['commands'];
+        self::assertSame('complete_workflow', $commands[0]['type']);
+        self::assertSame(['Value' => PHP_INT_MAX], $this->decodedMap($codec->decodeEnvelope($commands[0]['result'])));
     }
 
     public function testProtectedCompatibleReplacementCompletes(): void
     {
         $protection = self::protection();
-        $requests = $this->runResumedTask(
-            ['record' => static fn (QueryContext $context, int $value): int => $value],
-            $protection,
-            $this->history($protection),
-        );
+        $requests = $this->runResumedTask([], $protection, $this->history($protection));
 
         self::assertSame([], self::faults($requests));
         self::assertSame('complete_workflow', self::completions($requests)[0]['body']['commands'][0]['type']);
@@ -317,7 +320,7 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
      * @param list<array{method: string, uri: string, headers: array<string, string>, body: array<string, mixed>|null}> $requests
      * @param array<string, mixed> $expected
      */
-    private function assertFencedFault(array $requests, array $expected, string $type): void
+    private function assertFencedFault(array $requests, array $expected): void
     {
         self::assertSame('workflow_task', $expected['scope']);
         self::assertSame($expected['update_commands'], count(self::completions($requests)));
@@ -327,7 +330,7 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         $body = $faults[0]['body'];
         self::assertSame('owner-original', $body['lease_owner']);
         self::assertSame(4, $body['workflow_task_attempt']);
-        self::assertSame($type, $body['failure']['type']);
+        self::assertSame(HistoryPayloadTypeMismatch::class, $body['failure']['type']);
         self::assertSame($expected['failure']['reason'], $body['failure']['reason']);
         self::assertIsInt($body['failure']['sequence']);
         self::assertSame($expected['failure']['sequence'], $body['failure']['sequence']);
@@ -336,6 +339,27 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         }
         self::assertArrayNotHasKey('stack_trace', $body['failure']);
         self::assertTrue($expected['run_open']);
+    }
+
+    /** @param list<array{method: string, uri: string, headers: array<string, string>, body: array<string, mixed>|null}> $requests */
+    private static function assertFixedFaultText(array $requests): void
+    {
+        $message = self::faults($requests)[0]['body']['failure']['message'];
+        foreach ([self::SECRET, 'update.recovery', 'record', 'approve', 'replay', 'unsupported', 'codec', 'framing'] as $forbidden) {
+            self::assertStringNotContainsStringIgnoringCase($forbidden, $message);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $arguments
+     * @return list<array<string, mixed>>
+     */
+    public function historyWithRecordArguments(array $arguments): array
+    {
+        $history = $this->history();
+        $history[6]['payload']['arguments'] = $arguments;
+
+        return $history;
     }
 
     /** @return array<string, \Closure> */
@@ -352,7 +376,7 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
      *
      * @return list<array<string, mixed>>
      */
-    private function history(?PayloadProtection $protection = null): array
+    public function history(?PayloadProtection $protection = null): array
     {
         $codec = new AvroPayloadCodec();
         $seal = static fn (mixed $value, string $boundary): array => $protection === null
@@ -369,8 +393,8 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
             ['TimerScheduled', ['sequence' => 1, 'delay_seconds' => $delay]],
             ['UpdateAccepted', $update('reject-1', self::$fixture['input']['bad_input_update'], ['arguments' => $seal([PHP_INT_MAX], 'update_input')])],
             ['UpdateCompleted', $update('reject-1', self::$fixture['input']['bad_input_update'], [
-                'failure_id' => 'failure-reject-1', 'exception_type' => UpdateArgumentDecodeFailed::REASON,
-                'message' => UpdateArgumentDecodeFailed::MESSAGE,
+                'failure_id' => 'failure-reject-1', 'exception_type' => 'update_argument_decode_failed',
+                'message' => 'PHP update arguments could not be decoded for the registered handler.',
             ])],
             ['MessageCursorAdvanced', []],
             ['UpdateAccepted', $update('record-1', self::$fixture['input']['committed_update'], ['arguments' => $seal([PHP_INT_MAX], 'update_input')])],
@@ -392,8 +416,12 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
      * @param list<array<string, mixed>>|null $history
      * @return list<array{method: string, uri: string, headers: array<string, string>, body: array<string, mixed>|null}>
      */
-    private function runResumedTask(array $updates, ?PayloadProtection $protection = null, ?array $history = null): array
-    {
+    private function runResumedTask(
+        array $updates,
+        ?PayloadProtection $protection = null,
+        ?array $history = null,
+        ?\Closure $workflow = null,
+    ): array {
         $codec = new AvroPayloadCodec();
         $task = [
             'task_id' => 'task-resume', 'workflow_task_attempt' => 4, 'lease_owner' => 'owner-original',
@@ -407,7 +435,7 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         $record = self::$fixture['input']['committed_update'];
         $delay = self::$fixture['input']['timer_delay_seconds'];
 
-        return $this->runTask($task, static function (WorkflowContext $context) use ($field, $record, $delay): array {
+        return $this->runTask($task, $workflow ?? static function (WorkflowContext $context) use ($field, $record, $delay): array {
             $context->sleep($delay);
 
             return [$field => $context->updates($record)[0][0] ?? null];

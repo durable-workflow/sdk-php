@@ -10,6 +10,7 @@ use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
@@ -104,6 +105,8 @@ final class Replayer
 
     /** @var (Closure(): string)|null the current replay's durable progress */
     private ?Closure $durableProgress = null;
+
+    private ?WorkflowContext $replayContext = null;
 
     private mixed $lastSuspended = null;
 
@@ -290,6 +293,56 @@ final class Replayer
         bool $allowScopedPreparedLocalActivities = false,
         bool $allowContinueAsNewTargetBuild = false,
     ): ReplayResult {
+        $previous = $this->replayContext;
+        $this->replayContext = null;
+        try {
+            $result = $this->replayWorkflow($handler, $history, $input, $taskQueue, $task, $localActivityExecutor,
+                $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies,
+                $allowCancellationScopeAuthoring, $replayCommittedCancellationScopes, $prepareCancellationScopeDelivery,
+                $allowScopedPreparedLocalActivities, $allowContinueAsNewTargetBuild);
+            $fault = $this->historyPayloadFault();
+        } catch (Throwable $failure) {
+            // A committed payload this worker cannot decode outranks whatever workflow code did with it.
+            throw $this->historyPayloadFault() ?? $failure;
+        } finally {
+            $this->replayContext = $previous;
+        }
+        if ($fault !== null) {
+            throw $fault;
+        }
+
+        return $result;
+    }
+
+    /** @phpstan-impure The fault the current replay's workflow context recorded, if any. */
+    private function historyPayloadFault(): ?HistoryPayloadTypeMismatch
+    {
+        return $this->replayContext?->historyPayloadFault();
+    }
+
+    /**
+     * @param callable(WorkflowContext, mixed ...$input): mixed $handler
+     * @param list<array<string, mixed>> $history
+     * @param list<mixed> $input
+     * @param array<string, mixed> $task
+     * @param list<string> $localActivityCancellationPolicies
+     */
+    private function replayWorkflow(
+        callable $handler,
+        array $history,
+        array $input,
+        string $taskQueue,
+        array $task = [],
+        ?callable $localActivityExecutor = null,
+        bool $prepareLocalActivities = false,
+        bool $prepareLocalActivityGroups = false,
+        array $localActivityCancellationPolicies = [],
+        bool $allowCancellationScopeAuthoring = false,
+        bool $replayCommittedCancellationScopes = false,
+        bool $prepareCancellationScopeDelivery = false,
+        bool $allowScopedPreparedLocalActivities = false,
+        bool $allowContinueAsNewTargetBuild = false,
+    ): ReplayResult {
         if ($prepareLocalActivityGroups && !$prepareLocalActivities) {
             throw new LogicException('Prepared local groups require prepared local activity admission.');
         }
@@ -432,6 +485,7 @@ final class Replayer
                 $this->namespace,
             );
 
+            $this->replayContext = $context;
             $context->bindReplayObservation($replaying, $this->collectWorkflowLog(...), [
                 'namespace' => $this->workflowLogNamespace,
                 'workflow_type' => isset($task['workflow_type']) ? (string) $task['workflow_type'] : null,

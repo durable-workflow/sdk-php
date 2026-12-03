@@ -12,6 +12,7 @@ use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\FailureReportRefused;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidWorkerDefinition;
 use DurableWorkflow\Exception\LocalActivityTimedOut;
@@ -21,8 +22,6 @@ use DurableWorkflow\Exception\SagaCompensationFailed;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateArgumentDecodeFailed;
-use DurableWorkflow\Exception\UpdateHandlerUnavailable;
-use DurableWorkflow\Exception\UpdateHistoryTypeMismatch;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
@@ -2554,8 +2553,6 @@ final class Worker
                         // Keep pre-entry refusal outside the application-error boundary.
                         // A valid-bound body throwing the same exception is still a body failure.
                         WorkflowEntryArguments::validate($handler, $input, $workflowType);
-                        // Committed update history is checked against this worker's registry before replay.
-                        $this->replayCommittedUpdates($workflowType, $history, $task);
                         try {
                             $replay = $this->replayWorkflowClaim(
                                 $handler,
@@ -2583,7 +2580,7 @@ final class Worker
                             } else {
                                 $this->diagnoseWorkflowWait($task, $commands);
                             }
-                        } catch (ActivityResultTypeMismatch|NonDeterministicWorkflow|WorkflowClaimAborted $exception) {
+                        } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|WorkflowClaimAborted $exception) {
                             throw $exception;
                         } catch (Throwable $exception) {
                             if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
@@ -2792,18 +2789,17 @@ final class Worker
                         match (true) {
                             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch => $failure->reason,
                             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
-                            $failure instanceof UpdateHistoryTypeMismatch => UpdateHistoryTypeMismatch::REASON,
-                            $failure instanceof UpdateHandlerUnavailable => UpdateHandlerUnavailable::REASON,
+                            $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
                             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
                             default => null,
                         },
                         match (true) {
                             $failure instanceof NonDeterministicWorkflow, $failure instanceof ActivityResultTypeMismatch,
-                            $failure instanceof UpdateHistoryTypeMismatch, $failure instanceof UpdateHandlerUnavailable => $failure->sequence,
+                            $failure instanceof HistoryPayloadTypeMismatch => $failure->sequence,
                             default => null,
                         },
-                        $failure instanceof NonDeterministicWorkflow || $failure instanceof UpdateHistoryTypeMismatch
-                            || $failure instanceof UpdateHandlerUnavailable || $this->client->payloadProtection() !== null
+                        $failure instanceof NonDeterministicWorkflow || $failure instanceof HistoryPayloadTypeMismatch
+                            || $this->client->payloadProtection() !== null
                             ? null : $failure->getTraceAsString(),
                     );
                 },
@@ -5640,118 +5636,6 @@ final class Worker
     {
         return $exception instanceof PayloadProtectionException
             && in_array($exception->getMessage(), ['payload_key_unavailable', 'payload_protection_unavailable'], true);
-    }
-
-    /**
-     * Re-apply every update that history records as successful before the workflow replays.
-     *
-     * A worker without the handler, or one that cannot decode or bind the
-     * recorded arguments or result, faults the task without blocking replay so
-     * a compatible worker can continue. A registered handler that now throws or
-     * cannot encode its result for a recorded success is a replay-blocking
-     * recorded_command_detail_mismatch. The handler sees committed history up to
-     * the update's application. Its value is not compared, because the
-     * claim-time history it originally observed is not recorded.
-     *
-     * @param list<array<string, mixed>> $history
-     * @param array<string, mixed> $task
-     */
-    private function replayCommittedUpdates(string $workflowType, array $history, array $task): void
-    {
-        foreach (self::committedUpdates($history) as $update) {
-            $accepted = $update['accepted'];
-            $updateName = (string) ($accepted['update_name'] ?? '');
-            $handler = $this->updates[$workflowType][$updateName] ?? null;
-            if ($handler === null) {
-                throw new UpdateHandlerUnavailable($workflowType, $updateName, $update['accepted_sequence']);
-            }
-            try {
-                $arguments = $this->bindUpdateArguments($handler, $workflowType, $updateName, $accepted['arguments'] ?? null);
-            } catch (CodecException|PayloadProtectionException|WorkflowEntryArgumentsMismatch $exception) {
-                if (self::isPayloadProtectionUnavailable($exception)) {
-                    throw $exception;
-                }
-                throw new UpdateHistoryTypeMismatch($workflowType, $updateName, 'UpdateAccepted', $update['accepted_sequence']);
-            }
-            try {
-                if (!is_array($update['result']) && !is_string($update['result'])) {
-                    throw new CodecException('update_result_envelope_invalid');
-                }
-                $this->client->decodePayload($update['result'], 'update_result');
-            } catch (CodecException|PayloadProtectionException $exception) {
-                if (self::isPayloadProtectionUnavailable($exception)) {
-                    throw $exception;
-                }
-                throw new UpdateHistoryTypeMismatch($workflowType, $updateName, 'UpdateCompleted', $update['completed_sequence']);
-            }
-            $context = new QueryContext(
-                (string) ($task['workflow_id'] ?? ''),
-                (string) ($task['run_id'] ?? ''),
-                array_slice($history, 0, $update['applied_index']),
-                $task,
-            );
-            try {
-                $this->client->payloadCodec()->envelope($handler($context, ...$arguments));
-            } catch (Throwable $exception) {
-                if ($exception instanceof NonDeterministicWorkflow
-                    || ($exception instanceof ServerException && $exception->isStorageAdmissionFailure())) {
-                    throw $exception;
-                }
-                $this->handlerFailure('update', "{$workflowType}.{$updateName}", $exception);
-                throw new NonDeterministicWorkflow(
-                    sprintf(
-                        'Committed update %s.%s at history sequence %d no longer reproduces its recorded success.',
-                        $workflowType,
-                        $updateName,
-                        $update['completed_sequence'],
-                    ),
-                    $update['completed_sequence'],
-                    'successful update',
-                    'update handler failure',
-                    'recorded_command_detail_mismatch',
-                );
-            }
-        }
-    }
-
-    /**
-     * Updates with an UpdateApplied and a successful UpdateCompleted, in admission order.
-     *
-     * @param list<array<string, mixed>> $history
-     * @return list<array{accepted: array<string, mixed>, accepted_sequence: int, applied_index: int, completed_sequence: int, result: mixed}>
-     */
-    private static function committedUpdates(array $history): array
-    {
-        $updates = [];
-        foreach ($history as $index => $event) {
-            $type = $event['event_type'] ?? $event['type'] ?? null;
-            if (!in_array($type, ['UpdateAccepted', 'UpdateApplied', 'UpdateCompleted'], true)) {
-                continue;
-            }
-            $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
-            $updateId = $payload['update_id'] ?? null;
-            $sequence = $event['sequence'] ?? null;
-            if (!is_string($updateId) || $updateId === '' || !is_int($sequence)) {
-                continue;
-            }
-            if ($type === 'UpdateAccepted') {
-                $updates[$updateId] ??= ['accepted' => $payload, 'accepted_sequence' => $sequence];
-            } elseif (!isset($updates[$updateId])) {
-                continue;
-            } elseif ($type === 'UpdateApplied') {
-                $updates[$updateId]['applied_index'] ??= $index;
-            } elseif (isset($updates[$updateId]['applied_index'])
-                && ($payload['result'] ?? null) !== null
-                && ($payload['failure_id'] ?? null) === null) {
-                $updates[$updateId]['completed_sequence'] ??= $sequence;
-                $updates[$updateId]['result'] ??= $payload['result'];
-            }
-        }
-
-        return array_values(array_filter(
-            $updates,
-            static fn (array $update): bool => isset($update['applied_index'], $update['completed_sequence']),
-        ));
     }
 
     /**
