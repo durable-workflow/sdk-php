@@ -123,7 +123,7 @@ def command(consumer, name, env, operation, arguments):
             arguments = (arguments[0], "/app/control.json")
         argv.extend(arguments)
     return [
-        "docker", "run", "--rm", "--init", "--name", name, "--network", network,
+        "docker", "run", "--rm", "--init", "--pull", "never", "--name", name, "--network", network,
         "--user", f"{os.getuid()}:{os.getgid()}", "--cpus", "1", "--memory", "512m",
         "--pids-limit", "128", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--read-only", "--tmpfs", "/tmp:rw,size=64m", "--workdir", "/app",

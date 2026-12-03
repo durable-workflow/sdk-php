@@ -1405,7 +1405,7 @@ jobs:
       - name: Select a release candidate or replay-tooling reference pair
         id: replay
         env:
-          BASE_REVISION: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PUSH_PREVIOUS_REVISION: ${{ github.event.before }}
           EXACT_MAIN_REPLAY: ${{ inputs.cross_release_replay }}
         run: |
           set -euo pipefail
@@ -1418,11 +1418,17 @@ jobs:
             test "$GITHUB_REF" = refs/heads/main
             mode=candidate
           elif [[ "$GITHUB_EVENT_NAME" = pull_request || "$GITHUB_EVENT_NAME" = push ]]; then
-            [[ "$BASE_REVISION" =~ ^[0-9a-f]{40}$ ]]
-            base_version=$(git show "$BASE_REVISION:composer.json" | python3 -I -S -c 'import json,sys; print(json.load(sys.stdin)["extra"]["durable-workflow"]["product-train"])')
+            base_revision="$PUSH_PREVIOUS_REVISION"
+            if [[ "$GITHUB_EVENT_NAME" = pull_request ]]; then
+              # Checkout tests a synthetic merge, whose first parent is the
+              # exact base used even when main advanced after the event.
+              base_revision=$(git rev-parse HEAD^1)
+            fi
+            [[ "$base_revision" =~ ^[0-9a-f]{40}$ ]]
+            base_version=$(git show "$base_revision:composer.json" | python3 -I -S -c 'import json,sys; print(json.load(sys.stdin)["extra"]["durable-workflow"]["product-train"])')
             if [[ "$version" != "$base_version" ]]; then
               mode=candidate
-            elif ! git diff --quiet "$BASE_REVISION" HEAD -- scripts/ci/cross-release-replay; then
+            elif ! git diff --quiet "$base_revision" HEAD -- scripts/ci/cross-release-replay; then
               mode=reference
             fi
           fi
@@ -1437,7 +1443,7 @@ jobs:
         with:
           repository: durable-workflow/.github
           # Advance after the retained set for the newly published release merges.
-          ref: cd07c1d5e27c42d73ccacd12950aaa7570a2b785
+          ref: 43e8bf1883dbaef5aff899677781de70dfcc6864
           path: .cross-release-corpus
           sparse-checkout: conformance/cross-release-replay
           persist-credentials: false
@@ -1450,7 +1456,7 @@ jobs:
           REPLAY_MODE: ${{ steps.replay.outputs.mode }}
           REPLAY_VERSION: ${{ steps.replay.outputs.version }}
           REPLAY_REVISION: ${{ steps.replay.outputs.revision }}
-          CORPUS_REVISION: cd07c1d5e27c42d73ccacd12950aaa7570a2b785
+          CORPUS_REVISION: 43e8bf1883dbaef5aff899677781de70dfcc6864
           SDK_PHP_CI_CONTAINER_PREFIX: sdk-rust-php-replay
         run: |
           set -euo pipefail
@@ -1458,12 +1464,9 @@ jobs:
           corpus=.cross-release-corpus/conformance/cross-release-replay
           args=()
           if [[ "$REPLAY_MODE" = reference ]]; then
-            REPLAY_VERSION=3.44.0
-            REPLAY_REVISION=454568fc23dbcaa9d0820d4782d2d18b82f00fcf
-            args+=(--candidate-sha256 07ec75f39bacf4f6c11bb7b97a66a66b7276e9819e2b726082f787875896f327)
-            if [[ ! -f "$corpus/sets/php/durable-workflow-sdk/3.43.0/sqlite/manifest.json" ]]; then
-              args+=(--bootstrap-predecessor-sha256 0c979709188d615dbba411a8d9c6869c3e8ed3f472ff7a2f22e03dc6414a8bad)
-            fi
+            REPLAY_VERSION=3.45.0
+            REPLAY_REVISION=a9bd03729a8575a07b13c630f36b4903267c0cb0
+            args+=(--candidate-sha256 90ab36d416b84f2e680a44c266a4433f113900f99909fdae1e7cea5c9b927ef9)
           fi
           python3 -I -S -B scripts/ci/cross-release-replay/qualify.py \
             --corpus "$corpus" --corpus-revision "$CORPUS_REVISION" \
