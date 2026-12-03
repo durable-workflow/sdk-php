@@ -6,6 +6,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      cross_release_replay:
+        description: Qualify the exact default-branch PHP SDK commit before tagging
+        type: boolean
+        default: false
       cooperative_qualification:
         description: Run connected cooperative cancellation source qualification
         type: boolean
@@ -1343,10 +1347,11 @@ jobs:
           test "$(printf '%s\n' "$identity" | sha256sum | cut -d ' ' -f1)" = "$EXPECTED_PHP_IDENTITY"
   package-smoke:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Check out the fixed APT prerequisite
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
@@ -1395,6 +1400,86 @@ jobs:
           grep -F 'Installed Composer product-train identifies' "$RUNNER_TEMP/stale-release-metadata.log"
       - name: Reject Git metadata and CI tooling in real Composer archives
         run: python3 -I -S -B tests/ci/test_composer_archive.py
+      - name: Check the PHP replay release gate
+        run: python3 -B -m unittest discover -s scripts/ci/cross-release-replay -p 'test_*.py'
+      - name: Select a release candidate or replay-tooling reference pair
+        id: replay
+        env:
+          PUSH_PREVIOUS_REVISION: ${{ github.event.before }}
+          EXACT_MAIN_REPLAY: ${{ inputs.cross_release_replay }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -I -S -c 'import json; print(json.load(open("composer.json"))["extra"]["durable-workflow"]["product-train"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]
+          revision=$(git rev-parse HEAD)
+          test "$revision" = "$GITHUB_SHA"
+          mode=none
+          if [[ "$EXACT_MAIN_REPLAY" = true ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            mode=candidate
+          elif [[ "$GITHUB_EVENT_NAME" = pull_request || "$GITHUB_EVENT_NAME" = push ]]; then
+            base_revision="$PUSH_PREVIOUS_REVISION"
+            if [[ "$GITHUB_EVENT_NAME" = pull_request ]]; then
+              # Checkout tests a synthetic merge, whose first parent is the
+              # exact base used even when main advanced after the event.
+              base_revision=$(git rev-parse HEAD^1)
+            fi
+            [[ "$base_revision" =~ ^[0-9a-f]{40}$ ]]
+            base_version=$(git show "$base_revision:composer.json" | python3 -I -S -c 'import json,sys; print(json.load(sys.stdin)["extra"]["durable-workflow"]["product-train"])')
+            if [[ "$version" != "$base_version" ]]; then
+              mode=candidate
+            elif ! git diff --quiet "$base_revision" HEAD -- scripts/ci/cross-release-replay; then
+              mode=reference
+            fi
+          fi
+          {
+            printf 'mode=%s\n' "$mode"
+            printf 'version=%s\n' "$version"
+            printf 'revision=%s\n' "$revision"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check out the retained cross-release histories
+        if: steps.replay.outputs.mode != 'none'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          # Advance after the retained set for the newly published release merges.
+          ref: 43e8bf1883dbaef5aff899677781de70dfcc6864
+          path: .cross-release-corpus
+          sparse-checkout: conformance/cross-release-replay
+          persist-credentials: false
+      - name: Verify Composer trust before replay consumer installation
+        if: steps.replay.outputs.mode != 'none'
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      - name: Qualify both directions before the release handoff
+        if: steps.replay.outputs.mode != 'none'
+        env:
+          REPLAY_MODE: ${{ steps.replay.outputs.mode }}
+          REPLAY_VERSION: ${{ steps.replay.outputs.version }}
+          REPLAY_REVISION: ${{ steps.replay.outputs.revision }}
+          CORPUS_REVISION: 43e8bf1883dbaef5aff899677781de70dfcc6864
+          SDK_PHP_CI_CONTAINER_PREFIX: sdk-rust-php-replay
+        run: |
+          set -euo pipefail
+          test "$(git -C .cross-release-corpus rev-parse HEAD)" = "$CORPUS_REVISION"
+          corpus=.cross-release-corpus/conformance/cross-release-replay
+          args=()
+          if [[ "$REPLAY_MODE" = reference ]]; then
+            REPLAY_VERSION=3.45.0
+            REPLAY_REVISION=a9bd03729a8575a07b13c630f36b4903267c0cb0
+            args+=(--candidate-sha256 90ab36d416b84f2e680a44c266a4433f113900f99909fdae1e7cea5c9b927ef9)
+          fi
+          python3 -I -S -B scripts/ci/cross-release-replay/qualify.py \
+            --corpus "$corpus" --corpus-revision "$CORPUS_REVISION" \
+            --php-image "$SDK_PHP_CI_IMAGE" \
+            --version "$REPLAY_VERSION" --candidate-revision "$REPLAY_REVISION" \
+            --out build/php-cross-release-replay "${args[@]}"
+      - name: Upload replay receipts and candidate history set
+        if: steps.replay.outputs.mode != 'none'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: php-sdk-cross-release-replay
+          path: build/php-cross-release-replay
+          if-no-files-found: error
       - *save-composer-dist-cache
 
   example-lock-audit:
