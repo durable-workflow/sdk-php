@@ -9,14 +9,14 @@ use DurableWorkflow\Model\WorkflowStreamAppendResult;
 use DurableWorkflow\Model\WorkflowStreamDescription;
 use DurableWorkflow\Model\WorkflowStreamItem;
 use DurableWorkflow\Model\WorkflowStreamPage;
-use DurableWorkflow\WorkflowClientInterface;
+use DurableWorkflow\WorkflowClientWithOptionalTimeouts;
 use DurableWorkflow\WorkflowHandleInterface;
 use LogicException;
 
 /** Records workflow client interactions and supplies configured test results. */
-final class WorkflowClientFake implements WorkflowClientInterface
+final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
 {
-    /** @var list<array{workflow_type: string, workflow_id: string, task_queue: string, input: list<mixed>}> */
+    /** @var list<array{workflow_type: string, workflow_id: string, task_queue: string, input: list<mixed>, execution_timeout_seconds: ?int, run_timeout_seconds: ?int}> */
     private array $starts = [];
     /** @var list<array{workflow_id: string, name: string, arguments: list<mixed>}> */
     private array $signals = [];
@@ -51,8 +51,8 @@ final class WorkflowClientFake implements WorkflowClientInterface
         string $workflowId,
         string $taskQueue,
         array $input = [],
-        int $executionTimeoutSeconds = 3600,
-        int $runTimeoutSeconds = 600,
+        ?int $executionTimeoutSeconds = null,
+        ?int $runTimeoutSeconds = null,
         ?string $duplicatePolicy = null,
         ?array $memo = null,
         ?array $searchAttributes = null,
@@ -66,6 +66,8 @@ final class WorkflowClientFake implements WorkflowClientInterface
             'workflow_id' => $workflowId,
             'task_queue' => $taskQueue,
             'input' => $input,
+            'execution_timeout_seconds' => $executionTimeoutSeconds,
+            'run_timeout_seconds' => $runTimeoutSeconds,
         ];
 
         return new TestWorkflowHandle($this, $workflowId, $workflowType);
@@ -346,6 +348,19 @@ final class WorkflowClientFake implements WorkflowClientInterface
         }
 
         throw new AssertionFailed("No {$workflowType} workflow start matched the expected input.");
+    }
+
+    public function assertWorkflowStartTimeouts(string $workflowId, ?int $executionTimeoutSeconds, ?int $runTimeoutSeconds): void
+    {
+        foreach ($this->starts as $start) {
+            if ($start['workflow_id'] === $workflowId
+                && $start['execution_timeout_seconds'] === $executionTimeoutSeconds
+                && $start['run_timeout_seconds'] === $runTimeoutSeconds) {
+                return;
+            }
+        }
+
+        throw new AssertionFailed("No start for workflow {$workflowId} recorded the expected timeouts.");
     }
 
     /** @param list<mixed>|null $arguments */

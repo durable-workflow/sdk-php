@@ -9,10 +9,11 @@ use DurableWorkflow\Model\WorkflowStreamAppendResult;
 use DurableWorkflow\Model\WorkflowStreamDescription;
 use DurableWorkflow\Model\WorkflowStreamPage;
 use DurableWorkflow\WorkflowClientInterface;
+use DurableWorkflow\WorkflowClientWithOptionalTimeouts;
 use DurableWorkflow\WorkflowHandleInterface;
 
 /** @internal Defers application credential resolution until a client operation is invoked. */
-final class DeferredWorkflowClient implements WorkflowClientInterface
+final class DeferredWorkflowClient implements WorkflowClientWithOptionalTimeouts
 {
     private ?WorkflowClientInterface $resolved = null;
 
@@ -26,8 +27,8 @@ final class DeferredWorkflowClient implements WorkflowClientInterface
         string $workflowId,
         string $taskQueue,
         array $input = [],
-        int $executionTimeoutSeconds = 3600,
-        int $runTimeoutSeconds = 600,
+        ?int $executionTimeoutSeconds = null,
+        ?int $runTimeoutSeconds = null,
         ?string $duplicatePolicy = null,
         ?array $memo = null,
         ?array $searchAttributes = null,
@@ -36,21 +37,19 @@ final class DeferredWorkflowClient implements WorkflowClientInterface
         ?int $fairnessWeight = null,
         ?string $buildId = null,
     ): WorkflowHandleInterface {
-        return $this->client()->startWorkflow(
-            workflowType: $workflowType,
-            workflowId: $workflowId,
-            taskQueue: $taskQueue,
-            input: $input,
-            executionTimeoutSeconds: $executionTimeoutSeconds,
-            runTimeoutSeconds: $runTimeoutSeconds,
-            duplicatePolicy: $duplicatePolicy,
-            memo: $memo,
-            searchAttributes: $searchAttributes,
-            priority: $priority,
-            fairnessKey: $fairnessKey,
-            fairnessWeight: $fairnessWeight,
-            buildId: $buildId,
+        $client = $this->client();
+        $start = compact(
+            'workflowType', 'workflowId', 'taskQueue', 'input', 'executionTimeoutSeconds', 'runTimeoutSeconds',
+            'duplicatePolicy', 'memo', 'searchAttributes', 'priority', 'fairnessKey', 'fairnessWeight', 'buildId',
         );
+        if (!$client instanceof WorkflowClientWithOptionalTimeouts) {
+            $start['executionTimeoutSeconds'] ??= 3600;
+            $start['runTimeoutSeconds'] ??= 600;
+
+            return $client->startWorkflow(...$start);
+        }
+
+        return $client->startWorkflow(...$start);
     }
 
     public function workflowHandle(string $workflowId, ?string $selectedRunId = null): WorkflowHandleInterface

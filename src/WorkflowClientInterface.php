@@ -14,6 +14,8 @@ use DurableWorkflow\Model\WorkflowStreamPage;
 interface WorkflowClientInterface
 {
     /**
+     * Implement WorkflowClientWithOptionalTimeouts to accept unset deadlines.
+     *
      * @param list<mixed> $input
      * @param array<string, mixed>|null $memo
      * @param array<string, mixed>|null $searchAttributes

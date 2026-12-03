@@ -60,6 +60,8 @@ final class SignalWithStartTest extends TestCase
         self::assertSame(['tenant' => 'a'], $body['memo']);
         self::assertSame('order-1', $body['business_key']);
         self::assertArrayNotHasKey('duplicate_policy', $body);
+        self::assertArrayNotHasKey('execution_timeout_seconds', $body);
+        self::assertArrayNotHasKey('run_timeout_seconds', $body);
         self::assertSame($codec->envelope(['order 1']), $body['input']);
         self::assertSame($codec->envelope([1]), $body['signal_input']);
     }
@@ -76,6 +78,19 @@ final class SignalWithStartTest extends TestCase
         self::assertStringStartsWith('sdk-php-signal-with-start-', $sent);
         self::assertSame($sent, $receipt['request_id']);
         self::assertArrayNotHasKey('signal_input', $transport->requests[1]['body'] ?? []);
+    }
+
+    public function testSignalWithStartCarriesExplicitDeadlines(): void
+    {
+        $transport = new FakeTransport([self::CLUSTER, self::RECEIPT]);
+        $client = new Client('https://server.example', transport: $transport);
+
+        $client->signalWithStart('orders.entity', 'order-1', 'orders', 'changed',
+            executionTimeoutSeconds: 1800, runTimeoutSeconds: 90);
+
+        $body = $transport->requests[1]['body'];
+        self::assertSame(1800, $body['execution_timeout_seconds']);
+        self::assertSame(90, $body['run_timeout_seconds']);
     }
 
     /** @return iterable<string, array{int, string}> */

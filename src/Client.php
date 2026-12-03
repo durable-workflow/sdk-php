@@ -89,7 +89,7 @@ use DurableWorkflow\Exception\PaginationException;
 use InvalidArgumentException;
 
 /** Synchronous control-plane and worker-plane client for the standalone server. */
-final class Client implements WorkflowClientInterface
+final class Client implements WorkflowClientWithOptionalTimeouts
 {
     /** Default request bound for listAllWorkers(): 5,000 registrations at the native page size. */
     public const LIST_ALL_WORKERS_MAX_PAGES = 50;
@@ -635,8 +635,8 @@ final class Client implements WorkflowClientInterface
         string $workflowId,
         string $taskQueue,
         array $input = [],
-        int $executionTimeoutSeconds = 3600,
-        int $runTimeoutSeconds = 600,
+        ?int $executionTimeoutSeconds = null,
+        ?int $runTimeoutSeconds = null,
         ?string $duplicatePolicy = null,
         ?array $memo = null,
         ?array $searchAttributes = null,
@@ -1274,8 +1274,8 @@ final class Client implements WorkflowClientInterface
         ?string $requestId = null,
         ?string $duplicatePolicy = null,
         ?string $closedRunPolicy = null,
-        int $executionTimeoutSeconds = 3600,
-        int $runTimeoutSeconds = 600,
+        ?int $executionTimeoutSeconds = null,
+        ?int $runTimeoutSeconds = null,
         ?array $memo = null,
         ?array $searchAttributes = null,
         ?string $businessKey = null,
@@ -1303,7 +1303,7 @@ final class Client implements WorkflowClientInterface
      */
     private function signalWithStartBody(
         string $workflowType, string $taskQueue, array $signalArguments, array $input, ?string $requestId,
-        ?string $duplicatePolicy, ?string $closedRunPolicy, int $executionTimeoutSeconds, int $runTimeoutSeconds,
+        ?string $duplicatePolicy, ?string $closedRunPolicy, ?int $executionTimeoutSeconds, ?int $runTimeoutSeconds,
         ?array $memo, ?array $searchAttributes, ?string $businessKey, ?int $priority, ?string $fairnessKey,
         ?int $fairnessWeight,
     ): array {
@@ -1365,8 +1365,8 @@ final class Client implements WorkflowClientInterface
         ?string $requestId = null,
         ?string $duplicatePolicy = null,
         ?string $closedRunPolicy = null,
-        int $executionTimeoutSeconds = 3600,
-        int $runTimeoutSeconds = 600,
+        ?int $executionTimeoutSeconds = null,
+        ?int $runTimeoutSeconds = null,
         ?array $memo = null,
         ?array $searchAttributes = null,
         ?string $businessKey = null,

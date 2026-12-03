@@ -11,6 +11,7 @@ use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\CancellableWorkflowHandle;
 use DurableWorkflow\Client;
 use DurableWorkflow\WorkflowClientInterface;
+use DurableWorkflow\WorkflowClientWithOptionalTimeouts;
 use DurableWorkflow\WorkflowHandleInterface;
 use LogicException;
 
@@ -44,21 +45,29 @@ final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface,
         $workflowType = $this->services->startType($workflowService, $options->workflowType);
         $workflowId ??= $this->workflowId($workflowType);
 
-        return $this->client->startWorkflow(
-            workflowType: $workflowType,
-            workflowId: $workflowId,
-            taskQueue: $this->configuration->taskQueue($options->taskQueue),
-            input: $input,
-            executionTimeoutSeconds: $options->executionTimeoutSeconds,
-            runTimeoutSeconds: $options->runTimeoutSeconds,
-            duplicatePolicy: $options->duplicatePolicy,
-            memo: $options->memo,
-            searchAttributes: $options->searchAttributes,
-            priority: $options->priority,
-            fairnessKey: $options->fairnessKey,
-            fairnessWeight: $options->fairnessWeight,
-            buildId: $options->buildId,
-        );
+        $start = [
+            'workflowType' => $workflowType,
+            'workflowId' => $workflowId,
+            'taskQueue' => $this->configuration->taskQueue($options->taskQueue),
+            'input' => $input,
+            'executionTimeoutSeconds' => $options->executionTimeoutSeconds,
+            'runTimeoutSeconds' => $options->runTimeoutSeconds,
+            'duplicatePolicy' => $options->duplicatePolicy,
+            'memo' => $options->memo,
+            'searchAttributes' => $options->searchAttributes,
+            'priority' => $options->priority,
+            'fairnessKey' => $options->fairnessKey,
+            'fairnessWeight' => $options->fairnessWeight,
+            'buildId' => $options->buildId,
+        ];
+        if (!$this->client instanceof WorkflowClientWithOptionalTimeouts) {
+            $start['executionTimeoutSeconds'] ??= 3600;
+            $start['runTimeoutSeconds'] ??= 600;
+
+            return $this->client->startWorkflow(...$start);
+        }
+
+        return $this->client->startWorkflow(...$start);
     }
 
     /** @param class-string $workflowService */
