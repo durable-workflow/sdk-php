@@ -11,6 +11,7 @@ use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\CodecException;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\SignalWithStartFailed;
 use DurableWorkflow\Exception\TransportException;
@@ -159,8 +160,49 @@ final class ClientPayloadProtectionTest extends TestCase
             'type' => ActivityResultTypeMismatch::class,
             'reason' => 'payload_type_mismatch',
             'sequence' => 5,
+            'codec_error' => 'value_kind_mismatch',
         ], $request['body']['failure']);
         self::assertStringNotContainsString($privateResult, json_encode($request['body'], JSON_THROW_ON_ERROR));
+    }
+
+    public function testProtectedWorkflowCannotSendApplicationTextAsACodecError(): void
+    {
+        $privateInput = 'private codec error sentinel';
+        $transport = self::workflowFailureTransport();
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $worker->registerWorkflow('orders', static function (WorkflowContext $context, string $input): never {
+            throw new HistoryPayloadTypeMismatch('SignalReceived', 4, $input);
+        });
+
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke(
+            $worker, self::protectedWorkflowTask($client, [$privateInput]),
+        );
+
+        $request = $transport->requests[array_key_last($transport->requests)];
+        self::assertStringEndsWith('/worker/workflow-tasks/claim/fail', $request['uri']);
+        self::assertSame([
+            'message' => 'Protected PHP workflow task execution failed.',
+            'type' => HistoryPayloadTypeMismatch::class,
+            'reason' => HistoryPayloadTypeMismatch::REASON,
+            'sequence' => 4,
+            'codec_error' => HistoryPayloadTypeMismatch::PAYLOAD_DECODE_FAILED,
+        ], $request['body']['failure']);
+        self::assertStringNotContainsString($privateInput, json_encode($transport->requests, JSON_THROW_ON_ERROR));
+    }
+
+    public function testDirectTaskFailureReportOmitsAnUnrecognizedCodecError(): void
+    {
+        $privateInput = 'private direct report sentinel';
+        $transport = new FakeTransport([['recorded' => true]]);
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+
+        $client->failWorkflowTask('claim', 'worker-1', 2, 'Protected PHP workflow task execution failed.',
+            reason: HistoryPayloadTypeMismatch::REASON, codecError: $privateInput);
+
+        self::assertCount(1, $transport->requests);
+        self::assertArrayNotHasKey('codec_error', $transport->requests[0]['body']['failure']);
+        self::assertStringNotContainsString($privateInput, json_encode($transport->requests, JSON_THROW_ON_ERROR));
     }
 
     public function testProtectedWorkflowConversionFailureOmitsConverterMessageAndTrace(): void

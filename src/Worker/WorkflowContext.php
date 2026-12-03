@@ -18,6 +18,9 @@ use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\Model\ScheduleOrigin;
 use DurableWorkflow\Model\ServiceOperationOptions;
 use DurableWorkflow\Model\ServiceOperationResult;
+use DurableWorkflow\Codec\AvroMapValue;
+use DurableWorkflow\Transport\RuntimePayloads;
+use InvalidArgumentException;
 use Closure;
 use DateTimeImmutable;
 use Fiber;
@@ -632,12 +635,21 @@ final class WorkflowContext
      * Use the workflow_id option to name the child instance when the runtime advertises
      * child_workflow_explicit_id. Omitting it leaves the ID to the runtime.
      *
+     * $resultKind declares the child's result kind. A recorded result of
+     * another kind faults the workflow task at its ChildRunCompleted sequence
+     * with payload_type_mismatch, before workflow code sees it; the run stays
+     * open until a worker with a compatible declaration replays it.
+     *
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options
      */
-    public function childWorkflow(string $workflowType, array $arguments = [], array $options = []): mixed
-    {
-        $operation = $this->deferChildWorkflow($workflowType, $arguments, $options);
+    public function childWorkflow(
+        string $workflowType,
+        array $arguments = [],
+        array $options = [],
+        ?ActivityResultKind $resultKind = null,
+    ): mixed {
+        $operation = $this->deferChildWorkflow($workflowType, $arguments, $options, $resultKind);
         if ($this->isCapturing()) {
             $this->capture($operation);
 
@@ -718,7 +730,7 @@ final class WorkflowContext
     }
 
     /** @internal Called by ChildWorkflowHandle::await(). */
-    public function awaitChildWorkflow(ChildWorkflowHandle $handle): mixed
+    public function awaitChildWorkflow(ChildWorkflowHandle $handle, ?ActivityResultKind $resultKind = null): mixed
     {
         $this->assertActiveFiber();
         $handle->assertOwner($this);
@@ -726,7 +738,7 @@ final class WorkflowContext
             throw new LogicException('A child workflow handle cannot be awaited inside an all() or parallel() group.');
         }
 
-        return $this->suspend(WorkflowCommand::awaitChildWorkflow($handle->sequence));
+        return $this->suspend(WorkflowCommand::awaitChildWorkflow($handle->sequence, $resultKind));
     }
 
     /**
@@ -775,10 +787,11 @@ final class WorkflowContext
         string $workflowType,
         array $arguments = [],
         array $options = [],
+        ?ActivityResultKind $resultKind = null,
     ): DeferredWorkflowOperation {
         $this->assertActiveFiber();
 
-        $command = $this->withCancellationScope(WorkflowCommand::childWorkflow($workflowType, $arguments, $options));
+        $command = $this->withCancellationScope(WorkflowCommand::childWorkflow($workflowType, $arguments, $options, $resultKind));
 
         return new DeferredWorkflowOperation($command->preparePayloads($this->codec));
     }
@@ -1093,15 +1106,26 @@ final class WorkflowContext
      * the version marker `durable-workflow.sdk-php.signals-applied-only`
      * (see {@see AppliedSignals}).
      *
+     * Pass $kind to declare the first argument's value kind, or a map of field
+     * name to kind for a first argument that is a record. A recorded signal
+     * whose value does not match faults the workflow task at its
+     * `SignalReceived` sequence with `payload_type_mismatch`; the run stays open
+     * until a worker with a compatible declaration replays it. Workflow code
+     * cannot catch that fault.
+     *
+     * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
      * @return list<list<mixed>>
      */
-    public function signals(string $signalName): array
+    public function signals(string $signalName, ActivityResultKind|array|null $kind = null): array
     {
-        return $this->receivedSignals($signalName, $this->appliedSignals);
+        return $this->receivedSignals($signalName, $this->appliedSignals, self::argumentBinding($kind));
     }
 
-    /** @return list<list<mixed>> */
-    private function receivedSignals(string $signalName, ?AppliedSignals $applied): array
+    /**
+     * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
+     * @return list<list<mixed>>
+     */
+    private function receivedSignals(string $signalName, ?AppliedSignals $applied, ActivityResultKind|array|null $kind = null): array
     {
         $received = [];
         $sequences = [];
@@ -1121,15 +1145,25 @@ final class WorkflowContext
         $signals = [];
         foreach ($received as $order => $payload) {
             $raw = $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null;
-            $signals[] = $this->committedArguments($raw, 'signal_input', 'SignalReceived', $sequences[$order] ?? null);
+            $signals[] = $this->committedArguments($raw, 'signal_input', 'SignalReceived', $sequences[$order] ?? null, $kind);
         }
 
         return $signals;
     }
 
-    /** @return list<list<mixed>> */
-    public function updates(string $updateName): array
+    /**
+     * The arguments of each committed update with this name, in history order.
+     *
+     * $kind declares the expected value as in {@see self::signals()}. A
+     * committed update whose value does not match faults the workflow task at
+     * its `UpdateAccepted` sequence with `payload_type_mismatch`.
+     *
+     * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
+     * @return list<list<mixed>>
+     */
+    public function updates(string $updateName, ActivityResultKind|array|null $kind = null): array
     {
+        $kind = self::argumentBinding($kind);
         $updates = [];
         $seen = [];
         foreach ($this->history as $event) {
@@ -1153,6 +1187,7 @@ final class WorkflowContext
                 'update_input',
                 (string) ($event['event_type'] ?? $event['type']),
                 is_int($event['sequence'] ?? null) ? $event['sequence'] : null,
+                $kind,
             );
         }
 
@@ -1162,14 +1197,26 @@ final class WorkflowContext
     /**
      * Decode committed signal or update arguments from history.
      *
-     * A payload this worker cannot decode or open faults the workflow task
-     * with payload_type_mismatch at that event's sequence. The fault survives a
-     * catch in workflow code, so a compatible worker can resume the run.
+     * A payload this worker cannot decode or open, an external object whose
+     * bytes differ from its recorded SHA-256, or a value that does not match
+     * the declared kind faults the workflow task with payload_type_mismatch at
+     * that event's sequence. The fault survives a catch in workflow code, so a
+     * compatible worker can resume the run.
      *
+     * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
      * @return list<mixed>
      */
-    private function committedArguments(mixed $raw, string $boundary, string $event, ?int $sequence): array
-    {
+    private function committedArguments(
+        mixed $raw,
+        string $boundary,
+        string $event,
+        ?int $sequence,
+        ActivityResultKind|array|null $kind = null,
+    ): array {
+        if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
+            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence,
+                HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH);
+        }
         try {
             $decoded = $this->payloadProtection !== null
                 ? $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->payloadNamespace, $boundary))
@@ -1178,7 +1225,61 @@ final class WorkflowContext
             throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence);
         }
 
-        return is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
+        $arguments = is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
+        if ($kind !== null && !self::argumentMatches($arguments, $kind)) {
+            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence,
+                HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
+        }
+
+        return $arguments;
+    }
+
+    /**
+     * @param ActivityResultKind|array<mixed>|null $kind
+     * @return ActivityResultKind|non-empty-array<string, ActivityResultKind>|null
+     */
+    private static function argumentBinding(ActivityResultKind|array|null $kind): ActivityResultKind|array|null
+    {
+        if (!is_array($kind)) {
+            return $kind;
+        }
+        if ($kind === []) {
+            throw new InvalidArgumentException('A record argument binding names at least one field.');
+        }
+        foreach ($kind as $field => $fieldKind) {
+            if (!is_string($field) || !$fieldKind instanceof ActivityResultKind) {
+                throw new InvalidArgumentException('A record argument binding maps field names to ActivityResultKind values.');
+            }
+        }
+
+        /** @var non-empty-array<string, ActivityResultKind> $kind */
+        return $kind;
+    }
+
+    /**
+     * @param list<mixed> $arguments
+     * @param ActivityResultKind|non-empty-array<string, ActivityResultKind> $kind
+     */
+    private static function argumentMatches(array $arguments, ActivityResultKind|array $kind): bool
+    {
+        if (!array_key_exists(0, $arguments)) {
+            return false;
+        }
+        $argument = $arguments[0];
+        if ($kind instanceof ActivityResultKind) {
+            return ActivityResultKind::forValue($argument) === $kind;
+        }
+        if (ActivityResultKind::forValue($argument) !== ActivityResultKind::Map) {
+            return false;
+        }
+        $record = $argument instanceof AvroMapValue ? $argument->toArray() : $argument;
+        foreach ($kind as $field => $fieldKind) {
+            if (!array_key_exists($field, $record) || ActivityResultKind::forValue($record[$field]) !== $fieldKind) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** @internal The committed-history decode fault this replay raised, if any. */

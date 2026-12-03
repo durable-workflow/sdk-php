@@ -2807,6 +2807,8 @@ final class Worker
                         $failure instanceof NonDeterministicWorkflow || $failure instanceof HistoryPayloadTypeMismatch
                             || $this->client->payloadProtection() !== null
                             ? null : $failure->getTraceAsString(),
+                        codecError: $failure instanceof ActivityResultTypeMismatch || $failure instanceof HistoryPayloadTypeMismatch
+                            ? $failure->codecError : null,
                     );
                 },
                 $attempt,

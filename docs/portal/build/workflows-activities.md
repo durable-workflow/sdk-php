@@ -28,21 +28,35 @@ When sending an empty Avro map, use `AvroMapValue::fromPairs([])`. A plain
 `[]` encodes as a list. Keep the adapter if you plan to send the map again
 with its original keys and map identity.
 
-## Bind a remote activity result
+## Bind a remote activity or child result
 
 Pass `resultKind` to `activity()` or `deferActivity()` when a workflow
-requires a particular Avro Value kind.
+requires a particular Avro Value kind. `childWorkflow()`,
+`deferChildWorkflow()` and `ChildWorkflowHandle::await()` accept the same
+`resultKind` for a child's result.
 
 ```php
 use DurableWorkflow\Worker\ActivityResultKind;
 
 $invoice = $context->activity('invoices.load', [$invoiceId], resultKind: ActivityResultKind::Map);
+$summary = $context->childWorkflow('invoices.summarize', [$invoiceId], resultKind: ActivityResultKind::Map);
 ```
 
 The worker checks the recorded result before resuming the workflow. If the
 kind differs, it fails the workflow task with `payload_type_mismatch` and
 leaves the run waiting. A compatible replacement worker can resume the same
-run using the original activity result.
+run using the original result.
+
+The same recoverable task failure applies when a recorded activity,
+child-workflow or side-effect result can't be read at all: bytes this worker
+can't decode or open, or an external payload whose bytes no longer match the
+SHA-256 recorded in history. The workflow isn't failed. Deploy a compatible
+worker or restore the original external object, and the next attempt
+continues the same run. The failure reports the event's history sequence in
+`failure.sequence` and a fixed code in `failure.codec_error`:
+`value_kind_mismatch`, `external_payload_sha256_mismatch` or
+`payload_decode_failed`. Workflow code can't catch it, and its message never
+includes the payload.
 
 ## Keep workflow code deterministic
 

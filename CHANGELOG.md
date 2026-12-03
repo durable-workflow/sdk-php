@@ -6,6 +6,32 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `childWorkflow()`, `deferChildWorkflow()` and `ChildWorkflowHandle::await()`
+  accept `resultKind`. A recorded child result of another kind fails the
+  workflow task with `payload_type_mismatch` at its `ChildRunCompleted`
+  sequence and leaves the run open for a compatible worker (#610).
+- `signals()` and `updates()` accept an optional kind for the first argument,
+  or an array of field names to kinds for a record argument. A committed value
+  of another kind fails the workflow task at its `SignalReceived` or
+  `UpdateAccepted` sequence (#610).
+- Workflow-task failures with reason `payload_type_mismatch` send
+  `failure.codec_error`: `value_kind_mismatch`,
+  `external_payload_sha256_mismatch` or `payload_decode_failed` (#610).
+
+### Fixed
+
+- An activity, child-workflow or side-effect result in history that the
+  worker can't decode or open now fails the workflow task with
+  `payload_type_mismatch` at that event's sequence. It no longer fails the
+  workflow, and workflow code can't catch it (#610).
+- An external payload in workflow history whose bytes don't match its recorded
+  SHA-256 now fails the claimed workflow task at that event's sequence with
+  `payload_type_mismatch`. The worker no longer abandons the claimed task until
+  its lease expires. Restoring the original object lets the next attempt
+  complete the same run (#610).
+
 ## [3.45.1] - 2026-12-03
 
 ### Fixed

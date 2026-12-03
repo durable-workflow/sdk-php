@@ -14,6 +14,7 @@ use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
@@ -158,6 +159,10 @@ final class ReplayRegressionFixture
 
         if ($workflowType === 'golden.protected-activity-result-kind-mismatch') {
             $request = self::protectedActivityResultFailure($workflowType, $input, $history);
+            if (($request['failure']['codec_error'] ?? null) !== HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH) {
+                throw new RuntimeException("{$identity} must report the protected activity result's codec error.");
+            }
+            unset($request['failure']['codec_error']);
             if ($request !== ($fixture['expected']['task_failure'] ?? null)) {
                 throw new RuntimeException("{$identity}.expected.task_failure does not match the fenced report.");
             }
@@ -170,6 +175,24 @@ final class ReplayRegressionFixture
             self::assertMatches($fixture['expected'], $observed, $identity.'.expected');
 
             return [];
+        }
+
+        if ($workflowType === 'golden.child-result-kind-mismatch') {
+            $replayer = new Replayer(new AvroPayloadCodec());
+            $workflow = static fn (ActivityResultKind $kind): \Closure => static function (WorkflowContext $context) use ($kind): mixed {
+                return $context->startChildWorkflow('child')->await($kind);
+            };
+            $failure = null;
+            try {
+                $replayer->replay($workflow(ActivityResultKind::Long), $history, [], 'regression-corpus');
+            } catch (HistoryPayloadTypeMismatch $error) {
+                $failure = ['type' => $error::class, 'reason' => $error::REASON, 'sequence' => $error->sequence,
+                    'codec_error' => $error->codecError];
+            }
+            $commands = $replayer->replay($workflow(ActivityResultKind::Map), $history, [], 'regression-corpus')->commands;
+            self::assertMatches($fixture['expected'], ['task_failure' => $failure, 'command_sequence' => $commands], $identity.'.expected');
+
+            return $commands;
         }
 
         if ($workflowType === 'golden.activity-result-kind-mismatch') {

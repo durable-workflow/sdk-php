@@ -11,6 +11,16 @@ final class RuntimePayloads
 {
     public const SCHEMA = 'durable-workflow.v2.runtime-external-payload-reference.v1';
 
+    /**
+     * Marks a committed worker-history argument or result whose external bytes
+     * differ from the recorded reference. Replay faults the workflow task at that
+     * event instead of failing the whole poll; the marker carries no value.
+     */
+    private const UNVERIFIED_FIELD = 'external_payload_unverified';
+
+    /** @var list<string> */
+    private const VERIFIED_LATER_FIELDS = ['arguments', 'result'];
+
     /** @var array<string, string> */
     private array $fetched = [];
     private int $bytes = 0;
@@ -37,9 +47,15 @@ final class RuntimePayloads
     {
         $path = explode('?', $requestPath)[0];
         $paths = [];
+        $deferred = [];
         if ($worker) {
             foreach (['arguments', 'workflow_arguments', 'query_arguments', 'signal_arguments', 'update_arguments'] as $field) {
                 $paths[] = ['task', $field];
+            }
+            foreach ([['task', 'history_events'], ['history_events']] as $prefix) {
+                foreach (self::VERIFIED_LATER_FIELDS as $field) {
+                    $deferred[] = [...$prefix, '*', 'payload', $field];
+                }
             }
             $paths = [...$paths, ...$this->historyPaths(['task', 'history_events']), ...$this->historyPaths(['history_events']),
                 ...$this->exportPaths(['task', 'history_export'])];
@@ -74,10 +90,17 @@ final class RuntimePayloads
             }
         }
         foreach ($payloadPaths ?? $paths as $segments) {
-            $response = $this->at($response, $segments);
+            $response = $this->at($response, $segments, $payloadPaths === null && in_array($segments, $deferred, true));
         }
 
         return $response;
+    }
+
+    /** @internal True for a committed history payload whose external bytes failed verification. */
+    public static function isUnverifiedHistoryPayload(mixed $value): bool
+    {
+        return is_array($value) && count($value) === 2 && ($value['codec'] ?? null) === 'avro'
+            && ($value[self::UNVERIFIED_FIELD] ?? null) === true;
     }
 
     /**
@@ -114,10 +137,24 @@ final class RuntimePayloads
     }
 
     /** @param list<int|string> $segments */
-    private function at(mixed $value, array $segments): mixed
+    private function at(mixed $value, array $segments, bool $deferIntegrity = false): mixed
     {
         if ($segments === []) {
-            return $this->envelope($value);
+            if (!$deferIntegrity) {
+                return $this->envelope($value);
+            }
+            try {
+                return $this->envelope($value);
+            } catch (ExternalPayloadException $exception) {
+                // Only the bytes disagree with the committed reference. Replay
+                // reports that event's sequence on the claimed task, so the run
+                // stays open until the original object is restored.
+                if ($exception->reason !== 'external_payload_integrity_mismatch') {
+                    throw $exception;
+                }
+
+                return ['codec' => 'avro', self::UNVERIFIED_FIELD => true];
+            }
         }
         if (!is_array($value)) {
             return $value;
@@ -125,10 +162,10 @@ final class RuntimePayloads
         $key = array_shift($segments);
         if ($key === '*') {
             foreach ($value as $index => $item) {
-                $value[$index] = $this->at($item, $segments);
+                $value[$index] = $this->at($item, $segments, $deferIntegrity);
             }
         } elseif (array_key_exists($key, $value)) {
-            $value[$key] = $this->at($value[$key], $segments);
+            $value[$key] = $this->at($value[$key], $segments, $deferIntegrity);
         }
 
         return $value;

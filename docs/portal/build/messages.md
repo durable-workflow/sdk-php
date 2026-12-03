@@ -169,7 +169,16 @@ An exception thrown by the handler after its arguments bind is still the handler
 
 Workflow code reads committed signal and update arguments from history through `signals()` and `updates()`. Replay never runs update handlers, so removing, retyping or changing a handler later doesn't affect runs that already recorded its updates.
 
-If this worker can't decode or open a recorded signal or update payload, for example because it was written under a payload key or codec this worker doesn't have, the workflow task fails with `failure.reason` `payload_type_mismatch` and that event's history sequence as an integer. The failure is fenced to the claimed task, and the run stays open for a compatible worker. Workflow code can't catch this failure, and its message is fixed text that never includes the payload, the workflow type or the message name.
+Pass a kind as the second argument to declare what workflow code expects: an `ActivityResultKind` for the first argument, or an array of field names to kinds for a first argument that is a record.
+
+```php
+use DurableWorkflow\Worker\ActivityResultKind;
+
+$approvals = $context->signals('approve', ActivityResultKind::Map);
+$records = $context->updates('record', ['Value' => ActivityResultKind::Long]);
+```
+
+If this worker can't decode or open a recorded signal or update payload, for example because it was written under a payload key or codec this worker doesn't have, if an external payload's bytes no longer match the SHA-256 recorded in history, or if the value doesn't match the declared kind, the workflow task fails with `failure.reason` `payload_type_mismatch` and that event's history sequence as an integer. `failure.codec_error` carries a fixed code: `payload_decode_failed`, `external_payload_sha256_mismatch` or `value_kind_mismatch`. The failure is fenced to the claimed task, and the run stays open for a compatible worker or the restored object. Workflow code can't catch this failure, and its message is fixed text that never includes the payload, the workflow type or the message name.
 
 ## Follow run transitions deliberately
 
