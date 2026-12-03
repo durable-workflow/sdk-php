@@ -101,6 +101,8 @@ jobs:
           clients: pip,python,composer,curl,git
       - name: Disable APT download retries (CVE-2026-109518)
         run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
+      - name: Verify APT retry controls (CVE-2026-109518)
+        run: python -I scripts/ci/test-apt-no-retries.py
       - name: Prepare the reviewed PHP container runtime
         run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
       # The source library resolves dependencies without a committed root lock.
@@ -129,8 +131,6 @@ jobs:
           python scripts/ci/validate-regression-corpus.py "${arguments[@]}"
       - name: Prove corpus policy coverage cannot be weakened
         run: python scripts/ci/test-regression-corpus-policy.py
-      - name: Require APT retries off before networked APT (CVE-2026-109518)
-        run: python -I scripts/ci/test-apt-no-retries.py
       - name: Verify PHP container launcher boundaries
         run: python -I -S -B tests/ci/test_php_container_launcher.py
       - name: Verify command-key package and runtime provenance controls
