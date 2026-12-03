@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.46.0] - 2026-12-03
+
 ### Added
 
 - `childWorkflow()`, `deferChildWorkflow()` and `ChildWorkflowHandle::await()`
@@ -2404,7 +2406,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.45.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.46.0...HEAD
+[3.46.0]: https://github.com/durable-workflow/sdk-php/compare/3.45.1...3.46.0
 [3.45.1]: https://github.com/durable-workflow/sdk-php/compare/3.45.0...3.45.1
 [3.45.0]: https://github.com/durable-workflow/sdk-php/compare/3.44.0...3.45.0
 [3.44.0]: https://github.com/durable-workflow/sdk-php/compare/3.43.0...3.44.0
