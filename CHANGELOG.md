@@ -6,20 +6,35 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.44.0] - 2026-12-03
+
 ### Changed
 
-- When a new update's argument envelope doesn't decode, or its arguments don't
-  match the handler's declared parameter types, the worker fails that update
-  instead of the workflow task. The update failure has exception type
-  `update_argument_decode_failed` and a fixed message that never includes the
-  submitted value. The handler doesn't run, and the workflow run continues.
-- When `signals()` or `updates()` reads a committed payload that this worker
-  can't decode or open, the workflow task now fails with
-  `payload_type_mismatch` and that event's integer history sequence, instead
-  of failing the workflow run. The failure is fenced to the claimed task,
-  workflow code can't catch it, and its fixed message never includes the
-  payload or the workflow or message name. The run stays open for a
-  compatible worker.
+- Update handlers never run on replay. Workflow code reads committed update
+  and signal arguments from history through `updates()` and `signals()`, so
+  removing, retyping, or changing an update handler doesn't affect runs that
+  already recorded its updates (#602).
+- When a newly claimed update's argument envelope doesn't decode, or its
+  arguments don't bind to the handler's declared parameter types, the worker
+  fails that update instead of the workflow task. The non-retryable
+  `fail_update` has exception type `update_argument_decode_failed` and a fixed
+  message that never includes the submitted value. The handler doesn't run,
+  and the workflow run continues. A missing or unavailable payload key still
+  fails the workflow task, and an exception thrown by the handler after its
+  arguments bind is still the handler's own failure (#602).
+- With payload protection on Native Server 3.35.0, a refused update is
+  recorded and returned as the generic protected update failure, without the
+  `update_argument_decode_failed` exception type, until Native preserves that
+  code
+  ([durable-workflow/server#1508](https://github.com/durable-workflow/server/issues/1508)).
+- When `updates()` or `signals()` reads a committed update or signal payload
+  that this worker can't decode or open, for example one written under a
+  payload key or codec the worker doesn't have, the workflow task fails with
+  `payload_type_mismatch` and that event's history sequence instead of
+  failing the workflow run. The failure is fenced to the claimed task, and its
+  fixed message never includes the payload or the workflow or message name.
+  Workflow code can't catch or replace it, including when the code then
+  diverges from history. The run stays open for a compatible worker (#602).
 
 ## [3.43.0] - 2026-12-03
 
@@ -2306,7 +2321,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.43.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.44.0...HEAD
+[3.44.0]: https://github.com/durable-workflow/sdk-php/compare/3.43.0...3.44.0
 [3.43.0]: https://github.com/durable-workflow/sdk-php/compare/3.42.1...3.43.0
 [3.42.1]: https://github.com/durable-workflow/sdk-php/compare/3.42.0...3.42.1
 [3.42.0]: https://github.com/durable-workflow/sdk-php/compare/3.41.1...3.42.0
