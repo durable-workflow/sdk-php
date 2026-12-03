@@ -108,6 +108,40 @@ final class AvroPayloadCodecTest extends TestCase
         }
     }
 
+    public function testPhpRustEmptyCollectionFramePreservesWireKinds(): void
+    {
+        // Byte-identical with the fixture shared by PHP and Rust.
+        $fixture = json_decode(
+            (string) file_get_contents(__DIR__ . '/fixtures/php-rust-empty-collections-v1.json'),
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        );
+        $expected = $fixture['wire_base64'];
+        $php = $fixture['expected']['php'];
+        $map = AvroMapValue::fromPairs([]);
+        $numeric = AvroMapValue::fromPairs($php['numeric_map_pairs']);
+        self::assertSame($expected, $this->codec->encode([
+            [],
+            $map,
+            null,
+            $numeric,
+            ['list' => [], 'map' => $map, 'none' => null],
+        ]));
+
+        [$list, $decodedMap, $none, $decodedNumeric, $nested] = $this->codec->decode($expected);
+        self::assertSame([], $list);
+        self::assertInstanceOf(AvroMapValue::class, $decodedMap);
+        self::assertSame($php['array_parameter'], $decodedMap->toArray());
+        self::assertNull($none);
+        self::assertInstanceOf(AvroMapValue::class, $decodedNumeric);
+        self::assertSame($php['numeric_map_pairs'], $decodedNumeric->pairs);
+        self::assertSame($php['numeric_array_keys'], array_keys($decodedNumeric->toArray()));
+        self::assertSame([], $nested['list']);
+        self::assertInstanceOf(AvroMapValue::class, $nested['map']);
+        self::assertNull($nested['none']);
+        self::assertSame($expected, $this->codec->encode([$list, $decodedMap, $none, $decodedNumeric, $nested]));
+    }
+
     public function testSyntacticallyInvalidBase64IsRejected(): void
     {
         $this->expectException(CodecException::class);

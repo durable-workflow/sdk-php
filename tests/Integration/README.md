@@ -415,6 +415,26 @@ the other and reads the durable failure from each workflow's history. Each
 caller must see `ledger.period_closed`, a non-retryable terminal failure, and
 one attempt.
 
+# Empty collections with Rust
+
+Run the PHP and Rust workers against the same disposable Native Server 3.35.0
+and task queue. Set `DURABLE_WORKFLOW_RUNTIME_URL`,
+`DURABLE_WORKFLOW_TASK_QUEUE` and `DURABLE_WORKFLOW_WORKER_TOKEN` for both
+processes. Set `DURABLE_WORKFLOW_CLIENT_TOKEN` for the PHP driver.
+
+From the SDK checkout, start the Rust SDK 5.5.0 fixture with
+`cargo run --locked --manifest-path tests/Integration/polyglot-empty-collections/Cargo.toml`.
+Run `php tests/Integration/polyglot-empty-collections/run.php /path/to/vendor/autoload.php`
+with the PHP SDK 3.44.0 installed and the `pcntl` and `posix` extensions
+enabled. The driver starts the PHP worker and checks both caller directions
+using the [shared golden frame](https://github.com/durable-workflow/.github/pull/551).
+
+The Rust activity binds an ordinary PHP empty list to a Rust map and returns
+the golden frame. The PHP activity binds the Rust empty map to a native PHP
+array and returns that array directly. Rust reads this result as a map. Both
+paths check null, the original numeric-looking map keys, and nested
+collection shapes.
+
 # Shared Laravel task queue with Rust
 
 Use the same disposable Native Server for the PHP and Rust Laravel workers.
