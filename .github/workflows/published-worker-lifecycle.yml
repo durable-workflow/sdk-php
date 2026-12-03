@@ -1,0 +1,166 @@
+name: Published worker lifecycle
+
+# The PHP slice of the shared worker lifecycle matrix (durable-workflow/.github#536).
+# Pull requests qualify their own source as a prepublication dist; a dispatch
+# without candidate_source qualifies the exact published package.
+on:
+  pull_request:
+    paths: ['.github/workflows/published-worker-lifecycle.yml', 'scripts/ci/worker-lifecycle/**', 'src/Worker.php', 'src/Worker/**', 'docker/php-ci/Dockerfile.published-service-smoke', 'scripts/ci/published-service-smoke-php.sh']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/published-worker-lifecycle.yml', 'scripts/ci/worker-lifecycle/**', 'src/Worker.php', 'src/Worker/**', 'docker/php-ci/Dockerfile.published-service-smoke', 'scripts/ci/published-service-smoke-php.sh']
+  workflow_dispatch:
+    inputs:
+      sdk_version:
+        description: Exact published PHP SDK version
+        type: string
+        default: '3.45.0'
+      candidate_source:
+        description: Optional exact SDK commit for prepublication dist qualification
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  installed-worker-lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash --noprofile --norc -e -o pipefail {0}
+    env:
+      SDK_VERSION: ${{ inputs.sdk_version || '3.45.0' }}
+      CANDIDATE_SOURCE: ${{ inputs.candidate_source || (github.event_name != 'workflow_dispatch' && github.sha) || '' }}
+      SERVER_VERSION: '3.35.0'
+      SERVER_IMAGE: durableworkflow/server@sha256:c23dd7b7e288fab2c69d04e6e837998d3f4684e4140a02247d8db16aa5097ec0
+      # worker-lifecycle-v1 fixture and the receipt validator (.github#542 and #562).
+      LIFECYCLE_CONTRACT: fe82fd46f1c8b10652d28a1e067d2f2a67995631
+      LIFECYCLE_TOKEN: published-lifecycle-test-token
+      LIFECYCLE_ACTIVITY_LEASE_SECONDS: '30'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check out the pinned lifecycle contract
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: durable-workflow/.github
+          ref: ${{ env.LIFECYCLE_CONTRACT }}
+          path: .lifecycle-contract
+          persist-credentials: false
+      - name: Require the exact contract and tuple
+        run: |
+          [[ "$(git -C .lifecycle-contract rev-parse HEAD)" == "$LIFECYCLE_CONTRACT" ]]
+          [[ "$SDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ -z "$CANDIDATE_SOURCE" || "$CANDIDATE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SERVER_IMAGE" =~ ^durableworkflow/server@sha256:[0-9a-f]{64}$ ]]
+      - name: Create isolated Composer state
+        run: |
+          state="$(mktemp -d "$RUNNER_TEMP/sdk-php-service-smoke.XXXXXX")"
+          mkdir -m 700 "$state/home" "$state/cache" "$state/tmp" "$state/consumer"
+          {
+            echo "COMPOSER_HOME=$state/home"
+            echo "COMPOSER_CACHE_DIR=$state/cache"
+            echo "TMPDIR=$state/tmp"
+            echo "SDK_PHP_SMOKE_STATE=$state"
+            echo "CONSUMER=$state/consumer"
+          } >> "$GITHUB_ENV"
+      - name: Select authenticated dependency trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
+        with:
+          clients: python,composer,curl,git
+      - name: Prepare pinned PHP and Composer
+        run: scripts/ci/published-service-smoke-php.sh setup-worker-metrics
+      - name: Require the qualified PHP profile
+        run: |
+          php -r 'if (PHP_VERSION !== "8.3.37" || php_ini_loaded_file() !== "/usr/local/etc/php/php.ini"
+              || !extension_loaded("pcntl") || !extension_loaded("posix")
+              || extension_loaded("pcov") || extension_loaded("xdebug")) {
+            throw new RuntimeException("Unexpected PHP runtime profile");
+          }'
+      - name: Check out only the selected SDK candidate
+        if: env.CANDIDATE_SOURCE != ''
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.CANDIDATE_SOURCE }}
+          path: .candidate-sdk
+          persist-credentials: false
+      - name: Prepare and inspect the exact candidate dist
+        if: env.CANDIDATE_SOURCE != ''
+        run: |
+          python3 -I -S -B - <<'PY'
+          import json, os, pathlib, subprocess, zipfile
+          source = pathlib.Path('.candidate-sdk')
+          commit = os.environ['CANDIDATE_SOURCE']
+          assert subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip() == commit
+          consumer = pathlib.Path(os.environ['CONSUMER'])
+          archive = consumer / 'sdk-dist.zip'
+          subprocess.run(['git', '-C', str(source), 'archive', '--format=zip', '--prefix=sdk/', '--output', str(archive), commit], check=True)
+          with zipfile.ZipFile(archive) as package:
+              names = {name.removeprefix('sdk/') for name in package.namelist()}
+              assert not any(name.startswith(('.github/', 'docker/', 'scripts/ci/', 'tests/')) for name in names)
+          manifest = json.loads((source / 'composer.json').read_text())
+          assert manifest['name'] == 'durable-workflow/sdk' and manifest['type'] == 'library'
+          version = manifest['extra']['durable-workflow']['product-train']
+          manifest.update(version=version, dist={'type': 'zip', 'url': archive.as_uri(), 'reference': commit})
+          (consumer / 'composer.json').write_text(json.dumps({'name': 'durable-workflow/candidate-lifecycle',
+              'repositories': [{'type': 'package', 'package': manifest}],
+              'require': {'durable-workflow/sdk': version}, 'config': {'allow-plugins': {}}}) + '\n')
+          PY
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5 # clean-trust
+        with:
+          working-directory: ${{ env.CONSUMER }}
+      - name: Install the selected SDK dist
+        run: |
+          if [[ -n "$CANDIDATE_SOURCE" ]]; then
+            composer install --working-dir="$CONSUMER" --no-plugins --no-scripts --no-interaction --prefer-dist --no-progress
+          else
+            composer init --working-dir="$CONSUMER" --name=durable-workflow/published-lifecycle --no-interaction
+            composer require --working-dir="$CONSUMER" "durable-workflow/sdk:$SDK_VERSION" --no-plugins --no-scripts --no-interaction --prefer-dist --no-progress
+            archives=("$COMPOSER_CACHE_DIR"/files/durable-workflow/sdk/*.zip)
+            [[ "${#archives[@]}" == 1 && -f "${archives[0]}" ]]
+            cp -- "${archives[0]}" "$CONSUMER/sdk-dist.zip"
+          fi
+      - name: Start the immutable published native Server
+        run: |
+          docker pull "$SERVER_IMAGE"
+          docker run --detach --init --name sdk-php-lifecycle-runtime \
+            --cpus 2 --memory 1g --pids-limit 256 \
+            --publish 127.0.0.1:8080:8080 \
+            --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token \
+            --env DW_AUTH_TOKEN="$LIFECYCLE_TOKEN" \
+            --env DW_ACTIVITY_TASK_TIMEOUT="$LIFECYCLE_ACTIVITY_LEASE_SECONDS" \
+            "$SERVER_IMAGE"
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8080/api/ready > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8080/api/ready > /dev/null
+      - name: Run the seven lifecycle cases against the installed SDK
+        run: |
+          python3 -I -B scripts/ci/worker-lifecycle/run.py --image "$SDK_PHP_SMOKE_IMAGE" \
+            --consumer "$CONSUMER" --runtime-image "$SERVER_IMAGE" \
+            --runtime-port 8080 --output build/worker-lifecycle --container-prefix sdk-php-lifecycle
+      - name: Validate the receipts with the pinned lifecycle validator
+        run: python3 -I -B .lifecycle-contract/conformance/lifecycle/check_receipts.py build/worker-lifecycle/worker-lifecycle-receipt.json
+      - name: Retain the receipts, sanitized observations and installed dependency graph
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-worker-lifecycle
+          path: |
+            build/worker-lifecycle/worker-lifecycle-receipt.json
+            build/worker-lifecycle/proxy-log.json
+            build/worker-lifecycle/*.lines.json
+            build/worker-lifecycle/*.stderr.log
+            ${{ env.CONSUMER }}/composer.lock
+          retention-days: 30
+      - name: Show bounded Server diagnostics
+        if: failure()
+        run: docker logs --tail 80 sdk-php-lifecycle-runtime
+      - name: Remove the isolated Server
+        if: always()
+        run: docker rm --force --volumes sdk-php-lifecycle-runtime

@@ -1022,7 +1022,11 @@ $worker->declareSignal(
 Call `$context->heartbeat($details)` from a long-running activity. It throws
 `ActivityCancelled` when the server requests cancellation. `Worker::run()`
 installs SIGINT/SIGTERM handlers when `pcntl` is available, stops accepting new
-tasks, and lets the active synchronous task settle before returning. The
+tasks, and lets the active synchronous task settle before returning. An
+activity that a poll already in flight delivers after the signal is not
+started: the worker logs `worker.shutdown_claim_unstarted` and deregisters, and
+the Server retries that attempt as `worker_deregistered` under the activity's
+retry policy. The
 managed worker also returns when any task poll reports a server stop or drain
 (`draining` or `stopped`); empty and timeout polls remain idle. If the Server
 reports `stale_worker_registration`, for example after a host pause or network

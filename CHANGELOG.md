@@ -6,6 +6,23 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A worker that receives SIGINT or SIGTERM while an activity poll is in flight
+  no longer starts the activity that poll then delivers. It stops that claim's
+  lease maintenance, logs `worker.shutdown_claim_unstarted` and deregisters, so
+  the Server retries the attempt as `worker_deregistered` with the same
+  activity identity. Before, the worker ran the callback after shutdown had
+  started. This applies to `Worker::run()` and to the Laravel and Symfony
+  worker commands (#611).
+
+### Added
+
+- `scripts/ci/worker-lifecycle/run.py` runs the seven shared worker
+  lifecycle cases against an installed SDK and published Server and writes
+  receipts for the `.github` lifecycle validator. The `Published worker
+  lifecycle` workflow runs it in CI (#611).
+
 ## [3.45.0] - 2026-12-03
 
 ### Upgrade
