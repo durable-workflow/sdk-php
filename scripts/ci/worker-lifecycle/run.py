@@ -511,7 +511,7 @@ def hold_claim(harness, cell):
                                   and e["path"] == "/api/worker/activity-tasks/poll" and claimed(e)))
 
 
-def recovered(cell, reason_events, run):
+def recovered(cell, run):
     """Start the replacement once the retry is recorded, then read the single durable outcome."""
     # Either the runtime records the retry, or (a failure) the original attempt settles instead.
     found = cell.await_history(lambda event: event["event_type"] == "ActivityRetryScheduled"
@@ -546,7 +546,7 @@ def shutdown_deregistration(harness):
     deregistered = until(lambda: harness.proxy.entries(lambda e: e["actor"] == cell.original_id
                                                        and e["path"].endswith("/deregister") and e.get("status") == 200),
                          40, "fenced deregistration")[0]
-    receipt, retry = recovered(cell, None, run)
+    receipt, retry = recovered(cell, run)
     receipt["timeline_ms"] = {"claim": cell.ms(claim["t_upstream"]), "sigterm": cell.ms(sigterm),
                               "reply_released": cell.ms(released), "deregistered": cell.ms(deregistered["t_upstream"]),
                               "retry": cell.ms(retry)}
@@ -576,7 +576,7 @@ def shutdown_expiry(harness):
         return False
 
     until(lease_gone, 90, "original lease expiry", interval=0.1)
-    receipt, retry = recovered(cell, None, run)
+    receipt, retry = recovered(cell, run)
     receipt["timeline_ms"] = {"claim": cell.ms(claim["t_upstream"]), "process_stopped": cell.ms(stopped),
                               "lease_expired": cell.ms(expired["t"]), "retry": cell.ms(retry)}
     receipt["_expiry_observation"] = {key: expired["status"].get(key) for key in
@@ -612,7 +612,7 @@ def fenced_worker_release(harness):
                                                      and activity_call(e, "fail")) if "status" in e], 30,
                    "worker_lost release")[0]
     failure = (report.get("body") or {}).get("failure") or {}
-    receipt, retry = recovered(cell, None, run)
+    receipt, retry = recovered(cell, run)
     later_polls.release.set()
     if receipt["retry"] is not None:
         receipt["retry"]["recorded"] = report["status"] == 200 and (report.get("response") or {}).get("recorded", True) is True
