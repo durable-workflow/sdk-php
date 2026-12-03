@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A fresh Laravel app discovers handlers in `app/Workflows` and `app/Activities`
+  before publishing the SDK configuration. Existing apps with their own
+  configuration keep their selected handlers and discovery paths (#620).
+
 ## [3.46.0] - 2026-12-03
 
 ### Added

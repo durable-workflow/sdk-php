@@ -87,8 +87,6 @@ final class DurableWorkflowRoleProbeProvider extends ServiceProvider
 PHP
 sed -i "/return \[/a\    App\\\\Providers\\\\DurableWorkflowRoleProbeProvider::class," bootstrap/providers.php
 
-"${isolated_environment[@]}" php artisan vendor:publish \
-  --tag=durable-workflow-config --force
 "${isolated_environment[@]}" php artisan config:cache
 "${isolated_environment[@]}" php "$test_driver" "$application" --assert-cache
 
