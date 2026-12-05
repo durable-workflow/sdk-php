@@ -3408,7 +3408,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'failure' => [
                 'reason' => 'unsupported_workflow_patch',
                 'type' => 'worker_incompatibility',
-                'message' => 'The worker does not support a staged patch recorded in this workflow.',
+                'message' => 'Worker lacks support for this patch.',
                 'change_id' => $changeId,
                 'recorded_version' => $recordedVersion,
             ],

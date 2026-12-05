@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-tracked-query-input-turns",
+  "protocol_version": "1.24",
+  "bindings": ["php"],
+  "workflow": {
+    "type": "golden.tracked-query-input-turns",
+    "input": [{
+      "last_history_sequence": 5,
+      "workflow_task_turns": [
+        {"turn_sequence": 1, "history_start_sequence": 2, "history_end_sequence": 3},
+        {"turn_sequence": 2, "history_start_sequence": 4, "history_end_sequence": 4},
+        {"turn_sequence": 3, "history_start_sequence": 4, "history_end_sequence": 5}
+      ],
+      "workflow_task_turn_inputs": [{"history_sequence": 4, "turn_sequence": 3}]
+    }]
+  },
+  "history": [
+    {"sequence": 1, "event_type": "StartAccepted", "payload": {}},
+    {"sequence": 2, "event_type": "WorkflowStarted", "payload": {}},
+    {"sequence": 3, "event_type": "TimerScheduled", "payload": {"sequence": 1, "timer_id": "timer"}},
+    {"sequence": 4, "event_type": "TimerFired", "payload": {"sequence": 1, "timer_id": "timer"}},
+    {"sequence": 5, "event_type": "MessageCursorAdvanced", "payload": {}}
+  ],
+  "expected": {"type": "query_result", "result": {"empty_turn": [], "applying_turn": [4]}}
+}
