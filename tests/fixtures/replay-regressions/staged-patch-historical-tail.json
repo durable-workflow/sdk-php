@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-staged-patch-historical-tail",
+  "protocol_version": "1.24",
+  "bindings": ["php"],
+  "workflow": {
+    "type": "golden.staged-patch-historical-tail",
+    "input": [{
+      "last_history_sequence": 4,
+      "workflow_task_turn": {"turn_sequence": 2, "history_start_sequence": 4, "history_end_sequence": null},
+      "workflow_task_turns": [
+        {"turn_sequence": 1, "history_start_sequence": 2, "history_end_sequence": 3},
+        {"turn_sequence": 2, "history_start_sequence": 4, "history_end_sequence": null}
+      ],
+      "workflow_task_turn_inputs": [],
+      "workflow_task_pending_input": {"history_sequence": 4, "turn_sequence": 2},
+      "staged_workflow_patch_state": {"turn_sequence": 2, "states": {"rate": "active"}}
+    }]
+  },
+  "history": [
+    {"sequence": 1, "event_type": "StartAccepted", "payload": {}},
+    {"sequence": 2, "event_type": "WorkflowStarted", "payload": {}},
+    {"sequence": 3, "event_type": "SideEffectRecorded", "payload": {
+      "sequence": 1, "result": {"codec": "avro", "blob": "wwHioz3/VYAiNwoMZnJvemVu"}
+    }},
+    {"sequence": 4, "event_type": "SignalReceived", "payload": {"signal_id": "pending"}}
+  ],
+  "expected": {"command_sequence": [{"type": "complete_workflow", "result": "frozen:legacy"}]}
+}

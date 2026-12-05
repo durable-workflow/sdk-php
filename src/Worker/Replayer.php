@@ -110,6 +110,8 @@ final class Replayer
 
     private mixed $lastSuspended = null;
 
+    private ?WorkflowPatchReplay $patchReplay = null;
+
     /** @var Fiber<mixed, mixed, mixed, mixed>|null */
     private ?Fiber $lastExecution = null;
 
@@ -313,6 +315,7 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->conditionClockConfirmation = null;
+        $patchReplay = $this->patchReplay = WorkflowPatchReplay::read($history, $task);
         $input = WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
         $this->validateParallelPolicyHistory($history);
         $hasScopes = $this->assertCancellationScopeReplaySupported($history, $allowCancellationScopeAuthoring, $task, $replayCommittedCancellationScopes);
@@ -394,8 +397,8 @@ final class Replayer
             WorkerReplayClock::fromTask($task['replay_clock'] ?? null, (string) ($task['run_id'] ?? '')));
         $this->lastBusinessReplayClock = $businessReplayClock;
         // Recorded steps remain while the code being run already ran before (#227).
-        $replaying = static function () use (&$stepCursor, &$steps, &$consumedConditionTail, $completedHistory): bool {
-            return $completedHistory || $stepCursor < count($steps)
+        $replaying = static function () use (&$stepCursor, &$steps, &$consumedConditionTail, $completedHistory, $patchReplay): bool {
+            return $completedHistory || $patchReplay?->committed() === true || $stepCursor < count($steps)
                 // A legacy condition tail is held outside $steps while the code between its waits runs.
                 || $consumedConditionTail !== null; // @phpstan-ignore notIdentical.alwaysFalse (assigned by reference after this closure)
         };
@@ -857,6 +860,7 @@ final class Replayer
                             );
                             $markerOrder = $selectionResolutionOrders[(string) $groupId];
                             $this->advanceCancellationClock($context, $history, [$markerOrder]);
+                            $this->patchReplay?->resumeAt($winner['_resolution_order']);
                             $clockStep = $markerOrder > $winner['_resolution_order']
                                 ? ['shape' => 'selection', 'sequence' => $baseSequence, 'resolution_order' => $markerOrder]
                                 : null;
@@ -924,6 +928,9 @@ final class Replayer
                         return $this->result($commands, $context);
                     }
                     $this->advanceCancellationClock($context, $history, $resolution['resolution_orders']);
+                    foreach ($resolution['resolution_orders'] as $order) {
+                        $this->patchReplay?->resumeAt($order);
+                    }
                     $suspended = $resolution['failure'] instanceof Throwable
                         ? $this->throwIntoExecution($execution, $businessReplayClock, $resolution['failure'])
                         : $this->resumeExecution($execution, $businessReplayClock, $resolution['value']);
@@ -1000,6 +1007,13 @@ final class Replayer
 
                 if ($suspended->type === 'record_version_marker') {
                     $changeId = (string) $suspended->attributes['change_id'];
+                    $min = (int) $suspended->attributes['min_supported'];
+                    $max = (int) $suspended->attributes['max_supported'];
+                    $staged = $patchReplay?->staged($changeId) === true;
+                    if ($staged && ($min !== -1 || $max !== 1)) {
+                        throw new NonDeterministicWorkflow("Staged workflow patch {$changeId} requires range -1..1.",
+                            $nextSequence, reason: 'version_marker_incompatible_range');
+                    }
                     $decision = $versionDecisions[$changeId] ?? null;
                     if ($decision !== null) {
                         $this->assertVersionDecisionCompatible($changeId, $decision, $suspended);
@@ -1008,81 +1022,37 @@ final class Replayer
                     }
 
                     $step = $steps[$stepCursor] ?? null;
-                    if ($step !== null) {
-                        if ($step['shape'] !== 'version_marker') {
-                            $version = -1;
-                            $this->assertVersionSupported(
-                                $changeId,
-                                $version,
-                                (int) $suspended->attributes['min_supported'],
-                                (int) $suspended->attributes['max_supported'],
-                                $step['sequence'],
-                            );
-                            $versionDecisions[$changeId] = [
-                                'version' => $version,
-                                'sequence' => $step['sequence'],
-                            ];
-                            $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->versionResult($version));
-                            continue;
-                        }
+                    $recordedMarker = $step !== null && $step['shape'] === 'version_marker'
+                        && ($patchReplay === null || $patchReplay->containsMarker($step['resolution_order']));
+                    if ($recordedMarker && ($step['detail'] === $changeId || !$staged)) {
                         if ($step['detail'] !== $changeId) {
                             throw new NonDeterministicWorkflow(
                                 "Recorded version marker {$step['detail']} does not match change ID {$changeId}.",
-                                $step['sequence'],
-                                $step['detail'],
-                                $changeId,
-                                'version_change_id_mismatch',
+                                $step['sequence'], $step['detail'], $changeId, 'version_change_id_mismatch',
                             );
                         }
                         $version = (int) $step['value'];
-                        $this->assertVersionSupported(
-                            $changeId,
-                            $version,
-                            (int) $suspended->attributes['min_supported'],
-                            (int) $suspended->attributes['max_supported'],
-                            $step['sequence'],
-                        );
+                        $this->assertVersionSupported($changeId, $version, $min, $max, $step['sequence']);
                         ++$stepCursor;
                         $nextSequence = max($nextSequence, $step['sequence'] + 1);
-                        $versionDecisions[$changeId] = [
-                            'version' => $version,
-                            'sequence' => $step['sequence'],
-                        ];
+                        $versionDecisions[$changeId] = ['version' => $version, 'sequence' => $step['sequence']];
                         $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->versionResult($version));
                         continue;
                     }
 
-                    if ($completedHistory) {
-                        $version = -1;
-                        $this->assertVersionSupported(
-                            $changeId,
-                            $version,
-                            (int) $suspended->attributes['min_supported'],
-                            (int) $suspended->attributes['max_supported'],
-                            null,
-                        );
-                        $versionDecisions[$changeId] = [
-                            'version' => $version,
-                            'sequence' => null,
-                        ];
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->versionResult($version));
-                        continue;
+                    // Consuming a turn's last command still leaves its remaining code in that turn.
+                    $state = $patchReplay?->state($changeId);
+                    $record = $step === null && !$completedHistory && $patchReplay?->committed() !== true && $state !== 'unready';
+                    $version = !$record || $state === 'inactive' ? -1 : $max;
+                    $this->assertVersionSupported($changeId, $version, $min, $max, $step['sequence'] ?? null);
+                    if ($record) {
+                        $suspended = $suspended->withAttributes(['version' => $version]);
+                        if (($encodingFailure = $this->appendWorkflowCommand($commands, $suspended, $taskQueue, $context)) !== null) {
+                            return $encodingFailure;
+                        }
+                        ++$nextSequence;
                     }
-
-                    $version = (int) $suspended->attributes['max_supported'];
-                    if (($encodingFailure = $this->appendWorkflowCommand(
-                        $commands,
-                        $suspended,
-                        $taskQueue,
-                        $context,
-                    )) !== null) {
-                        return $encodingFailure;
-                    }
-                    ++$nextSequence;
-                    $versionDecisions[$changeId] = [
-                        'version' => $version,
-                        'sequence' => null,
-                    ];
+                    $versionDecisions[$changeId] = ['version' => $version, 'sequence' => $step['sequence'] ?? null];
                     $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->versionResult($version));
                     continue;
                 }
@@ -1158,6 +1128,7 @@ final class Replayer
                                 // An explicit positive resolution records the candidate the claim bound to this wait.
                                 $businessReplayClock->consumeConditionResolution($step, $this->liveConditionResolution($step, $task, $history));
                             }
+                            $patchReplay?->resumePendingCondition();
                             $suspended = $this->resumeCondition($execution, $businessReplayClock, $decision['satisfied']);
                             continue;
                         }
@@ -1168,6 +1139,7 @@ final class Replayer
                         if ($satisfied) {
                             // Recorded steps after this root wait mean its continuation already
                             // committed in an earlier task, so this task must not confirm it late.
+                            $patchReplay?->resumePendingCondition();
                             $this->confirmConditionResolution($step, $task, $history, $businessReplayClock, $replaying());
                             $consumedConditionTail = $this->conditionTailAfterConsumption($step, $suspended, true);
                             $suspended = $this->resumeCondition($execution, $businessReplayClock, true);
@@ -3300,6 +3272,7 @@ final class Replayer
      */
     private function resumeExecution(Fiber $execution, BusinessReplayClock $clock, mixed $value, ?array $step = null): mixed
     {
+        $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         $clock->consume($step);
 
         return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
@@ -3321,6 +3294,7 @@ final class Replayer
         if (!is_bool($value)) {
             return $this->resumeExecution($execution, $clock, $value, $step);
         }
+        $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         if ($value === false && $step !== null) {
             $clock->consumeConditionTimeout($step);
         } elseif ($step !== null) {
@@ -3337,6 +3311,7 @@ final class Replayer
      */
     private function throwIntoExecution(Fiber $execution, BusinessReplayClock $clock, Throwable $failure, ?array $step = null): mixed
     {
+        $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         $clock->consume($step);
 
         return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->throw($failure));
@@ -3347,6 +3322,9 @@ final class Replayer
      */
     private function resumeGroupExecution(Fiber $execution, BusinessReplayClock $clock, mixed $value, array $members, int $size): mixed
     {
+        foreach ($members as $member) {
+            $this->patchReplay?->resumeAt($member['step']['resolution_order'] ?? -1);
+        }
         $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...));
 
         return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
@@ -3357,6 +3335,12 @@ final class Replayer
      */
     private function throwGroupIntoExecution(Fiber $execution, BusinessReplayClock $clock, Throwable $failure, array $members, int $size, int $order): mixed
     {
+        foreach ($members as $member) {
+            $resolved = $member['step']['resolution_order'] ?? -1;
+            if ($resolved <= $order) {
+                $this->patchReplay?->resumeAt($resolved);
+            }
+        }
         $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...), $order);
 
         return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->throw($failure));

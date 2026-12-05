@@ -1,0 +1,151 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DurableWorkflow\Worker;
+
+use DurableWorkflow\Exception\NonDeterministicWorkflow;
+use UnexpectedValueException;
+
+/** @internal The current logical turn during one replay of a tracked history. */
+final class WorkflowPatchReplay
+{
+    private int $turn = 1;
+
+    /**
+     * @param array<int|string, string> $states
+     * @param array<int|string, true> $stagedMarkers
+     * @param array<int, int> $applyingTurns
+     */
+    private function __construct(
+        private readonly WorkflowTaskTurnProjection $projection,
+        private readonly array $states,
+        private readonly array $stagedMarkers,
+        private readonly array $applyingTurns,
+        private readonly ?int $pendingAt,
+    ) {
+    }
+
+    /**
+     * @param list<array<string, mixed>> $history
+     * @param array<string, mixed> $task
+     */
+    public static function read(array $history, array $task): ?self
+    {
+        if (!array_key_exists('workflow_task_turn', $task) && !array_key_exists('workflow_task_turns', $task)
+            && !array_key_exists('workflow_task_turn_inputs', $task) && !array_key_exists('staged_workflow_patch_state', $task)) {
+            return null;
+        }
+        $projection = WorkflowTaskTurnProjection::read($history, $task['workflow_task_turns'] ?? null,
+            $task['workflow_task_turn_inputs'] ?? null);
+        $tail = $projection->turns[array_key_last($projection->turns)];
+        $current = isset($task['workflow_task_turn']) ? WorkflowTaskTurnProjection::turn($task['workflow_task_turn']) : null;
+        $pending = isset($task['workflow_task_pending_input']) ? WorkflowTaskTurnProjection::input($task['workflow_task_pending_input']) : null;
+        $state = $task['staged_workflow_patch_state'] ?? null;
+        if ($current === null) {
+            if ($tail['history_end_sequence'] !== count($history) || $pending !== null || $state !== null) {
+                throw new UnexpectedValueException('Tracked workflow replay requires the final closed turn or the exact open claim.');
+            }
+        } elseif ($current !== $tail || $current['history_end_sequence'] !== null
+            || ($task['last_history_sequence'] ?? null) !== count($history)) {
+            throw new UnexpectedValueException('Tracked workflow replay does not match the open claim snapshot.');
+        }
+        $states = TrackedWorkflowTaskHistory::decodePatchStates($state, $tail['turn_sequence']) ?? [];
+        $applyingTurns = array_column($projection->inputs, 'turn_sequence', 'history_sequence');
+        if ($pending !== null) {
+            $sequence = $pending['history_sequence'];
+            $event = $history[$sequence - 1] ?? [];
+            if ($pending['turn_sequence'] !== $tail['turn_sequence'] || isset($applyingTurns[$sequence])
+                || !in_array($event['event_type'] ?? $event['type'] ?? null,
+                    ['TimerFired', 'ActivityCompleted', 'ActivityFailed', 'ActivityTimedOut', 'SignalReceived'], true)) {
+                throw new UnexpectedValueException('Tracked workflow replay has an invalid pending input.');
+            }
+            $applyingTurns[$sequence] = $pending['turn_sequence'];
+        }
+
+        $stagedMarkers = [];
+        $signalTurns = [];
+        foreach ($history as $offset => $event) {
+            $type = $event['event_type'] ?? $event['type'] ?? null;
+            $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
+            if ($type === 'VersionMarkerRecorded' && ($payload['staged_workflow_patch'] ?? null) === true) {
+                $id = $payload['change_id'] ?? null;
+                if (!is_string($id) || trim($id) === '' || !in_array($payload['version'] ?? null, [-1, 1], true)
+                    || ($payload['min_supported'] ?? null) !== -1 || ($payload['max_supported'] ?? null) !== 1) {
+                    throw new NonDeterministicWorkflow('The recorded staged patch has an invalid ID or version range.',
+                        reason: 'version_marker_history_range_invalid');
+                }
+                $stagedMarkers[$id] = true;
+            }
+            $signal = self::signalId($event);
+            if ($signal !== null && isset($applyingTurns[$offset + 1])) {
+                $signalTurns[$signal] = $applyingTurns[$offset + 1];
+            }
+        }
+        // A wait can resolve with a signal receipt while the projection refers
+        // to the corresponding application event.
+        if ($signalTurns !== []) {
+            foreach ($history as $offset => $event) {
+                $signal = self::signalId($event);
+                if ($signal !== null && isset($signalTurns[$signal])) {
+                    $applyingTurns[$offset + 1] = $signalTurns[$signal];
+                }
+            }
+        }
+
+        return new self($projection, $states, $stagedMarkers, $applyingTurns,
+            $pending === null ? null : $pending['history_sequence'] - 1);
+    }
+
+    public function committed(): bool
+    {
+        return $this->projection->turns[$this->turn - 1]['history_end_sequence'] !== null;
+    }
+
+    public function containsMarker(int $historyOffset): bool
+    {
+        $turn = $this->projection->turns[$this->turn - 1];
+        $sequence = $historyOffset + 1;
+
+        return $sequence > $turn['history_start_sequence']
+            && $sequence <= ($turn['history_end_sequence'] ?? count($this->projection->events));
+    }
+
+    public function staged(string $id): bool
+    {
+        return isset($this->states[$id]) || isset($this->stagedMarkers[$id]);
+    }
+
+    public function state(string $id): ?string
+    {
+        return $this->states[$id] ?? (isset($this->stagedMarkers[$id]) ? 'unready' : null);
+    }
+
+    public function resumeAt(int $historyOffset): void
+    {
+        if ($historyOffset >= 0 && $historyOffset < count($this->projection->events)) {
+            $this->turn = max($this->turn, $this->applyingTurns[$historyOffset + 1] ?? $this->turn);
+        }
+    }
+
+    public function resumePendingCondition(): void
+    {
+        if ($this->pendingAt !== null) {
+            $this->resumeAt($this->pendingAt);
+        }
+    }
+
+    /** @param array<string, mixed> $event */
+    private static function signalId(array $event): ?string
+    {
+        $field = match ($event['event_type'] ?? $event['type'] ?? null) {
+            'SignalReceived', 'SignalApplied', 'SignalWaitReceived' => 'signal_id',
+            'ConditionWaitSatisfied' => 'workflow_signal_id',
+            default => null,
+        };
+        $payload = $event['payload'] ?? null;
+        $signal = $field !== null && is_array($payload) ? ($payload[$field] ?? null) : null;
+
+        return is_string($signal) && $signal !== '' ? $signal : null;
+    }
+}
