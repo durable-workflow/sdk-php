@@ -566,6 +566,12 @@ final class ReplayRegressionConsumer
             throw new RuntimeException("{$identity}.history must not be empty.");
         }
 
+        if ($workflowType === 'golden.staged-patch-claim-release') {
+            self::executeStagedPatchRelease($fixture, $history);
+
+            return;
+        }
+
         if ($workflowType === 'golden.protected-side-effect') {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
@@ -852,6 +858,76 @@ final class ReplayRegressionConsumer
                 $layout,
                 $workflowTasks,
             );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $fixture
+     * @param list<array<string, mixed>> $history
+     */
+    private static function executeStagedPatchRelease(array $fixture, array $history): void
+    {
+        $marker = $history[1]['payload'];
+        $change = $marker['change_id'];
+        $version = $marker['version'];
+        $transport = new class($history, $change, $version) implements Transport {
+            /** @param list<array<string, mixed>> $history */
+            public function __construct(
+                private readonly array $history,
+                private readonly string $change,
+                private readonly int $version,
+            ) {
+            }
+
+            public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
+            {
+                $descriptor = ['supported' => true, 'minimum_protocol_version' => '1.24'];
+                $capabilities = ['workflow_task_turns' => $descriptor, 'staged_workflow_patches' => $descriptor];
+                $protocol = $headers['X-Durable-Workflow-Protocol-Version'] ?? null;
+                if (str_ends_with($uri, '/cluster/info')) {
+                    return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+                }
+                if (str_ends_with($uri, '/worker/register')) {
+                    return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
+                        'registration_token' => str_repeat('3', 32), 'protocol_version' => '1.24',
+                        'server_capabilities' => ($body['supported_patch_ids'] ?? null) === [$this->change] ? $capabilities : []];
+                }
+                if (str_ends_with($uri, '/workflow-tasks/poll') && $protocol === '1.24') {
+                    $cut = count($this->history);
+                    $opened = ['turn_sequence' => 2, 'history_start_sequence' => $cut, 'history_end_sequence' => null];
+                    return ['task' => [
+                        'task_id' => 'staged', 'lease_owner' => 'worker', 'workflow_task_attempt' => 2,
+                        'last_history_sequence' => $cut, 'history_events' => $this->history, 'workflow_task_turn' => $opened,
+                        'workflow_task_turns' => [
+                            ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => $cut], $opened,
+                        ],
+                        'workflow_task_turn_inputs' => [],
+                    ]];
+                }
+                if (str_ends_with($uri, '/workflow-tasks/staged/fail') && $protocol === '1.24'
+                    && ($body['registration_token'] ?? null) === str_repeat('3', 32)
+                    && ($body['lease_owner'] ?? null) === 'worker' && ($body['workflow_task_attempt'] ?? null) === 2
+                    && ($body['failure']['change_id'] ?? null) === $this->change
+                    && ($body['failure']['recorded_version'] ?? null) === $this->version
+                    && ($body['failure']['reason'] ?? null) === 'unsupported_workflow_patch') {
+                    return ['task_id' => 'staged', 'workflow_task_attempt' => 2, 'outcome' => 'released',
+                        'recorded' => true, 'reason' => $body['failure']['reason']];
+                }
+
+                throw new RuntimeException('The staged patch claim or release used the wrong protocol or identity.');
+            }
+        };
+        $client = new Client('https://replay.invalid', transport: $transport);
+        // Pass the trailing capability positionally so older source takes the same public entry point.
+        $registered = $client->registerWorker('worker', 'queue', [$fixture['workflow']['type']], [], [], 1, 1,
+            null, null, null, 10, null, [$change]);
+        $claim = $client->pollWorkflowTaskResponse('worker', 'queue', 0)['task'];
+        $read = $client->trackedWorkflowTaskHistory($claim);
+        $recorded = $read->events[1]['payload'];
+        $released = $client->releaseUnsupportedWorkflowPatch($read->taskId, $claim['lease_owner'], $read->attempt,
+            $registered['registration_token'], $recorded['change_id'], $recorded['version']);
+        if ($fixture['expected'] !== ['type' => 'claim_deferred', 'reason' => $released['reason']]) {
+            throw new RuntimeException('The staged patch claim did not report the expected recoverable outcome.');
         }
     }
 

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-staged-patch-claim-release",
+  "protocol_version": "1.24",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.staged-patch-claim-release", "input": []},
+  "history": [
+    {"sequence": 1, "event_type": "WorkflowStarted", "payload": {}},
+    {"sequence": 2, "event_type": "VersionMarkerRecorded", "payload": {
+      "sequence": 1, "change_id": "rate", "version": 1, "min_supported": -1, "max_supported": 1,
+      "staged_workflow_patch": true
+    }}
+  ],
+  "expected": {"type": "claim_deferred", "reason": "unsupported_workflow_patch"}
+}
