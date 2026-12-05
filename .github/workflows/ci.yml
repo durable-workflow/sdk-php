@@ -1089,7 +1089,7 @@ jobs:
             source_mode: embedded_v2
             php: '8.3'
             laravel: '^12.0'
-            workflow: '2.48.2'
+            workflow: '2.49.0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
