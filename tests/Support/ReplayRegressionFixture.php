@@ -184,6 +184,27 @@ final class ReplayRegressionFixture
             return self::executeStagedPatchHistoricalTail($fixture, $history, $input[0]);
         }
 
+        if ($workflowType === 'golden.staged-patch-mixed-queue') {
+            $codec = new AvroPayloadCodec();
+            $replayer = new Replayer($codec);
+            $arguments = [
+                static fn (WorkflowContext $context): string => $context->patched($input[0]) ? 'active' : 'legacy',
+                $history, [], 'regression-corpus',
+            ];
+            $parameters = (new \ReflectionMethod($replayer, 'replay'))->getParameters();
+            foreach ($parameters as $parameter) {
+                if ($parameter->getName() === 'stagedPatchIds') {
+                    $arguments['stagedPatchIds'] = [$input[0]];
+                    break;
+                }
+            }
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec),
+                $replayer->replay(...$arguments)->commands);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.protected-side-effect') {
             if (! class_exists(PayloadProtection::class)) {
                 throw new RuntimeException('The PHP replayer cannot open ProtectedValue v1.');

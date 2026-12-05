@@ -86,6 +86,24 @@ final class WorkflowVersioningTest extends TestCase
         }
     }
 
+    public function testMissingStagedReadinessKeepsTheLegacyBranchWithoutAWrite(): void
+    {
+        $codec = $this->codec();
+        $history = [['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []]];
+        $turn = ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => null];
+        $workflow = static fn (WorkflowContext $context): array => [$context->patched('rate'), $context->patched('ordinary')];
+
+        foreach ([[], [
+            'workflow_task_turn' => $turn, 'workflow_task_turns' => [$turn], 'workflow_task_turn_inputs' => [],
+            'last_history_sequence' => 1, 'staged_workflow_patch_state' => ['turn_sequence' => 1, 'states' => []],
+        ]] as $claim) {
+            $commands = (new Replayer($codec))->replay($workflow, $history, [], 'test', $claim, stagedPatchIds: ['rate'])->commands;
+            self::assertSame(['record_version_marker', 'complete_workflow'], array_column($commands, 'type'));
+            self::assertSame('ordinary', $commands[0]['change_id']);
+            self::assertSame([false, true], $codec->decodeEnvelope($commands[1]['result']));
+        }
+    }
+
     public function testEarlierDecisionSurvivesTheRecordedTimerApplicationAndColdReplay(): void
     {
         $codec = $this->codec();

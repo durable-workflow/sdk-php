@@ -278,6 +278,7 @@ final class Replayer
      * @param list<mixed> $input
      * @param array<string, mixed> $task
      * @param list<string> $localActivityCancellationPolicies
+     * @param list<string>|null $stagedPatchIds Patch IDs from an acknowledged worker registration.
      */
     public function replay(
         callable $handler,
@@ -294,6 +295,7 @@ final class Replayer
         bool $prepareCancellationScopeDelivery = false,
         bool $allowScopedPreparedLocalActivities = false,
         bool $allowContinueAsNewTargetBuild = false,
+        ?array $stagedPatchIds = null,
     ): ReplayResult {
         if ($prepareLocalActivityGroups && !$prepareLocalActivities) {
             throw new LogicException('Prepared local groups require prepared local activity admission.');
@@ -1009,7 +1011,8 @@ final class Replayer
                     $changeId = (string) $suspended->attributes['change_id'];
                     $min = (int) $suspended->attributes['min_supported'];
                     $max = (int) $suspended->attributes['max_supported'];
-                    $staged = $patchReplay?->staged($changeId) === true;
+                    $declared = $stagedPatchIds !== null && in_array($changeId, $stagedPatchIds, true);
+                    $staged = $declared || $patchReplay?->staged($changeId) === true;
                     if ($staged && ($min !== -1 || $max !== 1)) {
                         throw new NonDeterministicWorkflow("Staged workflow patch {$changeId} requires range -1..1.",
                             $nextSequence, reason: 'version_marker_incompatible_range');
@@ -1041,7 +1044,7 @@ final class Replayer
                     }
 
                     // Consuming a turn's last command still leaves its remaining code in that turn.
-                    $state = $patchReplay?->state($changeId);
+                    $state = $patchReplay?->state($changeId) ?? ($declared ? 'unready' : null);
                     $record = $step === null && !$completedHistory && $patchReplay?->committed() !== true && $state !== 'unready';
                     $version = !$record || $state === 'inactive' ? -1 : $max;
                     $this->assertVersionSupported($changeId, $version, $min, $max, $step['sequence'] ?? null);

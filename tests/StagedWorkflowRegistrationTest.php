@@ -6,7 +6,11 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\QueryContext;
+use DurableWorkflow\Worker\WorkflowContext;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class StagedWorkflowRegistrationTest extends TestCase
@@ -76,6 +80,118 @@ final class StagedWorkflowRegistrationTest extends TestCase
         self::assertFalse($client->stagedWorkflowPatchesNegotiated('worker', 'queue'));
         $client->pollWorkflowTaskResponse('worker', 'queue', 0);
         self::assertSame('1.20', $transport->requests[4]['headers'][self::HEADER]);
+    }
+
+    /** @return iterable<string, array{string, string, string, string}> */
+    public static function managedReleaseCases(): iterable
+    {
+        yield 'workflow' => ['workflow', 'task_id', 'workflow_task_attempt', 'workflow-tasks/claim/fail'];
+        yield 'query' => ['query', 'query_task_id', 'query_task_attempt', 'query-tasks/claim/fail'];
+        yield 'update validation' => ['update_validation', 'update_validation_task_id', 'update_validation_attempt',
+            'update-validation-tasks/claim/reject'];
+    }
+
+    #[DataProvider('managedReleaseCases')]
+    public function testManagedWorkerReleasesAnUnknownPatchBeforeInvokingCallbacks(
+        string $kind, string $idField, string $attemptField, string $releasePath,
+    ): void {
+        $closed = ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => 2];
+        $open = ['turn_sequence' => 2, 'history_start_sequence' => 2, 'history_end_sequence' => null];
+        $task = [
+            $idField => 'claim', $attemptField => 2, 'task_kind' => $kind, 'lease_owner' => 'worker',
+            'workflow_id' => 'workflow', 'run_id' => 'run', 'workflow_type' => 'flow', 'query_name' => 'status',
+            'update_name' => 'advance', 'payload_codec' => 'avro', 'last_history_sequence' => 2,
+            'workflow_task_turn_inputs' => [],
+            'workflow_task_turns' => $kind === 'workflow' ? [$closed, $open] : [$closed],
+            'history_events' => [
+                ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+                ['sequence' => 2, 'event_type' => 'VersionMarkerRecorded', 'payload' => [
+                    'change_id' => 'unknown', 'version' => -1, 'min_supported' => -1, 'max_supported' => 1,
+                    'staged_workflow_patch' => true,
+                ]],
+            ],
+        ];
+        if ($kind === 'workflow') {
+            $task['workflow_task_turn'] = $open;
+        }
+        $registration = self::registration();
+        $registration['server_capabilities']['worker_deregistration_fencing'] = [
+            'schema' => 'durable-workflow.v2.worker-deregistration.v1', 'supported' => true,
+            'endpoint' => '/worker/registrations/{workerId}/deregister', 'receipt_retention_seconds' => 600,
+        ];
+        $worker = null;
+        $releases = 0;
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
+            use ($task, $kind, $registration, $releasePath, $idField, $attemptField, &$worker, &$releases): array {
+                if (str_ends_with($uri, '/cluster/info')) {
+                    return self::discovery(self::CAPABILITIES + [
+                        'update_validation_tasks' => true,
+                        'synchronous_update_validation' => [
+                            'supported' => true, 'acceptance_boundary' => 'validator_approved',
+                            'worker_capability' => 'update_validation_tasks', 'workflow_contract_field' => 'update_validators',
+                            'task_poll' => ['strategy' => 'multiplexed', 'endpoint' => '/worker/workflow-tasks/poll',
+                                'request_field' => 'task_kinds', 'task_kinds' => ['workflow', 'update_validation'],
+                                'response_discriminator' => 'task.task_kind'],
+                        ],
+                    ]);
+                }
+                if (str_ends_with($uri, '/register')) {
+                    self::assertSame(['known'], $body['supported_patch_ids'] ?? null);
+
+                    return $registration;
+                }
+                if (str_ends_with($uri, '/poll')) {
+                    $path = $kind === 'query' ? '/query-tasks/poll' : '/workflow-tasks/poll';
+                    if (str_ends_with($uri, $path)) {
+                        self::assertSame($kind === 'query' ? '1.20' : '1.24', $headers[self::HEADER]);
+
+                        return ['task' => $task, 'poll_status' => 'leased'];
+                    }
+
+                    return ['task' => null, 'poll_status' => 'empty'];
+                }
+                if (str_ends_with($uri, '/workflow-tasks/claim/heartbeat')) {
+                    return ['renewed' => true] + $task;
+                }
+                if (str_ends_with($uri, '/'.$releasePath)) {
+                    ++$releases;
+                    self::assertSame('1.24', $headers[self::HEADER]);
+                    self::assertSame(self::TOKEN, $body['registration_token'] ?? null);
+                    self::assertSame('worker', $body['lease_owner'] ?? null);
+                    self::assertSame(2, $body[$attemptField] ?? null);
+                    self::assertSame('unsupported_workflow_patch', $body['failure']['reason'] ?? null);
+                    self::assertSame('unknown', $body['failure']['change_id'] ?? null);
+                    self::assertSame(-1, $body['failure']['recorded_version'] ?? null);
+                    $worker?->requestShutdown();
+
+                    return [$idField => 'claim', $attemptField => 2, 'outcome' => 'released', 'recorded' => true,
+                        'reason' => 'unsupported_workflow_patch'];
+                }
+                if (str_ends_with($uri, '/deregister')) {
+                    return ['worker_id' => 'worker', 'registration_token' => self::TOKEN,
+                        'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
+                }
+
+                throw new \RuntimeException("Unexpected request {$method} {$uri}.");
+            });
+        $worker = new Worker(new Client('https://runtime.test', transport: $transport), 'queue',
+            workerId: 'worker', supportedPatchIds: ['known']);
+        $worker->registerWorkflow('flow', static function (WorkflowContext $context): never {
+            self::fail('The incompatible workflow handler ran.');
+        });
+        $worker->registerQuery('flow', 'status', static function (QueryContext $context): never {
+            self::fail('The incompatible query handler ran.');
+        });
+        $worker->registerUpdate('flow', 'advance', static function (QueryContext $context): never {
+            self::fail('The incompatible update handler ran.');
+        });
+        $worker->registerUpdateValidator('flow', 'advance', static function (QueryContext $context): never {
+            self::fail('The incompatible validator ran.');
+        });
+
+        $worker->run(0);
+
+        self::assertSame(1, $releases);
     }
 
     public function testDuplicatePatchNamesAreRejectedBeforeDiscovery(): void

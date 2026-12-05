@@ -93,6 +93,32 @@ Do not send a workflow to a queue that has no compatible workflow handler. Inspe
 
 An activity option such as `['queue' => 'payments-v2']` selects the queue of a newly scheduled activity execution. The runtime stores that resolved queue. Pending activities, their retries and repaired tasks keep it. Changing a worker's `taskQueue` does not move recorded work, and existing workflow runs keep their own workflow queue. Retain compatible workers on old queues while those dependencies remain. Follow the [recorded-queue transition and diagnostics procedure](https://durable-workflow.com/docs/polyglot/task-matching-dispatch/#recorded-activity-queues).
 
+## Staged workflow patches
+
+Pass `supportedPatchIds` to the worker when it can replay those patch IDs.
+An empty list registers for tracked workflow turns before you introduce a
+patch. Omit the option to keep ordinary registration.
+
+```php
+$worker = Worker::create($client, 'orders', supportedPatchIds: ['shipping-rate']);
+```
+
+Use the same ID in the workflow, for example
+`$context->patched('shipping-rate')`. The worker negotiates tracked protocol
+1.24 with a supporting Native Server. A Server that does not offer the
+capability gets ordinary registration. A registered worker releases a tracked
+claim with an unknown recorded patch so a compatible worker can take it.
+
+Enable workflow turn enrollment for the rollout and stage the patch inactive.
+Deploy compatible workers that advertise the patch ID, then activate it for the
+queue. Keep the previous branch while runs can still replay it. Follow the
+[staged workflow patch runbook](https://github.com/durable-workflow/workflow/blob/main/docs/architecture/staged-workflow-patches.md)
+for the activation checks and deprecation sequence.
+
+A worker using tracked turns completes activities through the ordinary
+path and applies the result in the subsequent workflow claim.
+
+
 ## Let the managed loop own the protocol
 
 `Worker::run()` registers, negotiates heartbeat cadence, polls workflow/activity/query tasks, renews workflow-task leases, and reports terminal outcomes. Typed transient poll pressure is retried with capped backoff while registration heartbeats and shutdown checks remain responsive.
