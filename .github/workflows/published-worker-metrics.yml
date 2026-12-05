@@ -298,7 +298,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        laravel: ['12.74.0', '13.43.0']
+        laravel: ['12.74.0', '13.44.1']
     defaults:
       run:
         shell: bash --noprofile --norc -e -o pipefail {0}

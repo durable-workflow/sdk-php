@@ -697,8 +697,8 @@ jobs:
           - framework: Laravel
             version: '13'
             php: '8.4'
-            package: 'laravel/framework:^13.43.0'
-            exercised_package: 'laravel/framework:13.43.0'
+            package: 'laravel/framework:^13.44.1'
+            exercised_package: 'laravel/framework:13.44.1'
             bootstrap: fresh_supported_install
             script: laravel.php
           - framework: Symfony
@@ -872,8 +872,8 @@ jobs:
           - framework: Laravel
             version: '13'
             php: '8.3'
-            package: 'laravel/framework:^13.43.0'
-            exercised_package: 'laravel/framework:13.43.0'
+            package: 'laravel/framework:^13.44.1'
+            exercised_package: 'laravel/framework:13.44.1'
             bootstrap: fresh_supported_install
             script: laravel.php
     steps:
