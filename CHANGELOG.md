@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.47.0] - 2026-12-05
+
+### Added
+
+- Managed PHP workers can register the staged patches they understand with
+  `supportedPatchIds`. On Native Server queues with tracked workflow turns,
+  they replay the recorded patch decision and release incompatible work
+  for a worker that supports it (#625).
+
 ### Upgrade
 
 - The Laravel 13 bridge requires Laravel 13.44.1 or later for the framework's
@@ -2425,7 +2434,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.46.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.47.0...HEAD
+[3.47.0]: https://github.com/durable-workflow/sdk-php/compare/3.46.1...3.47.0
 [3.46.1]: https://github.com/durable-workflow/sdk-php/compare/3.46.0...3.46.1
 [3.46.0]: https://github.com/durable-workflow/sdk-php/compare/3.45.1...3.46.0
 [3.45.1]: https://github.com/durable-workflow/sdk-php/compare/3.45.0...3.45.1
