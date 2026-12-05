@@ -130,6 +130,28 @@ final class RuntimeExternalPayloadTest extends TestCase
         self::assertCount(1, $observed->requests);
     }
 
+    public function testTrackedHistoryHydrationKeepsPayloadRequestsOnTheBaselineProtocol(): void
+    {
+        $blob = (new AvroPayloadCodec())->envelope(['portable'])['blob'];
+        $identity = ['task_id' => 'task', 'workflow_task_attempt' => 1, 'last_history_sequence' => 2];
+        $open = ['turn_sequence' => 1, 'history_start_sequence' => 2, 'history_end_sequence' => null];
+        $claim = $identity + ['lease_owner' => 'worker', 'workflow_task_turn' => $open,
+            'history_events' => [['sequence' => 1, 'event_type' => 'StartAccepted', 'payload' => []]],
+            'workflow_task_turns' => [], 'workflow_task_turn_inputs' => [], 'next_history_page_token' => 'next',
+        ];
+        [$client, $observed] = $this->fixture($identity + [
+            'history_events' => [['sequence' => 2, 'event_type' => 'WorkflowStarted', 'payload' => [
+                'arguments' => ['codec' => 'avro', 'external_payload' => self::reference($blob)],
+            ]]],
+            'workflow_task_turns' => [$open], 'workflow_task_turn_inputs' => [], 'next_history_page_token' => null,
+        ], $blob);
+        $history = $client->trackedWorkflowTaskHistory($claim);
+
+        self::assertSame(['codec' => 'avro', 'blob' => $blob], $history->events[1]['payload']['arguments']);
+        self::assertSame('1.24', $observed->requests[0]->getHeaderLine('X-Durable-Workflow-Protocol-Version'));
+        self::assertSame('1.20', $observed->requests[1]->getHeaderLine('X-Durable-Workflow-Protocol-Version'));
+    }
+
     public function testInvalidReferencesAndByteLimitsFailBeforeAnyFetch(): void
     {
         $blob = (new AvroPayloadCodec())->envelope(['value'])['blob'];

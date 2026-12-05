@@ -85,6 +85,7 @@ use DurableWorkflow\Worker\ActivityLeaseBinding;
 use DurableWorkflow\Worker\ActivityLeaseProcess;
 use DurableWorkflow\Worker\TaskDelivery;
 use DurableWorkflow\Worker\TaskDeliveryAttempt;
+use DurableWorkflow\Worker\TrackedWorkflowTaskHistory;
 use DurableWorkflow\Transport\PollTransport;
 use DurableWorkflow\Exception\PaginationException;
 use InvalidArgumentException;
@@ -1133,13 +1134,26 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return WorkflowStreamDescription::fromArray($stream);
     }
 
-    /** @return array<string, mixed> */
-    public function exportWorkflowHistory(string $workflowId, string $runId): array
+    /**
+     * Export the selected run, optionally requiring an exact history schema revision.
+     *
+     * @return array<string, mixed>
+     */
+    public function exportWorkflowHistory(string $workflowId, string $runId, ?int $schemaVersion = null): array
     {
-        return $this->control(
-            'GET',
-            '/workflows/'.$this->segment($workflowId).'/runs/'.$this->segment($runId).'/history/export',
-        );
+        $path = '/workflows/'.$this->segment($workflowId).'/runs/'.$this->segment($runId).'/history/export';
+        if ($schemaVersion === null) {
+            return $this->control('GET', $path);
+        }
+        if (!in_array($schemaVersion, [1, 2, 3], true)) {
+            throw new InvalidArgumentException('Unsupported workflow history export schema revision.');
+        }
+        $response = $this->control('GET', $path.'?schema_version='.$schemaVersion);
+        if (($response['schema_version'] ?? null) !== $schemaVersion) {
+            throw new \UnexpectedValueException('The workflow history export did not use the requested schema revision.');
+        }
+
+        return $response;
     }
 
     /** @return array<string, mixed> */
@@ -2739,6 +2753,39 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
+     * Read all three history streams of a claim acquired by a protocol 1.24 worker.
+     * Supply the events before a sticky suffix, or an authoritative refresh cursor.
+     *
+     * @param array<string, mixed> $claim
+     * @param list<array<string, mixed>> $cachedPrefix
+     */
+    public function trackedWorkflowTaskHistory(
+        array $claim,
+        array $cachedPrefix = [],
+        ?string $refreshPageToken = null,
+        ?RequestBudget $budget = null,
+    ): TrackedWorkflowTaskHistory {
+        $taskId = $claim['task_id'] ?? null;
+        $owner = $claim['lease_owner'] ?? null;
+        $attempt = $claim['workflow_task_attempt'] ?? null;
+        if (!is_string($taskId) || $taskId === '' || !is_string($owner) || $owner === '' || !is_int($attempt) || $attempt < 1) {
+            throw new InvalidArgumentException('A tracked history read requires the exact workflow claim.');
+        }
+        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $path = '/worker/workflow-tasks/'.$this->segment($taskId).'/history';
+
+        return TrackedWorkflowTaskHistory::read($claim, static fn (string $cursor): array => $client->request(
+            'POST', $path, true, [
+                'lease_owner' => $owner,
+                'workflow_task_attempt' => $attempt,
+                'next_history_page_token' => $cursor,
+            ],
+            budget: $budget,
+            workerProtocolOverride: Version::TRACKED_WORKFLOW_TASK_PROTOCOL,
+        ), $cachedPrefix, $refreshPageToken);
+    }
+
+    /**
      * @internal Candidate protocol 1.20 prepared-local operations. Callers must
      * validate the operation's receipt before executing or resuming application code.
      * @param array<string, mixed> $body
@@ -3970,16 +4017,17 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?string $requestId = null,
         ?\Closure $responseValidator = null,
         bool $preparedPayloads = false,
+        ?string $workerProtocolOverride = null,
     ): array {
         if ($this->metricsRequest !== null || !$this->metricsObserver->enabled()) {
             return $this->performRequest($method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId,
-                $this->metricsRequest, $responseValidator, $preparedPayloads);
+                $this->metricsRequest, $responseValidator, $preparedPayloads, $workerProtocolOverride);
         }
 
         return $this->observeRequest($method, $path, $worker,
             fn (ClientRequestObservation $observation): array => $this->performRequest(
                 $method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId, $observation,
-                $responseValidator, $preparedPayloads));
+                $responseValidator, $preparedPayloads, $workerProtocolOverride));
     }
 
     /** @param \Closure(ClientRequestObservation): array<string, mixed> $operation
@@ -4015,11 +4063,17 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?ClientRequestObservation $observation,
         ?\Closure $responseValidator,
         bool $preparedPayloads,
+        ?string $workerProtocolOverride,
     ): array {
         if ($observation !== null) {
             $observation->status = null;
         }
         $headers = $this->requestHeaders($worker, $path);
+        // Payload I/O keeps the client's baseline protocol. The override
+        // applies only to the selected worker route.
+        $wireHeaders = $workerProtocolOverride === null ? $headers : array_replace($headers, [
+            'X-Durable-Workflow-Protocol-Version' => $workerProtocolOverride,
+        ]);
         $logicalPath = PollTransport::logicalPath($path);
         try {
             $callerBudget = $budget;
@@ -4031,7 +4085,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 $preparedPayloads);
             try {
                 try {
-                    $response = $this->sendTransportRequest($method, $path, $worker, $headers, $body, $budget);
+                    $response = $this->sendTransportRequest($method, $path, $worker, $wireHeaders, $body, $budget);
                 } finally {
                     $observation?->captureStatus($this->transport);
                 }
@@ -4054,7 +4108,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 }
                 $body = $reencoded;
                 try {
-                    $response = $this->sendTransportRequest($method, $path, $worker, $headers, $body, $budget);
+                    $response = $this->sendTransportRequest($method, $path, $worker, $wireHeaders, $body, $budget);
                 } finally {
                     $observation?->captureStatus($this->transport);
                 }

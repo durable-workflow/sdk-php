@@ -15,6 +15,7 @@ final class Version
     public const PORTABLE_WORKER_AFFINITY_MINIMUM_PROTOCOL = '1.18';
     public const COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL = '1.20';
     public const CONTINUE_AS_NEW_TARGET_BUILD_PROTOCOL = '1.21';
+    public const TRACKED_WORKFLOW_TASK_PROTOCOL = '1.24';
 
     public static function supportsCooperativeCancellation(string $workerProtocol = self::WORKER_PROTOCOL): bool
     {
