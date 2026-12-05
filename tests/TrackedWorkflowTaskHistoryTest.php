@@ -6,6 +6,8 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Worker\QueryContext;
+use DurableWorkflow\Worker\WorkflowTaskTurnProjection;
 use PHPUnit\Framework\TestCase;
 use UnexpectedValueException;
 
@@ -132,6 +134,71 @@ final class TrackedWorkflowTaskHistoryTest extends TestCase
             } catch (UnexpectedValueException $error) {
                 self::assertStringContainsString($reason, $error->getMessage());
                 self::assertCount($requests, $transport->requests);
+            }
+        }
+    }
+
+    public function testReadOnlyContextKeepsAnUnappliedOutcomeOutOfTheOpenTurn(): void
+    {
+        [$claim, $prefix, $first, $last] = self::fixture();
+        $events = [...$prefix, ...$claim['history_events'], ...$first['history_events'], ...$last['history_events']];
+        $snapshot = array_replace($claim, [
+            'workflow_task_turns' => [...$claim['workflow_task_turns'], ...$first['workflow_task_turns'], ...$last['workflow_task_turns']],
+            'workflow_task_turn_inputs' => $first['workflow_task_turn_inputs'],
+        ]);
+        $context = new QueryContext('workflow', 'run', $events, $snapshot);
+
+        self::assertNotNull($context->workflowTaskTurns);
+        self::assertSame([$events[3]], $context->workflowTaskTurns->inputsAppliedInTurn(2));
+        self::assertSame([], $context->workflowTaskTurns->inputsAppliedInTurn(3));
+        self::assertNull((new QueryContext('workflow', 'run', $events, []))->workflowTaskTurns);
+
+        $this->expectException(UnexpectedValueException::class);
+        $this->expectExceptionMessage('does not reach its snapshot boundary');
+        new QueryContext('workflow', 'run', array_slice($events, 0, -1), $snapshot);
+    }
+
+    public function testPortableEventsCanBeReadWithoutInventingAnApplyingTurn(): void
+    {
+        $events = [
+            ['sequence' => 1, 'type' => 'WorkflowStarted'],
+            ['sequence' => 2, 'type' => 'TimerFired'],
+            ['sequence' => 3, 'type' => 'WorkflowCompleted'],
+        ];
+        $turns = [
+            ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => 1],
+            ['turn_sequence' => 2, 'history_start_sequence' => 2, 'history_end_sequence' => 2],
+            ['turn_sequence' => 3, 'history_start_sequence' => 2, 'history_end_sequence' => 3],
+        ];
+        $projection = WorkflowTaskTurnProjection::read($events, $turns, [['history_sequence' => 2, 'turn_sequence' => 3]]);
+
+        self::assertSame([], $projection->inputsAppliedInTurn(2));
+        self::assertSame([$events[1]], $projection->inputsAppliedInTurn(3));
+
+        $this->expectException(UnexpectedValueException::class);
+        $this->expectExceptionMessage('beyond its applying turn');
+        WorkflowTaskTurnProjection::read($events, $turns, [['history_sequence' => 2, 'turn_sequence' => 1]]);
+    }
+
+    public function testOneSignalHasOneCanonicalApplyingEvent(): void
+    {
+        $events = [
+            ['sequence' => 1, 'type' => 'WorkflowStarted'],
+            ['sequence' => 2, 'type' => 'SignalReceived', 'payload' => ['signal_id' => 'signal']],
+            ['sequence' => 3, 'type' => 'SignalApplied', 'payload' => ['signal_id' => 'signal']],
+            ['sequence' => 4, 'type' => 'ConditionWaitSatisfied', 'payload' => ['workflow_signal_id' => 'signal']],
+        ];
+        $turns = [['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => 4]];
+        $input = ['history_sequence' => 3, 'turn_sequence' => 1];
+        self::assertSame([$events[2]], WorkflowTaskTurnProjection::read($events, $turns, [$input])->inputsAppliedInTurn(1));
+
+        foreach ([[[], 'has no applying turn'], [[$input, ['history_sequence' => 4, 'turn_sequence' => 1]], 'already represented']]
+            as [$inputs, $reason]) {
+            try {
+                WorkflowTaskTurnProjection::read($events, $turns, $inputs);
+                self::fail('The projection accepted a missing or duplicate signal application.');
+            } catch (UnexpectedValueException $error) {
+                self::assertStringContainsString($reason, $error->getMessage());
             }
         }
     }

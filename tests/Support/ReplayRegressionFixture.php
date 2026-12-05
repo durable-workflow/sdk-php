@@ -176,6 +176,10 @@ final class ReplayRegressionFixture
             return self::executeStagedPatchRelease($fixture, $history);
         }
 
+        if ($workflowType === 'golden.tracked-query-input-turns') {
+            return self::executeTrackedQuery($fixture, $history);
+        }
+
         if ($workflowType === 'golden.protected-side-effect') {
             if (! class_exists(PayloadProtection::class)) {
                 throw new RuntimeException('The PHP replayer cannot open ProtectedValue v1.');
@@ -680,6 +684,53 @@ final class ReplayRegressionFixture
         self::assertMatches($expected, $observed, "{$identity}.expected");
 
         return $commands;
+    }
+
+    /**
+     * @param array<string, mixed> $fixture
+     * @param list<array<string, mixed>> $history
+     * @return list<array<string, mixed>>
+     */
+    private static function executeTrackedQuery(array $fixture, array $history): array
+    {
+        $workflowType = $fixture['workflow']['type'];
+        $task = $fixture['workflow']['input'][0] + [
+            'query_task_id' => 'query', 'lease_owner' => 'worker', 'query_task_attempt' => 1,
+            'workflow_id' => 'workflow', 'run_id' => 'run', 'workflow_type' => $workflowType,
+            'query_name' => 'inputs', 'payload_codec' => 'avro', 'history_events' => $history,
+        ];
+        $result = null;
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
+            use ($task, &$result): array {
+            if (str_ends_with($uri, '/query-tasks/poll')) {
+                return ['task' => $task, 'poll_status' => 'leased'];
+            }
+            if (str_ends_with($uri, '/poll')) {
+                return ['task' => null, 'poll_status' => 'empty'];
+            }
+            if (str_ends_with($uri, '/query-tasks/query/complete') && is_string($body['result_envelope']['blob'] ?? null)) {
+                $result = ['type' => 'query_result', 'result' => (new AvroPayloadCodec())->decode($body['result_envelope']['blob'])];
+
+                return ['completed' => true];
+            }
+
+            $failure = $body['failure']['message'] ?? 'no failure message';
+            throw new RuntimeException("The replay worker did not complete the projected query: {$method} {$uri}: {$failure}");
+        });
+        $worker = new Worker(new Client('https://replay.invalid', transport: $transport), 'queue', workerId: 'worker');
+        $worker->registerQuery($workflowType, 'inputs', static function (QueryContext $context): array {
+            $projection = $context->workflowTaskTurns ?? null;
+
+            return [
+                'empty_turn' => $projection?->inputsAppliedInTurn(2) ?? [],
+                'applying_turn' => array_column($projection?->inputsAppliedInTurn(3) ?? [], 'sequence'),
+            ];
+        });
+        if (!$worker->tick(0) || $result !== $fixture['expected']) {
+            throw new RuntimeException('The query did not preserve the recorded turn of the committed input.');
+        }
+
+        return [$result];
     }
 
     /**

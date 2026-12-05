@@ -18,9 +18,6 @@ final class TrackedWorkflowTaskHistory
 {
     private const STREAMS = ['history_events', 'workflow_task_turns', 'workflow_task_turn_inputs'];
     private const OUTCOMES = ['TimerFired', 'ActivityCompleted', 'ActivityFailed', 'ActivityTimedOut'];
-    private const APPLICATIONS = [
-        ...self::OUTCOMES, 'SignalApplied', 'ConditionWaitSatisfied', 'ConditionWaitTimedOut', 'UpdateApplied', 'UpdateCompleted',
-    ];
 
     /**
      * @param list<Row> $events
@@ -56,11 +53,11 @@ final class TrackedWorkflowTaskHistory
         ?string $refreshPageToken = null,
     ): self {
         [$taskId, $attempt, $originalHead] = self::identity($claim);
-        $current = self::turn($claim['workflow_task_turn'] ?? null);
+        $current = WorkflowTaskTurnProjection::turn($claim['workflow_task_turn'] ?? null);
         if ($current['history_end_sequence'] !== null || $current['history_start_sequence'] > $originalHead) {
             throw self::invalid('the claim has no matching open turn');
         }
-        $pending = isset($claim['workflow_task_pending_input']) ? self::input($claim['workflow_task_pending_input']) : null;
+        $pending = isset($claim['workflow_task_pending_input']) ? WorkflowTaskTurnProjection::input($claim['workflow_task_pending_input']) : null;
         if ($pending !== null && ($pending['turn_sequence'] !== $current['turn_sequence']
             || $pending['history_sequence'] > $originalHead)) {
             throw self::invalid('the pending input does not belong to the original claim');
@@ -99,10 +96,17 @@ final class TrackedWorkflowTaskHistory
             $token = self::appendPage($page, $streams, $head, $current['turn_sequence']);
         }
 
-        $events = $streams['history_events'];
-        $turns = array_map(self::turn(...), $streams['workflow_task_turns']);
-        $applications = array_map(self::input(...), $streams['workflow_task_turn_inputs']);
-        self::validateProjection($events, $turns, $applications, $current, $head);
+        if (count($streams['history_events']) !== $head) {
+            throw self::invalid('the projection does not contain the full history');
+        }
+        $projection = WorkflowTaskTurnProjection::read($streams['history_events'], $streams['workflow_task_turns'],
+            $streams['workflow_task_turn_inputs']);
+        $events = $projection->events;
+        $turns = $projection->turns;
+        $applications = $projection->inputs;
+        if ($turns[array_key_last($turns)] !== $current) {
+            throw self::invalid('the projection does not contain the matching open turn');
+        }
         if ($pending !== null) {
             $pending = self::pendingInput($pending, $events, $applications, $refreshPageToken !== null);
         }
@@ -157,35 +161,6 @@ final class TrackedWorkflowTaskHistory
         return $token;
     }
 
-    /** @return Turn */
-    private static function turn(mixed $row): array
-    {
-        if (!is_array($row) || !array_key_exists('history_end_sequence', $row)) {
-            throw self::invalid('a turn has no end boundary');
-        }
-        $number = $row['turn_sequence'] ?? null;
-        $start = $row['history_start_sequence'] ?? null;
-        $end = $row['history_end_sequence'];
-        if (!is_int($number) || $number < 1 || !is_int($start) || $start < 0
-            || ($end !== null && (!is_int($end) || $end < $start))) {
-            throw self::invalid('a turn has invalid boundaries');
-        }
-
-        return ['turn_sequence' => $number, 'history_start_sequence' => $start, 'history_end_sequence' => $end];
-    }
-
-    /** @return Input */
-    private static function input(mixed $row): array
-    {
-        $history = is_array($row) ? ($row['history_sequence'] ?? null) : null;
-        $turn = is_array($row) ? ($row['turn_sequence'] ?? null) : null;
-        if (!is_int($history) || $history < 1 || !is_int($turn) || $turn < 1) {
-            throw self::invalid('an input has an invalid history sequence or applying turn');
-        }
-
-        return ['history_sequence' => $history, 'turn_sequence' => $turn];
-    }
-
     /** @return array<int|string, string>|null */
     private static function patchStates(mixed $row, int $turn): ?array
     {
@@ -204,46 +179,6 @@ final class TrackedWorkflowTaskHistory
         }
 
         return $row['states'];
-    }
-
-    /**
-     * @param list<Row> $events
-     * @param list<Turn> $turns
-     * @param list<Input> $inputs
-     * @param Turn $current
-     */
-    private static function validateProjection(array $events, array $turns, array $inputs, array $current, int $head): void
-    {
-        if (count($events) !== $head || $turns === [] || $turns[array_key_last($turns)] !== $current) {
-            throw self::invalid('the projection does not contain the full history and open turn');
-        }
-        foreach ($events as $index => $event) {
-            if (($event['sequence'] ?? null) !== $index + 1
-                || !is_string($event['event_type'] ?? null) || $event['event_type'] === '') {
-                throw self::invalid('history events are incomplete or out of order');
-            }
-        }
-        $previousEnd = 0;
-        foreach ($turns as $index => $turn) {
-            $end = $turn['history_end_sequence'] ?? $head;
-            if ($turn['turn_sequence'] !== $index + 1 || $turn['history_start_sequence'] < $previousEnd
-                || $end > $head || ($turn['history_end_sequence'] === null && $index + 1 !== count($turns))) {
-                throw self::invalid('logical turn boundaries are inconsistent');
-            }
-            $previousEnd = $end;
-        }
-        $previousInput = 0;
-        foreach ($inputs as $input) {
-            $turn = $turns[$input['turn_sequence'] - 1] ?? null;
-            $event = $input['history_sequence'];
-            if ($turn === null || $event <= $previousInput || $event > ($turn['history_end_sequence'] ?? $head)) {
-                throw self::invalid('an input is out of order or beyond its applying turn');
-            }
-            if (!in_array($events[$event - 1]['event_type'], self::APPLICATIONS, true)) {
-                throw self::invalid('an applied input references a non-application event');
-            }
-            $previousInput = $event;
-        }
     }
 
     /** @param Input $pending
