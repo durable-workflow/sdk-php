@@ -292,8 +292,13 @@ request identity, completed cleanup and terminal cancellation before the
 original 30-second deadline. This replacement point is before child cleanup.
 The published mixed-language gate still requires SIGKILL during cleanup.
 
-Run CI's connected source qualification with `cooperative_qualification=true`,
-an exact `server_commit` and an exact `native_commit`. The optional Native input
+Run CI's connected source qualification with `cooperative_qualification=true`
+and an exact historical Laravel Server `server_commit` accepted by the Composer
+container-build policy. Revision `28f084513235f6647e740c4b3d9e3aace7a323b7`
+passed the connected lane. The checkout step checks for the Laravel build
+inputs before the build. [Connected qualification run](https://github.com/durable-workflow/sdk-php/actions/runs/46408151940)
+
+The optional exact `native_commit` input
 enables `DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION=1` and a readonly runtime
 source overlay. It does not change the image's published Composer authority or
 qualify a published Native artifact. Without the input, the existing connected

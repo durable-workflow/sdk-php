@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       server_commit:
-        description: Exact public Server candidate SHA for cooperative qualification
+        description: Exact historical Laravel Server SHA for cooperative source qualification
         type: string
         default: ''
       native_commit:
@@ -1543,7 +1543,7 @@ jobs:
           foreach (["pcntl_fork", "pcntl_waitpid", "pcntl_signal", "pcntl_async_signals", "posix_kill"] as $function) {
             if (!function_exists($function)) { throw new RuntimeException("Missing ".$function); }
           }'
-      - name: Check out the exact public Server source
+      - name: Check out the exact historical Laravel Server source
         env:
           SERVER_COMMIT: ${{ inputs.server_commit }}
         run: |
@@ -1553,6 +1553,12 @@ jobs:
           git -c credential.helper= -C server fetch --depth=1 origin "$SERVER_COMMIT"
           git -C server checkout --detach FETCH_HEAD
           test "$(git -C server rev-parse HEAD)" = "$SERVER_COMMIT"
+          for source_file in Dockerfile composer.json composer.lock artisan; do
+            if ! git -C server cat-file -e "$SERVER_COMMIT:$source_file"; then
+              echo '::error::This lane builds historical Laravel Server source. Use an exact Laravel revision covered by the Composer build policy, such as 28f084513235f6647e740c4b3d9e3aace7a323b7.'
+              exit 1
+            fi
+          done
       - name: Bind the optional exact Native candidate source
         if: ${{ inputs.native_commit != '' }}
         env:
