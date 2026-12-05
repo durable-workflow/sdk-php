@@ -566,7 +566,7 @@ final class ReplayRegressionConsumer
             throw new RuntimeException("{$identity}.history must not be empty.");
         }
 
-        if ($workflowType === 'golden.protected-side-effect') {
+        if (in_array($workflowType, ['golden.protected-side-effect', 'golden.staged-patch-claim-release'], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
 

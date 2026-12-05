@@ -127,6 +127,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private bool $claimedTaskReadyAgeSupported = false;
     /** @var \ArrayObject<string, true> */
     private readonly \ArrayObject $continueAsNewTargetWorkers;
+    /** @var \ArrayObject<string, string> Worker ID to its negotiated task queue. */
+    private readonly \ArrayObject $stagedWorkflowWorkers;
     private bool $continueAsNewTargetProtocol = false;
     /** Explicit activity_lease_renewal discovery, kept for this Client's lifetime. */
     private bool $activityLeaseRenewalDiscovered = false;
@@ -211,6 +213,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         /** @var \ArrayObject<string, true> $continueAsNewTargetWorkers */
         $continueAsNewTargetWorkers = new \ArrayObject();
         $this->continueAsNewTargetWorkers = $continueAsNewTargetWorkers;
+        /** @var \ArrayObject<string, string> $stagedWorkflowWorkers */
+        $stagedWorkflowWorkers = new \ArrayObject();
+        $this->stagedWorkflowWorkers = $stagedWorkflowWorkers;
         $this->metricsObserver = new MetricsObserver($metrics ?? new NoopMetricsRecorder());
     }
 
@@ -2485,6 +2490,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * }>|null $workflowCommandContracts
      * @param array<string, array<string, bool|int|string|list<string>>>|null $capabilityManifest
      * @param array<array-key, string>|null $workflowDefinitionFingerprints
+     * @param list<string>|null $supportedPatchIds Opt in from a worker that can replay tracked turns.
+     *     An empty list opts in before any patch is deployed. Check stagedWorkflowPatchesNegotiated()
+     *     before consuming the tracked history and keep the registration token for claim release.
      * @return array<string, mixed>
      * @throws InvalidArgumentException
      */
@@ -2509,6 +2517,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?array $capabilityManifest = null,
         int $maxConcurrentWorkerSessions = 10,
         ?array $workflowDefinitionFingerprints = null,
+        ?array $supportedPatchIds = null,
     ): array {
         if ($this->workerProtocolVersion !== '1.20') {
             $capabilities = array_values(array_filter($capabilities,
@@ -2547,7 +2556,25 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             }
         }
 
-        unset($this->continueAsNewTargetWorkers[$workerId]);
+        $offerStagedPatches = false;
+        if ($supportedPatchIds !== null) {
+            self::assertSupportedPatchIds($supportedPatchIds);
+            if ($workflowTypes !== [] && $this->workerProtocolVersion === Version::WORKER_PROTOCOL) {
+                $protocol = $this->workerClusterInfo()->raw['worker_protocol'] ?? null;
+                $offerStagedPatches = is_array($protocol)
+                    && self::supportsStagedWorkflowPatches($protocol['server_capabilities'] ?? null);
+            }
+        }
+        if ($offerStagedPatches) {
+            $descriptor = ['supported' => true, 'minimum_protocol_version' => Version::TRACKED_WORKFLOW_TASK_PROTOCOL];
+            $capabilityManifest['workflow_task_turns'] = $descriptor;
+            $capabilityManifest['staged_workflow_patches'] = $descriptor;
+            // The tracked profile uses the established workflow poll transport.
+            $capabilities = array_values(array_filter($capabilities,
+                static fn (string $capability): bool => $capability !== TaskDelivery::CAPABILITY));
+        }
+
+        unset($this->continueAsNewTargetWorkers[$workerId], $this->stagedWorkflowWorkers[$workerId]);
         $registration = $this->worker('POST', '/worker/register', $this->withoutNulls([
             'worker_id' => $workerId,
             'task_queue' => $taskQueue,
@@ -2559,12 +2586,27 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'workflow_definition_fingerprints' => $this->registrationMap($workflowDefinitionFingerprints),
             'capabilities' => $capabilities,
             'capability_manifest' => $capabilityManifest,
+            'supported_patch_ids' => $offerStagedPatches ? $supportedPatchIds : null,
             'max_concurrent_workflow_tasks' => $maxConcurrentWorkflowTasks,
             'max_concurrent_activity_tasks' => $maxConcurrentActivityTasks,
             'max_concurrent_worker_sessions' => $maxConcurrentWorkerSessions,
             'build_id' => $buildId,
             'process_metrics' => ['process_id' => getmypid(), 'process_uptime_seconds' => 0],
         ]));
+        if ($offerStagedPatches
+            && ($registration['registered'] ?? null) === true
+            && ($registration['worker_id'] ?? null) === $workerId
+            && ($registration['namespace'] ?? null) === $this->namespace
+            && ($registration['task_queue'] ?? null) === $taskQueue
+            && ($registration['protocol_version'] ?? null) === Version::TRACKED_WORKFLOW_TASK_PROTOCOL
+            && self::supportsStagedWorkflowPatches($registration['server_capabilities'] ?? null)) {
+            $token = $registration['registration_token'] ?? null;
+            if (!is_string($token) || preg_match('/\A[a-f0-9]{32}\z/', $token) !== 1) {
+                throw new ServerException('The tracked worker registration receipt is invalid.', 200,
+                    'invalid_staged_workflow_patch_registration');
+            }
+            $this->stagedWorkflowWorkers[$workerId] = $taskQueue;
+        }
         $this->taskDelivery->registered($workerId, $taskQueue, $this->workerProtocolVersion, $capabilities, $registration);
         if (array_key_exists('server_capabilities', $registration)) {
             $this->rememberClaimedTaskReadyAge($registration['server_capabilities']);
@@ -2581,6 +2623,47 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         return $registration;
+    }
+
+    /** @param array<array-key, mixed> $ids */
+    private static function assertSupportedPatchIds(array $ids): void
+    {
+        if (!array_is_list($ids)) {
+            throw new InvalidArgumentException('Supported patch IDs must be a list.');
+        }
+        $seen = [];
+        foreach ($ids as $id) {
+            if (!is_string($id) || $id === '' || trim($id) !== $id || isset($seen[$id])) {
+                throw new InvalidArgumentException('Supported patch IDs must be unique non-empty strings without surrounding whitespace.');
+            }
+            $seen[$id] = true;
+        }
+    }
+
+    private static function supportsStagedWorkflowPatches(mixed $capabilities): bool
+    {
+        if (!is_array($capabilities)) {
+            return false;
+        }
+        foreach (['workflow_task_turns', 'staged_workflow_patches'] as $name) {
+            $descriptor = $capabilities[$name] ?? null;
+            if (!is_array($descriptor) || ($descriptor['supported'] ?? null) !== true
+                || ($descriptor['minimum_protocol_version'] ?? null) !== Version::TRACKED_WORKFLOW_TASK_PROTOCOL) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public function stagedWorkflowPatchesNegotiated(string $workerId, string $taskQueue): bool
+    {
+        return ($this->stagedWorkflowWorkers[$workerId] ?? null) === $taskQueue;
+    }
+
+    private function workflowTaskProtocol(string $leaseOwner): ?string
+    {
+        return isset($this->stagedWorkflowWorkers[$leaseOwner]) ? Version::TRACKED_WORKFLOW_TASK_PROTOCOL : null;
     }
 
     /** @internal The current registration advertised support for this worker. */
@@ -2652,6 +2735,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     {
         unset($this->continueAsNewTargetWorkers[$workerId]);
         $this->control('DELETE', '/workers/'.$this->segment($workerId));
+        unset($this->stagedWorkflowWorkers[$workerId]);
         $this->taskDelivery->forget($workerId);
     }
 
@@ -2679,6 +2763,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         $this->taskDelivery->forget($workerId);
+        unset($this->stagedWorkflowWorkers[$workerId]);
 
         /** @var array{worker_id: string, outcome: string, recovered_workflow_task_count: int} $response */
         return $response;
@@ -2726,7 +2811,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $body['task_kinds'] = $taskKinds;
         }
 
-        return $this->pollTaskResponse('/worker/workflow-tasks/poll', $body);
+        return $this->pollTaskResponse('/worker/workflow-tasks/poll', $body,
+            $this->stagedWorkflowPatchesNegotiated($workerId, $taskQueue) ? Version::TRACKED_WORKFLOW_TASK_PROTOCOL : null);
     }
 
     /** @return array<string, mixed>|null */
@@ -3180,7 +3266,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     'selection_handle' => $selectionChildAwait,
                     'condition_wait_resolution_clock_wait_id' => $conditionWaitResolutionClockWaitId,
                 ], static fn (mixed $value, string $key): bool => $key === 'commands' || ($value !== [] && $value !== null),
-                    ARRAY_FILTER_USE_BOTH));
+                    ARRAY_FILTER_USE_BOTH), protocolOverride: $this->workflowTaskProtocol($leaseOwner));
             } catch (ServerException $refused) {
                 if (!self::refusesBareConfirmation($refused)) {
                     throw $refused;
@@ -3241,7 +3327,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'selection_handle' => $selectionChildAwait,
             'continuation_tail' => $continuationTail,
             'condition_wait_resolution_clock_wait_id' => $conditionWaitResolutionClockWaitId,
-        ], static fn (mixed $value): bool => $value !== [] && $value !== null));
+        ], static fn (mixed $value): bool => $value !== [] && $value !== null),
+            protocolOverride: $this->workflowTaskProtocol($leaseOwner));
     }
 
     /** Native before bare confirmations refuses empty completion commands as a validation failure. */
@@ -3289,7 +3376,51 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'selection_handle' => $selectionChildAwait,
                 'codec_error' => HistoryPayloadTypeMismatch::normalizeCodecError($codecError),
             ], static fn (mixed $value): bool => $value !== null),
-        ]);
+        ], protocolOverride: $this->workflowTaskProtocol($leaseOwner));
+    }
+
+    /**
+     * Release a claim that cannot replay a patch already recorded in its history.
+     * Supply the token returned by the registration that acquired the claim.
+     * @return array<string, mixed>
+     */
+    public function releaseUnsupportedWorkflowPatch(
+        string $taskId,
+        string $leaseOwner,
+        int $attempt,
+        string $registrationToken,
+        string $changeId,
+        int $recordedVersion,
+    ): array {
+        if ($this->workflowTaskProtocol($leaseOwner) === null) {
+            throw new InvalidArgumentException('This worker has no staged workflow patch registration.');
+        }
+        self::assertSupportedPatchIds([$changeId]);
+        if ($taskId === '' || $attempt < 1 || !in_array($recordedVersion, [-1, 1], true)
+            || preg_match('/\A[a-f0-9]{32}\z/', $registrationToken) !== 1) {
+            throw new InvalidArgumentException('Releasing a staged workflow patch requires the exact claim and registration.');
+        }
+
+        $receipt = $this->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/fail', [
+            'lease_owner' => $leaseOwner,
+            'workflow_task_attempt' => $attempt,
+            'registration_token' => $registrationToken,
+            'failure' => [
+                'reason' => 'unsupported_workflow_patch',
+                'type' => 'worker_incompatibility',
+                'message' => 'The worker does not support a staged patch recorded in this workflow.',
+                'change_id' => $changeId,
+                'recorded_version' => $recordedVersion,
+            ],
+        ], protocolOverride: Version::TRACKED_WORKFLOW_TASK_PROTOCOL);
+        if (($receipt['task_id'] ?? null) !== $taskId || ($receipt['workflow_task_attempt'] ?? null) !== $attempt
+            || ($receipt['outcome'] ?? null) !== 'released' || ($receipt['recorded'] ?? null) !== true
+            || ($receipt['reason'] ?? null) !== 'unsupported_workflow_patch') {
+            throw new ServerException('The staged workflow patch release receipt is invalid.', 200,
+                'invalid_staged_workflow_patch_release_receipt');
+        }
+
+        return $receipt;
     }
 
     /** @return array<string, mixed> */
@@ -3706,7 +3837,13 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @param array<string, mixed>|null $body
      * @return array<string, mixed>
      */
-    private function worker(string $method, string $path, ?array $body = null, ?RequestBudget $budget = null): array
+    private function worker(
+        string $method,
+        string $path,
+        ?array $body = null,
+        ?RequestBudget $budget = null,
+        ?string $protocolOverride = null,
+    ): array
     {
         $lease = $this->activityLeaseBinding->current();
         $governed = $lease !== null && $lease->governs($path);
@@ -3730,7 +3867,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $started = hrtime(true) / 1e9;
         $requestClient = $governed ? $this->withBoundedWorkerRequests() : $this;
         try {
-            $response = $requestClient->request($method, $path, true, $body, budget: $budget);
+            $response = $requestClient->request($method, $path, true, $body, budget: $budget,
+                workerProtocolOverride: $protocolOverride);
         } catch (ServerException $error) {
             if ($governed && str_ends_with($path, '/heartbeat')
                 && ($error->details['can_continue'] ?? null) === false) {
@@ -3875,24 +4013,24 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @param array<string, mixed> $body
      * @return array<string, mixed>
      */
-    private function pollTaskResponse(string $path, array $body): array
+    private function pollTaskResponse(string $path, array $body, ?string $protocolOverride = null): array
     {
         if (!$this->metricsObserver->enabled()) {
-            return $this->performPollTaskResponse($path, $body);
+            return $this->performPollTaskResponse($path, $body, $protocolOverride);
         }
 
-        return $this->observeRequest('POST', $path, true, function (ClientRequestObservation $observation) use ($path, $body): array {
+        return $this->observeRequest('POST', $path, true, function (ClientRequestObservation $observation) use ($path, $body, $protocolOverride): array {
             $copy = clone $this;
             $copy->metricsRequest = $observation;
 
-            return $copy->performPollTaskResponse($path, $body);
+            return $copy->performPollTaskResponse($path, $body, $protocolOverride);
         });
     }
 
     /** @param array<string, mixed> $body
      * @return array<string, mixed>
      */
-    private function performPollTaskResponse(string $path, array $body): array
+    private function performPollTaskResponse(string $path, array $body, ?string $protocolOverride): array
     {
         $retryTransientFailure = true;
         while (true) {
@@ -3904,7 +4042,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                                 $this->taskDelivery->assertCurrentRegistration($wireBody);
                                 TaskDelivery::assertResponse($response, $wireBody, $wirePath, $selected);
                             }))
-                    ?? $this->worker('POST', $path, $body);
+                    ?? $this->worker('POST', $path, $body, protocolOverride: $protocolOverride);
             } catch (ServerException $exception) {
                 if ($retryTransientFailure && $exception->isTransientConnectionFailure()) {
                     $retryTransientFailure = false;
