@@ -85,10 +85,8 @@ function completionScenario(CompletionPollSubject $subject, string $clientToken,
                 if (posix_setsid() === -1) {
                     throw new RuntimeException('completion_worker_process_group');
                 }
-                $arguments = ['workerId' => $workerId];
-                if ($pipeline || $data['scenario'] === 'explicit-off') {
-                    $arguments['enableCompletionPipelining'] = $pipeline;
-                }
+                $client = new Client($relay, namespace: $data['namespace'], workerToken: $workerToken,
+                    requestTimeoutSeconds: 5, workerRequestTimeoutSeconds: $httpTimeout);
                 if (in_array($data['scenario'], ['default-off', 'explicit-off'], true)) {
                     foreach (['__construct', 'create'] as $method) {
                         $options = array_filter((new ReflectionMethod(Worker::class, $method))->getParameters(),
@@ -99,13 +97,28 @@ function completionScenario(CompletionPollSubject $subject, string $clientToken,
                     }
                     $trace->record(['kind' => 'default_option', 'default' => false, 'explicit' => $data['scenario'] === 'explicit-off']);
                 }
-                if ($data['scenario'] === 'pipeline-buffer-age') $arguments['heartbeatIntervalSeconds'] = 1;
-                $arguments['transientPollRetryObserver'] = static function (string $kind, int $attempt, float $delay, ServerException $error) use ($trace): void {
+                $observeRetry = static function (string $kind, int $attempt, float $delay, ServerException $error) use ($trace): void {
                     $trace->record(['kind' => 'poll_retry', 'task_kind' => $kind, 'attempt' => $attempt, 'delay' => $delay,
                         'status' => $error->status, 'reason' => $error->reason]);
                 };
-                $worker = new Worker(new Client($relay, namespace: $data['namespace'], workerToken: $workerToken,
-                    requestTimeoutSeconds: 5, workerRequestTimeoutSeconds: $httpTimeout), $queue, ...$arguments);
+                $worker = match (true) {
+                    $data['scenario'] === 'pipeline-buffer-age' => new Worker(
+                        $client,
+                        $queue,
+                        workerId: $workerId,
+                        heartbeatIntervalSeconds: 1,
+                        transientPollRetryObserver: $observeRetry,
+                        enableCompletionPipelining: $pipeline,
+                    ),
+                    $pipeline || $data['scenario'] === 'explicit-off' => new Worker(
+                        $client,
+                        $queue,
+                        workerId: $workerId,
+                        transientPollRetryObserver: $observeRetry,
+                        enableCompletionPipelining: $pipeline,
+                    ),
+                    default => new Worker($client, $queue, workerId: $workerId, transientPollRetryObserver: $observeRetry),
+                };
                 $worker->registerWorkflow('qualification.completion', static function (WorkflowContext $context, mixed ...$arguments) use ($trace, $prefix, $pipeline, $localWorkload): mixed {
                     $index = completionIndex($arguments);
                     if ($pipeline && $index === 3) {

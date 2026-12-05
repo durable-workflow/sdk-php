@@ -329,6 +329,10 @@ final class Worker
         if ($enableCooperativeCancellation && !CooperativeActivityExecutor::available()) {
             throw new \InvalidArgumentException('Cooperative workers require Unix CLI with pcntl and posix.');
         }
+        $this->logger = $logger ?? new NullLogger();
+        $this->diagnosticListener = $diagnosticListener === null
+            ? null
+            : \Closure::fromCallable($diagnosticListener);
         $workerClient = $telemetry === null ? $client : $client->withTelemetry($telemetry);
         $workerClient = $enableCooperativeCancellation ? $workerClient->withBoundedWorkerRequests() : $workerClient;
         $this->client = $workerClient->withWorkerPayloadObserver($this->workerPayloadProgress(...))
@@ -343,11 +347,7 @@ final class Worker
         $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace);
         $this->handlerDiscovery = new HandlerDiscovery(new HandlerResolver($container));
         $this->interceptors = WorkerInterceptorChain::resolve($interceptors, new HandlerResolver($container));
-        $this->logger = $logger ?? new NullLogger();
         $this->replayer->useWorkflowLogger($this->logger, $client->namespace);
-        $this->diagnosticListener = $diagnosticListener === null
-            ? null
-            : \Closure::fromCallable($diagnosticListener);
         $this->stickyCache = new StickyWorkflowCache($stickyCacheCapacity, $stickyCacheTtlSeconds, $this->clock);
         $this->metricsObserver = new MetricsObserver($metrics ?? $client->metricsRecorder());
     }
@@ -4128,7 +4128,7 @@ final class Worker
             if (!$scopePrefix || (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure())) {
                 throw $error;
             }
-            $budget?->remainingSeconds();
+            $budget->remainingSeconds();
             $receipt = self::clockGuarded(fn (): array
                 => $this->client->cancellationScopeOperation($taskId, $owner, $epoch, 'checkpoint', $body, $budget));
         }
@@ -4165,7 +4165,7 @@ final class Worker
         if ($expected !== []) {
             throw new WorkflowClaimAborted('Scope prefix commands are absent from the original canonical history.');
         }
-        $budget?->remainingSeconds();
+        $budget->remainingSeconds();
 
         return $history;
     }

@@ -8,7 +8,7 @@ import sys
 
 FRAMEWORKS = {
     "12.74.0": "935434e4fad6a3aede68920bcc6fdb7f3411f312",
-    "13.43.0": "72aa7e151062e218704d8660f407e6070040d8bc",
+    "13.44.1": "8a8c4a84852869e13190d89f9da873cd9a70f14c",
 }
 
 

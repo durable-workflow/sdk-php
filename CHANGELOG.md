@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Upgrade
+
+- The Laravel 13 bridge requires Laravel 13.44.1 or later for the framework's
+  numeric validation security fix. Upgrade Laravel before updating the SDK in an
+  application using the bridge. [Laravel advisory](https://github.com/advisories/GHSA-c25c-x5r7-2v5m)
+
 ## [3.46.1] - 2026-12-03
 
 ### Upgrade

@@ -14,7 +14,7 @@ This guide covers PHP SDK {{ release.sdkVersion }} and its changes listed in the
 [changelog](https://github.com/durable-workflow/sdk-php/blob/main/CHANGELOG.md).
 The bare SDK retains PHP `^8.1`, and Symfony 6.4/7/8 support is unchanged.
 The Laravel bridge requires Laravel `^12.74.0` with PHP 8.2 or newer, or
-Laravel `^13.43.0` with PHP 8.3 or newer. SDK 3.10 removes Laravel 10/11 bridge
+Laravel `^13.44.1` with PHP 8.3 or newer. SDK 3.10 removes Laravel 10/11 bridge
 support. Its provider checks the installed framework and PHP before registering
 application bindings, including during auto-discovery.
 Upgrade the platform before adopting this bridge; existing SDK 3.9.x and

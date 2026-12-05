@@ -34,9 +34,9 @@ final class LaravelAdoptionContractTest extends TestCase
             [
                 ['laravel' => '12', 'php' => '8.2', 'package' => 'laravel/framework:^12.74.0', 'exercised_package' => 'laravel/framework:12.74.0', 'bootstrap' => 'fresh_supported_install'],
                 ['laravel' => '12', 'php' => '8.3', 'package' => 'laravel/framework:^12.74.0', 'exercised_package' => 'laravel/framework:12.74.0', 'bootstrap' => 'fresh_supported_install'],
-                ['laravel' => '13', 'php' => '8.3', 'package' => 'laravel/framework:^13.43.0', 'exercised_package' => 'laravel/framework:13.43.0', 'bootstrap' => 'fresh_supported_install'],
+                ['laravel' => '13', 'php' => '8.3', 'package' => 'laravel/framework:^13.44.1', 'exercised_package' => 'laravel/framework:13.44.1', 'bootstrap' => 'fresh_supported_install'],
                 ['laravel' => '12', 'php' => '8.4', 'package' => 'laravel/framework:^12.74.0', 'exercised_package' => 'laravel/framework:12.74.0', 'bootstrap' => 'fresh_supported_install'],
-                ['laravel' => '13', 'php' => '8.4', 'package' => 'laravel/framework:^13.43.0', 'exercised_package' => 'laravel/framework:13.43.0', 'bootstrap' => 'fresh_supported_install'],
+                ['laravel' => '13', 'php' => '8.4', 'package' => 'laravel/framework:^13.44.1', 'exercised_package' => 'laravel/framework:13.44.1', 'bootstrap' => 'fresh_supported_install'],
             ],
             $this->contract['framework']['qualification_matrix'],
         );
@@ -48,13 +48,13 @@ final class LaravelAdoptionContractTest extends TestCase
         ], $this->contract['embedded_transition_authority']);
     }
 
-    public function testServiceModePublishesThePatchedLaravelFloorsForGhsa63hmG96r2m2q(): void
+    public function testServiceModePublishesThePatchedLaravelFloors(): void
     {
-        // Current maintained majors and the CVE-2026-128083 patched floors.
-        $floors = '^12.74.0|^13.43.0';
+        // Current maintained majors and the latest required security patches.
+        $floors = '^12.74.0|^13.44.1';
         self::assertSame($floors, $this->contract['framework']['constraint']);
         self::assertSame($floors, $this->composer['extra']['durable-workflow']['frameworks']['laravel']);
-        foreach (['12.74.0', '13.43.0'] as $floor) {
+        foreach (['12.74.0', '13.44.1'] as $floor) {
             self::assertStringContainsString($floor, $this->composer['suggest']['laravel/framework']);
         }
         self::assertArrayNotHasKey('laravel/framework', $this->composer['conflict'] ?? [],
