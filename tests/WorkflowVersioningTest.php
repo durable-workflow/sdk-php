@@ -66,6 +66,68 @@ final class WorkflowVersioningTest extends TestCase
         ], $this->codec()->decodeEnvelope($result->commands[2]['result']));
     }
 
+    public function testTrackedClaimUsesItsFrozenReadinessForTheFirstDecision(): void
+    {
+        $history = [['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []]];
+        $turn = ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => null];
+        $workflow = static fn (WorkflowContext $context): array => [$context->patched('rate'), $context->patched('rate')];
+        foreach (['unready' => null, 'inactive' => -1, 'active' => 1] as $state => $version) {
+            $result = (new Replayer($this->codec()))->replay($workflow, $history, [], 'test', [
+                'workflow_task_turn' => $turn, 'workflow_task_turns' => [$turn], 'workflow_task_turn_inputs' => [],
+                'last_history_sequence' => 1, 'staged_workflow_patch_state' => ['turn_sequence' => 1, 'states' => ['rate' => $state]],
+            ]);
+            $commands = $result->commands;
+            self::assertSame($version === null ? ['complete_workflow'] : ['record_version_marker', 'complete_workflow'],
+                array_column($commands, 'type'), $state);
+            if ($version !== null) {
+                self::assertSame($version, $commands[0]['version'], $state);
+            }
+            self::assertSame([$version === 1, $version === 1], $this->codec()->decodeEnvelope($commands[array_key_last($commands)]['result']), $state);
+        }
+    }
+
+    public function testEarlierDecisionSurvivesTheRecordedTimerApplicationAndColdReplay(): void
+    {
+        $codec = $this->codec();
+        $work = static function (WorkflowContext $context): array {
+            $earlier = $context->patched('rate');
+            $context->sleep(1);
+
+            return [$earlier, $context->patched('rate'), $context->patched('fresh')];
+        };
+        $timer = ['sequence' => 1, 'timer_id' => 'timer', 'delay_seconds' => 1];
+        $history = [
+            ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+            ['sequence' => 2, 'event_type' => 'TimerScheduled', 'payload' => $timer],
+            ['sequence' => 3, 'event_type' => 'TimerFired', 'recorded_at' => '2026-12-05T19:32:01Z', 'payload' => $timer],
+        ];
+        $first = ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => 2];
+        $open = ['turn_sequence' => 2, 'history_start_sequence' => 3, 'history_end_sequence' => null];
+        $input = ['history_sequence' => 3, 'turn_sequence' => 2];
+        $live = (new Replayer($codec))->replay($work, $history, [], 'test', [
+            'workflow_task_turn' => $open, 'workflow_task_turns' => [$first, $open], 'workflow_task_turn_inputs' => [],
+            'workflow_task_pending_input' => $input, 'last_history_sequence' => 3,
+            'staged_workflow_patch_state' => ['turn_sequence' => 2, 'states' => ['rate' => 'active', 'fresh' => 'active']],
+        ])->commands;
+
+        self::assertSame(['record_version_marker', 'complete_workflow'], array_column($live, 'type'));
+        self::assertSame('fresh', $live[0]['change_id']);
+        self::assertSame(1, $live[0]['version']);
+        self::assertSame([false, false, true], $codec->decodeEnvelope($live[1]['result']));
+
+        $history[] = ['sequence' => 4, 'event_type' => 'VersionMarkerRecorded', 'payload' => [
+            'sequence' => 2, 'change_id' => 'fresh', 'version' => 1, 'min_supported' => -1,
+            'max_supported' => 1, 'staged_workflow_patch' => true,
+        ]];
+        $history[] = ['sequence' => 5, 'event_type' => 'WorkflowCompleted', 'payload' => []];
+        $cold = (new Replayer($codec))->replay($work, $history, [], 'test', [
+            'workflow_task_turns' => [$first, array_replace($open, ['history_end_sequence' => 5])],
+            'workflow_task_turn_inputs' => [$input],
+        ])->commands;
+        self::assertSame(['complete_workflow'], array_column($cold, 'type'));
+        self::assertSame([false, false, true], $codec->decodeEnvelope($cold[0]['result']));
+    }
+
     public function testRecordedDecisionSurvivesUpgradeRedeliveryRestartAndCompletedReplay(): void
     {
         $sideEffectCalls = 0;

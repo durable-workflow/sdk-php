@@ -62,7 +62,7 @@ final class TrackedWorkflowTaskHistory
             || $pending['history_sequence'] > $originalHead)) {
             throw self::invalid('the pending input does not belong to the original claim');
         }
-        $states = self::patchStates($claim['staged_workflow_patch_state'] ?? null, $current['turn_sequence']);
+        $states = self::decodePatchStates($claim['staged_workflow_patch_state'] ?? null, $current['turn_sequence']);
         $head = $originalHead;
         $streams = ['history_events' => [], 'workflow_task_turns' => [], 'workflow_task_turn_inputs' => []];
         if ($refreshPageToken === null) {
@@ -161,8 +161,11 @@ final class TrackedWorkflowTaskHistory
         return $token;
     }
 
-    /** @return array<int|string, string>|null */
-    private static function patchStates(mixed $row, int $turn): ?array
+    /**
+     * @internal
+     * @return array<int|string, string>|null
+     */
+    public static function decodePatchStates(mixed $row, int $turn): ?array
     {
         if ($row === null) {
             return null;

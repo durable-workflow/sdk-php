@@ -82,6 +82,7 @@ use DurableWorkflow\Worker\WorkflowContext;
 use DurableWorkflow\Worker\WorkflowPollGrant;
 use DurableWorkflow\Worker\WorkflowEntryArguments;
 use DurableWorkflow\Worker\StickyWorkflowCache;
+use DurableWorkflow\Worker\TrackedWorkflowTaskHistory;
 use DurableWorkflow\Worker\WorkerSession;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\PreparedLocalCheckpointId;
@@ -254,6 +255,7 @@ final class Worker
     private ?\Closure $unbindActivityLease = null;
     private ?CancellationRequest $claimCancellation = null;
     private ?string $claimDeliveredCancellationId = null;
+    private ?TrackedWorkflowTaskHistory $trackedWorkflowHistory = null;
     private bool $preparedLocalActivityGroupsSupported = false;
     /** @var list<string> */
     private array $preparedLocalActivityCancellationPolicies = [];
@@ -2535,6 +2537,7 @@ final class Worker
                 $this->observeClaimCancellation($task['cancellation_request']);
             }
             $history = $this->completeHistory($task, $leaseOwner, $attempt);
+            $task = $this->taskWithTrackedWorkflowHistory($task);
             if (!$this->confirmWorkflowPollGrant($task, $taskId, $leaseOwner, $attempt)) {
                 return;
             }
@@ -2819,6 +2822,7 @@ final class Worker
             $traceScope?->__invoke();
             $this->claimCancellation = null;
             $this->claimDeliveredCancellationId = null;
+            $this->trackedWorkflowHistory = null;
         }
     }
 
@@ -3696,6 +3700,14 @@ final class Worker
         if (trim($token) === '') {
             throw new WorkflowClaimAborted('Claim history refresh needs a nonempty Server-issued cursor.');
         }
+        if (isset($task['workflow_task_turn'])) {
+            $history = $this->readTrackedWorkflowHistory($this->taskWithTrackedWorkflowHistory($task), $token, $budget);
+            if ($requireCancellation && !in_array(CancellationHistory::REQUEST_EVENT, array_column($history, 'event_type'), true)) {
+                throw new WorkflowClaimAborted('Claim refresh must contain its canonical cancellation.');
+            }
+
+            return $history;
+        }
         $seen = [];
         $history = [];
         $hasCanonicalRequest = false;
@@ -3755,6 +3767,7 @@ final class Worker
         /** @var array<string, array{claim: CancellationScopeDeliveryClaim, budget: RequestBudget, phase: string, checkpointed: bool}> $scopeClaims */
         $scopeClaims = [];
         while (true) {
+            $task = $this->taskWithTrackedWorkflowHistory($task);
             $observation = $this->claimCancellation === null ? null : $this->claimCancellationObservation();
             $state = CancellationHistory::fromEvents($history, (string) ($task['run_id'] ?? ''),
                 $observation === null ? null : CancellationRequest::fromObservation($observation));
@@ -5661,6 +5674,9 @@ final class Worker
      */
     private function completeHistory(array $task, string $leaseOwner, int $attempt): array
     {
+        if (isset($task['workflow_task_turn'])) {
+            return $this->readTrackedWorkflowHistory($task);
+        }
         $history = $this->historyFromTask($task);
         $next = isset($task['next_history_page_token']) ? (string) $task['next_history_page_token'] : '';
         while ($next !== '') {
@@ -5698,6 +5714,61 @@ final class Worker
         $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history);
 
         return $history;
+    }
+
+    /**
+     * @param array<string, mixed> $task
+     * @return list<array<string, mixed>>
+     */
+    private function readTrackedWorkflowHistory(array $task, ?string $refreshToken = null, ?RequestBudget $budget = null): array
+    {
+        $workflowId = (string) ($task['workflow_id'] ?? '');
+        $runId = (string) ($task['run_id'] ?? '');
+        $build = $this->effectiveBuildId();
+        $prefix = [];
+        $after = $task['history_after_sequence'] ?? 0;
+        if ($refreshToken === null && is_int($after) && $after > 0) {
+            $cached = $this->stickyCache->cachedHistory($workflowId, $runId, $build) ?? [];
+            if (count($cached) >= $after) {
+                $prefix = array_slice($cached, 0, $after);
+            } else {
+                $refreshToken = base64_encode('0');
+            }
+        }
+        try {
+            $tracked = $this->client->trackedWorkflowTaskHistory($task, $prefix, $refreshToken, $budget);
+        } catch (Throwable $error) {
+            throw new WorkflowClaimAborted('The tracked history could not be loaded for this claim.', previous: $error);
+        }
+        $events = $this->historyFromTask(['history_events' => $tracked->events]);
+        if (!StickyWorkflowCache::startsWithWorkflowStart($events)) {
+            throw new WorkflowClaimAborted('Tracked workflow history must contain its original start.');
+        }
+        $this->trackedWorkflowHistory = $tracked;
+        if ($workflowId !== '' && $runId !== '') {
+            $this->stickyCache->remember($workflowId, $runId, $build, $events);
+        }
+
+        return $events;
+    }
+
+    /** @param array<string, mixed> $task
+     * @return array<string, mixed>
+     */
+    private function taskWithTrackedWorkflowHistory(array $task): array
+    {
+        $history = $this->trackedWorkflowHistory;
+        if ($history === null || ($task['task_id'] ?? null) !== $history->taskId
+            || ($task['workflow_task_attempt'] ?? null) !== $history->attempt) {
+            return $task;
+        }
+
+        return array_replace($task, [
+            'last_history_sequence' => $history->lastHistorySequence,
+            'workflow_task_turns' => $history->turns,
+            'workflow_task_turn_inputs' => $history->applications,
+            'workflow_task_pending_input' => $history->pendingInput,
+        ]);
     }
 
     /**
