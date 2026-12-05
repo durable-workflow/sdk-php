@@ -66,16 +66,9 @@ final class WorkflowPatchReplay
         $stagedMarkers = [];
         $signalTurns = [];
         foreach ($history as $offset => $event) {
-            $type = $event['event_type'] ?? $event['type'] ?? null;
-            $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
-            if ($type === 'VersionMarkerRecorded' && ($payload['staged_workflow_patch'] ?? null) === true) {
-                $id = $payload['change_id'] ?? null;
-                if (!is_string($id) || trim($id) === '' || !in_array($payload['version'] ?? null, [-1, 1], true)
-                    || ($payload['min_supported'] ?? null) !== -1 || ($payload['max_supported'] ?? null) !== 1) {
-                    throw new NonDeterministicWorkflow('The recorded staged patch has an invalid ID or version range.',
-                        reason: 'version_marker_history_range_invalid');
-                }
-                $stagedMarkers[$id] = true;
+            $marker = self::stagedMarker($event);
+            if ($marker !== null) {
+                $stagedMarkers[$marker['change_id']] = true;
             }
             $signal = self::signalId($event);
             if ($signal !== null && isset($applyingTurns[$offset + 1])) {
@@ -95,6 +88,27 @@ final class WorkflowPatchReplay
 
         return new self($projection, $states, $stagedMarkers, $applyingTurns,
             $pending === null ? null : $pending['history_sequence'] - 1);
+    }
+
+    /** @param array<string, mixed> $event
+     * @return array{change_id: string, version: int}|null
+     */
+    public static function stagedMarker(array $event): ?array
+    {
+        $payload = $event['payload'] ?? null;
+        if (($event['event_type'] ?? $event['type'] ?? null) !== 'VersionMarkerRecorded'
+            || !is_array($payload) || ($payload['staged_workflow_patch'] ?? null) !== true) {
+            return null;
+        }
+        $id = $payload['change_id'] ?? null;
+        $version = $payload['version'] ?? null;
+        if (!is_string($id) || $id === '' || trim($id) !== $id || !in_array($version, [-1, 1], true)
+            || ($payload['min_supported'] ?? null) !== -1 || ($payload['max_supported'] ?? null) !== 1) {
+            throw new NonDeterministicWorkflow('The recorded staged patch has an invalid ID or version range.',
+                reason: 'version_marker_history_range_invalid');
+        }
+
+        return ['change_id' => $id, 'version' => $version];
     }
 
     public function committed(): bool

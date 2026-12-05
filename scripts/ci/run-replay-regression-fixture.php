@@ -567,7 +567,7 @@ final class ReplayRegressionConsumer
         }
 
         if (in_array($workflowType, ['golden.protected-side-effect', 'golden.staged-patch-claim-release',
-            'golden.tracked-query-input-turns', 'golden.staged-patch-historical-tail'], true)) {
+            'golden.tracked-query-input-turns', 'golden.staged-patch-historical-tail', 'golden.staged-patch-mixed-queue'], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
 

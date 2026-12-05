@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-staged-patch-mixed-queue",
+  "protocol_version": "1.24",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.staged-patch-mixed-queue", "input": ["rate"]},
+  "history": [
+    {"sequence": 1, "event_type": "StartAccepted", "payload": {}},
+    {"sequence": 2, "event_type": "WorkflowStarted", "payload": {}}
+  ],
+  "expected": {"command_sequence": [{"type": "complete_workflow", "result": "legacy"}]}
+}

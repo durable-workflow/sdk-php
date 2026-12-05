@@ -83,6 +83,7 @@ use DurableWorkflow\Worker\WorkflowPollGrant;
 use DurableWorkflow\Worker\WorkflowEntryArguments;
 use DurableWorkflow\Worker\StickyWorkflowCache;
 use DurableWorkflow\Worker\TrackedWorkflowTaskHistory;
+use DurableWorkflow\Worker\WorkflowPatchReplay;
 use DurableWorkflow\Worker\WorkerSession;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\PreparedLocalCheckpointId;
@@ -265,6 +266,7 @@ final class Worker
     /**
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
      * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
+     * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      */
     public function __construct(
         Client $client,
@@ -317,6 +319,7 @@ final class Worker
          */
         iterable $interceptors = [],
         array $parallelGroupPolicies = [],
+        private readonly ?array $supportedPatchIds = null,
     ) {
         $this->requestedParallelGroupPolicies = ParallelGroupPolicies::canonical($parallelGroupPolicies);
         if ($enableCancellationScopes && !$enableCooperativeCancellation) {
@@ -360,6 +363,7 @@ final class Worker
      * @param (callable(string, array<string, mixed>): void)|null $diagnosticListener
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
      * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
+     * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      * @param bool|null $enableActivityContinuation See the constructor: null uses v2 only when the Server
      *     negotiates it, true also falls back to v1, false keeps the ordinary activity completion.
      */
@@ -378,6 +382,7 @@ final class Worker
         iterable $interceptors = [],
         array $parallelGroupPolicies = [],
         ?bool $enableActivityContinuation = null,
+        ?array $supportedPatchIds = null,
     ): self {
         return new self(
             $client,
@@ -394,6 +399,7 @@ final class Worker
             interceptors: $interceptors,
             parallelGroupPolicies: $parallelGroupPolicies,
             enableActivityContinuation: $enableActivityContinuation,
+            supportedPatchIds: $supportedPatchIds,
         );
     }
 
@@ -1229,6 +1235,7 @@ final class Worker
                         ] : []),
                     ],
                     workflowDefinitionFingerprints: $this->workflowDefinitionFingerprints(),
+                    supportedPatchIds: $this->supportedPatchIds,
                 );
                 if ($groupPolicies !== []) {
                     $this->confirmParallelGroupPolicies($registration, $groupPolicies);
@@ -1559,6 +1566,11 @@ final class Worker
         return $handled;
     }
 
+    private function negotiatedStagedPatches(): bool
+    {
+        return $this->supportedPatchIds !== null && $this->client->stagedWorkflowPatchesNegotiated($this->workerId, $this->taskQueue);
+    }
+
     private function completionPipeliningAvailable(): bool
     {
         return $this->enableCompletionPipelining && !$this->enableCooperativeCancellation
@@ -1721,7 +1733,8 @@ final class Worker
      */
     private function activityContinuationV2Selected(): bool
     {
-        return $this->enableActivityContinuation !== false && $this->activityContinuationV2 !== null
+        return !$this->negotiatedStagedPatches() && $this->enableActivityContinuation !== false
+            && $this->activityContinuationV2 !== null
             && !$this->activityContinuationV2Refused && $this->stickyHistorySuffixSupported
             && $this->interceptors->isEmpty() && $this->client->payloadProtection() === null
             && $this->activities !== [];
@@ -2541,6 +2554,10 @@ final class Worker
             if (!$this->confirmWorkflowPollGrant($task, $taskId, $leaseOwner, $attempt)) {
                 return;
             }
+            if ($this->trackedWorkflowHistory !== null
+                && $this->releaseUnsupportedTrackedPatch('workflow', $taskId, $leaseOwner, $attempt, $history)) {
+                return;
+            }
             if ($this->client->observabilityContextAvailable()) {
                 $traceScope = $this->telemetry?->enterTask('workflow', $task, $this->client->namespace, $this->taskQueue);
             }
@@ -2854,6 +2871,7 @@ final class Worker
         return ['cancellation' => $this->claimCancellation, 'delivered' => $this->claimDeliveredCancellationId,
             'grant' => $this->workflowPollGrant, 'started' => $this->workflowPollStartedAt,
             'local' => $this->workflowExecutedLocalActivity, 'managed' => $this->pipelineManagedTick,
+            'tracked_history' => $this->trackedWorkflowHistory,
             'draining' => $this->drainingCarriedLease];
     }
 
@@ -2863,6 +2881,7 @@ final class Worker
         $this->claimDeliveredCancellationId = null;
         $this->workflowPollGrant = null;
         $this->workflowPollStartedAt = null;
+        $this->trackedWorkflowHistory = null;
         $this->workflowExecutedLocalActivity = false;
         $this->pipelineManagedTick = false;
         $this->drainingCarriedLease = false;
@@ -2875,6 +2894,7 @@ final class Worker
         $this->claimDeliveredCancellationId = $state['delivered'];
         $this->workflowPollGrant = $state['grant'];
         $this->workflowPollStartedAt = $state['started'];
+        $this->trackedWorkflowHistory = $state['tracked_history'];
         $this->workflowExecutedLocalActivity = $state['local'];
         $this->pipelineManagedTick = $state['managed'];
         $this->drainingCarriedLease = $state['draining'];
@@ -2968,7 +2988,9 @@ final class Worker
         $executionId = $task['activity_execution_id'] ?? null;
         // v1 needs the explicit option. Interceptors wrap every workflow task, so keep the ordinary
         // completion and workflow poll.
-        if ($this->enableActivityContinuation !== true || $contract === null || !is_string($executionId) || $executionId === ''
+        // Speculative history lacks the committed logical turns and the open writer's frozen decisions.
+        if ($this->negotiatedStagedPatches() || $this->enableActivityContinuation !== true
+            || $contract === null || !is_string($executionId) || $executionId === ''
             || !$this->interceptors->isEmpty()) {
             return null;
         }
@@ -3787,7 +3809,8 @@ final class Worker
                     replayCommittedCancellationScopes: $this->enableCancellationScopes,
                     prepareCancellationScopeDelivery: $this->enableCancellationScopes,
                     allowScopedPreparedLocalActivities: $this->enableCancellationScopes && $this->enablePreparedLocalActivities,
-                    allowContinueAsNewTargetBuild: $this->client->supportsContinueAsNewTargetBuild((string) ($task['lease_owner'] ?? $this->workerId)));
+                    allowContinueAsNewTargetBuild: $this->client->supportsContinueAsNewTargetBuild((string) ($task['lease_owner'] ?? $this->workerId)),
+                    stagedPatchIds: $this->negotiatedStagedPatches() ? $this->supportedPatchIds : null);
             } catch (CooperativeCancellationObserved) {
                 if (($confirmed = $this->replayer->conditionClockConfirmation()) !== null) {
                     return $this->confirmBeforeClaimBoundary($task, new ReplayResult([], conditionWaitResolutionClockWaitId: $confirmed),
@@ -5000,6 +5023,38 @@ final class Worker
         }
     }
 
+    /** @param list<array<string, mixed>> $history A complete, validated replay snapshot. */
+    private function releaseUnsupportedTrackedPatch(string $taskKind, string $taskId, string $leaseOwner, int $attempt, array $history): bool
+    {
+        if ($this->supportedPatchIds === null || $leaseOwner !== $this->workerId || !$this->negotiatedStagedPatches()) {
+            return false;
+        }
+        foreach ($history as $event) {
+            $marker = WorkflowPatchReplay::stagedMarker($event);
+            if ($marker === null || in_array($marker['change_id'], $this->supportedPatchIds, true)) {
+                continue;
+            }
+            try {
+                $token = $this->registrationToken ?? throw new WorkflowClaimAborted('The staged worker registration was lost.');
+                $this->retryStorageAdmission($taskKind.'_patch_release', fn (): array => $this->client->releaseUnsupportedStagedPatch(
+                    $taskKind, $taskId, $leaseOwner, $attempt, $token, $marker['change_id'], $marker['version'],
+                    $taskKind === 'query' ? $this->queryRequestBudget($this->queryTaskAuthority) : null,
+                ), fencedTaskId: $taskId);
+                $this->taskObservation?->outcome('released');
+            } catch (ServerException|TransportException|WorkflowClaimAborted $error) {
+                // An unconfirmed release must never turn into a normal task failure.
+                $this->diagnostic('worker.staged_patch_release_unconfirmed', [
+                    'task_kind' => $taskKind, 'task_id' => $taskId, 'message' => $error->getMessage(),
+                ], 'warning');
+                $this->taskObservation?->outcome('aborted');
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
     /** @param array<string, mixed> $task */
     private function executeQueryTask(array $task): void
     {
@@ -5031,6 +5086,10 @@ final class Worker
                 $history,
                 $task,
             );
+            if ($context->workflowTaskTurns !== null
+                && $this->releaseUnsupportedTrackedPatch('query', $taskId, $leaseOwner, $attempt, $history)) {
+                return;
+            }
             $rawArguments = $task['query_arguments'] ?? $task['arguments'] ?? null;
             $protected = $task['protected_query'] ?? null;
             $arguments = is_array($protected)
@@ -5139,6 +5198,22 @@ final class Worker
 
             return;
         }
+        $context = null;
+        if ($this->negotiatedStagedPatches() && array_key_exists('workflow_task_turns', $task)) {
+            $history = $this->historyFromTask($task);
+            try {
+                $context = new QueryContext((string) ($task['workflow_id'] ?? ''), (string) ($task['run_id'] ?? ''), $history, $task);
+                if ($this->releaseUnsupportedTrackedPatch('update_validation', $taskId, $leaseOwner, $attempt, $history)) {
+                    return;
+                }
+            } catch (\UnexpectedValueException|NonDeterministicWorkflow $error) {
+                $this->diagnostic('worker.claim_aborted', ['task_kind' => 'update_validation', 'task_id' => $taskId,
+                    'reason' => 'invalid_tracked_history', 'message' => $error->getMessage()], 'warning');
+                $this->taskObservation?->outcome('aborted');
+
+                return;
+            }
+        }
         if (array_key_exists('protected_signal', $task)) {
             $this->executeProtectedSignalValidation($task, $taskId, $attempt);
 
@@ -5174,7 +5249,7 @@ final class Worker
             } else {
                 $arguments = $this->decodeArguments($rawArguments, 'update_input');
             }
-            $context = new QueryContext(
+            $context ??= new QueryContext(
                 (string) ($task['workflow_id'] ?? ''),
                 (string) ($task['run_id'] ?? ''),
                 $this->historyFromTask($task),
@@ -5739,6 +5814,13 @@ final class Worker
             $tracked = $this->client->trackedWorkflowTaskHistory($task, $prefix, $refreshToken, $budget);
         } catch (Throwable $error) {
             throw new WorkflowClaimAborted('The tracked history could not be loaded for this claim.', previous: $error);
+        }
+        if ($this->supportedPatchIds !== null && $this->negotiatedStagedPatches()) {
+            foreach ($tracked->patchStates ?? [] as $id => $state) {
+                if ($state !== 'unready' && !in_array((string) $id, $this->supportedPatchIds, true)) {
+                    throw new WorkflowClaimAborted('Tracked workflow claim supplied readiness for an undeclared patch.');
+                }
+            }
         }
         $events = $this->historyFromTask(['history_events' => $tracked->events]);
         if (!StickyWorkflowCache::startsWithWorkflowStart($events)) {

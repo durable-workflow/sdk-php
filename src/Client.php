@@ -3392,18 +3392,42 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         string $changeId,
         int $recordedVersion,
     ): array {
+        return $this->releaseUnsupportedStagedPatch('workflow', $taskId, $leaseOwner, $attempt, $registrationToken,
+            $changeId, $recordedVersion);
+    }
+
+    /** @internal Release a workflow, query, or update-validation claim without settling the work.
+     * @return array<string, mixed>
+     */
+    public function releaseUnsupportedStagedPatch(
+        string $taskKind,
+        string $taskId,
+        string $leaseOwner,
+        int $attempt,
+        string $registrationToken,
+        string $changeId,
+        int $recordedVersion,
+        ?RequestBudget $budget = null,
+    ): array {
         if ($this->workflowTaskProtocol($leaseOwner) === null) {
             throw new InvalidArgumentException('This worker has no staged workflow patch registration.');
         }
+        [$route, $idKey, $attemptKey, $operation] = match ($taskKind) {
+            'workflow' => ['workflow-tasks', 'task_id', 'workflow_task_attempt', 'fail'],
+            'query' => ['query-tasks', 'query_task_id', 'query_task_attempt', 'fail'],
+            'update_validation' => ['update-validation-tasks', 'update_validation_task_id', 'update_validation_attempt', 'reject'],
+            default => throw new InvalidArgumentException('This task kind does not replay staged workflow patches.'),
+        };
         self::assertSupportedPatchIds([$changeId]);
         if ($taskId === '' || $attempt < 1 || !in_array($recordedVersion, [-1, 1], true)
             || preg_match('/\A[a-f0-9]{32}\z/', $registrationToken) !== 1) {
             throw new InvalidArgumentException('Releasing a staged workflow patch requires the exact claim and registration.');
         }
 
-        $receipt = $this->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/fail', [
+        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $receipt = $client->worker('POST', '/worker/'.$route.'/'.$this->segment($taskId).'/'.$operation, [
             'lease_owner' => $leaseOwner,
-            'workflow_task_attempt' => $attempt,
+            $attemptKey => $attempt,
             'registration_token' => $registrationToken,
             'failure' => [
                 'reason' => 'unsupported_workflow_patch',
@@ -3412,8 +3436,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'change_id' => $changeId,
                 'recorded_version' => $recordedVersion,
             ],
-        ], protocolOverride: Version::TRACKED_WORKFLOW_TASK_PROTOCOL);
-        if (($receipt['task_id'] ?? null) !== $taskId || ($receipt['workflow_task_attempt'] ?? null) !== $attempt
+        ], $budget, protocolOverride: Version::TRACKED_WORKFLOW_TASK_PROTOCOL);
+        if (($receipt[$idKey] ?? null) !== $taskId || ($receipt[$attemptKey] ?? null) !== $attempt
             || ($receipt['outcome'] ?? null) !== 'released' || ($receipt['recorded'] ?? null) !== true
             || ($receipt['reason'] ?? null) !== 'unsupported_workflow_patch') {
             throw new ServerException('The staged workflow patch release receipt is invalid.', 200,
@@ -3483,7 +3507,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $this->taskDelivery->carried('/worker/workflow-tasks/poll', $workflowPoll);
         }
 
-        return $this->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).self::TASK_COMPLETION_SUFFIX, $body);
+        return $this->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).self::TASK_COMPLETION_SUFFIX, $body,
+            protocolOverride: $workflowPoll === null ? null : $this->workflowTaskProtocol($leaseOwner));
     }
 
     /**
