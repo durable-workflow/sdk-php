@@ -87,7 +87,7 @@ final class CancellationHistory
                     $requestIndex = $index;
                     $sawRequest = true;
                 } else {
-                    if (!$sawRequest || $request === null || $delivery !== null) {
+                    if (!$sawRequest || $delivery !== null) {
                         throw self::invalid('Delivery requires one earlier canonical request and one marker.');
                     }
                     $delivery = CancellationDelivery::fromPayload($payload);
