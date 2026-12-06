@@ -67,6 +67,8 @@ assert(
 );
 
 const htmlFiles = filesUnder(siteDirectory, '.html');
+const rejectRetiredService = process.argv.includes('--reject-retired-service');
+const retiredService = /(?:cloud|status)\.durable-workflow\.com|durable\s+workflow\s+cloud|managed\s+cloud|cloud\s+namespaces?|server\s+or\s+cloud/i;
 const oneIdentity = fs.existsSync(path.join(siteDirectory, 'assets/identity.css'));
 // Ids are indexed from the enumerated pages, so fragment checks look up link
 // targets without reading a path taken from page content.
@@ -78,6 +80,9 @@ const elementIds = (file) => pageIds.get(file) ?? new Set();
 for (const file of htmlFiles) {
   const html = fs.readFileSync(file, 'utf8');
   const relative = path.relative(siteDirectory, file).replaceAll(path.sep, '/');
+  if (rejectRetiredService) {
+    assert(!retiredService.test(html), `${relative} references the retired hosted service.`);
+  }
   if (oneIdentity) {
     for (const control of ['site-header', 'theme-toggle', 'sdk-switcher', 'site-footer']) {
       assert.equal(html.split(`class="${control}"`).length - 1, 1,

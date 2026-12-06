@@ -208,7 +208,7 @@ jobs:
           CLOUDFLARE_WEB_ANALYTICS_TOKEN: ${{ vars.CLOUDFLARE_WEB_ANALYTICS_TOKEN }}
         run: |
           bash "$DOCS_TOOLING_DIRECTORY/scripts/build-docs.sh"
-          node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-portal.mjs" build/site
+          node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-portal.mjs" build/site --reject-retired-service
           php "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-analytics.php" build/site
           node --test "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-third-party.test.mjs"
           node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-third-party.mjs" build/site
