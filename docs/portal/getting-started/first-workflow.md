@@ -59,22 +59,6 @@ export DURABLE_WORKFLOW_WORKER_TOKEN="$DW_AUTH_TOKEN"
 
 <div class="outcome"><strong>Checkpoint</strong><p>The readiness loop exits successfully. Pass the bare Server origin to the SDK; it appends its own <code>/api</code> segment.</p></div>
 
-### Durable Workflow Cloud
-
-Use the complete namespace runtime URI and namespace returned by provisioning. Do not replace the runtime URI with the Cloud control-plane URL or trim its path prefix.
-
-```bash
-export DURABLE_WORKFLOW_RUNTIME_URL='{{ release.quickstart.runtime_targets.cloud.client_input }}'
-export DURABLE_WORKFLOW_NAMESPACE='{{ release.quickstart.runtime_targets.cloud.namespace_input }}'
-
-read -rsp 'Client credential: ' DURABLE_WORKFLOW_CLIENT_TOKEN; echo
-export DURABLE_WORKFLOW_CLIENT_TOKEN
-read -rsp 'Worker credential: ' DURABLE_WORKFLOW_WORKER_TOKEN; echo
-export DURABLE_WORKFLOW_WORKER_TOKEN
-```
-
-The prompts do not echo credentials. Keep them in process environments or a secret manager, never in source or diagnostics.
-
 ## 3. Choose an isolated task queue
 
 ```bash

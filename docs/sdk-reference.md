@@ -17,8 +17,7 @@ runnable path.
   Existing applications must apply Laravel security updates while upgrading.
   Stable-v1 authority is unchanged.
 - **Plain PHP service mode:** follow the quickstart below when a framework-neutral
-  application and remote worker connect to Durable Workflow Cloud or a
-  self-hosted Server.
+  application and remote worker connect to a self-hosted Server.
 - **Symfony service mode:** use the [Symfony bridge](#symfony-service-mode) from
   this SDK for autowired remote handlers and a managed console worker.
 - **Embedded Laravel workflows:** use
@@ -181,26 +180,19 @@ package for schema parsing and binary payload encoding. Guzzle is included as
 the default PSR-18 transport; any PSR-18 client and PSR-17 factories can be
 injected instead.
 
-### Choose Cloud or Server without rewriting the URL
+### Connect to Server
 
-Set one runtime URI exactly as provisioned:
+Set the Server origin and namespace:
 
 ```bash
 # Self-hosted Server: pass the bare origin. The SDK appends one /api segment.
 export DURABLE_WORKFLOW_RUNTIME_URL='http://localhost:8080'
 export DURABLE_WORKFLOW_NAMESPACE='default'
 
-# Durable Workflow Cloud: instead use both values returned by provisioning.
-# export DURABLE_WORKFLOW_RUNTIME_URL='https://cloud.example/api/runtime/v1/namespaces/<runtime-id>'
-# export DURABLE_WORKFLOW_NAMESPACE='<provisioned-namespace>'
-
 export DURABLE_WORKFLOW_TASK_QUEUE="php-quickstart-$(php -r 'echo bin2hex(random_bytes(8));')"
 ```
 
-The Cloud URL already contains `/api/runtime/v1/namespaces/...`; do not trim
-that prefix or replace it with the Cloud control-plane URL. Keep the separately
-provisioned Cloud namespace value unchanged as well. The SDK appends its
-endpoint `/api` after the namespace runtime URI. For Server, pass an origin such
+Pass an origin such
 as `http://localhost:8080`, not `http://localhost:8080/api`, so the request path
 contains one `/api` segment rather than two.
 
