@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rendered assets follow the selected presentation; analytics stays SDK-owned."""
+"""Rendered assets and analytics follow the selected presentation."""
 
 import os
 from pathlib import Path
@@ -24,6 +24,7 @@ class RenderedAssetsTest(unittest.TestCase):
         self.presentation = root / 'presentation/template'
         self.site = root / 'site'
         self.write(self.template / 'analytics/analytics.js', ANALYTICS.read_text())
+        self.write(self.presentation / 'analytics/analytics.js', ANALYTICS.read_text())
         self.write(self.site / 'analytics/analytics.js', ANALYTICS.read_text())
         self.write(self.template / 'assets/api-reference.css', STYLES + '/* SDK */')
         self.write(self.template / 'assets/api-reference.js', '// SDK runtime')
@@ -76,14 +77,15 @@ class RenderedAssetsTest(unittest.TestCase):
         self.environment['DOCS_TEMPLATE_DIRECTORY'] = str(self.presentation / 'absent')
         self.check(False)
 
-    def testAnalyticsStillUsesTheSelectedSdkSource(self):
+    def testAnalyticsUsesTheExactSelectedPresentation(self):
         self.render(self.presentation)
         self.environment['DOCS_TEMPLATE_DIRECTORY'] = str(self.presentation)
-        self.write(self.presentation / 'analytics/analytics.js', 'unselected analytics')
-        self.check(True)
-        self.write(self.site / 'analytics/analytics.js', 'unselected analytics')
+        updated = ANALYTICS.read_text() + '\n// presentation runtime\n'
+        self.write(self.presentation / 'analytics/analytics.js', updated)
         refused = self.check(False)
         self.assertIn('analytics runtime is missing or stale', refused.stdout + refused.stderr)
+        self.write(self.site / 'analytics/analytics.js', updated)
+        self.check(True)
 
 
 if __name__ == '__main__':

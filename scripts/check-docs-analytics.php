@@ -5,7 +5,7 @@ declare(strict_types=1);
 $siteDirectory = rtrim($argv[1] ?? __DIR__.'/../build/site', '/\\');
 $sourceDirectory = getenv('DOCS_SOURCE_DIRECTORY') ?: __DIR__.'/..';
 $templateDirectory = getenv('DOCS_TEMPLATE_DIRECTORY') ?: $sourceDirectory.'/.phpdoc/template';
-$runtimeSource = file_get_contents($sourceDirectory.'/.phpdoc/template/analytics/analytics.js');
+$runtimeSource = file_get_contents($templateDirectory.'/analytics/analytics.js');
 if ($runtimeSource !== false && getenv('CLOUDFLARE_WEB_ANALYTICS_TOKEN')) {
     $runtimeSource = str_replace('__CLOUDFLARE_WEB_ANALYTICS_TOKEN__', getenv('CLOUDFLARE_WEB_ANALYTICS_TOKEN'), $runtimeSource);
 }

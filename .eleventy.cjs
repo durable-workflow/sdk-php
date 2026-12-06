@@ -85,7 +85,7 @@ module.exports = function configure(eleventyConfig) {
   eleventyConfig.addPassthroughCopy({'docs/quickstart-contract.schema.v2.json': 'quickstart-contract.schema.v2.json'});
   eleventyConfig.addPassthroughCopy({'docs/laravel-adoption-contract.json': 'laravel-adoption-contract.json'});
   eleventyConfig.addPassthroughCopy({'docs/laravel-adoption-contract.schema.json': 'laravel-adoption-contract.schema.json'});
-  eleventyConfig.addPassthroughCopy({'.phpdoc/template/analytics': 'analytics'});
+  eleventyConfig.addPassthroughCopy({[path.join(templateDirectory, 'analytics')]: 'analytics'});
   eleventyConfig.addPassthroughCopy({[path.join(templateDirectory, 'assets')]: 'assets'});
   eleventyConfig.addPassthroughCopy({'build/api': 'api'});
 
