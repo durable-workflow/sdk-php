@@ -15,8 +15,11 @@ final class TrackedWorkflowTaskHistoryTest extends TestCase
 {
     public function testHistoryExportRequiresTheSelectedSchemaRevision(): void
     {
+        $schema = 'durable-workflow.v2.history-export';
         $transport = new FakeTransport([
-            ['schema_version' => 3, 'workflow_task_turns' => []], ['schema_version' => 2], ['schema_version' => 2],
+            ['schema' => $schema, 'schema_version' => 3, 'workflow_task_turns' => []],
+            ['schema' => $schema, 'schema_version' => 2],
+            ['schema' => $schema, 'schema_version' => 2],
         ]);
         $client = new Client('https://runtime.test', transport: $transport);
         $export = $client->exportWorkflowHistory('workflow', 'run', schemaVersion: 3);
@@ -32,6 +35,19 @@ final class TrackedWorkflowTaskHistoryTest extends TestCase
         }
         self::assertSame(2, $client->exportWorkflowHistory('workflow', 'run')['schema_version']);
         self::assertStringEndsWith('/history/export', $transport->requests[2]['uri']);
+    }
+
+    public function testHistoryExportRejectsADifferentSchemaWithTheSelectedRevision(): void
+    {
+        $legacy = ['schema' => 'durable-workflow.v2.history-export', 'schema_version' => 1];
+        $other = ['schema' => 'durable-workflow.portable.history-export', 'schema_version' => 1];
+        $transport = new FakeTransport([$legacy, $other]);
+        $client = new Client('https://runtime.test', transport: $transport);
+
+        self::assertSame($legacy, $client->exportWorkflowHistory('workflow', 'run', schemaVersion: 1));
+        $this->expectException(UnexpectedValueException::class);
+        $this->expectExceptionMessage('The workflow history export did not use the requested schema.');
+        $client->exportWorkflowHistory('workflow', 'run', schemaVersion: 1);
     }
 
     public function testTrackedPagesBindTheAttemptAndMergeAllThreeStreams(): void

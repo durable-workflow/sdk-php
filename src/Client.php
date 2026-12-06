@@ -1154,6 +1154,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             throw new InvalidArgumentException('Unsupported workflow history export schema revision.');
         }
         $response = $this->control('GET', $path.'?schema_version='.$schemaVersion);
+        if (($response['schema'] ?? null) !== 'durable-workflow.v2.history-export') {
+            throw new \UnexpectedValueException('The workflow history export did not use the requested schema.');
+        }
         if (($response['schema_version'] ?? null) !== $schemaVersion) {
             throw new \UnexpectedValueException('The workflow history export did not use the requested schema revision.');
         }
