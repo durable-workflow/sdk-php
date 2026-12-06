@@ -44,9 +44,9 @@ class PresentationTest(unittest.TestCase):
         self.write('docs/portal/guide.md', 'unpublished future support floor')
         self.write('.phpdoc/template/index.html.twig', 'future static API index')
         self.write('docs/portal/assets/identity.css', 'new shared palette')
-        self.write('.phpdoc/template/layout.html.twig', 'new shared layout')
+        self.write('.phpdoc/template/layout.html.twig',
+                   'new shared layout<script type="module" src="/assets/status.js"></script>')
         self.write('docs/portal/index.md', 'new landing page with release variables')
-        (self.root / 'docs/portal/assets/status.js').unlink()
         self.write('docs/portal/getting-started/first-workflow.md', 'updated guide presentation')
         self.write('.phpdoc/template/analytics/analytics.js', 'updated analytics')
         self.git('add', '.')

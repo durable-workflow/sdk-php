@@ -110,8 +110,6 @@ def prepare(root: Path, revision: str, destination: Path, release_adapter: Path)
     copy_regular_tree(root / "docs/portal", destination / "portal")
     copy_regular_tree(root / TEMPLATE_DIRECTORY, destination / TEMPLATE_DIRECTORY)
     retire_managed_guide_sections(destination / "portal")
-    for retired_asset in ("assets/status.js", "assets/identity/status.mjs"):
-        (destination / "portal" / retired_asset).unlink(missing_ok=True)
     for name, content in overlays:
         if name.startswith("docs/portal/"):
             path = destination / "portal" / name.removeprefix("docs/portal/")
@@ -119,6 +117,11 @@ def prepare(root: Path, revision: str, destination: Path, release_adapter: Path)
             path = destination / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+    for retired_asset in ("assets/status.js", "assets/identity/status.mjs"):
+        (destination / "portal" / retired_asset).unlink(missing_ok=True)
+    for layout in ("portal/_includes/layout.njk", ".phpdoc/template/layout.html.twig"):
+        page = destination / layout
+        page.write_text(page.read_text().replace('<script type="module" src="/assets/status.js"></script>', ''))
     # This workflow-owned adapter reads release facts from DOCS_SOURCE_DIRECTORY.
     shutil.copyfile(release_adapter, destination / "portal/_data/release.js")
     inventory = {path.relative_to(destination).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
