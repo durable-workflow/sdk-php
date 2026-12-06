@@ -33,7 +33,8 @@ class PresentationTest(unittest.TestCase):
         for name in presentation.PRESENTATION_FILES: self.write(name, 'old presentation')
         self.write('docs/portal/assets/identity.css', 'old palette')
         self.write('docs/portal/assets/status.js', 'retired script')
-        self.write('docs/portal/getting-started/first-workflow.md', 'old guide presentation')
+        self.write('docs/portal/getting-started/first-workflow.md',
+                   'Published SDK guide.\n\n### Durable Workflow Cloud\n\nRetired example.\n\n## Next step\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'published SDK')
         self.sdk = self.git('rev-parse', 'HEAD')
@@ -74,7 +75,8 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(packet['presentation_source_revision'], self.design)
         self.assertEqual((self.output / 'portal/assets/identity.css').read_text(), 'new shared palette')
         self.assertEqual((self.output / 'portal/guide.md').read_text(), 'published support and examples')
-        self.assertEqual((self.output / 'portal/getting-started/first-workflow.md').read_text(), 'updated guide presentation')
+        self.assertEqual((self.output / 'portal/getting-started/first-workflow.md').read_text(),
+                         'Published SDK guide.\n\n## Next step\n')
         self.assertEqual((self.output / '.phpdoc/template/analytics/analytics.js').read_text(), 'updated analytics')
         self.assertFalse((self.output / 'portal/assets/status.js').exists())
         self.assertEqual((self.output / '.phpdoc/template/index.html.twig').read_text(), 'published API index')

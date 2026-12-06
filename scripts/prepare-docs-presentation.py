@@ -20,8 +20,6 @@ PRESENTATION_FILES = frozenset({
     ".phpdoc/template/components/identity-footer.html.twig",
 })
 OPTIONAL_PRESENTATION_FILES = frozenset({
-    "docs/portal/frameworks/laravel.md", "docs/portal/frameworks/symfony.md",
-    "docs/portal/getting-started/client-setup.md", "docs/portal/getting-started/first-workflow.md",
     ".phpdoc/template/components/header.html.twig",
     ".phpdoc/template/analytics/analytics.js",
 })
@@ -86,6 +84,26 @@ def prepare(root: Path, revision: str, destination: Path, release_adapter: Path)
     destination.mkdir(parents=True)
     copy_regular_tree(root / "docs/portal", destination / "portal")
     copy_regular_tree(root / TEMPLATE_DIRECTORY, destination / TEMPLATE_DIRECTORY)
+    # Guides stay on the selected SDK revision, including its local link targets.
+    portal = destination / "portal"
+    retired_wording = {
+        "frameworks/laravel.md": (("Server or Cloud namespace", "Server namespace"),
+                                 ("into Server or Cloud", "into Server")),
+        "frameworks/symfony.md": ((" or the complete provisioned Cloud namespace runtime URI", ""),),
+        "getting-started/client-setup.md": (("local Server, Cloud namespaces", "self-hosted Server"),),
+        "getting-started/first-workflow.md": (("Docker for the local Server route, or a provisioned Cloud namespace runtime.",
+                                              "Docker for the local Server route."),),
+    }
+    for name, replacements in retired_wording.items():
+        guide = portal / name
+        if not guide.is_file():
+            continue
+        content = guide.read_text()
+        for old, new in replacements:
+            content = content.replace(old, new)
+        if name == "getting-started/first-workflow.md":
+            content = re.sub(r"^### Durable Workflow Cloud\n.*?(?=^## |\Z)", "", content, flags=re.MULTILINE | re.DOTALL)
+        guide.write_text(content)
     for retired_asset in ("assets/status.js", "assets/identity/status.mjs"):
         (destination / "portal" / retired_asset).unlink(missing_ok=True)
     for name, content in overlays:
