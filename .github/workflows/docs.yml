@@ -187,7 +187,6 @@ jobs:
           node "$DOCS_TOOLING_DIRECTORY/scripts/ci/npm-audit-allowlisted.mjs" < "$RUNNER_TEMP/npm-audit.json"
       - run: node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-examples.mjs"
       - run: npm --prefix "$DOCS_TOOLING_DIRECTORY" run test:docs-portal-links
-      - run: npm --prefix "$DOCS_TOOLING_DIRECTORY" run test:docs-identity-status
       - name: Test selected presentation asset validation
         run: python "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-analytics.test.py"
       - name: Check repository-owned documentation links offline

@@ -19,6 +19,12 @@ PRESENTATION_FILES = frozenset({
     ".phpdoc/template/components/identity-header.html.twig",
     ".phpdoc/template/components/identity-footer.html.twig",
 })
+OPTIONAL_PRESENTATION_FILES = frozenset({
+    "docs/portal/frameworks/laravel.md", "docs/portal/frameworks/symfony.md",
+    "docs/portal/getting-started/client-setup.md", "docs/portal/getting-started/first-workflow.md",
+    ".phpdoc/template/components/header.html.twig",
+    ".phpdoc/template/analytics/analytics.js",
+})
 PACKET_FILE = "presentation.json"
 TEMPLATE_DIRECTORY = ".phpdoc/template"
 PRESENTATION_TREES = ("docs/portal/assets/", ".phpdoc/template/assets/")
@@ -48,7 +54,7 @@ def presentation_blobs(root: Path, revision: str) -> list[tuple[str, bytes]]:
     for entry in filter(None, entries):
         metadata, name_bytes = entry.split(b"\t", 1)
         name = name_bytes.decode("utf-8")
-        if name not in PRESENTATION_FILES and not name.startswith(PRESENTATION_TREES):
+        if name not in PRESENTATION_FILES | OPTIONAL_PRESENTATION_FILES and not name.startswith(PRESENTATION_TREES):
             continue
         mode, kind, blob = metadata.split(b" ")
         if mode != b"100644" or kind != b"blob" or ".." in PurePosixPath(name).parts:
@@ -80,6 +86,8 @@ def prepare(root: Path, revision: str, destination: Path, release_adapter: Path)
     destination.mkdir(parents=True)
     copy_regular_tree(root / "docs/portal", destination / "portal")
     copy_regular_tree(root / TEMPLATE_DIRECTORY, destination / TEMPLATE_DIRECTORY)
+    for retired_asset in ("assets/status.js", "assets/identity/status.mjs"):
+        (destination / "portal" / retired_asset).unlink(missing_ok=True)
     for name, content in overlays:
         if name.startswith("docs/portal/"):
             path = destination / "portal" / name.removeprefix("docs/portal/")

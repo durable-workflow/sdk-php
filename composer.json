@@ -1,6 +1,6 @@
 {
     "name": "durable-workflow/sdk",
-    "description": "PHP client and worker SDK for Durable Workflow Cloud and self-hosted Server",
+    "description": "PHP client and worker SDK for Durable Workflow Server",
     "type": "library",
     "license": "MIT",
     "keywords": ["cloud", "durable", "laravel", "orchestration", "php", "sdk", "symfony", "worker", "workflow"],

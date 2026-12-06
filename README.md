@@ -9,7 +9,6 @@
 </p>
 
 The first-party PHP client and worker SDK for
-[Durable Workflow Cloud](https://cloud.durable-workflow.com/early-access) and
 self-hosted [Durable Workflow Server](https://github.com/durable-workflow/server).
 
 The installed `composer.json` declares `supported-server-release-baselines` under

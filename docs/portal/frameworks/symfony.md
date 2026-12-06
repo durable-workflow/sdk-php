@@ -45,7 +45,7 @@ durable_workflow:
     worker_token: '%env(default::DURABLE_WORKFLOW_WORKER_TOKEN)%'
 ```
 
-Use a bare self-hosted Server origin or the complete provisioned Cloud namespace runtime URI. Inject the control token only into application processes and the worker token only into the Console worker. A local Server can instead use one `credentials.token` value sourced from `DURABLE_WORKFLOW_TOKEN`.
+Use a bare self-hosted Server origin. Inject the control token only into application processes and the worker token only into the Console worker. A local Server can instead use one `credentials.token` value sourced from `DURABLE_WORKFLOW_TOKEN`.
 
 Set optional `durable_workflow.request_timeout_seconds: 5.0` for the application
 control client. Omitting it uses the SDK's 60-second total HTTP request deadline.
