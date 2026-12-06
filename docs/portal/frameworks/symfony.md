@@ -1,7 +1,7 @@
 ---
 layout: layout.njk
 title: Symfony
-description: Use the first-party Durable Workflow Symfony Bundle, attributed autowired handlers, Console worker, and testing helper with Cloud or Server.
+description: Use the first-party Durable Workflow Symfony Bundle, attributed autowired handlers, Console worker, and testing helper with self-hosted Server.
 lead: "The SDK's Bundle keeps the Symfony experience native: environment-backed configuration, attribute autoconfiguration, autowired clients and handlers, one Console worker, PSR logging, and framework test support."
 previous:
   label: Laravel

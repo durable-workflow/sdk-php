@@ -14,7 +14,7 @@ next:
 
 | Symptom | Check first | Likely correction |
 | --- | --- | --- |
-| Connection path returns 404 | Runtime URL passed to `Client` | Remove a manually appended `/api`; retain a Cloud path prefix. |
+| Connection path returns 404 | Runtime URL passed to `Client` | Use the Server base URL, including any reverse-proxy prefix. |
 | 401 or 403 on start | Control-plane token and namespace | Use the client-role credential for that namespace. |
 | Worker cannot register or poll | Worker token, queue, protocol discovery | Use the worker-role credential and a supported runtime. |
 | Workflow remains pending | Worker visibility and registered workflow type | Start a compatible worker on the exact task queue. |
@@ -100,6 +100,6 @@ Restore the compatible implementation for open histories. Validate a fix with a 
 
 ## Escalate with useful evidence
 
-Include the smallest reproduction, sanitized runtime discovery, the SDK version reported by `composer show durable-workflow/sdk`, Server version, workflow/run IDs, queue/build identity, and the typed exception or Server reason. Do not include bearer tokens, Cloud secrets, raw customer payloads, or full unredacted history.
+Include the smallest reproduction, sanitized runtime discovery, the SDK version reported by `composer show durable-workflow/sdk`, Server version, workflow/run IDs, queue/build identity, and the typed exception or Server reason. Do not include bearer tokens, infrastructure secrets, raw customer payloads, or full unredacted history.
 
 <div class="note"><strong>Reference boundary</strong><p>Use the <a href="/api/">generated API Reference</a> for exact constructor and method signatures after the guide identifies the correct concept and failure layer.</p></div>

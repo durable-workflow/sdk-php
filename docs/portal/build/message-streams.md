@@ -164,10 +164,8 @@ addressing the same workflow ID and cannot accidentally re-consume an
 acknowledged position. Workflow Streams remain run-scoped output and therefore
 do not replace this inbound handoff contract.
 
-For managed Cloud, use the complete provisioned runtime URL and its separate
-client and worker credentials; Cloud operates the runtime storage and service.
-For self-hosted Server, your team also owns Server deployment, database
-durability, authentication, backups, and upgrades. In both cases the PHP
+Your team owns Server deployment, database
+durability, authentication, backups, and upgrades. The PHP
 application owns stable message IDs and payload compatibility, the worker owns
 deterministic consumption code, and the runtime owns ordering, waits, and cursor
 durability. See [deployment ownership](/operate/deployment/) for the complete

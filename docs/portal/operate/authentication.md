@@ -116,4 +116,4 @@ Workflow input, activity input/result, signal arguments, update arguments, memo,
 - revoke the old credential only after both roles have moved;
 - ensure logs redact `Authorization` and application secret headers.
 
-<div class="warning"><strong>Browser boundary</strong><p>Do not expose a Server or Cloud bearer token to browser JavaScript. Call the SDK from a trusted PHP backend and authorize the end user there.</p></div>
+<div class="warning"><strong>Browser boundary</strong><p>Do not expose a Server bearer token to browser JavaScript. Call the SDK from a trusted PHP backend and authorize the end user there.</p></div>

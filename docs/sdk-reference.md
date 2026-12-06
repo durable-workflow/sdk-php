@@ -1524,10 +1524,9 @@ php artisan config:cache
 php artisan durable-workflow:work
 ```
 
-Set `DURABLE_WORKFLOW_RUNTIME_URL` to a self-hosted Server origin or the complete
-Cloud runtime base URI. Set `DURABLE_WORKFLOW_NAMESPACE` and
-`DURABLE_WORKFLOW_TASK_QUEUE`, then choose shared-token or scoped authentication.
-For scoped Cloud authentication, inject credentials at the process boundary:
+Set `DURABLE_WORKFLOW_RUNTIME_URL` to the Server base URL. Set
+`DURABLE_WORKFLOW_NAMESPACE` and `DURABLE_WORKFLOW_TASK_QUEUE`, then choose shared-token
+or scoped authentication. Inject scoped credentials at the process boundary:
 
 | Laravel process | Inject | Do not inject |
 | --- | --- | --- |
@@ -1599,7 +1598,7 @@ return [
 ];
 ```
 
-Configure Server or Cloud through environment processors. Attributed services
+Configure Server through environment processors. Attributed services
 under Symfony's normal autoconfigured imports are registered as handlers. The
 optional `handlers` list also registers classes outside those imports as
 autowired services:

@@ -2,7 +2,7 @@
 layout: layout.njk
 layoutType: home
 title: PHP workflows that keep going
-description: Build, test, deploy, and operate durable PHP workflows with first-party paths for plain PHP, Laravel, Symfony, Cloud, and self-hosted Server.
+description: Build, test, deploy, and operate durable PHP workflows with first-party paths for plain PHP, Laravel, Symfony, and self-hosted Server.
 ---
 <section class="hero">
   <div class="hero-grid">

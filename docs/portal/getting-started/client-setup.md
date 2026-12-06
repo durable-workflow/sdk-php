@@ -18,7 +18,7 @@ Install the supported stable SDK release shown throughout this portal:
 {{ release.composerCommand }}
 ```
 
-Pass a Server origin or the complete Cloud runtime base URI. Do not add a terminal `/api`.
+Pass the Server base URL. The SDK appends its own `/api` paths.
 
 ```php
 use DurableWorkflow\Client;
@@ -36,7 +36,7 @@ $workerClient = new Client(
 );
 ```
 
-Use the shorter `token:` constructor argument when one credential is intentionally allowed to perform both roles. Production Cloud provisioning normally gives client and worker principals separate credentials.
+Use the shorter `token:` constructor argument when one credential is intentionally allowed to perform both roles. For production, issue separate credentials for client and worker processes.
 
 ## Select a namespace without rebuilding the client
 
@@ -243,4 +243,4 @@ printf(
 
 This SDK declares worker protocol `{{ release.workerProtocolVersion }}` and is qualified against the {{ release.serverChannel }} line. Runtime discovery is authoritative for what a particular endpoint advertises.
 
-<div class="note"><strong>Connection rule</strong><p>Keep the Cloud path prefix exactly as provisioned, but remove a trailing slash. The client normalizes that boundary and appends its own API paths.</p></div>
+<div class="note"><strong>Connection rule</strong><p>Keep any path prefix added by your reverse proxy. The client normalizes that boundary and appends its own API paths.</p></div>

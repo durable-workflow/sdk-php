@@ -1,7 +1,7 @@
 ---
 layout: layout.njk
 title: Your first workflow
-description: Run the package-owned Durable Workflow PHP quickstart against Cloud or a self-hosted Server and read its durable result.
+description: Run the package-owned Durable Workflow PHP quickstart against a self-hosted Server and read its durable result.
 lead: Start a runtime, install the published SDK, run its shipped worker and client, and check one durable result. Each stage ends with something you can observe.
 next:
   label: Client setup

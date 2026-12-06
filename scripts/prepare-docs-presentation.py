@@ -68,24 +68,67 @@ def presentation_blobs(root: Path, revision: str) -> list[tuple[str, bytes]]:
 
 
 def retire_managed_guide_sections(portal: Path) -> None:
-    # Guides stay on the selected SDK revision, including its local link targets.
-    retired_wording = {
-        "frameworks/laravel.md": (("Server or Cloud namespace", "Server namespace"),
-                                 ("into Server or Cloud", "into Server")),
-        "frameworks/symfony.md": ((" or the complete provisioned Cloud namespace runtime URI", ""),),
-        "getting-started/client-setup.md": (("local Server, Cloud namespaces", "self-hosted Server"),),
-        "getting-started/first-workflow.md": (("Docker for the local Server route, or a provisioned Cloud namespace runtime.",
-                                              "Docker for the local Server route."),),
+    # Preserve SDK-specific examples and local link targets.
+    replacements = {
+        "index.md": (("Symfony, Cloud, and self-hosted Server", "Symfony, and self-hosted Server"),),
+        "build/message-streams.md": (
+            ("For managed Cloud, use the complete provisioned runtime URL and its separate\n"
+             "client and worker credentials; Cloud operates the runtime storage and service.\n", ""),
+            ("For self-hosted Server, your team also owns", "Your team owns"),
+            ("durability, authentication, backups, and upgrades. In both cases the PHP",
+             "durability, authentication, backups, and upgrades. The PHP"),
+        ),
+        "build/workers.md": (("Use Server or Cloud visibility", "Use Server visibility"),),
+        "frameworks/laravel.md": (
+            ("Cloud or Server", "Self-hosted Server"),
+            ("Server or Cloud", "Server"),
+            ("must use published SDK artifacts against both the current standalone Server and\n"
+             "managed Cloud; source-only or standalone-script execution is not bridge\nevidence.",
+             "uses published SDK artifacts against the current standalone Server in a Laravel application."),
+        ),
+        "frameworks/symfony.md": (
+            ("with Cloud or Server", "with self-hosted Server"),
+            (" or the complete provisioned Cloud namespace runtime URI", ""),
+        ),
+        "getting-started/client-setup.md": (
+            ("local Server, Cloud namespaces", "self-hosted Server"),
+            ("Pass a Server origin or the complete Cloud runtime base URI. Do not add a terminal `/api`.",
+             "Pass the Server base URL. The SDK appends its own `/api` paths."),
+            ("Production Cloud provisioning normally gives client and worker principals separate credentials.",
+             "For production, issue separate credentials for client and worker processes."),
+            ("Keep the Cloud path prefix exactly as provisioned, but remove a trailing slash.",
+             "Keep any path prefix added by your reverse proxy."),
+        ),
+        "getting-started/first-workflow.md": (
+            ("against Cloud or a self-hosted Server", "against a self-hosted Server"),
+            ("Docker for the local Server route, or a provisioned Cloud namespace runtime.",
+             "Docker for the local Server route."),
+        ),
+        "operate/authentication.md": (("Server or Cloud bearer token", "Server bearer token"),),
+        "operate/deployment.md": (
+            ("to Cloud or self-hosted Server", "to self-hosted Server"),
+            ("Server/Cloud readiness", "Server readiness"),
+        ),
+        "operate/troubleshooting.md": (
+            ("Remove a manually appended `/api`; retain a Cloud path prefix.",
+             "Use the Server base URL, including any reverse-proxy prefix."),
+            ("bearer tokens, Cloud secrets", "bearer tokens, infrastructure secrets"),
+        ),
+        "operate/upgrading.md": (("to Server or Cloud", "to Server"),),
     }
-    for name, replacements in retired_wording.items():
+    retired_headings = {
+        "getting-started/first-workflow.md": "### Durable Workflow Cloud",
+        "operate/deployment.md": "## Cloud",
+    }
+    for name, changes in replacements.items():
         guide = portal / name
         if not guide.is_file():
             continue
         content = guide.read_text()
-        for old, new in replacements:
+        for old, new in changes:
             content = content.replace(old, new)
-        if name == "getting-started/first-workflow.md":
-            before, retired_heading, retired_section = content.partition("\n### Durable Workflow Cloud\n")
+        if name in retired_headings:
+            before, retired_heading, retired_section = content.partition(f"\n{retired_headings[name]}\n")
             if retired_heading:
                 _, next_heading, remainder = retired_section.partition("\n## ")
                 content = before + next_heading + remainder

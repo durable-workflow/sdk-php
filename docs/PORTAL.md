@@ -4,7 +4,7 @@ The One Identity presentation lives in the existing Eleventy portal and
 phpDocumentor templates. Both rendering engines share the static identity
 header/footer. The canonical flowchart SVG is unchanged; typography is
 self-hosted with its font licenses. Light is the default; dark is an explicit
-user preference. The linked status pill uses the unmodified shared Docs #484 reducer/watch module, bounded aggregate labels and an honest neutral fallback. Cloud owns live public-GET CORS acceptance; source fixture results do not assert service health.
+user preference.
 
 ## Build and qualify
 
