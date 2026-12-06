@@ -6,6 +6,19 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.47.1]
+
+### Fixed
+
+- Explicit legacy history export requests now require the legacy export schema
+  and the requested revision. A portable envelope with the same revision is
+  rejected (#635).
+
+### Documentation
+
+- The SDK guides and package description focus on self-hosted Durable Workflow
+  Server.
+
 ## [3.47.0] - 2026-12-05
 
 ### Added
