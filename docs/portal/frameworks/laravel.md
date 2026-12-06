@@ -121,8 +121,8 @@ to the default loopback runtime without setting a Durable Workflow token.
 | Starting point | Destination | State owner after the change | Open-run choices | History rule |
 | --- | --- | --- | --- | --- |
 | Laravel Workflow v1 | v2 embedded | Laravel application | Drain v1, or let v1 and v2 coexist while new starts use v2 | Open v1 history stays on the v1 engine |
-| Laravel Workflow v1 | v2 service mode | Server or Cloud namespace | Drain v1, or keep v1 running while new starts go to service mode | Moving history requires an explicit migration; installing the SDK does not move it |
-| v2 embedded | v2 service mode | Server or Cloud namespace | Drain embedded runs, or operate both runtimes with explicit ingress routing | Export is evidence and backup, not an automatic import into Server or Cloud |
+| Laravel Workflow v1 | v2 service mode | Server namespace | Drain v1, or keep v1 running while new starts go to service mode | Moving history requires an explicit migration; installing the SDK does not move it |
+| v2 embedded | v2 service mode | Server namespace | Drain embedded runs, or operate both runtimes with explicit ingress routing | Export is evidence and backup, not an automatic import into Server |
 
 The public [Laravel adoption contract](/laravel-adoption-contract.json) is the
 machine-readable authority for this matrix, supported Laravel/PHP cells,
@@ -198,7 +198,7 @@ The SDK can be installed while v1 remains present and draining.
 2. Put attributed service-mode classes in `app/Workflows` and
    `app/Activities`, then qualify them with the Laravel fake shown below.
 
-3. Provision a Server or Cloud namespace. Set its runtime URI, namespace, and
+3. Provision a Server namespace. Set its runtime URI, namespace, and
    task queue, then cache configuration and the discovered handlers:
 
    ```bash

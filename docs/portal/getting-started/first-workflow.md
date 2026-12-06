@@ -10,7 +10,7 @@ next:
 ## What you need
 
 - PHP 8.1 or newer with `ext-json`, Composer 2, and two terminal windows.
-- Docker for the local Server route, or a provisioned Cloud namespace runtime.
+- Docker for the local Server route.
 - `ext-pcntl` in the worker process so `SIGINT` and `SIGTERM` drain cleanly.
 
 ## 1. Install the published SDK

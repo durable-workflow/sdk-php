@@ -12,8 +12,6 @@ ROOT = Path(__file__).resolve().parent.parent
 CHECKER = ROOT / 'scripts/check-docs-analytics.php'
 ANALYTICS = ROOT / '.phpdoc/template/analytics/analytics.js'
 STYLES = '.dw-cloud-promotion__eyebrow { letter-spacing: 0; }'
-PROMOTION = ('data-promotion-source="sdk-php-reference" '
-             'href="https://cloud.durable-workflow.com/early-access#source=sdk-php-reference"')
 
 
 class RenderedAssetsTest(unittest.TestCase):
@@ -34,7 +32,7 @@ class RenderedAssetsTest(unittest.TestCase):
         for name in ['index.html', 'api/index.html', 'api/classes/Client.html']:
             assets = ('href="/assets/api-reference.css" '
                       'type="module" src="/assets/api-reference.js"') if name.startswith('api/') else 'href="/assets/portal.css"'
-            self.write(self.site / name, f'<html>{assets} {PROMOTION} type="module" src="/analytics/analytics.js"</html>')
+            self.write(self.site / name, f'<html>{assets} type="module" src="/analytics/analytics.js"</html>')
         self.environment = os.environ | {'DOCS_SOURCE_DIRECTORY': str(self.source)}
         for key in ['DOCS_TEMPLATE_DIRECTORY', 'CLOUDFLARE_WEB_ANALYTICS_TOKEN']:
             self.environment.pop(key, None)

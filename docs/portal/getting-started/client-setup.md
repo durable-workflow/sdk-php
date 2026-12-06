@@ -1,7 +1,7 @@
 ---
 layout: layout.njk
 title: Client setup
-description: Configure Durable Workflow PHP clients for local Server, Cloud namespaces, role-specific authentication, and safe workflow handles.
+description: Configure Durable Workflow PHP clients for self-hosted Server, role-specific authentication, and safe workflow handles.
 lead: The client owns the runtime origin, namespace, authentication boundary, and transport. Workflow values use the official Apache Avro payload codec.
 previous:
   label: Your first workflow
