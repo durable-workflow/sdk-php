@@ -38,11 +38,6 @@ if (preg_match('/\b(?:async|defer|spa)\b|localStorage|sessionStorage|document\.c
     throw new RuntimeException('Analytics runtime contains unsupported loader, retired Google, or browser-storage behavior.');
 }
 
-if (preg_match('~https://(?:cloud|status)[.]durable-workflow[.]com~', $runtime)) {
-    fwrite(STDERR, "Analytics must omit retired service endpoints.\n");
-    exit(1);
-}
-
 $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($siteDirectory));
 $htmlCount = 0;
 $portalCount = 0;

@@ -11,7 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 CHECKER = ROOT / 'scripts/check-docs-analytics.php'
 ANALYTICS = ROOT / '.phpdoc/template/analytics/analytics.js'
-STYLES = '.dw-cloud-promotion__eyebrow { letter-spacing: 0; }'
+STYLES = '.dw-topbar__name { letter-spacing: 0; }'
 
 
 class RenderedAssetsTest(unittest.TestCase):
