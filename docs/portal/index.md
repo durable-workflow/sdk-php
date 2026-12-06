@@ -2,7 +2,7 @@
 layout: layout.njk
 layoutType: home
 title: PHP workflows that keep going
-description: Build, test, deploy, and operate durable PHP workflows with first-party paths for plain PHP, Laravel, Symfony, Cloud, and self-hosted Server.
+description: Build, test, deploy, and operate durable PHP workflows with first-party paths for plain PHP, Laravel, Symfony, and self-hosted Server.
 ---
 <section class="hero">
   <div class="hero-grid">
@@ -68,11 +68,5 @@ env -u DURABLE_WORKFLOW_WORKER_TOKEN \
       <p>Run the published Server image with your database, auth policy, and operational controls.</p>
       <span class="arrow">Run Server →</span>
     </a>
-    <article class="deployment-card dw-cloud-promotion" data-promotion-source="sdk-php-reference">
-      <span class="tag">Managed · limited access</span>
-      <h3>Durable Workflow Cloud</h3>
-      <p>Request a managed namespace, then use its full runtime URL with separate client and worker credentials.</p>
-      <a class="arrow dw-cloud-promotion__action" data-promotion-action="early-access" href="https://cloud.durable-workflow.com/early-access#source=sdk-php-reference">Request early access →</a>
-    </article>
   </div>
 </section>

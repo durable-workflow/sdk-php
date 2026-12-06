@@ -19,6 +19,10 @@ PRESENTATION_FILES = frozenset({
     ".phpdoc/template/components/identity-header.html.twig",
     ".phpdoc/template/components/identity-footer.html.twig",
 })
+OPTIONAL_PRESENTATION_FILES = frozenset({
+    ".phpdoc/template/components/header.html.twig",
+    ".phpdoc/template/analytics/analytics.js",
+})
 PACKET_FILE = "presentation.json"
 TEMPLATE_DIRECTORY = ".phpdoc/template"
 PRESENTATION_TREES = ("docs/portal/assets/", ".phpdoc/template/assets/")
@@ -48,7 +52,7 @@ def presentation_blobs(root: Path, revision: str) -> list[tuple[str, bytes]]:
     for entry in filter(None, entries):
         metadata, name_bytes = entry.split(b"\t", 1)
         name = name_bytes.decode("utf-8")
-        if name not in PRESENTATION_FILES and not name.startswith(PRESENTATION_TREES):
+        if name not in PRESENTATION_FILES | OPTIONAL_PRESENTATION_FILES and not name.startswith(PRESENTATION_TREES):
             continue
         mode, kind, blob = metadata.split(b" ")
         if mode != b"100644" or kind != b"blob" or ".." in PurePosixPath(name).parts:
@@ -61,6 +65,74 @@ def presentation_blobs(root: Path, revision: str) -> list[tuple[str, bytes]]:
     if not PRESENTATION_FILES.issubset({name for name, _ in overlays}):
         raise PresentationError("The selected presentation is incomplete.")
     return overlays
+
+
+def retire_managed_guide_sections(portal: Path) -> None:
+    # Preserve SDK-specific examples and local link targets.
+    replacements = {
+        "index.md": (("Symfony, Cloud, and self-hosted Server", "Symfony, and self-hosted Server"),),
+        "build/message-streams.md": (
+            ("For managed Cloud, use the complete provisioned runtime URL and its separate\n"
+             "client and worker credentials; Cloud operates the runtime storage and service.\n", ""),
+            ("For self-hosted Server, your team also owns", "Your team owns"),
+            ("durability, authentication, backups, and upgrades. In both cases the PHP",
+             "durability, authentication, backups, and upgrades. The PHP"),
+        ),
+        "build/workers.md": (("Use Server or Cloud visibility", "Use Server visibility"),),
+        "frameworks/laravel.md": (
+            ("Cloud or Server", "Self-hosted Server"),
+            ("Server or Cloud", "Server"),
+            ("must use published SDK artifacts against both the current standalone Server and\n"
+             "managed Cloud; source-only or standalone-script execution is not bridge\nevidence.",
+             "uses published SDK artifacts against the current standalone Server in a Laravel application."),
+        ),
+        "frameworks/symfony.md": (
+            ("with Cloud or Server", "with self-hosted Server"),
+            (" or the complete provisioned Cloud namespace runtime URI", ""),
+        ),
+        "getting-started/client-setup.md": (
+            ("local Server, Cloud namespaces", "self-hosted Server"),
+            ("Pass a Server origin or the complete Cloud runtime base URI. Do not add a terminal `/api`.",
+             "Pass the Server base URL. The SDK appends its own `/api` paths."),
+            ("Production Cloud provisioning normally gives client and worker principals separate credentials.",
+             "For production, issue separate credentials for client and worker processes."),
+            ("Keep the Cloud path prefix exactly as provisioned, but remove a trailing slash.",
+             "Keep any path prefix added by your reverse proxy."),
+        ),
+        "getting-started/first-workflow.md": (
+            ("against Cloud or a self-hosted Server", "against a self-hosted Server"),
+            ("Docker for the local Server route, or a provisioned Cloud namespace runtime.",
+             "Docker for the local Server route."),
+        ),
+        "operate/authentication.md": (("Server or Cloud bearer token", "Server bearer token"),),
+        "operate/deployment.md": (
+            ("to Cloud or self-hosted Server", "to self-hosted Server"),
+            ("Server/Cloud readiness", "Server readiness"),
+        ),
+        "operate/troubleshooting.md": (
+            ("Remove a manually appended `/api`; retain a Cloud path prefix.",
+             "Use the Server base URL, including any reverse-proxy prefix."),
+            ("bearer tokens, Cloud secrets", "bearer tokens, infrastructure secrets"),
+        ),
+        "operate/upgrading.md": (("to Server or Cloud", "to Server"),),
+    }
+    retired_headings = {
+        "getting-started/first-workflow.md": "### Durable Workflow Cloud",
+        "operate/deployment.md": "## Cloud",
+    }
+    for name, changes in replacements.items():
+        guide = portal / name
+        if not guide.is_file():
+            continue
+        content = guide.read_text()
+        for old, new in changes:
+            content = content.replace(old, new)
+        if name in retired_headings:
+            before, retired_heading, retired_section = content.partition(f"\n{retired_headings[name]}\n")
+            if retired_heading:
+                _, next_heading, remainder = retired_section.partition("\n## ")
+                content = before + next_heading + remainder
+        guide.write_text(content)
 
 
 def prepare(root: Path, revision: str, destination: Path, release_adapter: Path) -> dict:
@@ -80,6 +152,7 @@ def prepare(root: Path, revision: str, destination: Path, release_adapter: Path)
     destination.mkdir(parents=True)
     copy_regular_tree(root / "docs/portal", destination / "portal")
     copy_regular_tree(root / TEMPLATE_DIRECTORY, destination / TEMPLATE_DIRECTORY)
+    retire_managed_guide_sections(destination / "portal")
     for name, content in overlays:
         if name.startswith("docs/portal/"):
             path = destination / "portal" / name.removeprefix("docs/portal/")
@@ -87,6 +160,11 @@ def prepare(root: Path, revision: str, destination: Path, release_adapter: Path)
             path = destination / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+    for retired_asset in ("assets/status.js", "assets/identity/status.mjs"):
+        (destination / "portal" / retired_asset).unlink(missing_ok=True)
+    for layout in ("portal/_includes/layout.njk", ".phpdoc/template/layout.html.twig"):
+        page = destination / layout
+        page.write_text(page.read_text().replace('<script type="module" src="/assets/status.js"></script>', ''))
     # This workflow-owned adapter reads release facts from DOCS_SOURCE_DIRECTORY.
     shutil.copyfile(release_adapter, destination / "portal/_data/release.js")
     inventory = {path.relative_to(destination).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()

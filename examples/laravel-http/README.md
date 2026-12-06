@@ -19,7 +19,7 @@ costs, limits and earlier failed runs.
 
 The application uses the normally published SDK. Durable workflow and activity
 polling runs in the separate `durable-workflow:work` CLI container. HTTP
-workers only submit and inspect runtime operations. Server or Cloud owns durable
+workers only submit and inspect runtime operations. Server owns durable
 history, timers, task leases and recovery.
 
 ## Installation
@@ -47,7 +47,7 @@ configuration or commit them.
 
 ```text
 APP_KEY=<base64 application key>
-DURABLE_WORKFLOW_RUNTIME_URL=<Server origin or complete Cloud runtime URL>
+DURABLE_WORKFLOW_RUNTIME_URL=<Server base URL>
 DURABLE_WORKFLOW_NAMESPACE=<one fixed namespace>
 DURABLE_WORKFLOW_CLIENT_TOKEN=<application client-role credential>
 DURABLE_WORKFLOW_WORKER_TOKEN=<worker-role credential>
@@ -272,4 +272,4 @@ gains and tradeoffs in the owning issue, including no consistent benefit.
 
 Stop the Compose project and delete only this example's state when finished.
 This application does not provision or retire your runtime namespace or its
-credentials. Retire those through your Server or Cloud's normal admin path.
+credentials. Retire those through your Server administration tools.

@@ -187,7 +187,6 @@ jobs:
           node "$DOCS_TOOLING_DIRECTORY/scripts/ci/npm-audit-allowlisted.mjs" < "$RUNNER_TEMP/npm-audit.json"
       - run: node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-examples.mjs"
       - run: npm --prefix "$DOCS_TOOLING_DIRECTORY" run test:docs-portal-links
-      - run: npm --prefix "$DOCS_TOOLING_DIRECTORY" run test:docs-identity-status
       - name: Test selected presentation asset validation
         run: python "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-analytics.test.py"
       - name: Check repository-owned documentation links offline
@@ -209,7 +208,7 @@ jobs:
           CLOUDFLARE_WEB_ANALYTICS_TOKEN: ${{ vars.CLOUDFLARE_WEB_ANALYTICS_TOKEN }}
         run: |
           bash "$DOCS_TOOLING_DIRECTORY/scripts/build-docs.sh"
-          node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-portal.mjs" build/site
+          node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-portal.mjs" build/site --reject-retired-service
           php "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-analytics.php" build/site
           node --test "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-third-party.test.mjs"
           node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-third-party.mjs" build/site

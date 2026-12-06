@@ -5,7 +5,7 @@ declare(strict_types=1);
 $siteDirectory = rtrim($argv[1] ?? __DIR__.'/../build/site', '/\\');
 $sourceDirectory = getenv('DOCS_SOURCE_DIRECTORY') ?: __DIR__.'/..';
 $templateDirectory = getenv('DOCS_TEMPLATE_DIRECTORY') ?: $sourceDirectory.'/.phpdoc/template';
-$runtimeSource = file_get_contents($sourceDirectory.'/.phpdoc/template/analytics/analytics.js');
+$runtimeSource = file_get_contents($templateDirectory.'/analytics/analytics.js');
 if ($runtimeSource !== false && getenv('CLOUDFLARE_WEB_ANALYTICS_TOKEN')) {
     $runtimeSource = str_replace('__CLOUDFLARE_WEB_ANALYTICS_TOKEN__', getenv('CLOUDFLARE_WEB_ANALYTICS_TOKEN'), $runtimeSource);
 }
@@ -22,9 +22,6 @@ if ($referenceStyles === false || file_get_contents($siteDirectory.'/assets/api-
 if ($referenceRuntime === false || file_get_contents($siteDirectory.'/assets/api-reference.js') !== $referenceRuntime) {
     throw new RuntimeException('Rendered API-reference runtime is missing or stale.');
 }
-if (! preg_match('/\.dw-cloud-promotion__eyebrow\s*\{[^}]*letter-spacing:\s*0;/s', $referenceStyles)) {
-    throw new RuntimeException('Promotion eyebrow letter spacing must remain zero.');
-}
 
 foreach ([
     'https://static.cloudflareinsights.com/beacon.min.js',
@@ -32,8 +29,6 @@ foreach ([
     "loader.type = 'module'",
     'loader.dataset.cfBeacon = JSON.stringify({token: TOKEN})',
     "'php.durable-workflow.com'",
-    "'cloud.durable-workflow.com': new Set(['/', '/early-access', '/early-access/'])",
-    "'status.durable-workflow.com': new Set(['/'])",
 ] as $required) {
     if (! str_contains($runtime, $required)) {
         throw new RuntimeException("Analytics runtime is missing required configuration: {$required}");
@@ -90,12 +85,6 @@ foreach ($iterator as $file) {
             || substr_count($html, 'type="module" src="/assets/api-reference.js"') !== 1) {
             throw new RuntimeException("{$relative} does not load the shared API-reference assets.");
         }
-        if (substr_count($html, 'data-promotion-source="sdk-php-reference"') !== 1) {
-            throw new RuntimeException("{$relative} must render one bounded PHP SDK promotion.");
-        }
-        if (! str_contains($html, 'href="https://cloud.durable-workflow.com/early-access#source=sdk-php-reference"')) {
-            throw new RuntimeException("{$relative} promotion must resolve to the public early-access form.");
-        }
         foreach (['phpdocumentor-header__menu-button', 'phpdocumentor-header__menu-icon', 'phpdocumentor-topnav'] as $emptyHeaderClass) {
             if (str_contains($html, $emptyHeaderClass)) {
                 throw new RuntimeException("{$relative} renders an empty top-navigation control.");
@@ -106,26 +95,6 @@ foreach ($iterator as $file) {
         if (substr_count($html, 'href="/assets/portal.css"') !== 1) {
             throw new RuntimeException("{$relative} does not load the portal stylesheet.");
         }
-        $promotionCount = substr_count($html, 'data-promotion-source="sdk-php-reference"');
-        if ($relative === 'index.html') {
-            if ($promotionCount !== 1
-                || ! str_contains($html, 'href="https://cloud.durable-workflow.com/early-access#source=sdk-php-reference"')) {
-                throw new RuntimeException('The portal home must render one bounded, source-qualified Cloud promotion.');
-            }
-        } elseif ($promotionCount !== 0) {
-            throw new RuntimeException("{$relative} must not repeat the Cloud promotion outside the portal home.");
-        }
-    }
-}
-
-foreach ([
-    "PROMOTION_SOURCE = 'sdk-php-reference'",
-    "credentials: 'omit'",
-    "referrerPolicy: 'origin'",
-    'JSON.stringify({source: PROMOTION_SOURCE, event})',
-] as $promotionBoundary) {
-    if (! str_contains($runtime, $promotionBoundary)) {
-        throw new RuntimeException("Promotion analytics is missing its bounded contract: {$promotionBoundary}");
     }
 }
 

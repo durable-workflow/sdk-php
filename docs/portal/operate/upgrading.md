@@ -172,5 +172,5 @@ preserved. See [static credential validation](/operate/authentication/#static-cr
 for exact boundaries and framework configuration guidance.
 
 Keep runtime capability negotiation in place during the upgrade. Installing an
-SDK does not add a producer capability to Server or Cloud, and the supported
+SDK does not add a producer capability to Server, and the supported
 Server release baseline remains separate from individual feature support.

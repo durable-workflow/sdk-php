@@ -185,19 +185,6 @@ async function validateSurface(browser, origin, surface, viewportName, viewport,
   const page = await context.newPage();
   const label = `${surface.name} ${viewportName} ${theme}`;
   const errors = browserErrors(page, label);
-  await page.route('https://cloud.durable-workflow.com/early-access/promotion-events', route => route.fulfill({
-    status: 204,
-    headers: {
-      'access-control-allow-origin': origin,
-      'cache-control': 'no-store',
-      vary: 'Origin',
-    },
-  }));
-  // A deliberately unqualified fixture keeps status neutral in source layout checks.
-  await page.route('https://status.durable-workflow.com/api/current.json', route => route.fulfill({
-    status: 200, contentType: 'application/json', body: '{}',
-    headers: {'access-control-allow-origin': origin, 'cache-control': 'no-store'},
-  }));
   await page.route('https://cloudflareinsights.com/cdn-cgi/rum', route => route.fulfill({
     status: 204,
     headers: {

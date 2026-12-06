@@ -32,6 +32,9 @@ class PresentationTest(unittest.TestCase):
         }.items(): self.write(name, value)
         for name in presentation.PRESENTATION_FILES: self.write(name, 'old presentation')
         self.write('docs/portal/assets/identity.css', 'old palette')
+        self.write('docs/portal/assets/status.js', 'retired script')
+        self.write('docs/portal/getting-started/first-workflow.md',
+                   'Published SDK guide.\n\n### Durable Workflow Cloud\n\nRetired example.\n\n## Next step\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'published SDK')
         self.sdk = self.git('rev-parse', 'HEAD')
@@ -41,8 +44,11 @@ class PresentationTest(unittest.TestCase):
         self.write('docs/portal/guide.md', 'unpublished future support floor')
         self.write('.phpdoc/template/index.html.twig', 'future static API index')
         self.write('docs/portal/assets/identity.css', 'new shared palette')
-        self.write('.phpdoc/template/layout.html.twig', 'new shared layout')
+        self.write('.phpdoc/template/layout.html.twig',
+                   'new shared layout<script type="module" src="/assets/status.js"></script>')
         self.write('docs/portal/index.md', 'new landing page with release variables')
+        self.write('docs/portal/getting-started/first-workflow.md', 'updated guide presentation')
+        self.write('.phpdoc/template/analytics/analytics.js', 'updated analytics')
         self.git('add', '.')
         self.git('commit', '-qm', 'future SDK and shared presentation')
         self.design = self.git('rev-parse', 'HEAD')
@@ -69,6 +75,10 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(packet['presentation_source_revision'], self.design)
         self.assertEqual((self.output / 'portal/assets/identity.css').read_text(), 'new shared palette')
         self.assertEqual((self.output / 'portal/guide.md').read_text(), 'published support and examples')
+        self.assertEqual((self.output / 'portal/getting-started/first-workflow.md').read_text(),
+                         'Published SDK guide.\n\n## Next step\n')
+        self.assertEqual((self.output / '.phpdoc/template/analytics/analytics.js').read_text(), 'updated analytics')
+        self.assertFalse((self.output / 'portal/assets/status.js').exists())
         self.assertEqual((self.output / '.phpdoc/template/index.html.twig').read_text(), 'published API index')
         self.assertEqual((self.output / '.phpdoc/template/layout.html.twig').read_text(), 'new shared layout')
         self.assertEqual((self.root / 'src/Client.php').read_text(), 'published implementation')

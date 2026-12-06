@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rendered assets follow the selected presentation; analytics stays SDK-owned."""
+"""Rendered assets and analytics follow the selected presentation."""
 
 import os
 from pathlib import Path
@@ -11,9 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 CHECKER = ROOT / 'scripts/check-docs-analytics.php'
 ANALYTICS = ROOT / '.phpdoc/template/analytics/analytics.js'
-STYLES = '.dw-cloud-promotion__eyebrow { letter-spacing: 0; }'
-PROMOTION = ('data-promotion-source="sdk-php-reference" '
-             'href="https://cloud.durable-workflow.com/early-access#source=sdk-php-reference"')
+STYLES = '.dw-topbar__name { letter-spacing: 0; }'
 
 
 class RenderedAssetsTest(unittest.TestCase):
@@ -26,6 +24,7 @@ class RenderedAssetsTest(unittest.TestCase):
         self.presentation = root / 'presentation/template'
         self.site = root / 'site'
         self.write(self.template / 'analytics/analytics.js', ANALYTICS.read_text())
+        self.write(self.presentation / 'analytics/analytics.js', ANALYTICS.read_text())
         self.write(self.site / 'analytics/analytics.js', ANALYTICS.read_text())
         self.write(self.template / 'assets/api-reference.css', STYLES + '/* SDK */')
         self.write(self.template / 'assets/api-reference.js', '// SDK runtime')
@@ -34,7 +33,7 @@ class RenderedAssetsTest(unittest.TestCase):
         for name in ['index.html', 'api/index.html', 'api/classes/Client.html']:
             assets = ('href="/assets/api-reference.css" '
                       'type="module" src="/assets/api-reference.js"') if name.startswith('api/') else 'href="/assets/portal.css"'
-            self.write(self.site / name, f'<html>{assets} {PROMOTION} type="module" src="/analytics/analytics.js"</html>')
+            self.write(self.site / name, f'<html>{assets} type="module" src="/analytics/analytics.js"</html>')
         self.environment = os.environ | {'DOCS_SOURCE_DIRECTORY': str(self.source)}
         for key in ['DOCS_TEMPLATE_DIRECTORY', 'CLOUDFLARE_WEB_ANALYTICS_TOKEN']:
             self.environment.pop(key, None)
@@ -78,14 +77,15 @@ class RenderedAssetsTest(unittest.TestCase):
         self.environment['DOCS_TEMPLATE_DIRECTORY'] = str(self.presentation / 'absent')
         self.check(False)
 
-    def testAnalyticsStillUsesTheSelectedSdkSource(self):
+    def testAnalyticsUsesTheExactSelectedPresentation(self):
         self.render(self.presentation)
         self.environment['DOCS_TEMPLATE_DIRECTORY'] = str(self.presentation)
-        self.write(self.presentation / 'analytics/analytics.js', 'unselected analytics')
-        self.check(True)
-        self.write(self.site / 'analytics/analytics.js', 'unselected analytics')
+        updated = ANALYTICS.read_text() + '\n// presentation runtime\n'
+        self.write(self.presentation / 'analytics/analytics.js', updated)
         refused = self.check(False)
         self.assertIn('analytics runtime is missing or stale', refused.stdout + refused.stderr)
+        self.write(self.site / 'analytics/analytics.js', updated)
+        self.check(True)
 
 
 if __name__ == '__main__':

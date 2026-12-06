@@ -1,7 +1,7 @@
 ---
 layout: layout.njk
 title: Deployment
-description: Deploy Durable Workflow PHP clients and workers to Cloud or self-hosted Server with safe process, queue, and version boundaries.
+description: Deploy Durable Workflow PHP clients and workers to self-hosted Server with safe process, queue, and version boundaries.
 lead: Deploy the web client, worker process, and runtime as separate roles. Keep task queue routing and protocol compatibility observable during every rollout.
 previous:
   label: Symfony
@@ -10,19 +10,6 @@ next:
   label: Upgrading
   url: /operate/upgrading/
 ---
-## Cloud
-
-Cloud provisioning returns a namespace runtime URL and role credentials. Configure each process from secrets rather than baking credentials into the image:
-
-```bash
-DURABLE_WORKFLOW_RUNTIME_URL=https://provisioned-runtime.example/api/runtime/v1/namespaces/runtime-id
-DURABLE_WORKFLOW_NAMESPACE=orders-production
-DURABLE_WORKFLOW_CLIENT_TOKEN=...
-DURABLE_WORKFLOW_WORKER_TOKEN=...
-```
-
-Deploy web/API processes with the client role. Deploy worker processes with the worker role and only the application dependencies required by their task queues. Treat the provisioned runtime URL as opaque; retain its path prefix and let the SDK append `/api`.
-
 ## Self-hosted Server
 
 Use the Server image qualified by this SDK release:
@@ -71,7 +58,7 @@ application failure, rather than being relabelled as a deployment mismatch.
 
 Runtime readiness, worker admission, and process liveness are different signals:
 
-- Server/Cloud readiness proves the runtime can use its configured backing services.
+- Server readiness proves the runtime can use its configured backing services.
 - Worker visibility proves a build is registered and fresh on the task queue.
 - Process liveness proves only that PHP has not exited.
 

@@ -9,7 +9,6 @@
 </p>
 
 The first-party PHP client and worker SDK for
-[Durable Workflow Cloud](https://cloud.durable-workflow.com/early-access) and
 self-hosted [Durable Workflow Server](https://github.com/durable-workflow/server).
 
 The installed `composer.json` declares `supported-server-release-baselines` under
@@ -55,7 +54,7 @@ upgrade order and static credential validation before replacing workers.
 | Runtime authentication | [Authentication guide](https://php.durable-workflow.com/operate/authentication/) |
 
 Laravel applications can keep Durable Workflow embedded or move execution to
-Cloud or Server. The service-mode bridge supplies container bindings, config,
+self-hosted Server. The service-mode bridge supplies container bindings, config,
 `php artisan durable-workflow:work`, diagnostics, a facade, and a test fake. Symfony gets
 the same application-shaped experience through its bundle and Console worker.
 
@@ -128,9 +127,8 @@ $handle = $client->startWorkflow(
 var_dump($handle->result());
 ```
 
-For Cloud, use the complete namespace runtime URL exactly as provisioned. For
-self-hosted Server, use its origin such as `http://localhost:8080`. Keep client
-and worker credentials in separate processes.
+Use the Server base URL, such as `http://localhost:8080`. Keep client and
+worker credentials in separate processes.
 
 The complete [plain PHP quickstart](https://php.durable-workflow.com/getting-started/first-workflow/)
 includes the three runnable files, environment setup, expected output, and
