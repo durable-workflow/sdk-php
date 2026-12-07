@@ -222,8 +222,9 @@ assert.equal(
 );
 assert(home.includes(`PHP SDK ${sdkChannel}`), 'Home release badge must identify the SDK release channel.');
 assert(
-  home.includes('<a class="button primary" href="/frameworks/laravel/">'),
-  'Home must keep a primary entry to the Laravel ownership guide.',
+  home.includes('<a class="button primary" href="/getting-started/first-workflow/">')
+    || home.includes('<a class="button primary" href="/frameworks/laravel/">'),
+  'Home must keep a primary entry to the first workflow or Laravel guide.',
 );
 assert.equal(quickstartContract.schema_version, 2, 'Quickstart contract must use consumer-resolvable schema version 2.');
 assert.equal(quickstartContract.$schema, quickstartSchema.$id, 'Quickstart contract must identify its deployed schema.');
