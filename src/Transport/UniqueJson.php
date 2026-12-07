@@ -9,7 +9,7 @@ use JsonException;
 /** @internal Check original member names before associative decoding can discard them. */
 final class UniqueJson
 {
-    public static function decode(string $json): mixed
+    public static function decode(string $json, bool $associative = true): mixed
     {
         if (preg_match('//u', $json) !== 1) {
             throw new JsonException('The JSON document is not valid UTF-8.');
@@ -21,7 +21,7 @@ final class UniqueJson
             throw new JsonException('Unexpected data after the JSON document.');
         }
 
-        return json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        return json_decode($json, $associative, 512, JSON_THROW_ON_ERROR);
     }
 
     private static function value(string $json, int &$offset, int $depth): void
