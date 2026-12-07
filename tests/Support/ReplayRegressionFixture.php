@@ -10,6 +10,7 @@ use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\ActivityFailureCause;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
@@ -162,6 +163,36 @@ final class ReplayRegressionFixture
         }
         if ($workflowType === 'golden.entry-avro-maps') {
             $input = array_map((new AvroPayloadCodec())->decode(...), $input);
+        }
+
+        if ($workflowType === 'golden.portable-tracked-activity-causes') {
+            $codec = new AvroPayloadCodec();
+            $handler = static function (WorkflowContext $context, string $name) use ($codec): array {
+                try {
+                    $context->activity('settle', [$name]);
+                    throw new RuntimeException('Expected a recorded activity failure.');
+                } catch (ActivityFailed $failure) {
+                    return [
+                        'name' => $name,
+                        'type' => $failure->failureType,
+                        'message' => $failure->getMessage(),
+                        'retry_stopped' => $failure->nonRetryable,
+                        'detail' => $codec->decodeEnvelope($failure->failure['exception']['details']),
+                        'causes' => array_map(
+                            static fn (ActivityFailureCause $cause): array => [$cause->failureType, $cause->message],
+                            $failure->causes(),
+                        ),
+                    ];
+                }
+            };
+            $replay = (new Replayer($codec))->replayPortableHistory($handler,
+                json_encode($input[0], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+                'regression-corpus', 'published-sdk-replay-fixture');
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $replay->commands);
+            self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
+            self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
+
+            return $commands;
         }
 
         $history = $fixture['history'] ?? [];
