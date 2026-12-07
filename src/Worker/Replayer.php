@@ -2382,8 +2382,11 @@ final class Replayer
                     continue;
                 }
                 $failureClass = $type === 'ActivityTimedOut' ? ActivityTimedOut::class : ActivityFailed::class;
-                $exception = $type === 'ActivityFailed' && is_array($payload['exception'] ?? null)
-                    ? $payload['exception'] : [];
+                // Keep the historical defaults for records without the portable cause list.
+                $exception = is_array($payload['exception'] ?? null) ? $payload['exception'] : [];
+                if ($type !== 'ActivityFailed' || !array_key_exists('causes', $exception)) {
+                    $exception = [];
+                }
                 $message = is_string($exception['message'] ?? null) ? $exception['message'] : null;
                 $failureType = is_string($exception['type'] ?? null) ? $exception['type'] : null;
                 $failure = new $failureClass(

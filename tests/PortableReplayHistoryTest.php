@@ -54,6 +54,12 @@ final class PortableReplayHistoryTest extends TestCase
         $expected['retry_stopped'] = false;
         $result = $replayer->replay(self::workflow($codec), $legacy, ['Ada'], 'php-workers');
         self::assertSame($expected, $codec->decodeEnvelope($result->commands[0]['result']));
+
+        unset($legacy[3]['payload']['exception_type'], $legacy[3]['payload']['message'], $legacy[3]['payload']['non_retryable']);
+        $expected['type'] = null;
+        $expected['message'] = 'Activity failed.';
+        $result = $replayer->replay(self::workflow($codec), $legacy, ['Ada'], 'php-workers');
+        self::assertSame($expected, $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
     public function testChangedOrAmbiguousEnvelopeIsRefusedBeforeTheCallback(): void
