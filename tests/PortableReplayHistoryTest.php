@@ -23,6 +23,7 @@ final class PortableReplayHistoryTest extends TestCase
         $expected = [
             'name' => 'Ada',
             'type' => 'ledger.limit_exceeded',
+            'message' => 'The ledger limit was exceeded',
             'retry_stopped' => true,
             'detail' => 7,
             'causes' => [
@@ -39,9 +40,18 @@ final class PortableReplayHistoryTest extends TestCase
         $legacy = json_decode(self::fixture('untracked'), true, flags: JSON_THROW_ON_ERROR)['replay_body']['history_events'];
         foreach ($legacy as &$event) {
             unset($event['payload']['exception']['causes']);
+            if ($event['type'] === 'ActivityFailed') {
+                $event['payload']['exception_type'] = 'ledger.legacy_limit';
+                $event['payload']['message'] = 'Legacy failure message';
+                $event['payload']['exception']['non_retryable'] = true;
+                $event['payload']['non_retryable'] = false;
+            }
         }
         unset($event);
         $expected['causes'] = [];
+        $expected['type'] = 'ledger.legacy_limit';
+        $expected['message'] = 'Legacy failure message';
+        $expected['retry_stopped'] = false;
         $result = $replayer->replay(self::workflow($codec), $legacy, ['Ada'], 'php-workers');
         self::assertSame($expected, $codec->decodeEnvelope($result->commands[0]['result']));
     }
@@ -99,6 +109,13 @@ final class PortableReplayHistoryTest extends TestCase
     private static function fixture(string $name): string
     {
         // Signed by the Python 2.41.0 installed-reader fixture for Server #1477.
+        if ($name === 'tracked') {
+            $fixture = file_get_contents(__DIR__.'/fixtures/replay-regressions/portable-tracked-activity-causes.json');
+            self::assertIsString($fixture);
+            $document = json_decode($fixture, true, flags: JSON_THROW_ON_ERROR);
+
+            return json_encode($document['workflow']['input'][0], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        }
         $json = file_get_contents(__DIR__ . '/Fixtures/PortableHistoryCauses/' . $name . '.json');
         self::assertIsString($json);
 
@@ -115,6 +132,7 @@ final class PortableReplayHistoryTest extends TestCase
                 return [
                     'name' => $name,
                     'type' => $failure->failureType,
+                    'message' => $failure->getMessage(),
                     'retry_stopped' => $failure->nonRetryable,
                     'detail' => $codec->decodeEnvelope($failure->failure['exception']['details']),
                     'causes' => array_map(

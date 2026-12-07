@@ -2382,11 +2382,12 @@ final class Replayer
                     continue;
                 }
                 $failureClass = $type === 'ActivityTimedOut' ? ActivityTimedOut::class : ActivityFailed::class;
-                $exception = is_array($payload['exception'] ?? null) ? $payload['exception'] : [];
+                $exception = $type === 'ActivityFailed' && is_array($payload['exception'] ?? null)
+                    ? $payload['exception'] : [];
                 $message = is_string($exception['message'] ?? null) ? $exception['message'] : null;
                 $failureType = is_string($exception['type'] ?? null) ? $exception['type'] : null;
                 $failure = new $failureClass(
-                    (string) ($payload['message'] ?? $message ?? $payload['closed_reason'] ?? 'Activity failed.'),
+                    (string) ($payload['message'] ?? $payload['closed_reason'] ?? $message ?? 'Activity failed.'),
                     isset($payload['activity_type']) ? (string) $payload['activity_type'] : null,
                     isset($payload['exception_type']) ? (string) $payload['exception_type'] : $failureType,
                     (bool) ($payload['non_retryable'] ?? (($exception['non_retryable'] ?? null) === true)),

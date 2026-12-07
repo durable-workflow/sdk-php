@@ -8,6 +8,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityFailureCause;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\TransportException;
@@ -20,6 +21,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\QueryContext;
+use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\Saga;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -564,6 +566,36 @@ final class ReplayRegressionConsumer
         }
         if (array_key_exists('history', $fixture) && $history === []) {
             throw new RuntimeException("{$identity}.history must not be empty.");
+        }
+
+        if ($workflowType === 'golden.portable-tracked-activity-causes') {
+            $codec = new AvroPayloadCodec();
+            $workflow = static function (WorkflowContext $context, string $name) use ($codec): array {
+                try {
+                    $context->activity('settle', [$name]);
+                    throw new RuntimeException('Expected a recorded activity failure.');
+                } catch (ActivityFailed $failure) {
+                    return [
+                        'name' => $name,
+                        'type' => $failure->failureType,
+                        'message' => $failure->getMessage(),
+                        'retry_stopped' => $failure->nonRetryable,
+                        'detail' => $codec->decodeEnvelope($failure->failure['exception']['details']),
+                        'causes' => array_map(
+                            static fn (ActivityFailureCause $cause): array => [$cause->failureType, $cause->message],
+                            $failure->causes(),
+                        ),
+                    ];
+                }
+            };
+            $replay = (new Replayer($codec))->replayPortableHistory($workflow,
+                json_encode($input[0], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+                'regression-corpus', 'published-sdk-replay-fixture');
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $replay->commands);
+            self::assertMatches($fixture['command_sequence'], $commands, $identity.self::COMMAND_SEQUENCE_CONTEXT);
+            self::assertExpected($identity, $fixture, $commands[0] ?? []);
+
+            return;
         }
 
         if (in_array($workflowType, ['golden.protected-side-effect', 'golden.staged-patch-claim-release',
