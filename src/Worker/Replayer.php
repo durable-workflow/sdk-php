@@ -273,6 +273,25 @@ final class Replayer
     }
 
     /**
+     * Replay an intact, complete revision-1 portable history envelope offline.
+     *
+     * @param callable(WorkflowContext, mixed ...$input): mixed $handler
+     * @param list<string>|null $stagedPatchIds Patch IDs supported by the replaying workflow.
+     */
+    public function replayPortableHistory(
+        callable $handler,
+        string $json,
+        string $taskQueue,
+        ?string $signingKey = null,
+        ?array $stagedPatchIds = null,
+    ): ReplayResult {
+        $history = PortableReplayHistory::read($json, $this->codec, $signingKey);
+
+        return $this->replay($handler, $history['events'], $history['input'], $history['queue'] ?? $taskQueue,
+            $history['task'], stagedPatchIds: $stagedPatchIds);
+    }
+
+    /**
      * @param callable(WorkflowContext, mixed ...$input): mixed $handler
      * @param list<array<string, mixed>> $history
      * @param list<mixed> $input
@@ -2363,11 +2382,18 @@ final class Replayer
                     continue;
                 }
                 $failureClass = $type === 'ActivityTimedOut' ? ActivityTimedOut::class : ActivityFailed::class;
+                // Keep the historical defaults for records without the portable cause list.
+                $exception = is_array($payload['exception'] ?? null) ? $payload['exception'] : [];
+                if ($type !== 'ActivityFailed' || !array_key_exists('causes', $exception)) {
+                    $exception = [];
+                }
+                $message = is_string($exception['message'] ?? null) ? $exception['message'] : null;
+                $failureType = is_string($exception['type'] ?? null) ? $exception['type'] : null;
                 $failure = new $failureClass(
-                    (string) ($payload['message'] ?? $payload['closed_reason'] ?? 'Activity failed.'),
+                    (string) ($payload['message'] ?? $payload['closed_reason'] ?? $message ?? 'Activity failed.'),
                     isset($payload['activity_type']) ? (string) $payload['activity_type'] : null,
-                    isset($payload['exception_type']) ? (string) $payload['exception_type'] : null,
-                    (bool) ($payload['non_retryable'] ?? false),
+                    isset($payload['exception_type']) ? (string) $payload['exception_type'] : $failureType,
+                    (bool) ($payload['non_retryable'] ?? (($exception['non_retryable'] ?? null) === true)),
                     $payload,
                     $type,
                 );

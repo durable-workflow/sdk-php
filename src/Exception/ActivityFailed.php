@@ -29,6 +29,16 @@ class ActivityFailed extends DurableWorkflowException
         parent::__construct($message);
     }
 
+    /** @return list<ActivityFailureCause> The recorded causes in their original order. */
+    public function causes(): array
+    {
+        if ($this->historyEventType !== 'ActivityFailed') {
+            return [];
+        }
+
+        return ActivityFailureCause::fromRecordedException($this->failure['exception'] ?? null);
+    }
+
     /**
      * Why the attempt lost its worker, or null when it failed for another
      * reason: `lease_expired` or `worker_deregistered` (settled by the Server),

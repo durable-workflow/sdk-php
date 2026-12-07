@@ -927,6 +927,31 @@ fast and non-blocking, because a handler that waits on the network stalls
 the worker. Logger failures are caught and never change the workflow's
 commands.
 
+### Replay a portable history export
+
+Pass the original JSON to `replayPortableHistory()` for a complete,
+unredacted revision-1 `durable-workflow.portable.history-export`. The replayer
+verifies the envelope before calling the workflow. It reads the stored Avro
+arguments and uses the recorded queue when present. Pass the verification key
+for a signed export or to require a signature.
+
+```php
+use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Worker\Replayer;
+
+$result = (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(
+    [$workflow, 'handle'],
+    $exportJson,
+    'approvals',
+    signingKey: $historySigningKey,
+);
+```
+
+For a recorded remote activity failure, `ActivityFailed::causes()` returns
+the immediate cause first. Each cause exposes `failureType` and `message`.
+An absent list returns an empty array. The outer failure still carries the
+type, detail, and retry decision.
+
 ### Locate a replay mismatch
 
 When replay finds a mismatch at a suspended workflow call,

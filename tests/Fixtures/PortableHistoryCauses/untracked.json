@@ -1,0 +1,98 @@
+{
+  "schema": "durable-workflow.portable.history-export",
+  "schema_version": 1,
+  "replay_body": {
+    "workflow": {
+      "workflow_type": "portable-activity-causes",
+      "instance_id": "invoice",
+      "run_id": "invoice-run",
+      "last_history_sequence": 4
+    },
+    "history_complete": true,
+    "history_events": [
+      {
+        "type": "WorkflowStarted",
+        "sequence": 1,
+        "payload": {
+          "workflow_type": "portable-activity-causes"
+        }
+      },
+      {
+        "type": "ActivityScheduled",
+        "sequence": 2,
+        "payload": {
+          "sequence": 1,
+          "activity_type": "settle"
+        }
+      },
+      {
+        "type": "ActivityRetryScheduled",
+        "sequence": 3,
+        "payload": {
+          "sequence": 1,
+          "activity_type": "settle",
+          "non_retryable": false,
+          "exception": {
+            "type": "ledger.limit_exceeded",
+            "message": "The ledger limit was exceeded",
+            "causes": [
+              {
+                "type": "ledger.storage_busy",
+                "message": "Storage busy at \"café/账本\"."
+              },
+              {
+                "type": "ledger.connection_reset",
+                "message": "Connection reset at worker\\pool.\nRetry later."
+              }
+            ],
+            "details": {
+              "codec": "avro",
+              "blob": "wwHioz3/VYAiNwQO"
+            }
+          }
+        }
+      },
+      {
+        "type": "ActivityFailed",
+        "sequence": 4,
+        "payload": {
+          "sequence": 1,
+          "activity_type": "settle",
+          "non_retryable": true,
+          "exception": {
+            "type": "ledger.limit_exceeded",
+            "message": "The ledger limit was exceeded",
+            "causes": [
+              {
+                "type": "ledger.storage_busy",
+                "message": "Storage busy at \"café/账本\"."
+              },
+              {
+                "type": "ledger.connection_reset",
+                "message": "Connection reset at worker\\pool.\nRetry later."
+              }
+            ],
+            "details": {
+              "codec": "avro",
+              "blob": "wwHioz3/VYAiNwQO"
+            }
+          }
+        }
+      }
+    ],
+    "payloads": {
+      "codec": "avro",
+      "arguments": {
+        "available": true,
+        "data": "wwHioz3/VYAiNwwCCgZBZGEA"
+      }
+    }
+  },
+  "integrity": {
+    "canonicalization": "json-recursive-ksort-v1",
+    "checksum_algorithm": "sha256",
+    "checksum": "8c6aca3a9ad94952df8a06cf8d3e1decacab127a393cdb5c7c39038daa5c896b",
+    "signature_algorithm": "hmac-sha256",
+    "signature": "a8593618a93f12b13f1b136e683c923f3496d8eb1a659455b7c60cd9865d7572"
+  }
+}

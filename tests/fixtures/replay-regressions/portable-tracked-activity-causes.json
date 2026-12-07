@@ -1,0 +1,155 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-portable-tracked-activity-causes",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.portable-tracked-activity-causes",
+    "input": [
+      {
+        "schema": "durable-workflow.portable.history-export",
+        "schema_version": 1,
+        "replay_body": {
+          "workflow": {
+            "workflow_type": "portable-activity-causes",
+            "instance_id": "invoice",
+            "run_id": "invoice-run",
+            "last_history_sequence": 4
+          },
+          "history_complete": true,
+          "history_events": [
+            {
+              "type": "WorkflowStarted",
+              "sequence": 1,
+              "payload": {
+                "workflow_type": "portable-activity-causes"
+              }
+            },
+            {
+              "type": "ActivityScheduled",
+              "sequence": 2,
+              "payload": {
+                "sequence": 1,
+                "activity_type": "settle"
+              }
+            },
+            {
+              "type": "ActivityRetryScheduled",
+              "sequence": 3,
+              "payload": {
+                "sequence": 1,
+                "activity_type": "settle",
+                "non_retryable": false,
+                "exception": {
+                  "type": "ledger.limit_exceeded",
+                  "message": "The ledger limit was exceeded",
+                  "causes": [
+                    {
+                      "type": "ledger.storage_busy",
+                      "message": "Storage busy at \"café/账本\"."
+                    },
+                    {
+                      "type": "ledger.connection_reset",
+                      "message": "Connection reset at worker\\pool.\nRetry later."
+                    }
+                  ],
+                  "details": {
+                    "codec": "avro",
+                    "blob": "wwHioz3/VYAiNwQO"
+                  }
+                }
+              }
+            },
+            {
+              "type": "ActivityFailed",
+              "sequence": 4,
+              "payload": {
+                "sequence": 1,
+                "activity_type": "settle",
+                "non_retryable": true,
+                "exception": {
+                  "type": "ledger.limit_exceeded",
+                  "message": "The ledger limit was exceeded",
+                  "causes": [
+                    {
+                      "type": "ledger.storage_busy",
+                      "message": "Storage busy at \"café/账本\"."
+                    },
+                    {
+                      "type": "ledger.connection_reset",
+                      "message": "Connection reset at worker\\pool.\nRetry later."
+                    }
+                  ],
+                  "details": {
+                    "codec": "avro",
+                    "blob": "wwHioz3/VYAiNwQO"
+                  }
+                }
+              }
+            }
+          ],
+          "payloads": {
+            "codec": "avro",
+            "arguments": {
+              "available": true,
+              "data": "wwHioz3/VYAiNwwCCgZBZGEA"
+            }
+          },
+          "workflow_task_turns": [
+            {
+              "turn_sequence": 1,
+              "history_start_sequence": 1,
+              "history_end_sequence": 2
+            },
+            {
+              "turn_sequence": 2,
+              "history_start_sequence": 4,
+              "history_end_sequence": 4
+            }
+          ],
+          "workflow_task_turn_inputs": [
+            {
+              "history_sequence": 4,
+              "turn_sequence": 2
+            }
+          ]
+        },
+        "integrity": {
+          "canonicalization": "json-recursive-ksort-v1",
+          "checksum_algorithm": "sha256",
+          "checksum": "31f1963b6d651346dd4da8aad0fd67f47fa58d30fa8eeccc30bf8728e914301d",
+          "signature_algorithm": "hmac-sha256",
+          "signature": "599a3bae4140eff0bd7ea639507edc5a59336d7bf4953be3d4cc95cb5f678a05"
+        }
+      }
+    ]
+  },
+  "command_sequence": [
+    {
+      "type": "complete_workflow",
+      "result": {
+        "name": "Ada",
+        "type": "ledger.limit_exceeded",
+        "message": "The ledger limit was exceeded",
+        "retry_stopped": true,
+        "detail": 7,
+        "causes": [
+          [
+            "ledger.storage_busy",
+            "Storage busy at \"café/账本\"."
+          ],
+          [
+            "ledger.connection_reset",
+            "Connection reset at worker\\pool.\nRetry later."
+          ]
+        ]
+      }
+    }
+  ],
+  "expected": {
+    "type": "complete_workflow"
+  }
+}
