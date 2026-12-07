@@ -84,6 +84,29 @@ final class WorkerActivityContinuationV2Test extends TestCase
         self::assertSame(['appended', 'appended'], array_column($this->events('worker.activity_continuation'), 'tail'));
     }
 
+    public function testUnrecordedSideEffectIsSkippedBeforeContinuingFromTheStickyTail(): void
+    {
+        $transport = $this->transport();
+        $activities = [];
+        $sideEffects = 0;
+        $worker = $this->worker($transport, $activities, handler: static function (WorkflowContext $context) use (&$sideEffects): int {
+            $context->activity('test.activity');
+
+            return $context->sideEffect(static function () use (&$sideEffects): int {
+                ++$sideEffects;
+
+                return 9;
+            });
+        });
+
+        self::assertTrue($worker->tick(0));
+        self::assertSame(['activity'], $activities);
+        self::assertSame([], self::requests($transport, '/continuation/history'));
+        self::assertSame([], self::requests($transport, '/continuation/complete'));
+        self::assertCount(1, self::requests($transport, '/act-1/complete'));
+        self::assertSame(0, $sideEffects);
+    }
+
     public function testAChainThatReachedItsBoundCarriesNoActivityPollSoTheTickEnds(): void
     {
         $transport = $this->transport();
@@ -716,7 +739,8 @@ final class WorkerActivityContinuationV2Test extends TestCase
 
     /** @param list<string> $calls */
     private function worker(FakeTransport $transport, array &$calls, ?bool $enabled = true, bool $suffixes = true,
-        bool $interceptors = false, ?\DurableWorkflow\PayloadProtection $protection = null, bool $activities = true): Worker
+        bool $interceptors = false, ?\DurableWorkflow\PayloadProtection $protection = null, bool $activities = true,
+        ?\Closure $handler = null): Worker
     {
         // Retry backoff advances a test clock instead of sleeping.
         $now = microtime(true);
@@ -734,7 +758,7 @@ final class WorkerActivityContinuationV2Test extends TestCase
             interceptors: $interceptors ? [new \DurableWorkflow\Worker\Interceptor\PassthroughWorkerInterceptor()] : []);
         // Registration is what learns the Server's sticky_history_suffix capability.
         (new \ReflectionProperty($worker, 'stickyHistorySuffixSupported'))->setValue($worker, $suffixes);
-        $worker->registerWorkflow('test.workflow', static fn (WorkflowContext $context): int
+        $worker->registerWorkflow('test.workflow', $handler ?? static fn (WorkflowContext $context): int
             => $context->activity('test.activity') + $context->activity('test.activity'));
         if ($activities) {
             $worker->registerActivity('test.activity', static function (ActivityContext $context) use (&$calls): int {

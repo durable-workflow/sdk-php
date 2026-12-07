@@ -52,6 +52,34 @@ final class WorkerActivityContinuationTest extends TestCase
         }
     }
 
+    public function testUnrecordedSideEffectRunsOnlyOnTheClaimedWorkflowTask(): void
+    {
+        $activities = [];
+        $sideEffects = 0;
+        $transport = self::transport(static fn (): array => self::accepted());
+        $worker = self::worker($transport, $activities, static function (WorkflowContext $context) use (&$sideEffects): int {
+            $context->activity('test.activity');
+
+            return $context->sideEffect(static function () use (&$sideEffects): int {
+                ++$sideEffects;
+
+                return 9;
+            });
+        });
+
+        self::assertTrue($worker->tick(0));
+        self::assertCount(1, self::requests($transport, '/continuation/history'));
+        self::assertSame([], self::requests($transport, '/continuation/complete'));
+        self::assertCount(1, self::requests($transport, '/activity-tasks/activity/complete'));
+        self::assertSame(0, $sideEffects);
+
+        self::assertTrue($worker->tick(0));
+        $completed = self::requests($transport, '/workflow-tasks/workflow/complete');
+        self::assertCount(1, $completed);
+        self::assertSame(['record_side_effect', 'complete_workflow'], array_column($completed[0]['body']['commands'], 'type'));
+        self::assertSame(1, $sideEffects);
+    }
+
     public function testWorkerInterceptorsKeepTheOrdinaryCompletionSoEveryWorkflowTaskIsWrapped(): void
     {
         $calls = [];

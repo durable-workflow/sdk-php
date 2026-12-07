@@ -315,6 +315,7 @@ final class Replayer
         bool $allowScopedPreparedLocalActivities = false,
         bool $allowContinueAsNewTargetBuild = false,
         ?array $stagedPatchIds = null,
+        bool $allowNewSideEffects = true,
     ): ReplayResult {
         if ($prepareLocalActivityGroups && !$prepareLocalActivities) {
             throw new LogicException('Prepared local groups require prepared local activity admission.');
@@ -1216,6 +1217,10 @@ final class Replayer
                 }
 
                 if ($suspended->type === 'record_side_effect') {
+                    if (!$allowNewSideEffects) {
+                        // A speculative continuation cannot record this callback's result.
+                        return $this->result([], $context);
+                    }
                     $suspended = $suspended->resolveSideEffect();
                 }
                 if ($suspended->type === 'record_local_activity') {
