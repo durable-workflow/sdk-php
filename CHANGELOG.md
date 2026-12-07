@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.48.0] - 2026-12-07
+
+### Added
+
+- `Replayer::replayPortableHistory()` verifies and replays complete revision-1
+  portable history exports offline. For recorded remote activity failures,
+  `ActivityFailed::causes()` returns the application-authored causes in their
+  original order (#640).
+
 ## [3.47.1] - 2026-12-06
 
 ### Fixed
@@ -2447,7 +2456,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.47.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.48.0...HEAD
+[3.48.0]: https://github.com/durable-workflow/sdk-php/compare/3.47.1...3.48.0
 [3.47.1]: https://github.com/durable-workflow/sdk-php/compare/3.47.0...3.47.1
 [3.47.0]: https://github.com/durable-workflow/sdk-php/compare/3.46.1...3.47.0
 [3.46.1]: https://github.com/durable-workflow/sdk-php/compare/3.46.0...3.46.1
