@@ -9,10 +9,10 @@ description: Build, test, deploy, and operate durable PHP workflows with first-p
     <div>
       <div class="release-kicker">{{ release.sdkChannelLabel }}</div>
       <h1>Work that keeps going. <em>Even when PHP stops.</em></h1>
-      <p class="hero-copy">Move an existing Laravel workflow application to Durable Workflow 2.0 without giving up its container, configuration, commands, logs, or tests. Choose embedded state or a separately operated service.</p>
+      <p class="hero-copy">Run durable PHP workflows and activities against the standalone Durable Workflow Server, in plain PHP or inside a Laravel application.</p>
       <div class="hero-actions">
-        <a class="button primary" href="/frameworks/laravel/">Choose a Laravel path <span aria-hidden="true">→</span></a>
-        <a class="button secondary" href="/getting-started/first-workflow/">Start with plain PHP</a>
+        <a class="button primary" href="/getting-started/first-workflow/">First workflow <span aria-hidden="true">→</span></a>
+        <a class="button secondary" href="/frameworks/laravel/">Laravel integration</a>
       </div>
     </div>
     <div>
@@ -37,8 +37,8 @@ env -u DURABLE_WORKFLOW_WORKER_TOKEN \
   <div class="path-grid">
     <a class="path-card" href="/frameworks/laravel/">
       <span class="number">01 · LARAVEL</span>
-      <h3>Move from v1 without losing Laravel</h3>
-      <p>Choose v2 embedded or service mode now, then change ownership later through one supported transition matrix.</p>
+      <h3>Use the PHP SDK in Laravel</h3>
+      <p>Run durable workflows and workers from your Laravel application against the standalone Server without giving up its container, configuration, commands, or tests.</p>
       <span class="arrow">Laravel guide →</span>
     </a>
     <a class="path-card" href="/getting-started/first-workflow/">
@@ -58,8 +58,8 @@ env -u DURABLE_WORKFLOW_WORKER_TOKEN \
 
 <section class="home-section" id="choose-runtime">
   <div class="section-heading">
-    <h2>Choose who runs the runtime</h2>
-    <p>Your workflow code and task queue stay the same. The runtime URL, credentials, and operating boundary change.</p>
+    <h2>Self-hosted Server</h2>
+    <p>Connect your PHP workers to the standalone Durable Workflow Server with your own database and credentials.</p>
   </div>
   <div class="deployment-grid">
     <a class="deployment-card" href="/operate/deployment/#self-hosted-server">
