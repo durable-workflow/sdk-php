@@ -383,12 +383,12 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
-        if ($workflowType === 'golden.activity-continuation-v2') {
-            $observed = ActivityContinuationV2Scenario::run();
+        if (in_array($workflowType, ['golden.activity-continuation-v2', 'golden.activity-continuation-side-effect'], true)) {
+            $observed = ActivityContinuationV2Scenario::run(withSideEffect: $workflowType === 'golden.activity-continuation-side-effect');
             self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');
             $commands = $observed['commands'];
             unset($observed['commands']);
-            self::assertMatches($fixture['expected'], ($commands[0] ?? []) + $observed, $identity.'.expected');
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands] + ($commands[0] ?? []) + $observed, $identity.'.expected');
 
             return $commands;
         }

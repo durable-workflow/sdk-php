@@ -3036,7 +3036,7 @@ final class Worker
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => (string) ($read['workflow_id'] ?? ''),
                 'run_id' => (string) ($read['run_id'] ?? ''), 'cancel_requested' => false,
-            ]);
+            ], allowNewSideEffects: false);
         } catch (Throwable $error) {
             $this->diagnostic('worker.activity_continuation_skipped', [
                 'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'error' => $error::class,
@@ -3157,7 +3157,7 @@ final class Worker
             WorkflowEntryArguments::validate($handler, $input, $workflowType);
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => $workflowId, 'run_id' => $runId, 'cancel_requested' => false,
-            ]);
+            ], allowNewSideEffects: false);
         } catch (Throwable $error) {
             $this->diagnostic('worker.activity_continuation_skipped', [
                 'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'version' => 2, 'error' => $error::class,

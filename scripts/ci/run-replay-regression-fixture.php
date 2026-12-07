@@ -719,14 +719,16 @@ final class ReplayRegressionConsumer
             return;
         }
 
-        if ($workflowType === 'golden.activity-continuation-v2') {
+        if (in_array($workflowType, ['golden.activity-continuation-v2', 'golden.activity-continuation-side-effect'], true)) {
             require_once __DIR__.'/../../tests/Support/FakeTransport.php';
             require_once __DIR__.'/../../tests/Support/ActivityContinuationV2Scenario.php';
-            $observed = \DurableWorkflow\Tests\Support\ActivityContinuationV2Scenario::run();
+            $observed = \DurableWorkflow\Tests\Support\ActivityContinuationV2Scenario::run(
+                withSideEffect: $workflowType === 'golden.activity-continuation-side-effect',
+            );
             self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.self::COMMAND_SEQUENCE_CONTEXT);
             $commands = $observed['commands'];
             unset($observed['commands']);
-            self::assertMatches($fixture['expected'], ($commands[0] ?? []) + $observed, $identity.self::EXPECTED_CONTEXT);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands] + ($commands[0] ?? []) + $observed, $identity.self::EXPECTED_CONTEXT);
 
             return;
         }

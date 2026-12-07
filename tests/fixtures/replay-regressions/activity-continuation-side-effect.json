@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-activity-continuation-side-effect",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {
+    "type": "golden.activity-continuation-side-effect",
+    "input": []
+  },
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "record_side_effect",
+        "result": 9,
+        "continuation_versions": [],
+        "history_reads": 0,
+        "ordinary_completions": 1,
+        "activity_callback_count": 1,
+        "side_effect_callbacks_before_workflow_claim": 0,
+        "side_effect_callbacks_after_workflow_claim": 1
+      },
+      {"type": "complete_workflow", "result": 9}
+    ]
+  },
+  "command_sequence": [
+    {"type": "record_side_effect", "result": 9},
+    {"type": "complete_workflow", "result": 9}
+  ]
+}
