@@ -21,8 +21,8 @@ final class ActivityContinuationV2Scenario
 {
     private const COMMANDS = ['schedule_activity', 'start_timer', 'complete_workflow', 'record_version_marker'];
 
-    /** @return array{commands: list<array<string, mixed>>, continuation_versions: list<mixed>, history_reads: int, ordinary_completions: int, activity_callback_count: int} */
-    public static function run(): array
+    /** @return array<string, mixed> */
+    public static function run(bool $withSideEffect = false): array
     {
         $codec = new AvroPayloadCodec();
         $caps = ['workflow_task_completion_activity_poll' => true, 'activity_completion_workflow_poll' => true,
@@ -61,11 +61,25 @@ final class ActivityContinuationV2Scenario
 
         $polls = 0;
         $continuations = [];
+        $claimedCommands = [];
         $historyReads = $ordinary = 0;
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (
             $caps, $time, $event, $started, $completed, $lease, $accepted, $codec, &$polls, &$continuations, &$historyReads, &$ordinary,
+            $withSideEffect, $activity, &$claimedCommands,
         ): array {
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                if ($withSideEffect && $polls === 1 && $ordinary === 1) {
+                    ++$polls;
+
+                    return ['task' => ['task_id' => 'resume', 'workflow_task_attempt' => 1, 'lease_owner' => 'corpus-worker',
+                        'workflow_id' => 'workflow', 'run_id' => 'run', 'workflow_type' => 'golden.activity-continuation-v2',
+                        'payload_codec' => 'avro', 'arguments' => $codec->envelope([]), 'sticky_replay_mode' => 'cold_replay',
+                        'history_after_sequence' => 0, 'history_last_sequence' => 4, 'history_events' => [
+                            $event(1, 'WorkflowStarted', []), $event(2, 'ActivityScheduled', $activity('a1', 1)),
+                            $started(3, 'a1', 1, 'attempt-1'), $completed(4, 'a1', 1, 'attempt-1'),
+                        ], 'lease_expires_at' => gmdate('Y-m-d\TH:i:s.000000\Z', time() + 30)],
+                        'poll_status' => 'leased', 'protocol_version' => '1.20', 'server_capabilities' => $caps, 'server_time' => $time];
+                }
                 return ++$polls > 1 ? ['task' => null, 'poll_status' => 'empty'] : ['task' => ['task_id' => 'first',
                     'workflow_task_attempt' => 1, 'lease_owner' => 'corpus-worker', 'workflow_id' => 'workflow', 'run_id' => 'run',
                     'workflow_type' => 'golden.activity-continuation-v2', 'payload_codec' => 'avro',
@@ -86,6 +100,12 @@ final class ActivityContinuationV2Scenario
                             'activity_type' => 'golden.continuation-step', 'activity' => ['type' => 'golden.continuation-step']]),
                         $started(3, 'a1', 1, 'attempt-1')]],
                     'activity_poll' => $lease('step-1', 'a1', 'attempt-1')];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/resume/complete')) {
+                $claimedCommands = $body['commands'];
+
+                return ['task_id' => 'resume', 'run_id' => 'run', 'run_status' => 'completed', 'workflow_task_attempt' => 1,
+                    'outcome' => 'completed', 'recorded' => true, 'reason' => null, 'created_task_ids' => []];
             }
             if (preg_match('~/activity-tasks/(step-\d)/continuation/complete$~', $uri, $match) === 1) {
                 $continuations[] = $body['continuation'] ?? null;
@@ -111,7 +131,8 @@ final class ActivityContinuationV2Scenario
                 return ['task_id' => $match[1], 'outcome' => 'completed', 'recorded' => true, 'reason' => null];
             }
             if (str_ends_with($uri, '/heartbeat')) {
-                return ['task_id' => 'first', 'workflow_task_attempt' => 1, 'lease_owner' => 'corpus-worker', 'renewed' => true];
+                return ['task_id' => str_ends_with($uri, '/resume/heartbeat') ? 'resume' : 'first',
+                    'workflow_task_attempt' => 1, 'lease_owner' => 'corpus-worker', 'renewed' => true];
             }
             if (str_ends_with($uri, '/poll')) {
                 return ['task' => null, 'poll_status' => 'empty'];
@@ -119,10 +140,21 @@ final class ActivityContinuationV2Scenario
             throw new RuntimeException("Unexpected continuation scenario request {$method} {$uri}");
         });
         $calls = 0;
+        $sideEffects = 0;
         $worker = new Worker(new Client('https://replay.invalid', transport: $transport, codec: $codec), 'corpus-queue',
             workerId: 'corpus-worker', buildId: 'corpus-build', enableActivityContinuation: true);
-        $worker->registerWorkflow('golden.activity-continuation-v2', static fn (WorkflowContext $context): int
-            => $context->activity('golden.continuation-step') + $context->activity('golden.continuation-step'));
+        $worker->registerWorkflow('golden.activity-continuation-v2', static function (WorkflowContext $context) use ($withSideEffect, &$sideEffects): int {
+            $first = $context->activity('golden.continuation-step');
+            if (!$withSideEffect) {
+                return $first + $context->activity('golden.continuation-step');
+            }
+
+            return $context->sideEffect(static function () use ($first, &$sideEffects): int {
+                ++$sideEffects;
+
+                return $first + 2;
+            });
+        });
         $worker->registerActivity('golden.continuation-step', static function (ActivityContext $context) use (&$calls): int {
             ++$calls;
 
@@ -131,22 +163,33 @@ final class ActivityContinuationV2Scenario
         // Registration is what learns the Server's sticky_history_suffix capability.
         (new \ReflectionProperty($worker, 'stickyHistorySuffixSupported'))->setValue($worker, true);
         $worker->tick(0);
+        $sideEffectsAfterActivity = $sideEffects;
+        if ($withSideEffect) {
+            $worker->tick(0);
+        }
         $last = $continuations[array_key_last($continuations)] ?? null;
-        $commands = is_array($last) && is_array($last['commands'] ?? null) ? $last['commands'] : [];
+        $commands = $withSideEffect ? $claimedCommands : ($last['commands'] ?? []);
+        $commands = array_map(static function (array $command) use ($codec): array {
+            if (isset($command['result'])) {
+                $command['result'] = $codec->decodeEnvelope($command['result']);
+            }
 
-        return [
-            'commands' => array_map(static function (array $command) use ($codec): array {
-                if (isset($command['result']) && is_array($command['result'])) {
-                    $command['result'] = $codec->decodeEnvelope($command['result']);
-                }
-
-                return $command;
-            }, $commands),
+            return $command;
+        }, $commands);
+        $observed = [
             'continuation_versions' => array_map(static fn (mixed $continuation): mixed
                 => is_array($continuation) ? ($continuation['version'] ?? null) : null, $continuations),
             'history_reads' => $historyReads,
             'ordinary_completions' => $ordinary,
             'activity_callback_count' => $calls,
         ];
+        if ($withSideEffect && isset($commands[0])) {
+            $commands[0] += $observed + [
+                'side_effect_callbacks_before_workflow_claim' => $sideEffectsAfterActivity,
+                'side_effect_callbacks_after_workflow_claim' => $sideEffects,
+            ];
+        }
+
+        return ['commands' => $commands] + $observed;
     }
 }
