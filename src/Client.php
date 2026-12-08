@@ -93,6 +93,12 @@ use InvalidArgumentException;
 /** Synchronous control-plane and worker-plane client for the standalone server. */
 final class Client implements WorkflowClientWithOptionalTimeouts
 {
+    /** Worker lease requests that carry the lease owner's registration token. */
+    private const LEASE_REQUEST_PATH = '~\A/worker/(?:workflow|activity|query|update-validation)-tasks/[^/]+/'
+        .'(?:complete|fail|heartbeat|history|deliver-cancellation|cancellation-scopes/(?:open|prepare|deliver|checkpoint)'
+        .'|renew-lease|acknowledge-cancellation|continuation/(?:history|complete)|approve|reject)\z~';
+
+
     /** Default request bound for listAllWorkers(): 5,000 registrations at the native page size. */
     public const LIST_ALL_WORKERS_MAX_PAGES = 50;
 
@@ -129,6 +135,13 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private readonly \ArrayObject $continueAsNewTargetWorkers;
     /** @var \ArrayObject<string, string> Worker ID to its negotiated task queue. */
     private readonly \ArrayObject $stagedWorkflowWorkers;
+    /**
+     * Registration tokens by worker ID, attached to that worker's lease requests once its
+     * registration acknowledged server support for lease_registration_token.
+     *
+     * @var \ArrayObject<string, string>
+     */
+    private readonly \ArrayObject $leaseRegistrationTokens;
     private bool $continueAsNewTargetProtocol = false;
     /** Explicit activity_lease_renewal discovery, kept for this Client's lifetime. */
     private bool $activityLeaseRenewalDiscovered = false;
@@ -216,6 +229,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         /** @var \ArrayObject<string, string> $stagedWorkflowWorkers */
         $stagedWorkflowWorkers = new \ArrayObject();
         $this->stagedWorkflowWorkers = $stagedWorkflowWorkers;
+        /** @var \ArrayObject<string, string> $leaseRegistrationTokens */
+        $leaseRegistrationTokens = new \ArrayObject();
+        $this->leaseRegistrationTokens = $leaseRegistrationTokens;
         $this->metricsObserver = new MetricsObserver($metrics ?? new NoopMetricsRecorder());
     }
 
@@ -320,7 +336,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     public function activityLeaseProcessConfiguration(): array
     {
         $configuration = ['base_uri' => $this->baseUri, 'namespace' => $this->namespace,
-            'worker_protocol' => $this->workerProtocolVersion, 'bootstrap' => $this->activityLeaseBootstrap];
+            'worker_protocol' => $this->workerProtocolVersion, 'bootstrap' => $this->activityLeaseBootstrap,
+            // The helper renews and heartbeats as the lease owner, so it proves
+            // those requests with the same registration tokens (sent over stdin).
+            'lease_registration_tokens' => $this->leaseRegistrationTokens->getArrayCopy()];
         if ($this->activityLeaseBootstrap !== null) {
             return $configuration;
         }
@@ -2624,8 +2643,27 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             && Version::supportsWorkerProtocol($registration['protocol_version'] ?? null, Version::CONTINUE_AS_NEW_TARGET_BUILD_PROTOCOL)) {
             $this->continueAsNewTargetWorkers[$workerId] = true;
         }
+        // Low-level callers prove their leases the same way a Worker does.
+        $this->setLeaseRegistrationToken($workerId, self::advertisedLeaseToken($registration, $workerId));
 
         return $registration;
+    }
+
+    /**
+     * The registration token, when the receipt advertises lease_registration_token.
+     *
+     * @param array<array-key, mixed> $registration
+     */
+    private static function advertisedLeaseToken(array $registration, string $workerId): ?string
+    {
+        $lease = is_array($registration['server_capabilities'] ?? null)
+            ? ($registration['server_capabilities']['lease_registration_token'] ?? null) : null;
+        $token = $registration['registration_token'] ?? null;
+
+        return ($registration['registered'] ?? null) === true && ($registration['worker_id'] ?? null) === $workerId
+            && is_array($lease) && ($lease['supported'] ?? null) === true
+            && ($lease['field'] ?? null) === 'registration_token'
+            && is_string($token) && preg_match('/^[a-f0-9]{32}$/D', $token) === 1 ? $token : null;
     }
 
     /** @param array<array-key, mixed> $ids */
@@ -2748,6 +2786,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if ($registrationToken !== null && preg_match('/^[a-f0-9]{32}$/D', $registrationToken) !== 1) {
             throw new InvalidArgumentException('A registration fence must be the token returned by worker registration.');
         }
+        // A worker that proves its leases is released only through the fenced
+        // route, which checks the token this client holds for it.
+        $registrationToken ??= $this->leaseRegistrationTokens[$workerId] ?? null;
         unset($this->continueAsNewTargetWorkers[$workerId]);
         $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
         $path = '/worker/registrations/'.$this->segment($workerId);
@@ -2767,6 +2808,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
 
         $this->taskDelivery->forget($workerId);
         unset($this->stagedWorkflowWorkers[$workerId]);
+        if (($this->leaseRegistrationTokens[$workerId] ?? null) === $registrationToken) {
+            unset($this->leaseRegistrationTokens[$workerId]);
+        }
 
         /** @var array{worker_id: string, outcome: string, recovered_workflow_task_count: int} $response */
         return $response;
@@ -4185,6 +4229,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         bool $preparedPayloads = false,
         ?string $workerProtocolOverride = null,
     ): array {
+        if ($worker && $body !== null) {
+            $body = $this->withLeaseCredential($method, $path, $body);
+        }
         if ($this->metricsRequest !== null || !$this->metricsObserver->enabled()) {
             return $this->performRequest($method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId,
                 $this->metricsRequest, $responseValidator, $preparedPayloads, $workerProtocolOverride);
@@ -4194,6 +4241,60 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             fn (ClientRequestObservation $observation): array => $this->performRequest(
                 $method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId, $observation,
                 $responseValidator, $preparedPayloads, $workerProtocolOverride));
+    }
+
+    /**
+     * @internal Set by Worker after registration; null stops attaching the token.
+     */
+    public function setLeaseRegistrationToken(string $workerId, ?string $token): void
+    {
+        if ($token === null) {
+            unset($this->leaseRegistrationTokens[$workerId]);
+
+            return;
+        }
+        if (preg_match('/^[a-f0-9]{32}$/D', $token) !== 1) {
+            throw new InvalidArgumentException('A lease registration token must be 32 lowercase hexadecimal characters.');
+        }
+        $this->leaseRegistrationTokens[$workerId] = $token;
+    }
+
+    /**
+     * A lease owner and attempt are visible to other workers, so a server that advertises
+     * lease_registration_token also verifies the owner's registration token on lease requests.
+     *
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    private function withLeaseCredential(string $method, string $path, array $body): array
+    {
+        $method = strtoupper($method);
+        if (array_key_exists('registration_token', $body)) {
+            return $body;
+        }
+        if ($method === 'POST' && $path === '/worker/heartbeat') {
+            $owner = $body['worker_id'] ?? null;
+        } elseif ($method === 'POST' && preg_match(self::LEASE_REQUEST_PATH, $path) === 1) {
+            $owner = $body['lease_owner'] ?? null;
+        } elseif (self::isSessionRequest($method, $path)) {
+            $owner = $body['worker_id'] ?? null;
+        } else {
+            return $body;
+        }
+        if (!is_string($owner) || !isset($this->leaseRegistrationTokens[$owner])) {
+            return $body;
+        }
+        $body['registration_token'] = $this->leaseRegistrationTokens[$owner];
+
+        return $body;
+    }
+
+    /** Worker session create, heartbeat and close, proven with the holder's registration token. */
+    private static function isSessionRequest(string $method, string $path): bool
+    {
+        return ($method === 'POST' && ($path === '/worker/sessions'
+                || preg_match('~\A/worker/sessions/[^/]+/heartbeat\z~', $path) === 1))
+            || ($method === 'DELETE' && preg_match('~\A/worker/sessions/[^/]+\z~', $path) === 1);
     }
 
     /** @param \Closure(ClientRequestObservation): array<string, mixed> $operation

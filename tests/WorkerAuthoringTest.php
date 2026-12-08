@@ -174,6 +174,7 @@ final class WorkerAuthoringTest extends TestCase
                     'durable_history_replay',
                     'condition_wait_input_order',
                     'condition_wait_resolution_clock',
+                    'lease_registration_token',
                     'grouped_condition_wait_replay',
                     'workflow_entry_arguments_validation',
                     'graceful_shutdown',

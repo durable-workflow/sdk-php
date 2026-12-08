@@ -122,6 +122,24 @@ final class ActivityLeaseMaintainer
     /** @param array<string, mixed> $configuration */
     private static function client(array $configuration): Client
     {
+        $client = self::configuredClient($configuration);
+        $tokens = $configuration['lease_registration_tokens'] ?? [];
+        if (!is_array($tokens)) {
+            throw new \UnexpectedValueException('Malformed lease registration tokens.');
+        }
+        foreach ($tokens as $workerId => $token) {
+            if (!is_string($workerId) || !is_string($token)) {
+                throw new \UnexpectedValueException('Malformed lease registration tokens.');
+            }
+            $client->setLeaseRegistrationToken($workerId, $token);
+        }
+
+        return $client;
+    }
+
+    /** @param array<string, mixed> $configuration */
+    private static function configuredClient(array $configuration): Client
+    {
         if (!is_string($configuration['base_uri'] ?? null) || !is_string($configuration['namespace'] ?? null)
             || !is_string($configuration['worker_protocol'] ?? null)) {
             throw new \UnexpectedValueException('Missing maintenance runtime identity.');
