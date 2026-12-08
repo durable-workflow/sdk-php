@@ -170,6 +170,8 @@ final class Worker
     private bool $staleRegistrationObserved = false;
     private int $staleRegistrationRecoveries = 0;
     private float $lastStaleRegistrationRecoveryAt = 0.0;
+    /** Declared so a server that verifies lease tokens requires this worker's token on its lease requests. */
+    private const LEASE_REGISTRATION_TOKEN_CAPABILITY = 'lease_registration_token';
     private ?string $registrationToken = null;
     private bool $pollSweepRequested = false;
     private float $lastHeartbeatAt = 0.0;
@@ -718,6 +720,7 @@ final class Worker
                 try {
                     $this->deregisterWithRetry();
                     $this->registered = false;
+                    $this->client->setLeaseRegistrationToken($this->workerId, null);
                     $this->diagnostic('worker.deregistered', ['worker_id' => $this->workerId]);
                 } catch (Throwable $exception) {
                     $this->diagnostic('worker.shutdown_failed', [
@@ -908,6 +911,11 @@ final class Worker
             throw new ServerException('The worker registration fencing contract is invalid.', 201,
                 'invalid_worker_registration_fence');
         }
+        $lease = $capabilities[self::LEASE_REGISTRATION_TOKEN_CAPABILITY] ?? null;
+        $leaseTokenSupported = is_array($lease) && ($lease['supported'] ?? null) === true
+            && ($lease['field'] ?? null) === 'registration_token';
+        $this->client->setLeaseRegistrationToken($this->workerId,
+            $leaseTokenSupported && is_string($token) && preg_match('/^[a-f0-9]{32}$/D', $token) === 1 ? $token : null);
         $this->activityLeaseRenewalSupported = ($capabilities['activity_lease_renewal'] ?? null) === true;
         $suffix = $capabilities['sticky_history_suffix'] ?? null;
         $this->stickyHistorySuffixSupported = is_array($suffix) && ($suffix['supported'] ?? null) === true
@@ -1162,6 +1170,7 @@ final class Worker
                         'durable_history_replay',
                         ConditionInputOrder::CAPABILITY,
                         ConditionWaitResolutionClock::CAPABILITY,
+                        self::LEASE_REGISTRATION_TOKEN_CAPABILITY,
                         'grouped_condition_wait_replay',
                         'workflow_entry_arguments_validation',
                         'graceful_shutdown',
