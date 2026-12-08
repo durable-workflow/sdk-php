@@ -5,7 +5,7 @@
     "name": "durable-workflow/sdk",
     "published_version": "3.49.0",
     "composer_requirement": "3.49.0",
-    "onboarding_requirement": "^3.48"
+    "onboarding_requirement": "^3.49"
   },
   "runtime_targets": {
     "server": {
