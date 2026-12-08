@@ -74,6 +74,25 @@ final class LeaseRegistrationTokenTest extends TestCase
         $client->setLeaseRegistrationToken('worker-a', 'not-a-token');
     }
 
+    public function testTheActivityLeaseHelperProvesRenewalsWithTheWorkersToken(): void
+    {
+        $client = $this->client();
+        $client->setLeaseRegistrationToken('worker-a', self::TOKEN);
+        $configuration = $client->activityLeaseProcessConfiguration();
+        self::assertSame(['worker-a' => self::TOKEN], $configuration['lease_registration_tokens']);
+
+        $build = new \ReflectionMethod(\DurableWorkflow\Worker\ActivityLeaseMaintainer::class, 'client');
+        $helper = $build->invoke(null, $configuration);
+        self::assertInstanceOf(Client::class, $helper);
+        self::assertSame(['lease_owner' => 'worker-a', 'registration_token' => self::TOKEN],
+            $this->credential($helper, 'POST', '/worker/activity-tasks/t-1/renew-lease', ['lease_owner' => 'worker-a']));
+        self::assertSame(['worker_id' => 'worker-a', 'registration_token' => self::TOKEN],
+            $this->credential($helper, 'POST', '/worker/heartbeat', ['worker_id' => 'worker-a']));
+
+        $this->expectException(\UnexpectedValueException::class);
+        $build->invoke(null, ['lease_registration_tokens' => 'not-a-map'] + $configuration);
+    }
+
     public function testWorkerSessionRequestsCarryTheHoldersToken(): void
     {
         $client = $this->client();

@@ -336,7 +336,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     public function activityLeaseProcessConfiguration(): array
     {
         $configuration = ['base_uri' => $this->baseUri, 'namespace' => $this->namespace,
-            'worker_protocol' => $this->workerProtocolVersion, 'bootstrap' => $this->activityLeaseBootstrap];
+            'worker_protocol' => $this->workerProtocolVersion, 'bootstrap' => $this->activityLeaseBootstrap,
+            // The helper renews and heartbeats as the lease owner, so it proves
+            // those requests with the same registration tokens (sent over stdin).
+            'lease_registration_tokens' => $this->leaseRegistrationTokens->getArrayCopy()];
         if ($this->activityLeaseBootstrap !== null) {
             return $configuration;
         }
