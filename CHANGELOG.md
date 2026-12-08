@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.49.0] - 2026-12-08
+
 ### Security
 
 - Workers send their registration token with lease requests, continuation
@@ -2471,7 +2473,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.48.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.49.0...HEAD
+[3.49.0]: https://github.com/durable-workflow/sdk-php/compare/3.48.1...3.49.0
 [3.48.1]: https://github.com/durable-workflow/sdk-php/compare/3.48.0...3.48.1
 [3.48.0]: https://github.com/durable-workflow/sdk-php/compare/3.47.1...3.48.0
 [3.47.1]: https://github.com/durable-workflow/sdk-php/compare/3.47.0...3.47.1
