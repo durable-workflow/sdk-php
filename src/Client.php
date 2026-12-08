@@ -2643,8 +2643,27 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             && Version::supportsWorkerProtocol($registration['protocol_version'] ?? null, Version::CONTINUE_AS_NEW_TARGET_BUILD_PROTOCOL)) {
             $this->continueAsNewTargetWorkers[$workerId] = true;
         }
+        // Low-level callers prove their leases the same way a Worker does.
+        $this->setLeaseRegistrationToken($workerId, self::advertisedLeaseToken($registration, $workerId));
 
         return $registration;
+    }
+
+    /**
+     * The registration token, when the receipt advertises lease_registration_token.
+     *
+     * @param array<array-key, mixed> $registration
+     */
+    private static function advertisedLeaseToken(array $registration, string $workerId): ?string
+    {
+        $lease = is_array($registration['server_capabilities'] ?? null)
+            ? ($registration['server_capabilities']['lease_registration_token'] ?? null) : null;
+        $token = $registration['registration_token'] ?? null;
+
+        return ($registration['registered'] ?? null) === true && ($registration['worker_id'] ?? null) === $workerId
+            && is_array($lease) && ($lease['supported'] ?? null) === true
+            && ($lease['field'] ?? null) === 'registration_token'
+            && is_string($token) && preg_match('/^[a-f0-9]{32}$/D', $token) === 1 ? $token : null;
     }
 
     /** @param array<array-key, mixed> $ids */
@@ -2767,6 +2786,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if ($registrationToken !== null && preg_match('/^[a-f0-9]{32}$/D', $registrationToken) !== 1) {
             throw new InvalidArgumentException('A registration fence must be the token returned by worker registration.');
         }
+        // A worker that proves its leases is released only through the fenced
+        // route, which checks the token this client holds for it.
+        $registrationToken ??= $this->leaseRegistrationTokens[$workerId] ?? null;
         unset($this->continueAsNewTargetWorkers[$workerId]);
         $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
         $path = '/worker/registrations/'.$this->segment($workerId);
@@ -2786,6 +2808,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
 
         $this->taskDelivery->forget($workerId);
         unset($this->stagedWorkflowWorkers[$workerId]);
+        if (($this->leaseRegistrationTokens[$workerId] ?? null) === $registrationToken) {
+            unset($this->leaseRegistrationTokens[$workerId]);
+        }
 
         /** @var array{worker_id: string, outcome: string, recovered_workflow_task_count: int} $response */
         return $response;
