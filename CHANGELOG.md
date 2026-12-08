@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- Workers send their registration token with lease requests, continuation
+  history, the fleet heartbeat and worker-session requests when the Server
+  advertises `lease_registration_token`. Native Server 3.50.0 requires the
+  token from every worker by default, so upgrade workers before the Server.
+  Against an older Server the worker sends no token and behaves as before.
+
 ## [3.48.1] - 2026-12-07
 
 ### Fixed
