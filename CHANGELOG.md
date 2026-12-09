@@ -6,6 +6,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `createNamespace()` and `updateNamespace()` take
+  `defaultActivityStartToCloseTimeoutSeconds`, and `NamespaceDescription`
+  reports it. Native records it as the start-to-close timeout of a newly
+  scheduled activity that sets no start-to-close, schedule-to-close or
+  heartbeat timeout. On update, the default `false` leaves it unchanged, `null`
+  restores the Server default of 3,600 seconds, and a positive integer sets it.
+  Already scheduled activities keep their recorded deadline.
+
 ## [3.49.0] - 2026-12-08
 
 ### Security
