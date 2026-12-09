@@ -1357,6 +1357,7 @@ final class Replayer
         WorkflowContext $context,
         bool $cancellationConsumed,
     ): PreparedLocalActivityCall {
+        $command = self::withRecordedLocalTimeouts($command, $sequence, $history);
         if ($context->cancellationContext() instanceof ScopedCancellationContext) {
             if (!$context->isCancellationShielded()) {
                 throw new NonDeterministicWorkflow('Prepared scoped cleanup requires a shield after canonical delivery.', $sequence,
@@ -1385,6 +1386,39 @@ final class Replayer
         return new PreparedLocalActivityCall(
             $command, $sequence, $recover, $cancellation->request->context, $eventId,
         );
+    }
+
+    /**
+     * A local activity admitted before the SDK defaulted its start-to-close bound
+     * recorded no timeouts, and its admission is fingerprinted by descriptor.
+     * Re-admitting or recovering it must send the original descriptor, so the
+     * default is dropped when it is the only difference (durable-workflow/.github#528).
+     *
+     * @param list<array<string, mixed>> $history
+     */
+    private static function withRecordedLocalTimeouts(WorkflowCommand $command, int $sequence, array $history): WorkflowCommand
+    {
+        $attributes = $command->attributes;
+        if (($attributes['start_to_close_timeout'] ?? null) !== WorkflowCommand::DEFAULT_LOCAL_ACTIVITY_START_TO_CLOSE_TIMEOUT
+            || isset($attributes['schedule_to_close_timeout']) || isset($attributes['heartbeat_timeout'])) {
+            return $command;
+        }
+        foreach ($history as $event) {
+            $payload = $event['payload'] ?? null;
+            if (($event['event_type'] ?? null) !== 'ActivityScheduled' || !is_array($payload)
+                || ($payload['sequence'] ?? null) !== $sequence) {
+                continue;
+            }
+            $policy = $payload['activity']['retry_policy'] ?? null;
+            $legacy = is_array($policy) && array_key_exists('start_to_close_timeout', $policy)
+                && $policy['start_to_close_timeout'] === null
+                && ($policy['schedule_to_close_timeout'] ?? null) === null
+                && ($policy['heartbeat_timeout'] ?? null) === null;
+
+            return $legacy ? $command->withoutAttribute('start_to_close_timeout') : $command;
+        }
+
+        return $command;
     }
 
     /**

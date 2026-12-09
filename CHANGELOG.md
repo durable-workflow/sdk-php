@@ -6,6 +6,18 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- A local activity that sets no start-to-close, schedule-to-close or heartbeat
+  timeout now gets a start-to-close timeout of
+  `WorkflowCommand::DEFAULT_LOCAL_ACTIVITY_START_TO_CLOSE_TIMEOUT` (3,600
+  seconds), matching Native's default for a remote activity, so every new
+  activity has a finite deadline (durable-workflow/.github#528). Any explicit
+  timeout replaces the default, and a cancellation cleanup deadline still caps
+  the attempt. A prepared local activity whose original admission recorded no
+  timeouts is re-admitted and recovered with its original descriptor, so its
+  fingerprint still matches after an upgrade. (#650)
+
 ### Added
 
 - `createNamespace()` and `updateNamespace()` take

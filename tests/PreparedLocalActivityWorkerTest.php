@@ -670,8 +670,12 @@ final class PreparedWorkerTransport implements BoundedTransport
                     'activity_execution_id' => $this->scheduledMembers[$this->sequence]['activity_execution_id'] ?? 'backend-execution-'.$this->attemptCount,
                     'activity_attempt_id' => 'backend-attempt-'.$this->attemptCount,
                     'server_time' => '2026-10-02T00:00:00.000000Z', 'lease_expires_at' => '2026-10-02T00:00:10.000000Z',
+                    // Like the prepared-local contract (Workflow PortableLocalActivityCleanup::bound),
+                    // the attempt deadline is server time plus the authored start-to-close, capped
+                    // by any cancellation cleanup deadline.
                     'start_to_close_deadline_at' => isset($descriptor['start_to_close_timeout'])
-                        ? '2026-10-02T00:00:02.000000Z' : ($cleanup['cleanup_deadline_at'] ?? null),
+                        ? self::boundedDeadline('2026-10-02T00:00:00.000000Z', (int) $descriptor['start_to_close_timeout'], $cleanup['cleanup_deadline_at'] ?? null)
+                        : ($cleanup['cleanup_deadline_at'] ?? null),
                     'schedule_to_close_deadline_at' => $cleanup['cleanup_deadline_at'] ?? null,
                     'heartbeat_deadline_at' => isset($descriptor['heartbeat_timeout']) ? '2026-10-02T00:00:08.000000Z' : ($cleanup['cleanup_deadline_at'] ?? null),
                     'cancellation_cleanup' => $cleanup];
@@ -744,5 +748,14 @@ final class PreparedWorkerTransport implements BoundedTransport
             'cleanup_deadline_at' => $this->cancellation['cleanup_deadline_at'], 'reason' => 'operator request',
             'cancellation' => $this->cancellation]);
         foreach ($this->scheduledMembers as $scheduled) { $this->event('ActivityCancelled', $scheduled); }
+    }
+    private static function boundedDeadline(string $serverTime, int $seconds, ?string $cleanupDeadline): string
+    {
+        $deadline = (new \DateTimeImmutable($serverTime))->modify('+'.$seconds.' seconds');
+        if ($cleanupDeadline !== null && new \DateTimeImmutable($cleanupDeadline) < $deadline) {
+            return $cleanupDeadline;
+        }
+
+        return $deadline->format('Y-m-d\TH:i:s.u\Z');
     }
 }
