@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.50.0] - 2026-12-09
+
 ### Changed
 
 - A local activity that sets no start-to-close, schedule-to-close or heartbeat
@@ -2495,7 +2497,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.49.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.50.0...HEAD
+[3.50.0]: https://github.com/durable-workflow/sdk-php/compare/3.49.0...3.50.0
 [3.49.0]: https://github.com/durable-workflow/sdk-php/compare/3.48.1...3.49.0
 [3.48.1]: https://github.com/durable-workflow/sdk-php/compare/3.48.0...3.48.1
 [3.48.0]: https://github.com/durable-workflow/sdk-php/compare/3.47.1...3.48.0
