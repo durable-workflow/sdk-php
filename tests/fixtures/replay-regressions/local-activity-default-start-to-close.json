@@ -8,7 +8,7 @@
   "php"
  ],
  "workflow": {
-  "type": "golden.local-activity-exact-retry-type"
+  "type": "golden.local-activity-default-start-to-close"
  },
  "command_sequence": [
   {
