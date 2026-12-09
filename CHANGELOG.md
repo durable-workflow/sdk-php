@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `createNamespace()` and `updateNamespace()` take
+  `maxWorkflowExecutionTimeoutSeconds` and `maxWorkflowRunTimeoutSeconds`, and
+  `NamespaceDescription` reports them. Native Server 3.51.0 applies them to new
+  workflow starts: an omitted timeout gets the maximum and a larger one is
+  clamped. On update, the default `false` leaves a maximum unchanged, `null`
+  clears it, and a positive integer up to 3,153,600,000 sets it.
+
 ## [3.50.0] - 2026-12-09
 
 ### Changed
