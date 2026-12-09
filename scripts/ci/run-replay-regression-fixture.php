@@ -585,6 +585,7 @@ final class ReplayRegressionConsumer
             'golden.update-committed-history',
             'golden.local-activity-exact-retry-type',
             'golden.local-activity-argument-mismatch',
+            'golden.local-activity-default-start-to-close',
             'golden.local-activity-failure-details',
             'golden.local-activity-nested-failure',
             'golden.typed-activity-timeout',

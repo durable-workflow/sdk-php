@@ -288,7 +288,8 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
-        if (in_array($workflowType, ['golden.local-activity-exact-retry-type', 'golden.local-activity-argument-mismatch'], true)) {
+        if (in_array($workflowType, ['golden.local-activity-exact-retry-type', 'golden.local-activity-argument-mismatch',
+            'golden.local-activity-default-start-to-close'], true)) {
             $commands = self::executeLocalActivityFailure($workflowType);
             self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");

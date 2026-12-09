@@ -47,6 +47,12 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         // sends the matching portable envelope through the Server API.
         $expected = $fixture['descriptor'];
         $expected['arguments'] = ['codec' => 'avro', 'blob' => $expected['arguments']];
+        if ($stage === 'before') {
+            // A fresh admission carries the SDK's default local bound. Once the
+            // original untimed admission is recorded, re-admission and recovery
+            // send that original descriptor so its fingerprint still matches.
+            $expected['start_to_close_timeout'] = WorkflowCommand::DEFAULT_LOCAL_ACTIVITY_START_TO_CLOSE_TIMEOUT;
+        }
         self::assertEquals($expected, $call->descriptor(new AvroPayloadCodec()));
         self::assertSame($fixture['original_admission']['cancellation_cleanup'], $call->cleanupSnapshot());
         self::assertCount(3, $call->descriptor(new AvroPayloadCodec())['cancellation_cleanup']);

@@ -27,6 +27,13 @@ final class WorkflowCommand
     private const MAX_MEMO_VALUE_SIZE_BYTES = 10_240;
     private const MAX_MEMO_TOTAL_SIZE_BYTES = 65_536;
     private const MEMO_KEY_PATTERN = '/^(?!-?[0-9]+$)[A-Za-z0-9_.:-]{1,64}$/D';
+    /**
+     * The start-to-close timeout of a local activity that sets no start-to-close,
+     * schedule-to-close or heartbeat timeout. It matches Native's default for a
+     * remote activity, so every new activity has a finite deadline
+     * (durable-workflow/.github#528). Any explicit timeout replaces it.
+     */
+    public const DEFAULT_LOCAL_ACTIVITY_START_TO_CLOSE_TIMEOUT = 3600;
     private const MAX_LOCAL_ACTIVITY_ATTEMPTS = 100;
     private const MAX_LOCAL_ACTIVITY_EXCEPTION_TYPE_BYTES = 255;
     private const LOCAL_ACTIVITY_IDENTITY_FIELDS = ['activity_type', 'arguments_value', 'execution_mode'];
@@ -437,6 +444,12 @@ final class WorkflowCommand
             $canonical[$field] = $value;
         }
 
+        if (!isset($canonical['start_to_close_timeout'])
+            && !isset($canonical['schedule_to_close_timeout'])
+            && !isset($canonical['heartbeat_timeout'])) {
+            $canonical['start_to_close_timeout'] = self::DEFAULT_LOCAL_ACTIVITY_START_TO_CLOSE_TIMEOUT;
+        }
+
         $startToClose = $canonical['start_to_close_timeout'] ?? null;
         $scheduleToClose = $canonical['schedule_to_close_timeout'] ?? null;
         $heartbeat = $canonical['heartbeat_timeout'] ?? null;
@@ -782,6 +795,15 @@ final class WorkflowCommand
             ['workflow_stream' => $directive],
             sideEffect: static fn (): mixed => null,
         );
+    }
+
+    /** @internal Copy this command without one attribute. */
+    public function withoutAttribute(string $name): self
+    {
+        $attributes = $this->attributes;
+        unset($attributes[$name]);
+
+        return $this->copyWithAttributes($attributes);
     }
 
     /** @param array<string, mixed> $attributes */

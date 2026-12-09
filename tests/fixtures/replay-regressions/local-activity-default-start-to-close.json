@@ -1,0 +1,52 @@
+{
+ "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+ "fixture_schema": "durable-workflow.replay-regression/v1",
+ "id": "php-local-activity-default-start-to-close",
+ "protocol_version": "1.20",
+ "fixture_revision": 1,
+ "bindings": [
+  "php"
+ ],
+ "workflow": {
+  "type": "golden.local-activity-default-start-to-close"
+ },
+ "command_sequence": [
+  {
+   "type": "record_local_activity",
+   "exception_type": "DurableWorkflow\\Exception\\CodecException",
+   "non_retryable": false,
+   "attempts": [
+    {
+     "attempt_number": 1,
+     "retry_reason": "failure"
+    },
+    {
+     "attempt_number": 2,
+     "retry_reason": "failure"
+    },
+    {
+     "attempt_number": 3,
+     "outcome": "failed"
+    }
+   ],
+   "start_to_close_timeout": 3600
+  },
+  {
+   "type": "complete_workflow",
+   "result": false
+  }
+ ],
+ "expected": {
+  "command_sequence": [
+   {
+    "type": "record_local_activity",
+    "non_retryable": false,
+    "start_to_close_timeout": 3600
+   },
+   {
+    "type": "complete_workflow",
+    "result": false
+   }
+  ]
+ }
+}
