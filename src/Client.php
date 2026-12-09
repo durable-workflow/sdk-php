@@ -2167,25 +2167,55 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return NamespaceDescription::fromArray($this->control('GET', '/namespaces/'.$this->segment($name)));
     }
 
-    public function createNamespace(string $name, ?string $description = null, int $retentionDays = 30): NamespaceDescription
-    {
-        return NamespaceDescription::fromArray($this->control('POST', '/namespaces', [
-            'name' => $name,
-            'description' => $description,
-            'retention_days' => $retentionDays,
-        ]));
+    /**
+     * @param int|null $defaultActivityStartToCloseTimeoutSeconds The start-to-close timeout the Server
+     *        records for a newly scheduled activity that sets no start-to-close, schedule-to-close or
+     *        heartbeat timeout. Null keeps the Server default of 3,600 seconds.
+     */
+    public function createNamespace(
+        string $name,
+        ?string $description = null,
+        int $retentionDays = 30,
+        ?int $defaultActivityStartToCloseTimeoutSeconds = null,
+    ): NamespaceDescription {
+        $body = ['name' => $name, 'description' => $description, 'retention_days' => $retentionDays];
+        if ($defaultActivityStartToCloseTimeoutSeconds !== null) {
+            $body['default_activity_start_to_close_timeout_seconds']
+                = self::activityDeadlineDefault($defaultActivityStartToCloseTimeoutSeconds);
+        }
+
+        return NamespaceDescription::fromArray($this->control('POST', '/namespaces', $body));
     }
 
+    /**
+     * @param int|false|null $defaultActivityStartToCloseTimeoutSeconds False leaves the namespace's
+     *        activity deadline default unchanged, null restores the Server default of 3,600 seconds,
+     *        and a positive integer sets it. It applies to activities scheduled after the update;
+     *        already scheduled activities keep their recorded deadline.
+     */
     public function updateNamespace(
         string $name,
         ?string $description = null,
         ?int $retentionDays = null,
+        int|false|null $defaultActivityStartToCloseTimeoutSeconds = false,
     ): NamespaceDescription {
-        return NamespaceDescription::fromArray($this->control(
-            'PUT',
-            '/namespaces/'.$this->segment($name),
-            $this->withoutNulls(['description' => $description, 'retention_days' => $retentionDays]),
-        ));
+        $body = $this->withoutNulls(['description' => $description, 'retention_days' => $retentionDays]);
+        if ($defaultActivityStartToCloseTimeoutSeconds !== false) {
+            $body['default_activity_start_to_close_timeout_seconds'] = $defaultActivityStartToCloseTimeoutSeconds === null
+                ? null
+                : self::activityDeadlineDefault($defaultActivityStartToCloseTimeoutSeconds);
+        }
+
+        return NamespaceDescription::fromArray($this->control('PUT', '/namespaces/'.$this->segment($name), $body));
+    }
+
+    private static function activityDeadlineDefault(int $seconds): int
+    {
+        if ($seconds < 1) {
+            throw new InvalidArgumentException('The default activity start-to-close timeout must be a positive number of seconds.');
+        }
+
+        return $seconds;
     }
 
     public function deleteNamespace(string $name): NamespaceDescription

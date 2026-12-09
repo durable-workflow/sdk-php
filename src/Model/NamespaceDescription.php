@@ -21,6 +21,7 @@ final class NamespaceDescription
         public readonly ?string $createdAt = null,
         public readonly ?string $updatedAt = null,
         public readonly ?array $deleted = null,
+        public readonly ?int $defaultActivityStartToCloseTimeoutSeconds = null,
     ) {
     }
 
@@ -39,6 +40,9 @@ final class NamespaceDescription
             isset($value['created_at']) ? (string) $value['created_at'] : null,
             isset($value['updated_at']) ? (string) $value['updated_at'] : null,
             isset($value['deleted']) && is_array($value['deleted']) ? $value['deleted'] : null,
+            isset($value['default_activity_start_to_close_timeout_seconds'])
+                ? (int) $value['default_activity_start_to_close_timeout_seconds']
+                : null,
         );
     }
 }
