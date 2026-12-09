@@ -22,6 +22,8 @@ final class NamespaceDescription
         public readonly ?string $updatedAt = null,
         public readonly ?array $deleted = null,
         public readonly ?int $defaultActivityStartToCloseTimeoutSeconds = null,
+        public readonly ?int $maxWorkflowExecutionTimeoutSeconds = null,
+        public readonly ?int $maxWorkflowRunTimeoutSeconds = null,
     ) {
     }
 
@@ -42,6 +44,12 @@ final class NamespaceDescription
             isset($value['deleted']) && is_array($value['deleted']) ? $value['deleted'] : null,
             isset($value['default_activity_start_to_close_timeout_seconds'])
                 ? (int) $value['default_activity_start_to_close_timeout_seconds']
+                : null,
+            isset($value['max_workflow_execution_timeout_seconds'])
+                ? (int) $value['max_workflow_execution_timeout_seconds']
+                : null,
+            isset($value['max_workflow_run_timeout_seconds'])
+                ? (int) $value['max_workflow_run_timeout_seconds']
                 : null,
         );
     }

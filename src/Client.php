@@ -2171,17 +2171,31 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @param int|null $defaultActivityStartToCloseTimeoutSeconds The start-to-close timeout the Server
      *        records for a newly scheduled activity that sets no start-to-close, schedule-to-close or
      *        heartbeat timeout. Null keeps the Server default of 3,600 seconds.
+     * @param int|null $maxWorkflowExecutionTimeoutSeconds Native 3.51.0+: the namespace's maximum
+     *        workflow execution timeout. A new start that omits the timeout gets it, and a larger
+     *        request is clamped. Null sets no maximum.
+     * @param int|null $maxWorkflowRunTimeoutSeconds Native 3.51.0+: the same for the run timeout.
      */
     public function createNamespace(
         string $name,
         ?string $description = null,
         int $retentionDays = 30,
         ?int $defaultActivityStartToCloseTimeoutSeconds = null,
+        ?int $maxWorkflowExecutionTimeoutSeconds = null,
+        ?int $maxWorkflowRunTimeoutSeconds = null,
     ): NamespaceDescription {
         $body = ['name' => $name, 'description' => $description, 'retention_days' => $retentionDays];
         if ($defaultActivityStartToCloseTimeoutSeconds !== null) {
             $body['default_activity_start_to_close_timeout_seconds']
                 = self::activityDeadlineDefault($defaultActivityStartToCloseTimeoutSeconds);
+        }
+        foreach ([
+            'max_workflow_execution_timeout_seconds' => $maxWorkflowExecutionTimeoutSeconds,
+            'max_workflow_run_timeout_seconds' => $maxWorkflowRunTimeoutSeconds,
+        ] as $field => $seconds) {
+            if ($seconds !== null) {
+                $body[$field] = self::workflowTimeoutMaximum($seconds);
+            }
         }
 
         return NamespaceDescription::fromArray($this->control('POST', '/namespaces', $body));
@@ -2192,12 +2206,19 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      *        activity deadline default unchanged, null restores the Server default of 3,600 seconds,
      *        and a positive integer sets it. It applies to activities scheduled after the update;
      *        already scheduled activities keep their recorded deadline.
+     * @param int|false|null $maxWorkflowExecutionTimeoutSeconds Native 3.51.0+: false leaves the
+     *        namespace's maximum workflow execution timeout unchanged, null clears it, and a positive
+     *        integer sets it. It applies to workflows started after the update; existing runs keep
+     *        their deadlines and retried starts keep their original decision.
+     * @param int|false|null $maxWorkflowRunTimeoutSeconds Native 3.51.0+: the same for the run timeout.
      */
     public function updateNamespace(
         string $name,
         ?string $description = null,
         ?int $retentionDays = null,
         int|false|null $defaultActivityStartToCloseTimeoutSeconds = false,
+        int|false|null $maxWorkflowExecutionTimeoutSeconds = false,
+        int|false|null $maxWorkflowRunTimeoutSeconds = false,
     ): NamespaceDescription {
         $body = $this->withoutNulls(['description' => $description, 'retention_days' => $retentionDays]);
         if ($defaultActivityStartToCloseTimeoutSeconds !== false) {
@@ -2205,8 +2226,26 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 ? null
                 : self::activityDeadlineDefault($defaultActivityStartToCloseTimeoutSeconds);
         }
+        foreach ([
+            'max_workflow_execution_timeout_seconds' => $maxWorkflowExecutionTimeoutSeconds,
+            'max_workflow_run_timeout_seconds' => $maxWorkflowRunTimeoutSeconds,
+        ] as $field => $seconds) {
+            if ($seconds !== false) {
+                $body[$field] = $seconds === null ? null : self::workflowTimeoutMaximum($seconds);
+            }
+        }
 
         return NamespaceDescription::fromArray($this->control('PUT', '/namespaces/'.$this->segment($name), $body));
+    }
+
+    /** The Server accepts 1 to 3,153,600,000 seconds, the start API's timeout range. */
+    private static function workflowTimeoutMaximum(int $seconds): int
+    {
+        if ($seconds < 1 || $seconds > 3_153_600_000) {
+            throw new InvalidArgumentException('A namespace workflow timeout maximum must be between 1 and 3,153,600,000 seconds.');
+        }
+
+        return $seconds;
     }
 
     private static function activityDeadlineDefault(int $seconds): int
