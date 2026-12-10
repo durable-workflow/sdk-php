@@ -323,6 +323,13 @@ jobs:
           php -r '$path = "composer.json";
             $manifest = json_decode((string) file_get_contents($path), flags: JSON_THROW_ON_ERROR);
             $manifest->require->{"nesbot/carbon"} = "^2.72.6";
+            // Carbon 2 has no release fixing these two advisories (first fix: 3.15.2), so
+            // Composer blocks every 2.x release. This cell only proves Carbon 2 compatibility;
+            // WorkflowDuration bounds its parts before calling CarbonInterval::fromString().
+            $manifest->config->audit->ignore->{"GHSA-2v85-79j8-g549"} = ["apply" => "block",
+                "reason" => "Carbon 2 compatibility cell only; the SDK does not call isoFormat() or translatedFormat()."];
+            $manifest->config->audit->ignore->{"GHSA-5m4p-gmwq-gpww"} = ["apply" => "block",
+                "reason" => "Carbon 2 compatibility cell only; WorkflowDuration refuses more than 32 parts first."];
             file_put_contents($path, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n");'
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust

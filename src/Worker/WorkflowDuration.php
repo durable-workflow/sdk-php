@@ -56,6 +56,13 @@ final class WorkflowDuration
      */
     private const MAX_PART_DIGITS = 15;
 
+    /**
+     * Most parts in one string duration. Carbon's `fromString()` takes time quadratic in the
+     * number of parts (GHSA-5m4p-gmwq-gpww), and Carbon 2 has no fixed release, so a longer
+     * string is refused before Carbon sees it. Every unit fits well within this many parts.
+     */
+    private const MAX_PARTS = 32;
+
     /** Seconds per Carbon `fromString()` unit with Carbon's default cascade factors. */
     private const UNIT_SECONDS = [
         'millennia' => 29_030_400_000, 'millennium' => 29_030_400_000,
@@ -147,6 +154,9 @@ final class WorkflowDuration
             throw self::invalid($parameter, $duration, 'it is not a duration of numbers and units');
         }
         preg_match_all(self::CARBON_PART, $definition, $parts, PREG_SET_ORDER);
+        if (count($parts) > self::MAX_PARTS) {
+            throw self::invalid($parameter, $duration, 'it has more than '.self::MAX_PARTS.' parts');
+        }
         $estimate = 0.0;
         foreach ($parts as [, $value, $unit]) {
             [$integer, $fraction] = explode('.', $value.'.');
