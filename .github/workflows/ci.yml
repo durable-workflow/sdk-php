@@ -459,6 +459,7 @@ jobs:
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
+          php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" "$application/composer.json"
           composer --working-dir="$application" require "$FRAMEWORK_EXERCISED_PACKAGE" \
             --with-all-dependencies --no-interaction --prefer-dist --no-progress
           php scripts/ci/assert-installed-version.php "$application" laravel/framework "$exercised_version"
@@ -621,6 +622,7 @@ jobs:
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
+          php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" "$application/composer.json"
           composer --working-dir="$application" require "$FRAMEWORK_EXERCISED_PACKAGE" \
             --with-all-dependencies --no-interaction --prefer-dist --no-progress
           php scripts/ci/assert-installed-version.php "$application" laravel/framework "$exercised_version"
@@ -797,6 +799,7 @@ jobs:
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
+          php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" "$application/composer.json"
           composer --working-dir="$application" require "$FRAMEWORK_EXERCISED_PACKAGE" \
             --with-all-dependencies --no-interaction --prefer-dist --no-progress
           php scripts/ci/assert-installed-version.php "$application" laravel/framework "$exercised_version"
@@ -973,6 +976,7 @@ jobs:
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
+          php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" "$application/composer.json"
           composer --working-dir="$application" require "$FRAMEWORK_EXERCISED_PACKAGE" \
             --with-all-dependencies --no-interaction --prefer-dist --no-progress
           php scripts/ci/assert-installed-version.php "$application" laravel/framework "$exercised_version"
