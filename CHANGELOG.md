@@ -15,6 +15,15 @@ project follows [Semantic Versioning](https://semver.org/).
   clamped. On update, the default `false` leaves a maximum unchanged, `null`
   clears it, and a positive integer up to 3,153,600,000 sets it.
 
+### Security
+
+- String durations with more than 32 parts are refused before Carbon parses
+  them. `CarbonInterval::fromString()` takes time quadratic in the number of
+  parts ([GHSA-5m4p-gmwq-gpww](https://github.com/advisories/GHSA-5m4p-gmwq-gpww)),
+  and Carbon 2 has no fixed release. Applications on Carbon 3 should update to
+  3.15.2 or later, which also fixes
+  [GHSA-2v85-79j8-g549](https://github.com/advisories/GHSA-2v85-79j8-g549).
+
 ## [3.50.0] - 2026-12-09
 
 ### Changed

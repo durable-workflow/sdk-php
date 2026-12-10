@@ -228,6 +228,7 @@ final class WorkflowDurationTest extends TestCase
         yield 'milliseconds round up' => ['1500 ms', 2];
         yield 'one microsecond rounds up' => ['1 µs', 1];
         yield 'zero' => ['0 seconds', 0];
+        yield 'thirty-two parts' => [str_repeat('1s ', 32), 32];
     }
 
     #[DataProvider('embeddedStrings')]
@@ -304,6 +305,9 @@ final class WorkflowDurationTest extends TestCase
         yield 'DateInterval days wrapping inside Carbon' => [self::withField(new DateInterval('PT0S'), 'd', 213503982334602), 'Invalid timer duration DateInterval P0Y0M213503982334602DT0H0M0S: it is too large.'];
         yield 'too many digits' => ['99999999999999999999 years', 'Invalid timer duration "99999999999999999999 years": it is too large.'];
         yield 'too many second digits' => ['1234567890123456 seconds', 'it is too large.'];
+        yield 'too many parts' => [str_repeat('0s ', 33).'1s', 'it has more than 32 parts.'];
+        yield 'many zero parts' => [str_repeat('0 seconds and ', 200).'1 second', 'it has more than 32 parts.'];
+        yield 'thousands of zero parts' => [str_repeat('0 seconds and ', 5000).'1 second', 'Invalid timer duration'];
         yield 'fractional month' => ['0.5 months', 'Invalid timer duration "0.5 months": the months part must be a whole number; Carbon would truncate its fraction.'];
         yield 'fractional year' => ['1.5 years', 'the years part must be a whole number'];
         yield 'fractional quarter' => ['1.5 quarters', 'the quarters part must be a whole number'];
