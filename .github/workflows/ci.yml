@@ -418,6 +418,7 @@ jobs:
           composer init --name=durable-workflow/framework-compat --no-interaction
           composer config repositories.sdk path "$GITHUB_WORKSPACE"
           if [ "$COMPAT_SCRIPT" = laravel.php ]; then
+            php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" composer.json
             bootstrap_arguments=()
             if [ "$FRAMEWORK_BOOTSTRAP" = existing_supported_lock ]; then
               # Model the established application named by the adoption contract.
@@ -579,6 +580,7 @@ jobs:
           composer init --name=durable-workflow/framework-compat --no-interaction
           composer config repositories.sdk path "$GITHUB_WORKSPACE"
           if [ "$COMPAT_SCRIPT" = laravel.php ]; then
+            php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" composer.json
             bootstrap_arguments=()
             if [ "$FRAMEWORK_BOOTSTRAP" = existing_supported_lock ]; then
               # Model the established application named by the adoption contract.
@@ -754,6 +756,7 @@ jobs:
           composer init --name=durable-workflow/framework-compat --no-interaction
           composer config repositories.sdk path "$GITHUB_WORKSPACE"
           if [ "$COMPAT_SCRIPT" = laravel.php ]; then
+            php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" composer.json
             bootstrap_arguments=()
             if [ "$FRAMEWORK_BOOTSTRAP" = existing_supported_lock ]; then
               # Model the established application named by the adoption contract.
@@ -929,6 +932,7 @@ jobs:
           composer init --name=durable-workflow/framework-compat --no-interaction
           composer config repositories.sdk path "$GITHUB_WORKSPACE"
           if [ "$COMPAT_SCRIPT" = laravel.php ]; then
+            php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" composer.json
             bootstrap_arguments=()
             if [ "$FRAMEWORK_BOOTSTRAP" = existing_supported_lock ]; then
               # Model the established application named by the adoption contract.
