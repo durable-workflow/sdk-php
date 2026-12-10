@@ -418,6 +418,7 @@ jobs:
           composer init --name=durable-workflow/framework-compat --no-interaction
           composer config repositories.sdk path "$GITHUB_WORKSPACE"
           if [ "$COMPAT_SCRIPT" = laravel.php ]; then
+            php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" composer.json
             bootstrap_arguments=()
             if [ "$FRAMEWORK_BOOTSTRAP" = existing_supported_lock ]; then
               # Model the established application named by the adoption contract.
@@ -458,6 +459,7 @@ jobs:
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
+          php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" "$application/composer.json"
           composer --working-dir="$application" require "$FRAMEWORK_EXERCISED_PACKAGE" \
             --with-all-dependencies --no-interaction --prefer-dist --no-progress
           php scripts/ci/assert-installed-version.php "$application" laravel/framework "$exercised_version"
@@ -579,6 +581,7 @@ jobs:
           composer init --name=durable-workflow/framework-compat --no-interaction
           composer config repositories.sdk path "$GITHUB_WORKSPACE"
           if [ "$COMPAT_SCRIPT" = laravel.php ]; then
+            php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" composer.json
             bootstrap_arguments=()
             if [ "$FRAMEWORK_BOOTSTRAP" = existing_supported_lock ]; then
               # Model the established application named by the adoption contract.
@@ -619,6 +622,7 @@ jobs:
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
+          php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" "$application/composer.json"
           composer --working-dir="$application" require "$FRAMEWORK_EXERCISED_PACKAGE" \
             --with-all-dependencies --no-interaction --prefer-dist --no-progress
           php scripts/ci/assert-installed-version.php "$application" laravel/framework "$exercised_version"
@@ -754,6 +758,7 @@ jobs:
           composer init --name=durable-workflow/framework-compat --no-interaction
           composer config repositories.sdk path "$GITHUB_WORKSPACE"
           if [ "$COMPAT_SCRIPT" = laravel.php ]; then
+            php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" composer.json
             bootstrap_arguments=()
             if [ "$FRAMEWORK_BOOTSTRAP" = existing_supported_lock ]; then
               # Model the established application named by the adoption contract.
@@ -794,6 +799,7 @@ jobs:
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
+          php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" "$application/composer.json"
           composer --working-dir="$application" require "$FRAMEWORK_EXERCISED_PACKAGE" \
             --with-all-dependencies --no-interaction --prefer-dist --no-progress
           php scripts/ci/assert-installed-version.php "$application" laravel/framework "$exercised_version"
@@ -929,6 +935,7 @@ jobs:
           composer init --name=durable-workflow/framework-compat --no-interaction
           composer config repositories.sdk path "$GITHUB_WORKSPACE"
           if [ "$COMPAT_SCRIPT" = laravel.php ]; then
+            php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" composer.json
             bootstrap_arguments=()
             if [ "$FRAMEWORK_BOOTSTRAP" = existing_supported_lock ]; then
               # Model the established application named by the adoption contract.
@@ -969,6 +976,7 @@ jobs:
           exercised_version="${FRAMEWORK_EXERCISED_PACKAGE#laravel/framework:}"
           composer create-project laravel/laravel:^13.0 "$application" \
             --no-interaction --prefer-dist --no-progress
+          php "$GITHUB_WORKSPACE/scripts/ci/allow-laravel-floor-advisories.php" "$application/composer.json"
           composer --working-dir="$application" require "$FRAMEWORK_EXERCISED_PACKAGE" \
             --with-all-dependencies --no-interaction --prefer-dist --no-progress
           php scripts/ci/assert-installed-version.php "$application" laravel/framework "$exercised_version"
