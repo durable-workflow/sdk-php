@@ -262,24 +262,12 @@ jobs:
           consumer="$SDK_PHP_SMOKE_CONSUMER"
           cd "$consumer"
           queue="php-published-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          # Set only the Server URL name the published quickstart contract presents.
-          url_variable="$(php -r '
-            $contract = json_decode(file_get_contents("vendor/durable-workflow/sdk/docs/quickstart-contract.json"),
-                true, flags: JSON_THROW_ON_ERROR);
-            $name = $contract["environment"]["runtime_url"] ?? null;
-            if (!in_array($name, ["DURABLE_WORKFLOW_SERVER_URL", "DURABLE_WORKFLOW_RUNTIME_URL"], true)) {
-                throw new RuntimeException("Published quickstart contract names no known Server URL variable.");
-            }
-            echo $name;
-          ')"
-          server_url="$DURABLE_WORKFLOW_SERVER_URL"
-          unset DURABLE_WORKFLOW_SERVER_URL DURABLE_WORKFLOW_RUNTIME_URL
-          export "$url_variable=$server_url"
+          export DURABLE_WORKFLOW_RUNTIME_URL="$DURABLE_WORKFLOW_SERVER_URL"
           export DURABLE_WORKFLOW_TASK_QUEUE="$queue"
           php -r '
             require "vendor/autoload.php";
             $client = new DurableWorkflow\Client(
-                getenv("DURABLE_WORKFLOW_SERVER_URL") ?: getenv("DURABLE_WORKFLOW_RUNTIME_URL"),
+                getenv("DURABLE_WORKFLOW_RUNTIME_URL"),
                 namespace: getenv("DURABLE_WORKFLOW_NAMESPACE"),
                 controlToken: getenv("DURABLE_WORKFLOW_CLIENT_TOKEN"),
             );
