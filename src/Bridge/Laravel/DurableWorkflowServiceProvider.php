@@ -49,7 +49,7 @@ final class DurableWorkflowServiceProvider extends ServiceProvider
                 $runtimeUrl = $values['runtime_url'] ?? null;
                 if (!is_string($runtimeUrl)) {
                     throw new \InvalidArgumentException(
-                        'Durable Workflow Laravel runtime_url must be a string. Set DURABLE_WORKFLOW_RUNTIME_URL to the Server origin or complete Cloud namespace runtime URL.',
+                        'Durable Workflow Laravel runtime_url must be a string. Set DURABLE_WORKFLOW_SERVER_URL (or its alias DURABLE_WORKFLOW_RUNTIME_URL) to the Server origin or complete Cloud namespace runtime URL.',
                     );
                 }
                 $values['endpoint'] = $runtimeUrl;

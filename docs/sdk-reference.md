@@ -186,7 +186,7 @@ Set the Server origin and namespace:
 
 ```bash
 # Self-hosted Server: pass the bare origin. The SDK appends one /api segment.
-export DURABLE_WORKFLOW_RUNTIME_URL='http://localhost:8080'
+export DURABLE_WORKFLOW_SERVER_URL='http://localhost:8080'
 export DURABLE_WORKFLOW_NAMESPACE='default'
 
 export DURABLE_WORKFLOW_TASK_QUEUE="php-quickstart-$(php -r 'echo bin2hex(random_bytes(8));')"
@@ -244,14 +244,17 @@ declare(strict_types=1);
     );
 })();
 
-function quickstartEnvironment(string $name): string
+/** Read the canonical variable, then each accepted alias in order. Empty values count as unset. */
+function quickstartEnvironment(string $name, string ...$aliases): string
 {
-    $value = getenv($name);
-    if (!is_string($value) || trim($value) === '') {
-        throw new RuntimeException("Set the {$name} environment variable before running this example.");
+    foreach ([$name, ...$aliases] as $candidate) {
+        $value = getenv($candidate);
+        if (is_string($value) && trim($value) !== '') {
+            return trim($value);
+        }
     }
 
-    return trim($value);
+    throw new RuntimeException("Set the {$name} environment variable before running this example.");
 }
 ```
 
@@ -294,8 +297,8 @@ final class GreetingActivities
 }
 
 $client = new Client(
-    quickstartEnvironment('DURABLE_WORKFLOW_RUNTIME_URL'),
-    namespace: quickstartEnvironment('DURABLE_WORKFLOW_NAMESPACE'),
+    quickstartEnvironment('DURABLE_WORKFLOW_SERVER_URL', 'DURABLE_WORKFLOW_RUNTIME_URL'),
+    namespace: quickstartEnvironment('DURABLE_WORKFLOW_NAMESPACE', 'DURABLE_WORKFLOW_RUNTIME_NAMESPACE'),
     workerToken: quickstartEnvironment('DURABLE_WORKFLOW_WORKER_TOKEN'),
 );
 
@@ -317,8 +320,8 @@ require __DIR__.'/bootstrap.php';
 use DurableWorkflow\Client;
 
 $client = new Client(
-    quickstartEnvironment('DURABLE_WORKFLOW_RUNTIME_URL'),
-    namespace: quickstartEnvironment('DURABLE_WORKFLOW_NAMESPACE'),
+    quickstartEnvironment('DURABLE_WORKFLOW_SERVER_URL', 'DURABLE_WORKFLOW_RUNTIME_URL'),
+    namespace: quickstartEnvironment('DURABLE_WORKFLOW_NAMESPACE', 'DURABLE_WORKFLOW_RUNTIME_NAMESPACE'),
     controlToken: quickstartEnvironment('DURABLE_WORKFLOW_CLIENT_TOKEN'),
 );
 
@@ -1495,7 +1498,7 @@ returns a fresh Client for the same runtime URI, namespace and protocol:
 ```php
 // lease-client.php: recreate the same HTTP/auth settings used by the Worker.
 return new DurableWorkflow\Client(
-    getenv('DURABLE_WORKFLOW_SERVER'),
+    getenv('DURABLE_WORKFLOW_SERVER_URL'),
     namespace: 'orders',
     workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN'),
     transport: new DurableWorkflow\Transport\Psr18Transport(
@@ -1549,9 +1552,21 @@ php artisan config:cache
 php artisan durable-workflow:work
 ```
 
-Set `DURABLE_WORKFLOW_RUNTIME_URL` to the Server base URL. Set
+Set `DURABLE_WORKFLOW_SERVER_URL` to the Server base URL. Set
 `DURABLE_WORKFLOW_NAMESPACE` and `DURABLE_WORKFLOW_TASK_QUEUE`, then choose shared-token
-or scoped authentication. Inject scoped credentials at the process boundary:
+or scoped authentication. Each setting reads its canonical name first, then its
+aliases in order. An empty value counts as unset, and a value written directly in
+`config/durable-workflow.php` wins over the environment:
+
+| Setting | Canonical name | Accepted aliases, in order | Laravel default |
+| --- | --- | --- | --- |
+| Server URL | `DURABLE_WORKFLOW_SERVER_URL` | `DURABLE_WORKFLOW_RUNTIME_URL` | `http://localhost:8080` |
+| Worker token | `DURABLE_WORKFLOW_WORKER_TOKEN` | `DURABLE_WORKFLOW_AUTH_TOKEN`, then `DURABLE_WORKFLOW_TOKEN` | none |
+| Client token | `DURABLE_WORKFLOW_CLIENT_TOKEN` | `DURABLE_WORKFLOW_AUTH_TOKEN`, then `DURABLE_WORKFLOW_TOKEN` | none |
+| Namespace | `DURABLE_WORKFLOW_NAMESPACE` | `DURABLE_WORKFLOW_RUNTIME_NAMESPACE` | `default` |
+| Task queue | `DURABLE_WORKFLOW_TASK_QUEUE` | none | `default` |
+
+Inject scoped credentials at the process boundary:
 
 | Laravel process | Inject | Do not inject |
 | --- | --- | --- |
@@ -1561,7 +1576,8 @@ or scoped authentication. Inject scoped credentials at the process boundary:
 The service provider gives the injectable application interfaces only the client
 credential and creates a separate worker client only for the worker factory.
 For a self-hosted deployment that uses one credential for both roles, inject
-`DURABLE_WORKFLOW_TOKEN` instead. Supply secret values through the deployment
+`DURABLE_WORKFLOW_AUTH_TOKEN` (or its alias `DURABLE_WORKFLOW_TOKEN`) instead. A
+role-specific token overrides the shared token for that role. Supply secret values through the deployment
 platform's process environment or secret store, not a generated configuration
 file or a committed `.env` file.
 
@@ -1631,7 +1647,7 @@ autowired services:
 ```yaml
 # config/packages/durable_workflow.yaml
 durable_workflow:
-  endpoint: '%env(DURABLE_WORKFLOW_RUNTIME_URL)%'
+  endpoint: '%env(DURABLE_WORKFLOW_SERVER_URL)%'
   namespace: '%env(DURABLE_WORKFLOW_NAMESPACE)%'
   task_queue: '%env(DURABLE_WORKFLOW_TASK_QUEUE)%'
   credentials:
@@ -1648,7 +1664,7 @@ processes. Inject `DURABLE_WORKFLOW_WORKER_TOKEN` only into the process running
 opposite scoped credential unset. The Bundle binds the public autowired client
 to the client credential and gives its private worker client only the worker
 credential. Self-hosted deployments can instead set `credentials.token` from
-`DURABLE_WORKFLOW_TOKEN` and inject that shared credential into both
+`DURABLE_WORKFLOW_AUTH_TOKEN` and inject that shared credential into both
 processes. Keep values in the deployment platform's environment or secret store,
 not YAML, generated container files, or committed environment files.
 

@@ -2,15 +2,32 @@
 
 declare(strict_types=1);
 
+use DurableWorkflow\Bridge\Laravel\EnvironmentVariables;
+
+// Each setting reads its canonical environment name first, then any alias, then the
+// default. An empty value counts as unset. A value written here directly wins.
 return [
     // Server origin or complete Cloud runtime base URI. Do not append /api.
-    'runtime_url' => env('DURABLE_WORKFLOW_RUNTIME_URL', 'http://localhost:8080'),
-    'namespace' => env('DURABLE_WORKFLOW_NAMESPACE', 'default'),
-    'task_queue' => env('DURABLE_WORKFLOW_TASK_QUEUE', 'default'),
+    // DURABLE_WORKFLOW_RUNTIME_URL is an accepted alias of DURABLE_WORKFLOW_SERVER_URL.
+    'runtime_url' => EnvironmentVariables::first(
+        env('DURABLE_WORKFLOW_SERVER_URL'),
+        env('DURABLE_WORKFLOW_RUNTIME_URL'),
+        'http://localhost:8080',
+    ),
+    // DURABLE_WORKFLOW_RUNTIME_NAMESPACE is an accepted alias of DURABLE_WORKFLOW_NAMESPACE.
+    'namespace' => EnvironmentVariables::first(
+        env('DURABLE_WORKFLOW_NAMESPACE'),
+        env('DURABLE_WORKFLOW_RUNTIME_NAMESPACE'),
+        'default',
+    ),
+    'task_queue' => EnvironmentVariables::first(env('DURABLE_WORKFLOW_TASK_QUEUE'), 'default'),
 
     // Credentials intentionally are not configuration values. The service provider
     // reads them from the process environment when it constructs each role client,
     // keeping secrets out of the artifact produced by `php artisan config:cache`.
+    // The application client reads DURABLE_WORKFLOW_CLIENT_TOKEN and the worker reads
+    // DURABLE_WORKFLOW_WORKER_TOKEN. Either falls back to the shared
+    // DURABLE_WORKFLOW_AUTH_TOKEN, then to its alias DURABLE_WORKFLOW_TOKEN.
 
     'discover' => [
         app_path('Workflows'),

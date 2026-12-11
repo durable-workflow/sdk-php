@@ -33,8 +33,8 @@ final class OrderMessageInboxWorkflow
 }
 
 $client = new Client(
-    quickstartEnvironment('DURABLE_WORKFLOW_RUNTIME_URL'),
-    namespace: quickstartEnvironment('DURABLE_WORKFLOW_NAMESPACE'),
+    quickstartEnvironment('DURABLE_WORKFLOW_SERVER_URL', 'DURABLE_WORKFLOW_RUNTIME_URL'),
+    namespace: quickstartEnvironment('DURABLE_WORKFLOW_NAMESPACE', 'DURABLE_WORKFLOW_RUNTIME_NAMESPACE'),
     workerToken: quickstartEnvironment('DURABLE_WORKFLOW_WORKER_TOKEN'),
 );
 

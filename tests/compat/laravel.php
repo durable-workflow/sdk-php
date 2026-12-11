@@ -261,6 +261,21 @@ if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_
         throw new RuntimeException('Laravel did not use the shared service queue default.');
     }
 }
+if (class_exists(\DurableWorkflow\Bridge\Laravel\EnvironmentVariables::class)) {
+    // Real Laravel env(): canonical beats alias and an empty value counts as unset.
+    putenv('DURABLE_WORKFLOW_SERVER_URL=http://canonical.example:8080');
+    putenv('DURABLE_WORKFLOW_RUNTIME_URL=http://alias.example:8080');
+    putenv('DURABLE_WORKFLOW_NAMESPACE=');
+    putenv('DURABLE_WORKFLOW_RUNTIME_NAMESPACE=alias-namespace');
+    $resolved = require dirname(__DIR__, 2).'/resources/laravel/durable-workflow.php';
+    if ($resolved['runtime_url'] !== 'http://canonical.example:8080' || $resolved['namespace'] !== 'alias-namespace') {
+        throw new RuntimeException('Laravel configuration did not resolve canonical names before aliases.');
+    }
+    putenv('DURABLE_WORKFLOW_RUNTIME_URL');
+    putenv('DURABLE_WORKFLOW_NAMESPACE');
+    putenv('DURABLE_WORKFLOW_RUNTIME_NAMESPACE');
+    // DURABLE_WORKFLOW_SERVER_URL stays set: the explicit runtime_url below must win over it.
+}
 $app->instance('config', new Repository(['durable-workflow' => $values]));
 $app->instance(LaravelGreetingPrefix::class, new LaravelGreetingPrefix('hello from Laravel'));
 $app->instance(CompatAuditSink::class, new CompatAuditSink());
@@ -287,6 +302,10 @@ if ($app->resolved(Client::class)
     throw new RuntimeException('Laravel interface injection eagerly resolved the application client.');
 }
 $registeredClient = $app->make(Client::class);
+if ($app->make(\DurableWorkflow\Bridge\ServiceConfiguration::class)->endpoint !== 'http://localhost:8080') {
+    throw new RuntimeException('Laravel explicit runtime_url configuration did not win over the environment.');
+}
+putenv('DURABLE_WORKFLOW_SERVER_URL');
 $handle = $applicationService->client->workflowHandle('laravel-interface-probe');
 $handleClient = (new ReflectionClass($handle))->getProperty('client')->getValue($handle);
 if (!$handleClient instanceof Client || $handleClient !== $registeredClient) {

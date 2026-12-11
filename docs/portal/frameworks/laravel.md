@@ -202,11 +202,12 @@ The SDK can be installed while v1 remains present and draining.
    task queue, then cache configuration and the discovered handlers:
 
    ```bash
-   export DURABLE_WORKFLOW_RUNTIME_URL='https://runtime.example'
+   export DURABLE_WORKFLOW_SERVER_URL='https://runtime.example'
    export DURABLE_WORKFLOW_NAMESPACE='orders'
    export DURABLE_WORKFLOW_TASK_QUEUE='orders-service'
 
-   env -u DURABLE_WORKFLOW_TOKEN \
+   env -u DURABLE_WORKFLOW_AUTH_TOKEN \
+     -u DURABLE_WORKFLOW_TOKEN \
      -u DURABLE_WORKFLOW_CLIENT_TOKEN \
      -u DURABLE_WORKFLOW_WORKER_TOKEN \
      php artisan optimize
@@ -310,10 +311,33 @@ invocation. Set `DURABLE_WORKFLOW_WORKER_ID` for a stable worker identity, or
 override it with `--worker-id`. The `durable-workflow:worker` alias is
 deprecated and remains available in this major version.
 
-For a separate runtime, set `DURABLE_WORKFLOW_RUNTIME_URL` and use
+For a separate runtime, set `DURABLE_WORKFLOW_SERVER_URL` and use
 `DURABLE_WORKFLOW_CLIENT_TOKEN` for the application and
 `DURABLE_WORKFLOW_WORKER_TOKEN` for the worker, or set a shared
-`DURABLE_WORKFLOW_TOKEN` for a self-hosted runtime that uses one credential.
+`DURABLE_WORKFLOW_AUTH_TOKEN` for a self-hosted runtime that uses one credential.
+
+### Environment variables
+
+The Laravel integration reads the same environment names as every other
+first-party Durable Workflow SDK. Each setting reads its canonical name first,
+then its aliases in order. An empty value counts as unset. A value written
+directly in `config/durable-workflow.php` wins over the environment.
+
+| Setting | Canonical name | Accepted aliases, in order | Laravel default |
+| --- | --- | --- | --- |
+| Server URL | `DURABLE_WORKFLOW_SERVER_URL` | `DURABLE_WORKFLOW_RUNTIME_URL` | `http://localhost:8080` |
+| Worker token | `DURABLE_WORKFLOW_WORKER_TOKEN` | `DURABLE_WORKFLOW_AUTH_TOKEN`, then `DURABLE_WORKFLOW_TOKEN` | none |
+| Client token | `DURABLE_WORKFLOW_CLIENT_TOKEN` | `DURABLE_WORKFLOW_AUTH_TOKEN`, then `DURABLE_WORKFLOW_TOKEN` | none |
+| Namespace | `DURABLE_WORKFLOW_NAMESPACE` | `DURABLE_WORKFLOW_RUNTIME_NAMESPACE` | `default` |
+| Task queue | `DURABLE_WORKFLOW_TASK_QUEUE` | none | `default` |
+
+The shared `DURABLE_WORKFLOW_AUTH_TOKEN` serves both roles, and a role-specific
+token overrides it for that role. Credentials are read from the process
+environment when each role's client is built, never from cached configuration.
+The aliases stay supported. A configuration published by an earlier release
+keeps reading the names it was published with; republish it, or copy the
+`runtime_url` and `namespace` entries from the package configuration, to read
+the canonical names.
 
 ## Build the service-mode form as Laravel services
 

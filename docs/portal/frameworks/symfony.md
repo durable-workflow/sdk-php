@@ -37,7 +37,7 @@ it starts.
 ```yaml
 # config/packages/durable_workflow.yaml
 durable_workflow:
-  endpoint: '%env(DURABLE_WORKFLOW_RUNTIME_URL)%'
+  endpoint: '%env(DURABLE_WORKFLOW_SERVER_URL)%'
   namespace: '%env(DURABLE_WORKFLOW_NAMESPACE)%'
   task_queue: '%env(DURABLE_WORKFLOW_TASK_QUEUE)%'
   credentials:
@@ -45,7 +45,7 @@ durable_workflow:
     worker_token: '%env(default::DURABLE_WORKFLOW_WORKER_TOKEN)%'
 ```
 
-Use a bare self-hosted Server origin. Inject the control token only into application processes and the worker token only into the Console worker. A local Server can instead use one `credentials.token` value sourced from `DURABLE_WORKFLOW_TOKEN`.
+Use a bare self-hosted Server origin. Inject the control token only into application processes and the worker token only into the Console worker. A local Server can instead use one `credentials.token` value sourced from `DURABLE_WORKFLOW_AUTH_TOKEN`. These are the canonical names every first-party SDK reads; the Bundle uses whatever values this configuration passes it.
 
 Set optional `durable_workflow.request_timeout_seconds: 5.0` for the application
 control client. Omitting it uses the SDK's 60-second total HTTP request deadline.

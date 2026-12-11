@@ -22,13 +22,13 @@ This is convenient for a local self-hosted Server. It gives control and worker r
 
 ```php
 $controlClient = new Client(
-    getenv('DURABLE_WORKFLOW_RUNTIME_URL'),
+    getenv('DURABLE_WORKFLOW_SERVER_URL'),
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE') ?: 'default',
     controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: null,
 );
 
 $workerClient = new Client(
-    getenv('DURABLE_WORKFLOW_RUNTIME_URL'),
+    getenv('DURABLE_WORKFLOW_SERVER_URL'),
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE') ?: 'default',
     workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: null,
 );

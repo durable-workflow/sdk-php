@@ -98,7 +98,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Worker;
 
 $client = new Client(
-    getenv('DURABLE_WORKFLOW_RUNTIME_URL'),
+    getenv('DURABLE_WORKFLOW_SERVER_URL'),
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE'),
     workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN'),
 );
@@ -112,7 +112,7 @@ Start the workflow from a client process using a client-role credential:
 
 ```php
 $client = new Client(
-    getenv('DURABLE_WORKFLOW_RUNTIME_URL'),
+    getenv('DURABLE_WORKFLOW_SERVER_URL'),
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE'),
     controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN'),
 );
@@ -133,6 +133,25 @@ worker credentials in separate processes.
 The complete [plain PHP quickstart](https://php.durable-workflow.com/getting-started/first-workflow/)
 includes the three runnable files, environment setup, expected output, and
 common failure diagnostics.
+
+## Environment Variables
+
+Every first-party Durable Workflow SDK reads the same environment names. The
+Laravel integration resolves them for you; a plain `Client` takes the values you
+pass it in code. Each setting reads its canonical name first, then its aliases
+in order. An empty value counts as unset, and explicit configuration always
+wins over the environment.
+
+| Setting | Canonical name | Accepted aliases, in order | Laravel default |
+| --- | --- | --- | --- |
+| Server URL | `DURABLE_WORKFLOW_SERVER_URL` | `DURABLE_WORKFLOW_RUNTIME_URL` | `http://localhost:8080` |
+| Worker token | `DURABLE_WORKFLOW_WORKER_TOKEN` | `DURABLE_WORKFLOW_AUTH_TOKEN`, then `DURABLE_WORKFLOW_TOKEN` | none |
+| Client token | `DURABLE_WORKFLOW_CLIENT_TOKEN` | `DURABLE_WORKFLOW_AUTH_TOKEN`, then `DURABLE_WORKFLOW_TOKEN` | none |
+| Namespace | `DURABLE_WORKFLOW_NAMESPACE` | `DURABLE_WORKFLOW_RUNTIME_NAMESPACE` | `default` |
+| Task queue | `DURABLE_WORKFLOW_TASK_QUEUE` | none | `default` |
+
+The shared `DURABLE_WORKFLOW_AUTH_TOKEN` serves both roles; a role-specific
+token overrides it for that role. The aliases remain supported.
 
 ## Capabilities
 

@@ -415,7 +415,7 @@ use the quickstart's [bootstrap](https://github.com/durable-workflow/sdk-php/blo
 Copy those three files beside the `vendor/` directory of your Composer project.
 Use an SDK release containing `startChildWorkflow()` and a Server advertising
 `child_workflow_start_turn`. The same runtime URL and namespace must be available
-to both processes. Set `DURABLE_WORKFLOW_RUNTIME_URL`,
+to both processes. Set `DURABLE_WORKFLOW_SERVER_URL`,
 `DURABLE_WORKFLOW_NAMESPACE`, and `DURABLE_WORKFLOW_TASK_QUEUE` in both terminals.
 Set `DURABLE_WORKFLOW_WORKER_TOKEN` in the worker terminal and
 `DURABLE_WORKFLOW_CLIENT_TOKEN` in the client terminal, using their respective

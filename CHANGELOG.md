@@ -14,6 +14,40 @@ project follows [Semantic Versioning](https://semver.org/).
   workflow starts: an omitted timeout gets the maximum and a larger one is
   clamped. On update, the default `false` leaves a maximum unchanged, `null`
   clears it, and a positive integer up to 3,153,600,000 sets it.
+- The Laravel integration reads the canonical environment names shared by every
+  first-party SDK (durable-workflow/.github#621): `DURABLE_WORKFLOW_SERVER_URL`,
+  `DURABLE_WORKFLOW_NAMESPACE`, `DURABLE_WORKFLOW_TASK_QUEUE`,
+  `DURABLE_WORKFLOW_CLIENT_TOKEN`, `DURABLE_WORKFLOW_WORKER_TOKEN` and the shared
+  `DURABLE_WORKFLOW_AUTH_TOKEN`. Every name read before stays supported as an
+  alias: `DURABLE_WORKFLOW_RUNTIME_URL` for the Server URL and
+  `DURABLE_WORKFLOW_TOKEN` for the shared token. `DURABLE_WORKFLOW_RUNTIME_NAMESPACE`
+  is a new alias for the namespace. An empty value counts as unset, and a value
+  written directly in `config/durable-workflow.php` still wins over the
+  environment. `DurableWorkflow\Bridge\Laravel\EnvironmentVariables` lists the
+  names in precedence order. A configuration published by an earlier release keeps
+  reading the names it was published with; republish it, or copy its `runtime_url`
+  and `namespace` entries from the package configuration, to read the canonical
+  names. The plain PHP examples also accept the canonical Server URL and namespace
+  names.
+
+### Changed
+
+- Laravel precedence when a canonical name and its alias are both set: the
+  canonical name wins. `DURABLE_WORKFLOW_SERVER_URL` now beats
+  `DURABLE_WORKFLOW_RUNTIME_URL`, and `DURABLE_WORKFLOW_AUTH_TOKEN` beats
+  `DURABLE_WORKFLOW_TOKEN`. Before, a published configuration read only
+  `DURABLE_WORKFLOW_RUNTIME_URL`. A role-specific token now overrides the shared
+  token for its role, so `DURABLE_WORKFLOW_CLIENT_TOKEN` or
+  `DURABLE_WORKFLOW_WORKER_TOKEN` set together with `DURABLE_WORKFLOW_TOKEN` (or
+  `DURABLE_WORKFLOW_AUTH_TOKEN`) is accepted instead of refused with "Configure
+  either the self-hosted shared Durable Workflow token or scoped client and
+  worker tokens, not both." That role uses only its own token, and the other role
+  uses the shared token. A shadowed alias must still hold a valid credential.
+  Applications that set only one name per setting see no change.
+- An empty `DURABLE_WORKFLOW_RUNTIME_URL`, `DURABLE_WORKFLOW_NAMESPACE` or
+  `DURABLE_WORKFLOW_TASK_QUEUE` in the package configuration now falls back to
+  the next name or the default instead of being passed through as an empty
+  setting that fails validation.
 
 ### Security
 

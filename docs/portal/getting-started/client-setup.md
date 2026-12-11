@@ -24,13 +24,13 @@ Pass the Server base URL. The SDK appends its own `/api` paths.
 use DurableWorkflow\Client;
 
 $controlClient = new Client(
-    getenv('DURABLE_WORKFLOW_RUNTIME_URL') ?: 'http://localhost:8080',
+    getenv('DURABLE_WORKFLOW_SERVER_URL') ?: 'http://localhost:8080',
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE') ?: 'default',
     controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: null,
 );
 
 $workerClient = new Client(
-    getenv('DURABLE_WORKFLOW_RUNTIME_URL') ?: 'http://localhost:8080',
+    getenv('DURABLE_WORKFLOW_SERVER_URL') ?: 'http://localhost:8080',
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE') ?: 'default',
     workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: null,
 );

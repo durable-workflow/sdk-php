@@ -265,6 +265,10 @@ final class StaticCredentialCases
                 'options' => [$mode => $this->fixture->value('scalar-ordinary')], 'process' => [], 'expected' => 'preserve',
                 'output' => ['credential_role' => $mode], 'setting' => null];
         }
+        yield ['id' => 'control-process-mode-worker-overrides-shared', 'target' => 'ProcessRole', 'role' => 'worker',
+            'plane' => 'worker', 'options' => ['shared' => $this->fixture->value('scalar-upper-case'),
+                'worker' => $this->fixture->value('scalar-ordinary')], 'process' => [], 'expected' => 'preserve',
+            'output' => ['credential_role' => 'worker'], 'setting' => null];
         foreach ([['ServiceConfiguration', 'control'], ['ServiceConfiguration', 'worker'],
             ['ServiceConfigurationAlias', 'control'], ['ProcessCredentialResolver', 'control'],
             ['ProcessCredentialResolver', 'worker']] as [$target, $plane]) {
@@ -283,6 +287,15 @@ final class StaticCredentialCases
         $ordinary = $this->fixture->value('scalar-ordinary');
         yield ['id' => 'control-opposite-only', 'target' => $target, 'role' => $opposite, 'plane' => $plane,
             'options' => [$opposite => $ordinary], 'process' => [], 'expected' => 'role-refusal', 'output' => [], 'setting' => null];
+        $environment = $target === 'ProcessCredentialResolver'
+            || (StaticCredentialFrameworkProbe::targets()[$target]['framework'] ?? null) === 'laravel';
+        if ($environment) {
+            // Environment resolution: the role-specific token overrides the shared token.
+            yield ['id' => 'control-role-overrides-shared', 'target' => $target, 'role' => $plane, 'plane' => $plane,
+                'options' => ['shared' => $this->fixture->value('scalar-upper-case'), $plane => $ordinary], 'process' => [],
+                'expected' => 'preserve', 'output' => ['Authorization' => 'Bearer '.$ordinary], 'setting' => null];
+            return;
+        }
         yield ['id' => 'control-existing-mode', 'target' => $target, 'role' => $plane, 'plane' => $plane,
             'options' => ['shared' => $ordinary, $plane => $ordinary], 'process' => [],
             'expected' => 'mode-refusal', 'output' => [], 'setting' => null];
