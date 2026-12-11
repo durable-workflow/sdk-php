@@ -230,9 +230,11 @@ final class LaravelEnvironmentVariablesTest extends TestCase
     {
         putenv('DURABLE_WORKFLOW_AUTH_TOKEN=auth');
         $transport = new FakeTransport([['version' => '3.33.2']]);
+        $unexpectedFallback = static function (): never {
+            self::fail('The canonical shared token was replaced by the development credential.');
+        };
         ProcessCredentialResolver::applicationClient(self::configuration('http://localhost:8080'), $transport, 'local',
-            static fn (): never => self::fail('The canonical shared token was replaced by the development credential.'))
-            ->clusterInfo();
+            $unexpectedFallback)->clusterInfo();
 
         self::assertSame('Bearer auth', $transport->requests[0]['headers']['Authorization']);
     }
