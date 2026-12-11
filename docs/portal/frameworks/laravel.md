@@ -17,8 +17,8 @@ next:
   <div class="choice"><h3>Self-hosted Server</h3><p><code>durable-workflow/sdk</code> connects the same Laravel application structure to a separately operated namespace. The Laravel bridge keeps container resolution, configuration, Artisan, logging, events, and testing.</p></div>
 </div>
 
-The service-mode bridge supports Laravel 12.74.0 and 13.44.1, and later
-releases of each major (`^12.74.0|^13.44.1`). The Laravel bridge requires PHP
+The service-mode bridge supports Laravel 12.77.0 and 13.46.0, and later
+releases of each major (`^12.77.0|^13.46.0`). The Laravel bridge requires PHP
 8.2 or newer, with PHP 8.3 or newer for Laravel 13. These Laravel floors include
 the November security fixes:
 

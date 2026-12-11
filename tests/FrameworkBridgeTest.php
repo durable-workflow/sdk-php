@@ -292,7 +292,7 @@ final class FrameworkBridgeTest extends TestCase
             $manifest['extra']['laravel']['providers'],
         );
         self::assertSame(
-            '^12.74.0|^13.44.1',
+            '^12.77.0|^13.46.0',
             $manifest['extra']['durable-workflow']['frameworks']['laravel'],
         );
         self::assertSame('^6.4|^7.0|^8.0', $manifest['extra']['durable-workflow']['frameworks']['symfony']);

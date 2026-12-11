@@ -58,6 +58,18 @@ project follows [Semantic Versioning](https://semver.org/).
   3.15.2 or later, which also fixes
   [GHSA-2v85-79j8-g549](https://github.com/advisories/GHSA-2v85-79j8-g549).
 
+### Upgrade
+
+- The Laravel bridge requires Laravel 12.77.0 or later on the 12.x line, or
+  13.46.0 or later on the 13.x line (`^12.77.0|^13.46.0`). These releases fix
+  the framework's December advisories, including `distinct` validation,
+  trusted-proxy `X-Forwarded-Prefix` handling, validation message memory use,
+  `enforceSameOrigin()` redirects and the `whereRelation()` operator injection
+  ([GHSA-4829-mfp9-g3rr](https://github.com/advisories/GHSA-4829-mfp9-g3rr)).
+  Upgrade Laravel before updating the SDK in an application using the bridge.
+  Embedded-to-service transitions need Workflow 2.51.1 or later, which
+  publishes the same floors.
+
 ## [3.50.0] - 2026-12-09
 
 ### Changed
