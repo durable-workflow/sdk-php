@@ -19,7 +19,7 @@ final class LaravelRuntimeCredentialsTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['DURABLE_WORKFLOW_TOKEN', 'DURABLE_WORKFLOW_CLIENT_TOKEN', 'DURABLE_WORKFLOW_WORKER_TOKEN',
+        foreach (['DURABLE_WORKFLOW_AUTH_TOKEN', 'DURABLE_WORKFLOW_TOKEN', 'DURABLE_WORKFLOW_CLIENT_TOKEN', 'DURABLE_WORKFLOW_WORKER_TOKEN',
             'DURABLE_WORKFLOW_PROCESS_ROLE', 'DURABLE_WORKFLOW_PROCESS_TOKEN'] as $name) {
             $this->ambient[$name] = getenv($name);
             putenv($name);
@@ -96,6 +96,7 @@ final class LaravelRuntimeCredentialsTest extends TestCase
             self::assertStringContainsString('http://127.0.0.1:8080', $error->getMessage());
             self::assertStringContainsString('namespace example', $error->getMessage());
             self::assertStringContainsString('DURABLE_WORKFLOW_CLIENT_TOKEN', $error->getMessage());
+            self::assertStringContainsString('DURABLE_WORKFLOW_AUTH_TOKEN', $error->getMessage());
             self::assertStringContainsString('dw server:start-dev command uses dev-token', $error->getMessage());
         }
     }
@@ -132,6 +133,7 @@ final class LaravelRuntimeCredentialsTest extends TestCase
             self::assertTrue($error->isTransientConnectionFailure());
             self::assertStringContainsString('http://localhost:8081', $error->getMessage());
             self::assertStringContainsString('dw server:start-dev', $error->getMessage());
+            self::assertStringContainsString('DURABLE_WORKFLOW_SERVER_URL', $error->getMessage());
             self::assertStringContainsString('DURABLE_WORKFLOW_RUNTIME_URL', $error->getMessage());
         }
     }

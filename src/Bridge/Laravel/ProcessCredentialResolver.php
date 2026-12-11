@@ -11,12 +11,14 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Transport\Transport;
 use InvalidArgumentException;
 
-/** Resolves role credentials only when a Laravel client is constructed. */
+/**
+ * Resolves role credentials only when a Laravel client is constructed.
+ *
+ * Each role reads its own token first, then the shared DURABLE_WORKFLOW_AUTH_TOKEN,
+ * then its alias DURABLE_WORKFLOW_TOKEN. Empty values count as unset.
+ */
 final class ProcessCredentialResolver
 {
-    private const SHARED_TOKEN = 'DURABLE_WORKFLOW_TOKEN';
-    private const CLIENT_TOKEN = 'DURABLE_WORKFLOW_CLIENT_TOKEN';
-    private const WORKER_TOKEN = 'DURABLE_WORKFLOW_WORKER_TOKEN';
     private const PROCESS_ROLE = 'DURABLE_WORKFLOW_PROCESS_ROLE';
     private const PROCESS_TOKEN = 'DURABLE_WORKFLOW_PROCESS_TOKEN';
 
@@ -27,18 +29,18 @@ final class ProcessCredentialResolver
         ?Closure $onDevelopmentFallback = null,
     ): Client {
         [$token, $clientToken, $workerToken] = self::credentials($configuration, $environment, $onDevelopmentFallback);
-        self::assertAuthenticationMode($token, $clientToken, $workerToken);
         if ($token === null && $clientToken === null && $workerToken !== null) {
             throw new InvalidArgumentException(
                 'A client credential is required for the Laravel application client. Configure the self-hosted shared token or scoped client token.',
             );
         }
 
+        // The role-specific token overrides the shared token for this role.
         return (new Client(
             $configuration->endpoint,
             namespace: $configuration->namespace,
             transport: $transport,
-            token: $token,
+            token: $clientToken === null ? $token : null,
             controlToken: $clientToken,
         ))->withTransportFailureMessage(static fn (int $status): ?string => RuntimeDiagnostics::message($configuration, 'client', $status));
     }
@@ -50,43 +52,48 @@ final class ProcessCredentialResolver
         ?Closure $onDevelopmentFallback = null,
     ): Client {
         [$token, $clientToken, $workerToken] = self::credentials($configuration, $environment, $onDevelopmentFallback);
-        self::assertAuthenticationMode($token, $clientToken, $workerToken);
         if ($token === null && $workerToken === null && $clientToken !== null) {
             throw new InvalidArgumentException(
                 'A worker credential is required for the Laravel worker client. Configure the self-hosted shared token or scoped worker token.',
             );
         }
 
+        // The role-specific token overrides the shared token for this role.
         return (new Client(
             $configuration->endpoint,
             namespace: $configuration->namespace,
             transport: $transport,
-            token: $token,
+            token: $workerToken === null ? $token : null,
             workerToken: $workerToken,
         ))->withTransportFailureMessage(static fn (int $status): ?string => RuntimeDiagnostics::message($configuration, 'worker', $status));
     }
 
     public static function workerCredentialRole(?ServiceConfiguration $configuration = null, ?string $environment = null): string
     {
-        [$token, $clientToken, $workerToken] = self::credentials($configuration, $environment);
-        self::assertAuthenticationMode($token, $clientToken, $workerToken);
+        [$token, , $workerToken] = self::credentials($configuration, $environment);
 
-        return $token === null ? 'worker' : 'shared';
+        return $token !== null && $workerToken === null ? 'shared' : 'worker';
     }
 
     /**
      * @param (\Closure(ServiceConfiguration): void)|null $onDevelopmentFallback
-     * @return array{?string, ?string, ?string}
+     * @return array{?string, ?string, ?string} the shared, client and worker tokens
      */
     private static function credentials(
         ?ServiceConfiguration $configuration = null,
         ?string $environment = null,
         ?Closure $onDevelopmentFallback = null,
     ): array {
+        // Every configured credential is validated, including a shadowed alias.
+        $shared = null;
+        foreach (EnvironmentVariables::SHARED_TOKEN as $name) {
+            $value = self::credential($name);
+            $shared ??= $value;
+        }
         $credentials = [
-            self::credential(self::SHARED_TOKEN),
-            self::credential(self::CLIENT_TOKEN),
-            self::credential(self::WORKER_TOKEN),
+            $shared,
+            self::credential(EnvironmentVariables::CLIENT_TOKEN),
+            self::credential(EnvironmentVariables::WORKER_TOKEN),
         ];
         $processRole = self::credential(self::PROCESS_ROLE);
         $processToken = self::credential(self::PROCESS_TOKEN);
@@ -131,18 +138,6 @@ final class ProcessCredentialResolver
         }
 
         return $value;
-    }
-
-    private static function assertAuthenticationMode(
-        ?string $token,
-        ?string $clientToken,
-        ?string $workerToken,
-    ): void {
-        if ($token !== null && ($clientToken !== null || $workerToken !== null)) {
-            throw new InvalidArgumentException(
-                'Configure either the self-hosted shared Durable Workflow token or scoped client and worker tokens, not both.',
-            );
-        }
     }
 
     private function __construct()

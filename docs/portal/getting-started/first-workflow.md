@@ -51,7 +51,7 @@ docker run -d --name durable-workflow-php-server \
   "$DW_SERVER_IMAGE"
 
 until curl -sf http://localhost:8080/api/ready >/dev/null; do sleep 1; done
-export DURABLE_WORKFLOW_RUNTIME_URL='{{ release.quickstart.runtime_targets.server.client_input }}'
+export DURABLE_WORKFLOW_SERVER_URL='{{ release.quickstart.runtime_targets.server.client_input }}'
 export DURABLE_WORKFLOW_NAMESPACE='{{ release.quickstart.runtime_targets.server.namespace_input }}'
 export DURABLE_WORKFLOW_CLIENT_TOKEN="$DW_AUTH_TOKEN"
 export DURABLE_WORKFLOW_WORKER_TOKEN="$DW_AUTH_TOKEN"

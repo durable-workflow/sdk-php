@@ -37,14 +37,16 @@ final class RuntimeDiagnostics
         $namespace = $configuration->namespace;
         if ($status === 0) {
             return "Cannot connect to Durable Workflow at {$url} for namespace {$namespace}. "
-                .'Start the local runtime with dw server:start-dev or set DURABLE_WORKFLOW_RUNTIME_URL.';
+                .'Start the local runtime with dw server:start-dev or set DURABLE_WORKFLOW_SERVER_URL '
+                .'(or its alias DURABLE_WORKFLOW_RUNTIME_URL).';
         }
 
         $variable = $role === 'worker' ? 'DURABLE_WORKFLOW_WORKER_TOKEN' : 'DURABLE_WORKFLOW_CLIENT_TOKEN';
         $hint = self::isLoopback($configuration->endpoint) ? ' The dw server:start-dev command uses dev-token.' : '';
 
         return "Durable Workflow authentication failed (HTTP {$status}) for the Laravel {$role} at {$url} "
-            ."in namespace {$namespace}. Set {$variable} or verify DURABLE_WORKFLOW_TOKEN for a shared credential."
+            ."in namespace {$namespace}. Set {$variable} or verify DURABLE_WORKFLOW_AUTH_TOKEN "
+            .'(or its alias DURABLE_WORKFLOW_TOKEN) for a shared credential.'
             .$hint;
     }
 }

@@ -324,6 +324,7 @@ final class FrameworkBridgeTest extends TestCase
         );
 
         foreach ([
+            'DURABLE_WORKFLOW_AUTH_TOKEN',
             'DURABLE_WORKFLOW_TOKEN',
             'DURABLE_WORKFLOW_CLIENT_TOKEN',
             'DURABLE_WORKFLOW_CONTROL_TOKEN',
@@ -331,8 +332,10 @@ final class FrameworkBridgeTest extends TestCase
         ] as $environmentVariable) {
             self::assertStringNotContainsString("env('{$environmentVariable}'", $configuration);
         }
+        self::assertStringContainsString("env('DURABLE_WORKFLOW_SERVER_URL'", $configuration);
         self::assertStringContainsString("env('DURABLE_WORKFLOW_RUNTIME_URL'", $configuration);
         self::assertStringContainsString("env('DURABLE_WORKFLOW_NAMESPACE'", $configuration);
+        self::assertStringContainsString("env('DURABLE_WORKFLOW_RUNTIME_NAMESPACE'", $configuration);
         self::assertStringContainsString("env('DURABLE_WORKFLOW_TASK_QUEUE'", $configuration);
         self::assertStringContainsString("'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION')", $configuration);
         self::assertStringNotContainsString('DURABLE_WORKFLOW_ENDPOINT', $configuration);

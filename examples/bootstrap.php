@@ -24,12 +24,15 @@ declare(strict_types=1);
     );
 })();
 
-function quickstartEnvironment(string $name): string
+/** Read the canonical variable, then each accepted alias in order. Empty values count as unset. */
+function quickstartEnvironment(string $name, string ...$aliases): string
 {
-    $value = getenv($name);
-    if (!is_string($value) || trim($value) === '') {
-        throw new RuntimeException("Set the {$name} environment variable before running this example.");
+    foreach ([$name, ...$aliases] as $candidate) {
+        $value = getenv($candidate);
+        if (is_string($value) && trim($value) !== '') {
+            return trim($value);
+        }
     }
 
-    return trim($value);
+    throw new RuntimeException("Set the {$name} environment variable before running this example.");
 }

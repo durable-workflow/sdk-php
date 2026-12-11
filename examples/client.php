@@ -7,8 +7,8 @@ require __DIR__.'/bootstrap.php';
 use DurableWorkflow\Client;
 
 $client = new Client(
-    quickstartEnvironment('DURABLE_WORKFLOW_RUNTIME_URL'),
-    namespace: quickstartEnvironment('DURABLE_WORKFLOW_NAMESPACE'),
+    quickstartEnvironment('DURABLE_WORKFLOW_SERVER_URL', 'DURABLE_WORKFLOW_RUNTIME_URL'),
+    namespace: quickstartEnvironment('DURABLE_WORKFLOW_NAMESPACE', 'DURABLE_WORKFLOW_RUNTIME_NAMESPACE'),
     controlToken: quickstartEnvironment('DURABLE_WORKFLOW_CLIENT_TOKEN'),
 );
 
