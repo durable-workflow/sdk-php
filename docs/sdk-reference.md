@@ -11,7 +11,7 @@ runnable path.
   guide](https://php.durable-workflow.com/frameworks/laravel/) when moving a
   Laravel Workflow v1 application to v2 embedded or service mode, or when
   moving embedded v2 to service mode. The current bridge supports PHP `^8.2`
-  and patched Laravel `^12.74.0|^13.44.1`; Laravel 13 needs PHP 8.3 or newer.
+  and patched Laravel `^12.77.0|^13.46.0`; Laravel 13 needs PHP 8.3 or newer.
   Embedded-to-service transitions require the installed Workflow package to
   publish that same support contract. The bare SDK retains PHP `^8.1`.
   Existing applications must apply Laravel security updates while upgrading.
@@ -1534,7 +1534,7 @@ and the shipped [client](../examples/message-stream-client.php) and
 
 ## Laravel service mode
 
-Patched Laravel `^12.74.0|^13.44.1` applications auto-discover the provider from
+Patched Laravel `^12.77.0|^13.46.0` applications auto-discover the provider from
 the SDK package. The bridge requires PHP `^8.2`, with PHP 8.3 or newer for
 Laravel 13. The provider refuses unsupported or unknown installed framework/PHP
 versions before registering config, clients or workers. Upgrade PHP and Laravel

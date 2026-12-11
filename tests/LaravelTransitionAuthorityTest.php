@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
  * The embedded-v2 to service-mode transition check CI runs against the
  * installed Workflow package. Versioned fixtures retain the exact published
  * resources/laravel-embedded-upgrade-contract.json bytes. Historical authorities
- * cannot qualify a newer floor; Workflow 2.49.0 supplies the patched boundary.
+ * cannot qualify a newer floor; Workflow 2.51.1 supplies the patched boundary.
  */
 final class LaravelTransitionAuthorityTest extends TestCase
 {
@@ -24,6 +24,8 @@ final class LaravelTransitionAuthorityTest extends TestCase
     private const WORKFLOW_2_48_2 = __DIR__.'/fixtures/laravel-transition/workflow-2.48.2';
 
     private const WORKFLOW_2_49_0 = __DIR__.'/fixtures/laravel-transition/workflow-2.49.0';
+
+    private const WORKFLOW_2_51_1 = __DIR__.'/fixtures/laravel-transition/workflow-2.51.1';
 
     private string $directory;
 
@@ -43,7 +45,7 @@ final class LaravelTransitionAuthorityTest extends TestCase
 
     public function testHistoricalPublishedAuthorityCannotAuthorizeTheNewPatchedServiceFloor(): void
     {
-        foreach ([self::WORKFLOW_2_21_0, self::WORKFLOW_2_28_1, self::WORKFLOW_2_48_2] as $workflow) {
+        foreach ([self::WORKFLOW_2_21_0, self::WORKFLOW_2_28_1, self::WORKFLOW_2_48_2, self::WORKFLOW_2_49_0] as $workflow) {
             [$status, $errors] = $this->check(dirname(__DIR__).'/docs/laravel-adoption-contract.json', $workflow);
 
             self::assertSame(1, $status);
@@ -82,8 +84,8 @@ final class LaravelTransitionAuthorityTest extends TestCase
 
     public function testCurrentPublishedAuthorityMatchesThePatchedServiceBoundary(): void
     {
-        $path = self::WORKFLOW_2_49_0.'/resources/laravel-embedded-upgrade-contract.json';
-        self::assertSame('8d116ffa3847c9dcd508e576db1fa22bb73edcde5a6c5f21dc15d62188ffb666', hash_file('sha256', $path));
+        $path = self::WORKFLOW_2_51_1.'/resources/laravel-embedded-upgrade-contract.json';
+        self::assertSame('9f9ddfe4edc8a2f565962b840549a799ec106bc49fc208997f999639ebb25d8b', hash_file('sha256', $path));
         $published = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
         $historical = json_decode((string) file_get_contents(self::WORKFLOW_2_28_1.'/resources/laravel-embedded-upgrade-contract.json'),
             true, 512, JSON_THROW_ON_ERROR);
@@ -142,12 +144,12 @@ final class LaravelTransitionAuthorityTest extends TestCase
             return $contract;
         }, 'Laravel 12 on PHP 8.2 does not qualify the published floor.'];
         yield 'cell exercises a later release than its floor' => [static function (array $contract): array {
-            $contract['framework']['qualification_matrix'][0]['exercised_package'] = 'laravel/framework:12.75.0';
+            $contract['framework']['qualification_matrix'][0]['exercised_package'] = 'laravel/framework:12.78.0';
 
             return $contract;
         }, 'Laravel 12 on PHP 8.2 does not exercise exactly the published floor.'];
         yield 'cell exercises its caret range' => [static function (array $contract): array {
-            $contract['framework']['qualification_matrix'][0]['exercised_package'] = 'laravel/framework:^12.74.0';
+            $contract['framework']['qualification_matrix'][0]['exercised_package'] = 'laravel/framework:^12.77.0';
 
             return $contract;
         }, 'Laravel 12 on PHP 8.2 does not exercise exactly the published floor.'];
@@ -182,7 +184,7 @@ final class LaravelTransitionAuthorityTest extends TestCase
     }
 
     /** @return array{int, string} */
-    private function check(string $contract, string $workflow = self::WORKFLOW_2_49_0): array
+    private function check(string $contract, string $workflow = self::WORKFLOW_2_51_1): array
     {
         $process = proc_open([PHP_BINARY, dirname(__DIR__).'/scripts/ci/check-laravel-transition-authority.php',
             $contract, $workflow], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);

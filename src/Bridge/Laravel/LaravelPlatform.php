@@ -10,8 +10,8 @@ use RuntimeException;
 final class LaravelPlatform
 {
     private const PLATFORMS = [
-        12 => ['floor' => '12.74.0', 'php' => 80200],
-        13 => ['floor' => '13.44.1', 'php' => 80300],
+        12 => ['floor' => '12.77.0', 'php' => 80200],
+        13 => ['floor' => '13.46.0', 'php' => 80300],
     ];
 
     public static function laravelConstraint(): string
