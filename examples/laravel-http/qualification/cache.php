@@ -12,7 +12,7 @@ if (!in_array($mode, ['expiry', 'eviction', 'checkpoint', 'resume'], true)
     || !is_string($prefix) || $prefix === '' || !is_string($checkpointPath) || $checkpointPath === '') {
     throw new InvalidArgumentException('Usage: cache.php expiry|eviction|checkpoint|resume FRESH_PREFIX PRIVATE_CHECKPOINT');
 }
-$origin = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
+$origin = getenv('DURABLE_WORKFLOW_SERVER_URL') ?: getenv('DURABLE_WORKFLOW_RUNTIME_URL');
 $namespace = getenv('DURABLE_WORKFLOW_NAMESPACE');
 if (!$origin || !$namespace) throw new InvalidArgumentException('Configure the fixed runtime and namespace.');
 $client = new Client($origin, namespace: $namespace, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: null);

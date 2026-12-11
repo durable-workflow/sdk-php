@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The quickstart contract (`docs/quickstart-contract.json`) names the canonical
+  `DURABLE_WORKFLOW_SERVER_URL` as its `environment.runtime_url`, matching the
+  examples and every other first-party SDK (durable-workflow/.github#621). The
+  Laravel HTTP example's README, Compose file, configuration and qualification
+  scripts use the same name. `DURABLE_WORKFLOW_RUNTIME_URL` stays an accepted
+  alias wherever the SDK and the example configuration read it.
+
 ## [3.51.0] - 2026-12-11
 
 ### Added

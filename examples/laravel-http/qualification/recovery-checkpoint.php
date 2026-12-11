@@ -9,7 +9,7 @@ if (!in_array($phase, ['before', 'after'], true) || !is_string($workflowId) || !
     throw new InvalidArgumentException('Usage: recovery-checkpoint.php before|after ORIGINAL_WORKFLOW_ID ORIGINAL_RUN_ID CHECKPOINT_FILE');
 }
 $client = new DurableWorkflow\Client(
-    getenv('DURABLE_WORKFLOW_RUNTIME_URL'),
+    (getenv('DURABLE_WORKFLOW_SERVER_URL') ?: getenv('DURABLE_WORKFLOW_RUNTIME_URL')),
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE'),
     controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN'),
 );

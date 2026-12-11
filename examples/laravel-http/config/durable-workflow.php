@@ -1,7 +1,8 @@
 <?php
 
 return [
-    'runtime_url' => env('DURABLE_WORKFLOW_RUNTIME_URL', 'http://localhost:8080'),
+    // DURABLE_WORKFLOW_RUNTIME_URL is an accepted alias of DURABLE_WORKFLOW_SERVER_URL.
+    'runtime_url' => env('DURABLE_WORKFLOW_SERVER_URL') ?: env('DURABLE_WORKFLOW_RUNTIME_URL') ?: 'http://localhost:8080',
     'namespace' => env('DURABLE_WORKFLOW_NAMESPACE', 'service-http-example'),
     'task_queue' => env('DURABLE_WORKFLOW_TASK_QUEUE', 'service-http-example'),
     'handlers' => [App\Workflows\HttpWorkflow::class, App\Workflows\EchoActivity::class],
