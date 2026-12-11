@@ -14,7 +14,7 @@ x-application: &application
     SESSION_DRIVER: array
     LOG_CHANNEL: single
     COMPOSER_HOME: /tmp/composer
-    DURABLE_WORKFLOW_RUNTIME_URL: ${DURABLE_WORKFLOW_RUNTIME_URL:?Set the runtime origin or complete Cloud runtime URL}
+    DURABLE_WORKFLOW_SERVER_URL: ${DURABLE_WORKFLOW_SERVER_URL:?Set the Server origin or complete Cloud runtime URL}
     DURABLE_WORKFLOW_NAMESPACE: ${DURABLE_WORKFLOW_NAMESPACE:?Set the fixed runtime namespace}
     DURABLE_WORKFLOW_TASK_QUEUE: service-http-example
     EXAMPLE_EAGER: ${EXAMPLE_EAGER:-false}

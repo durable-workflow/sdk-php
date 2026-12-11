@@ -9,7 +9,7 @@ if (!is_string($prefix) || preg_match('/^[a-zA-Z0-9_-]{1,40}$/', $prefix) !== 1)
     throw new InvalidArgumentException('Select the original admitted run prefix.');
 }
 $client = new DurableWorkflow\Client(
-    getenv('DURABLE_WORKFLOW_RUNTIME_URL'),
+    (getenv('DURABLE_WORKFLOW_SERVER_URL') ?: getenv('DURABLE_WORKFLOW_RUNTIME_URL')),
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE'),
     controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN'),
 );

@@ -23,7 +23,7 @@
     }
   },
   "environment": {
-    "runtime_url": "DURABLE_WORKFLOW_RUNTIME_URL",
+    "runtime_url": "DURABLE_WORKFLOW_SERVER_URL",
     "namespace": "DURABLE_WORKFLOW_NAMESPACE",
     "task_queue": "DURABLE_WORKFLOW_TASK_QUEUE",
     "client_credential": "DURABLE_WORKFLOW_CLIENT_TOKEN",

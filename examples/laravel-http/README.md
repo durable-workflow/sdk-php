@@ -47,7 +47,7 @@ configuration or commit them.
 
 ```text
 APP_KEY=<base64 application key>
-DURABLE_WORKFLOW_RUNTIME_URL=<Server base URL>
+DURABLE_WORKFLOW_SERVER_URL=<Server base URL>
 DURABLE_WORKFLOW_NAMESPACE=<one fixed namespace>
 DURABLE_WORKFLOW_CLIENT_TOKEN=<application client-role credential>
 DURABLE_WORKFLOW_WORKER_TOKEN=<worker-role credential>

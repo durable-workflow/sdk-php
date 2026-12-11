@@ -11,7 +11,7 @@ if (!is_string($prefix) || preg_match('/^[a-zA-Z0-9_-]{1,30}$/', $prefix) !== 1
     || !is_int($seconds) || $seconds < 5 || $seconds > 300) {
     throw new InvalidArgumentException('Use the original load prefix, duration and mixed setting.');
 }
-$client = new DurableWorkflow\Client(getenv('DURABLE_WORKFLOW_RUNTIME_URL'),
+$client = new DurableWorkflow\Client((getenv('DURABLE_WORKFLOW_SERVER_URL') ?: getenv('DURABLE_WORKFLOW_RUNTIME_URL')),
     namespace: getenv('DURABLE_WORKFLOW_NAMESPACE'), controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN'));
 $completed = $cancelled = $eventsRead = 0;
 $timers = [];
