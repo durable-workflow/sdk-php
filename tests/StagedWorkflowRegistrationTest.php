@@ -199,7 +199,6 @@ final class StagedWorkflowRegistrationTest extends TestCase
     public static function serversWithoutStagedPatches(): iterable
     {
         yield 'capability absent' => [[], []];
-        // Native with DW_WORKFLOW_TURN_ENROLLMENT off still advertises turns but not staged patches.
         yield 'staged patches not offered' => [['workflow_task_turns' => self::DESCRIPTOR], ['workflow_task_turns' => self::DESCRIPTOR]];
         yield 'registration not acknowledged' => [self::CAPABILITIES, []];
     }

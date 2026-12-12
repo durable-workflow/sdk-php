@@ -9,11 +9,13 @@ project follows [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - A patch declared in `supportedPatchIds` now keeps the legacy branch and
-  records no marker when the Server does not negotiate staged patches, for
-  example a Native Server with `DW_WORKFLOW_TURN_ENROLLMENT` off or one without
-  the capability. This matches the Go, Python and Rust SDKs. Earlier releases
-  fell back to ordinary `patched()` behaviour there, so a new run could record
-  version `1` and take the new branch before the deployment staged the patch.
+  records no marker when the Server does not negotiate staged patches, such as
+  Native Server before 3.37.0. This matches the Go, Python and Rust SDKs.
+  Earlier releases fell back to ordinary `patched()` behaviour there, so a new
+  run recorded version `1` and took the new branch before the deployment staged
+  the patch. Native 3.37.0 and later negotiate staged patches even with
+  `DW_WORKFLOW_TURN_ENROLLMENT` off, and earlier releases already kept the
+  legacy branch there.
   Undeclared patch IDs keep ordinary `patched()` behaviour. In a run without
   staged decisions, a declared ID used with `getVersion()` outside the range
   `-1..1` also keeps the ordinary rule instead of failing replay. (#671)

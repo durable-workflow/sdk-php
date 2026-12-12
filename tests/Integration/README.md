@@ -490,3 +490,27 @@ its first `available_at` is at least 1,000 ms after the initial failure request
 started. The next claimed task must match that retry and arrive no earlier than
 the disclosed availability. The JSON receipt records both faults and their retry
 diagnostics.
+
+# Declared staged patches without Server support
+
+`scripts/qualify-staged-patch-fallback.php` checks which branch a declared
+staged patch takes on a disposable Native Server (#671). Each subcommand runs in
+its own PHP process and loads the SDK from the autoload path it is given, so an
+older installation can record a run and a newer one can resume it:
+
+```sh
+php scripts/qualify-staged-patch-fallback.php worker  <autoload> <url> <token> <queue> '["rollout"]'
+php scripts/qualify-staged-patch-fallback.php start   <autoload> <url> <token> <queue> <workflow-id> <sleep-seconds>
+php scripts/qualify-staged-patch-fallback.php inspect <autoload> <url> <token> <workflow-id> --wait
+```
+
+Pass `null` instead of the ID list for an undeclared worker. The workflow calls
+`patched('rollout')`, sleeps and calls it again; `inspect` prints the version
+markers and the result. Run it against Native 3.53.0 with
+`DW_WORKFLOW_TURN_ENROLLMENT` on and off, and against a Native release before
+3.37.0, which offers no staged patches. On every Server a fresh run on a worker
+that declares the ID records no marker and returns `false` until the patch is
+staged and activated. To check replay, start a run with a long sleep on the
+older SDK, stop that worker once `TimerScheduled` is recorded and finish the run
+with the newer one: it must keep the recorded decision. Remove the containers
+and their network afterwards.
