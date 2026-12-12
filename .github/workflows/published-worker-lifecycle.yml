@@ -14,7 +14,7 @@ on:
       sdk_version:
         description: Exact published PHP SDK version
         type: string
-        default: '3.51.0'
+        default: '3.52.0'
       candidate_source:
         description: Optional exact SDK commit for prepublication dist qualification
         type: string
@@ -31,7 +31,7 @@ jobs:
       run:
         shell: bash --noprofile --norc -e -o pipefail {0}
     env:
-      SDK_VERSION: ${{ inputs.sdk_version || '3.51.0' }}
+      SDK_VERSION: ${{ inputs.sdk_version || '3.52.0' }}
       CANDIDATE_SOURCE: ${{ inputs.candidate_source || (github.event_name != 'workflow_dispatch' && github.sha) || '' }}
       SERVER_VERSION: '3.35.0'
       SERVER_IMAGE: durableworkflow/server@sha256:c23dd7b7e288fab2c69d04e6e837998d3f4684e4140a02247d8db16aa5097ec0
