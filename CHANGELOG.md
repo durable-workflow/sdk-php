@@ -15,6 +15,28 @@ project follows [Semantic Versioning](https://semver.org/).
   scripts use the same name. `DURABLE_WORKFLOW_RUNTIME_URL` stays an accepted
   alias wherever the SDK and the example configuration read it.
 
+### Security
+
+- `nesbot/carbon` is now required at `^3.15.2`, the first release fixing
+  [GHSA-5m4p-gmwq-gpww](https://github.com/advisories/GHSA-5m4p-gmwq-gpww)
+  (`CarbonInterval::fromString()` quadratic time) and
+  [GHSA-2v85-79j8-g549](https://github.com/advisories/GHSA-2v85-79j8-g549)
+  (`isoFormat()` and `translatedFormat()` quadratic time). Carbon 2 support is
+  dropped because no Carbon 2 release fixes either advisory. The SDK calls only
+  `fromString()`, and 3.51.0 already refuses string durations with more than 32
+  parts before Carbon parses them; that bound stays. Every supported Laravel line
+  (12.77.0 and later, 13.46.0 and later) already requires Carbon 3, and Carbon
+  3.15.2 supports the SDK's PHP 8.1 floor. The PHP 8.1 with Carbon 2 CI cell is
+  removed.
+
+### Upgrade
+
+- Applications whose other dependencies hold Carbon at 2.x must move to Carbon
+  3.15.2 or later before updating the SDK. Very large string durations with
+  millisecond or microsecond parts can convert to different whole seconds on
+  Carbon 3 than on Carbon 2 (see the 3.9.0 notes). Before moving workers that
+  replay such histories, check those durations or switch to integer seconds.
+
 ## [3.51.0] - 2026-12-11
 
 ### Added

@@ -58,6 +58,12 @@ final class DependencyBoundaryPolicyTest extends TestCase
             $inventory[0]['version'] = $version;
             yield 'unreviewed version '.$version => [$require, $inventory, false];
         }
+        foreach (['2.73.0', '3.15.1'] as $version) {
+            $inventory = array_map(static fn (array $p): array => $p['name'] === 'nesbot/carbon'
+                ? ['name' => 'nesbot/carbon', 'version' => $version] : $p, $installed);
+            yield 'vulnerable Carbon '.$version => [$require, $inventory, false];
+        }
+        yield 'old Carbon floor in manifest' => [array_replace($require, ['nesbot/carbon' => '^2.72.6|^3.8.4']), $installed, false];
         foreach (['pear/net_url2' => 'v2.2.2', 'pear/pear_exception' => 'v1.0.1'] as $name => $version) {
             $inventory = array_map(static fn (array $p): array => $p['name'] === $name ? ['name' => $name, 'version' => $version] : $p, $installed);
             yield 'old transitive '.$name => [$require, $inventory, false];

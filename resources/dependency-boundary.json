@@ -18,7 +18,7 @@
     "symfony/translation-contracts"
   ],
   "required_constraints": {
-    "nesbot/carbon": "^2.72.6|^3.8.4",
+    "nesbot/carbon": "^3.15.2",
     "pear/http_request2": "^2.8"
   },
   "minimum_stable_versions": {
@@ -32,8 +32,7 @@
       "1": "1.0.2"
     },
     "nesbot/carbon": {
-      "2": "2.72.6",
-      "3": "3.8.4"
+      "3": "3.15.2"
     }
   },
   "required_conflicts": {
