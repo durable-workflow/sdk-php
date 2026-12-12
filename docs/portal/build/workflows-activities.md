@@ -591,8 +591,8 @@ return $context->saga()->run(
 ```
 
 Compensations use the same arguments, queue, timeout, and retry-policy options
-as `WorkflowContext::activity()`. They can therefore be implemented by a PHP,
-Python, or Rust worker registered on the selected queue; there is no
+as `WorkflowContext::activity()`. They can therefore be implemented by a Go,
+PHP, Python, or Rust worker registered on the selected queue; there is no
 PHP-specific Server command.
 
 The activity history is the durable compensation record. On replay the
