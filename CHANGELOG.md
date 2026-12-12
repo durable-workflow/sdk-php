@@ -6,6 +6,37 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Portable activity failure causes (Server #1477). Chain `FailureCause`
+  exceptions under an `ActivityFailure` through `previous`, immediate cause
+  first. When the Server advertises `activity_failure_cause_chain` version 1,
+  the Worker reports them as `failure.causes`: the longest prefix that is made
+  of `FailureCause` links, holds at most eight causes, has non-blank types of
+  at most 128 bytes and messages of at most 2,048 bytes without U+0000, and
+  encodes in at most 16,384 bytes of compact JSON. Strings are never trimmed
+  or truncated. Causes never change the reported type, flag or retry. A 409
+  `activity_failure_causes_reader_unavailable` or 422
+  `invalid_activity_failure_causes` refusal is logged as
+  `worker.activity_failure_causes_refused` and the same failure is sent once
+  more without causes. Payload protection sends no causes.
+- Workflow workers register `activity_failure_cause_chain_reader`, and
+  workflow code reads live causes with `ActivityFailed::causes()`, as offline
+  replay already does. A history page refused with 409
+  `activity_failure_causes_reader_required` abandons that task to its lease.
+- `Client::exportPortableWorkflowHistory()` requests and verifies the
+  revision-1 `durable-workflow.portable.history-export` envelope and returns
+  its exact JSON for `Replayer::replayPortableHistory()`. `Psr18Transport`
+  implements the new optional `RawJsonTransport` for it.
+- `Client::failActivityTask()` accepts `causes`, a list of
+  `ActivityFailureCause`, under the same descriptor, bounds and fallbacks.
+
+### Upgrade
+
+- Roll out in this order: deploy this release to every workflow worker of a
+  queue, then enable `DW_ACTIVITY_FAILURE_CAUSES_ENABLED` on Native, then
+  rely on activity workers sending causes.
+
 ## [3.52.1] - 2026-12-12
 
 ### Fixed

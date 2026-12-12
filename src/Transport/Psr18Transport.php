@@ -24,7 +24,7 @@ use GuzzleHttp\HandlerStack;
 use Throwable;
 
 /** Default PSR-18 JSON and bounded runtime-payload transport. */
-final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUploadTransport, BoundedTransport, BoundedProgressPayloadTransport, ResponseStatusTransport
+final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUploadTransport, BoundedTransport, BoundedProgressPayloadTransport, ResponseStatusTransport, RawJsonTransport
 {
     public const DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0;
     /** Worker lifecycle requests (register, heartbeat, complete, fail, deregister); long polls keep their own budget. */
@@ -100,6 +100,34 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
         return $this->sendJson($method, $uri, $headers, $body);
+    }
+
+    /** @param array<string, string> $headers */
+    public function sendForJsonText(string $method, string $uri, array $headers): string
+    {
+        $this->responseStatus = null;
+        $request = $this->createJsonRequest($method, $uri, array_diff_key($headers, ['Content-Type' => true]), null);
+        if ($this->decodesCompressedResponses() && !$request->hasHeader('Accept-Encoding')) {
+            $request = $request->withHeader('Accept-Encoding', 'gzip');
+        }
+        $timeout = $this->isControlRequest($headers) ? $this->requestTimeoutSeconds : $this->workerRequestTimeoutSeconds;
+        $response = $this->sendRequest($request, timeoutSeconds: $timeout, controlTimeout: $timeout);
+        $this->responseStatus = $response->getStatusCode();
+        $rawBody = (string) $response->getBody();
+        if (str_starts_with($rawBody, "\x1f\x8b") && function_exists('inflate_init')
+            && strtolower(trim($response->getHeaderLine('Content-Encoding'))) === 'gzip') {
+            $rawBody = $this->inflate($rawBody);
+        }
+        if (strlen($rawBody) > $this->maxDecodedResponseBytes) {
+            throw new ResponseTooLarge($this->maxDecodedResponseBytes);
+        }
+        $status = $response->getStatusCode();
+        if ($status < 200 || $status >= 300) {
+            $decoded = json_decode($rawBody, true);
+            throw $this->responseFailure($status, is_array($decoded) ? $decoded : null, $rawBody, [], false, null);
+        }
+
+        return $rawBody;
     }
 
     /** The owned Guzzle client over cURL can ask for gzip; this transport inflates it. */

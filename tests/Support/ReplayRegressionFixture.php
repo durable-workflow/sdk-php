@@ -409,6 +409,13 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
+        if ($workflowType === 'golden.activity-causes-reader-required') {
+            $observed = ActivityCauseReaderRequiredScenario::run();
+            self::assertMatches($fixture['expected'], $observed, $identity.'.expected');
+
+            return [];
+        }
+
         if ($workflowType === 'golden.grouped-condition') {
             $observed = GroupedConditionRefusalScenario::run();
             self::assertMatches($fixture['expected'], $observed, $identity.'.expected');
