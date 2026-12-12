@@ -57,9 +57,9 @@ final class WorkflowDuration
     private const MAX_PART_DIGITS = 15;
 
     /**
-     * Most parts in one string duration. Carbon's `fromString()` takes time quadratic in the
-     * number of parts (GHSA-5m4p-gmwq-gpww), and Carbon 2 has no fixed release, so a longer
-     * string is refused before Carbon sees it. Every unit fits well within this many parts.
+     * Most parts in one string duration. Before 3.15.2, Carbon's `fromString()` took time
+     * quadratic in the number of parts (GHSA-5m4p-gmwq-gpww). The SDK now requires 3.15.2 and
+     * still refuses a longer string before Carbon sees it. Every unit fits well within this many parts.
      */
     private const MAX_PARTS = 32;
 
