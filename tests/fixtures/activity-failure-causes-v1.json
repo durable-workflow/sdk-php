@@ -1,0 +1,20 @@
+{
+  "fixture_schema": "durable-workflow.activity-failure-causes-fixture/v1",
+  "application_case": "application_failure_with_avro_details",
+  "causes": [
+    {
+      "type": "ledger.storage_busy",
+      "message": "Storage busy at \"café/账本\"."
+    },
+    {
+      "type": "ledger.connection_reset",
+      "message": "Connection reset at worker\\pool.\nRetry later."
+    }
+  ],
+  "encoded_causes_bytes": 173,
+  "nested_type_in_retry_policy": "ledger.storage_busy",
+  "attempts": [
+    {"report_non_retryable": false, "expected_event": "ActivityRetryScheduled"},
+    {"report_non_retryable": true, "expected_event": "ActivityFailed"}
+  ]
+}

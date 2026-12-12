@@ -12,6 +12,7 @@ use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\FailureReportLimiter;
 use DurableWorkflow\Failure\FailureReportLimits;
 use DurableWorkflow\Failure\ActivityFailureClassification;
+use DurableWorkflow\Failure\ActivityFailureCauses;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
@@ -374,6 +375,7 @@ final class CooperativeActivityExecutor
             || (isset($message['stack_trace']) && !is_string($message['stack_trace']))
             || (isset($message['diagnostics']) && !is_array($message['diagnostics']))
             || (isset($message['details']) && !is_array($message['details']))
+            || (isset($message['causes']) && ActivityFailureCauses::fromWire($message['causes']) === null)
             || !array_key_exists('timeout_kind', $message)
             || ($message['timeout_kind'] !== null && !in_array($message['timeout_kind'],
                 ['heartbeat', 'start_to_close', 'schedule_to_close'], true))) {
@@ -397,7 +399,8 @@ final class CooperativeActivityExecutor
 
         return new ActivityExecutionFailure($message['message'], $message['type'], $message['encoding'],
             $message['cancelled'], $message['invalid_report'], $message['timeout_kind'], $message['storage_admission_failure'],
-            $message['stack_trace'] ?? null, $message['diagnostics'] ?? null, $message['non_retryable'], $details, $localFailureDetails);
+            $message['stack_trace'] ?? null, $message['diagnostics'] ?? null, $message['non_retryable'], $details, $localFailureDetails,
+            ActivityFailureCauses::fromWire($message['causes'] ?? []) ?? []);
     }
 
     /** @param resource $owner
@@ -541,7 +544,11 @@ final class CooperativeActivityExecutor
                     'kind' => 'failure',
                     'failure' => ['message' => $message, 'type' => $typed->failureType ?? $error::class,
                         'stack_trace' => $error->getTraceAsString(), 'non_retryable' => $classification->nonRetryable ?? false,
-                        ...($details === null ? [] : ['details' => $details])],
+                        ...($details === null ? [] : ['details' => $details]),
+                        // The owning worker bounds the list again under the Server's descriptor.
+                        'causes' => $encoding || $invalid || $error instanceof ActivityCancelled
+                            || $error instanceof LocalActivityTimedOut
+                            ? [] : ActivityFailureCauses::bound(ActivityFailureCauses::chain($typed ?? $error))],
                     'encoding' => $encoding, 'cancelled' => !$invalid && $error instanceof ActivityCancelled,
                     'invalid_report' => $invalid,
                     'timeout_kind' => !$invalid && $error instanceof LocalActivityTimedOut ? $error->timeoutKind : null,

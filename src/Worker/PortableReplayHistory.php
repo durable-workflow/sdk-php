@@ -39,8 +39,18 @@ final class PortableReplayHistory
         ];
     }
 
+    /**
+     * Verify the four-member envelope, its revision and its outer integrity.
+     * A signature is checked when a key is given; replay still requires the
+     * key for a signed export.
+     */
+    public static function verifyEnvelope(string $json, ?string $signingKey): void
+    {
+        self::verifiedBody($json, $signingKey, requireKeyForSignature: false);
+    }
+
     /** @return array{stdClass, array<string, mixed>} */
-    private static function verifiedBody(string $json, ?string $signingKey): array
+    private static function verifiedBody(string $json, ?string $signingKey, bool $requireKeyForSignature = true): array
     {
         try {
             // Preserve objects through verification, including empty objects
@@ -64,7 +74,7 @@ final class PortableReplayHistory
         } catch (JsonException $error) {
             throw new UnexpectedValueException('Could not canonicalize portable history.', previous: $error);
         }
-        self::verify($canonical, $integrity, $signingKey);
+        self::verify($canonical, $integrity, $signingKey, $requireKeyForSignature);
 
         return [$envelope->replay_body, json_decode($canonical, true, 512, JSON_THROW_ON_ERROR)['replay_body']];
     }
@@ -167,7 +177,7 @@ final class PortableReplayHistory
         ];
     }
 
-    private static function verify(string $canonical, stdClass $integrity, ?string $key): void
+    private static function verify(string $canonical, stdClass $integrity, ?string $key, bool $requireKeyForSignature = true): void
     {
         $checksum = $integrity->checksum ?? null;
         if (($integrity->canonicalization ?? null) !== 'json-recursive-ksort-v1'
@@ -180,7 +190,7 @@ final class PortableReplayHistory
         }
         $algorithm = $integrity->signature_algorithm ?? null;
         $signature = $integrity->signature ?? null;
-        if ($algorithm === null && $signature === null && $key === null) {
+        if ($key === null && (($algorithm === null && $signature === null) || !$requireKeyForSignature)) {
             return;
         }
         if ($algorithm !== 'hmac-sha256' || !is_string($signature) || $key === null || $key === ''

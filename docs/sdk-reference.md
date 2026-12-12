@@ -406,6 +406,54 @@ Server execution ID; inline local/Server-free callbacks without one report
 null. Session callbacks use the actual claim field when present. The same
 accessor is used in ordinary and cooperative remote execution.
 
+## Report activity failure causes
+
+An activity failure reports the innermost `ActivityFailure` in the `previous`
+chain: its type, message, details and non-retryable flag. To carry what caused
+it, chain `FailureCause` exceptions under that failure through `previous`,
+immediate cause first. Each cause has an application-authored type and
+message.
+
+```php
+use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\FailureCause;
+
+throw new ActivityFailure('ledger.limit_exceeded', 'The ledger limit was exceeded', 7,
+    previous: new FailureCause('ledger.storage_busy', 'Storage busy.',
+        new FailureCause('ledger.connection_reset', 'Connection reset.')));
+```
+
+The Worker sends the causes only when the Server advertises
+`activity_failure_cause_chain` version 1 (Native with
+`DW_ACTIVITY_FAILURE_CAUSES_ENABLED=true`). Causes are descriptive: the
+top-level type, flag and retry policy alone decide retries. Under payload
+protection the Worker sends no causes. PHP class names, stack traces and
+source locations are never sent.
+
+The Worker sends the longest prefix of the chain that fits the advertised
+bounds, and the same rule applies in every SDK:
+
+- The list stops at the first link that is not a `FailureCause`, at a
+  repeated link, or after eight causes.
+- It stops before the first cause whose type or message is blank, contains
+  U+0000 or invalid UTF-8, or is longer than 128 or 2,048 bytes.
+- It stops before the first cause that would make the compact JSON list
+  larger than 16,384 bytes.
+- Strings are never trimmed or truncated. An empty list is not sent.
+
+If the Server answers 409 `activity_failure_causes_reader_unavailable`
+(a workflow worker on the queue cannot read causes yet) or 422
+`invalid_activity_failure_causes`, nothing was recorded. The Worker logs
+`worker.activity_failure_causes_refused` and sends the same failure once more
+without causes.
+
+Workflow workers register `activity_failure_cause_chain_reader`, and workflow
+code reads the list with `ActivityFailed::causes()`. Deploy workers with this
+release on every queue before turning admission on. A workflow task whose
+history page is refused with 409 `activity_failure_causes_reader_required` is
+abandoned to its lease and logged as `worker.claim_aborted`; the Worker keeps
+running.
+
 ## Resume an activity from its last acknowledged heartbeat
 
 A retried activity attempt can read the checkpoint that an earlier attempt of
@@ -931,6 +979,13 @@ the worker. Logger failures are caught and never change the workflow's
 commands.
 
 ### Replay a portable history export
+
+`Client::exportPortableWorkflowHistory($workflowId, $runId)` requests
+`schema=durable-workflow.portable.history-export&schema_version=1`, verifies
+the four-member envelope and its checksum (and its signature when you pass the
+key), and returns the exact JSON text. A run whose activity failures retain
+causes can only be exported this way; `exportWorkflowHistory()` gets 409
+`history_export_portable_envelope_required` for it.
 
 Pass the original JSON to `replayPortableHistory()` for a complete,
 unredacted revision-1 `durable-workflow.portable.history-export`. The replayer

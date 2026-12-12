@@ -35,6 +35,7 @@ use DurableWorkflow\Worker\ActivityLeaseMaintenanceException;
 use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\TransientFailure;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
+use DurableWorkflow\Failure\ActivityFailureCauses;
 use DurableWorkflow\Worker\CapabilityManifest;
 use DurableWorkflow\Worker\ParallelGroupPolicies;
 use DurableWorkflow\Worker\CancellationHistory;
@@ -344,7 +345,14 @@ final class Worker
         $workerClient = $telemetry === null ? $client : $client->withTelemetry($telemetry);
         $workerClient = $enableCooperativeCancellation ? $workerClient->withBoundedWorkerRequests() : $workerClient;
         $this->client = $workerClient->withWorkerPayloadObserver($this->workerPayloadProgress(...))
-            ->withWorkerPollCutoffObserver(fn (array $context) => $this->diagnostic('worker.poll_ended_early', $context, 'warning'));
+            ->withWorkerPollCutoffObserver(fn (array $context) => $this->diagnostic('worker.poll_ended_early', $context, 'warning'))
+            ->withActivityFailureCauseObserver(fn (ServerException $refusal) => $this->diagnostic(
+                'worker.activity_failure_causes_refused', [
+                    'reason' => $refusal->reason,
+                    'rule' => $refusal->details['rule'] ?? null,
+                    'path' => $refusal->details['path'] ?? null,
+                    'resent_without_causes' => true,
+                ], $refusal->status === 422 ? 'error' : 'warning'));
         $this->workerId = $workerId ?? 'php-worker-'.bin2hex(random_bytes(8));
         $this->heartbeatIntervalSeconds = $this->validHeartbeatInterval($heartbeatIntervalSeconds)
             ?? self::DEFAULT_HEARTBEAT_INTERVAL_SECONDS;
@@ -1186,6 +1194,8 @@ final class Worker
                         'cross_kind_poll_wake',
                         'sticky_history_suffix',
                         ActivityHeartbeatResume::CAPABILITY,
+                        // Server #1477: this worker replays and presents retained activity failure causes.
+                        ...($this->workflows !== [] ? [ActivityFailureCauses::READER_CAPABILITY] : []),
                         ...($groupPolicies !== [] ? [ParallelGroupPolicies::CAPABILITY] : []),
                         ...($this->client->workerProtocolVersion === '1.20' ? [\DurableWorkflow\Worker\TaskDelivery::CAPABILITY] : []),
                         // Timeout cleanup is delivered through cooperative cancellation (server#1201).
@@ -2799,6 +2809,17 @@ final class Worker
                     'task_id' => $taskId, 'task_kind' => 'workflow',
                     'reason' => $exception->reason, 'message' => $exception->getMessage(),
                 ], 'warning');
+
+                return;
+            }
+            if (($refusal = self::causeReaderRefusal($exception)) !== null) {
+                // Server #1477: this history retains activity failure causes and the
+                // Server no longer counts this registration as a reader. The task is
+                // abandoned to its lease, without failing it or stopping the worker.
+                $this->diagnostic('worker.claim_aborted', [
+                    'task_id' => $taskId, 'task_kind' => 'workflow', 'workflow_task_attempt' => $attempt,
+                    'reason' => $refusal->reason, 'message' => $refusal->getMessage(),
+                ], 'error');
 
                 return;
             }
@@ -4847,6 +4868,11 @@ final class Worker
                             $details = null;
                         }
                     }
+                    $causes = match (true) {
+                        $protected, $failure instanceof ActivityCancelled, $failure instanceof ActivityResultTooLarge => [],
+                        $failure instanceof ActivityExecutionFailure => $failure->causes,
+                        default => ActivityFailureCauses::chain($classification->cause ?? $failure),
+                    };
                     $this->client->failActivityTask(
                         $taskId,
                         $attemptId,
@@ -4868,6 +4894,7 @@ final class Worker
                             : ($failure instanceof ActivityExecutionFailure ? $failure->originalStackTrace : $failure->getTraceAsString()),
                         diagnostics: !$protected && $failure instanceof ActivityExecutionFailure ? $failure->originalDiagnostics : null,
                         failureClass: $failure instanceof ActivityResultTooLarge ? ActivityResultTooLarge::FAILURE_TYPE : null,
+                        causes: $causes,
                     );
                 },
             );
@@ -5526,6 +5553,19 @@ final class Worker
             }
             $this->taskObservation?->outcome('aborted');
         }
+    }
+
+    /** The 409 activity_failure_causes_reader_required history refusal behind a task failure, if any. */
+    private static function causeReaderRefusal(Throwable $exception): ?ServerException
+    {
+        for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
+            if ($current instanceof ServerException && $current->status === 409
+                && $current->reason === ActivityFailureCauses::READER_REQUIRED) {
+                return $current;
+            }
+        }
+
+        return null;
     }
 
     /** The condition_wait_resolution_clock_* refusal behind a task failure, if any (.github#525). */

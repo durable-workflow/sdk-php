@@ -12,6 +12,7 @@ final class ActivityExecutionFailure extends RuntimeException
     /**
      * @param array<string, mixed>|null $originalDiagnostics
      * @param array{codec: 'avro', blob: string}|null $localFailureDetails
+     * @param list<\DurableWorkflow\Exception\ActivityFailureCause> $causes Portable causes, immediate first.
      */
     public function __construct(
         string $message,
@@ -26,6 +27,7 @@ final class ActivityExecutionFailure extends RuntimeException
         public readonly bool $nonRetryable = false,
         public readonly mixed $details = null,
         public readonly ?array $localFailureDetails = null,
+        public readonly array $causes = [],
     ) {
         parent::__construct($message);
     }

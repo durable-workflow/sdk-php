@@ -57,7 +57,11 @@ use DurableWorkflow\Metrics\MetricsObserver;
 use DurableWorkflow\Metrics\MetricsRecorder;
 use DurableWorkflow\Metrics\MetricsRoutes;
 use DurableWorkflow\Metrics\NoopMetricsRecorder;
+use DurableWorkflow\Failure\ActivityFailureCauses;
+use DurableWorkflow\Exception\ActivityFailureCause;
 use DurableWorkflow\Transport\Psr18Transport;
+use DurableWorkflow\Transport\RawJsonTransport;
+use DurableWorkflow\Worker\PortableReplayHistory;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Transport\BoundedPayloadTransport;
@@ -157,6 +161,15 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private ?\Closure $workerPollCutoffObserver = null;
     /** @var (\Closure(int): ?string)|null */
     private ?\Closure $transportFailureMessage = null;
+    /**
+     * Bounds from the last worker registration's `activity_failure_cause_chain`
+     * version-1 descriptor; null sends no cause list.
+     *
+     * @var array{max_causes: int, max_encoded_bytes: int, max_type_bytes: int, max_message_bytes: int}|null
+     */
+    private ?array $activityFailureCauseBounds = null;
+    /** @var (\Closure(ServerException): void)|null */
+    private ?\Closure $activityFailureCauseObserver = null;
 
     public function __construct(
         string $baseUri,
@@ -1181,6 +1194,39 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         return $response;
+    }
+
+    /**
+     * Export the selected run as a verified revision-1 portable history envelope.
+     *
+     * Requests `schema=durable-workflow.portable.history-export&schema_version=1`
+     * and returns the exact JSON text, ready for
+     * {@see \DurableWorkflow\Worker\Replayer::replayPortableHistory()}. The
+     * envelope must have exactly `schema`, `schema_version`, `replay_body` and
+     * `integrity`, and its checksum must match. A signature is verified when
+     * `$signingKey` is given. Use this export for a run whose activity failures
+     * retain causes; the bundle export refuses such a run with 409
+     * `history_export_portable_envelope_required`.
+     *
+     * @throws \UnexpectedValueException When the envelope or its integrity is invalid.
+     */
+    public function exportPortableWorkflowHistory(string $workflowId, string $runId, ?string $signingKey = null): string
+    {
+        if (!$this->transport instanceof RawJsonTransport) {
+            throw new \LogicException('Portable history export needs a transport that returns the exact response text.');
+        }
+        $path = '/workflows/'.$this->segment($workflowId).'/runs/'.$this->segment($runId).'/history/export'
+            .'?schema=durable-workflow.portable.history-export&schema_version=1';
+        try {
+            $json = $this->transport->sendForJsonText('GET', $this->baseUri.'/api'.$path, $this->requestHeaders(false));
+        } catch (TransportException $exception) {
+            $details = $exception->response;
+            $reason = is_array($details) && is_string($details['reason'] ?? null) ? $details['reason'] : null;
+            throw new ServerException($exception->getMessage(), $exception->status ?? 0, $reason, $details, $exception);
+        }
+        PortableReplayHistory::verifyEnvelope($json, $signingKey);
+
+        return $json;
     }
 
     /** @return array<string, mixed> */
@@ -2699,6 +2745,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $this->stagedWorkflowWorkers[$workerId] = $taskQueue;
         }
         $this->taskDelivery->registered($workerId, $taskQueue, $this->workerProtocolVersion, $capabilities, $registration);
+        // Server #1477: a producer sends causes only while the Server advertises version 1.
+        $this->activityFailureCauseBounds = ActivityFailureCauses::descriptor($registration['server_capabilities'] ?? null);
         if (array_key_exists('server_capabilities', $registration)) {
             $this->rememberClaimedTaskReadyAge($registration['server_capabilities']);
         }
@@ -3684,7 +3732,20 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
+     * Report a remote activity failure.
+     *
+     * `$causes` are portable causes, immediate cause first. They are sent as
+     * `failure.causes` only when the last worker registration on this client
+     * advertised `activity_failure_cause_chain` version 1, bounded to its
+     * longest representable prefix (see {@see \DurableWorkflow\Exception\FailureCause}).
+     * When the Server refuses the list with 409
+     * `activity_failure_causes_reader_unavailable` or 422
+     * `invalid_activity_failure_causes`, nothing was recorded and the same
+     * failure is sent once more without it. The type, flag and retry policy
+     * decide retry in every case.
+     *
      * @param array<string, mixed>|null $diagnostics
+     * @param list<ActivityFailureCause> $causes
      * @return array<string, mixed>
      */
     public function failActivityTask(
@@ -3699,11 +3760,13 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?array $diagnostics = null,
         ?RequestBudget $budget = null,
         ?string $failureClass = null,
+        array $causes = [],
     ): array {
         if ($details !== null) {
             $this->refuseProtectedBoundary();
         }
-        return $this->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).'/fail', [
+        $path = self::ACTIVITY_TASK_PATH.$this->segment($taskId).'/fail';
+        $report = fn (?array $list): array => $this->worker('POST', $path, [
             'activity_attempt_id' => $activityAttemptId,
             'lease_owner' => $leaseOwner,
             'failure' => $this->withoutNulls([
@@ -3714,8 +3777,44 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'details' => $details !== null ? $this->codec->envelope($details) : null,
                 'stack_trace' => $stackTrace,
                 'diagnostics' => $diagnostics,
+                'causes' => $list,
             ]),
         ], $budget);
+        $list = $this->activityFailureCauseBounds === null || $this->payloadProtection !== null
+            ? [] : ActivityFailureCauses::bound($causes, $this->activityFailureCauseBounds);
+        if ($list === []) {
+            return $report(null);
+        }
+        try {
+            return $report($list);
+        } catch (ServerException $refusal) {
+            if (!self::isActivityFailureCauseRefusal($refusal)) {
+                throw $refusal;
+            }
+            ($this->activityFailureCauseObserver)?->__invoke($refusal);
+        }
+
+        return $report(null);
+    }
+
+    /** A cause refusal records nothing; the same failure may be sent again without the list. */
+    private static function isActivityFailureCauseRefusal(ServerException $refusal): bool
+    {
+        return ($refusal->details['recorded'] ?? null) === false && (
+            ($refusal->status === 409 && $refusal->reason === ActivityFailureCauses::READER_UNAVAILABLE)
+            || ($refusal->status === 422 && $refusal->reason === ActivityFailureCauses::INVALID));
+    }
+
+    /**
+     * @internal Observe a refused cause list before the failure is resent without it.
+     * @param \Closure(ServerException): void $observer
+     */
+    public function withActivityFailureCauseObserver(\Closure $observer): self
+    {
+        $copy = clone $this;
+        $copy->activityFailureCauseObserver = $observer;
+
+        return $copy;
     }
 
     /**
