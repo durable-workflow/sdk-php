@@ -289,6 +289,73 @@ jobs:
       - run: composer check-boundary
       - *save-composer-dist-cache
 
+  carbon-2:
+    name: PHP 8.1 with Carbon 2
+    runs-on: ubuntu-24.04
+    needs: action-policy
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
+      - name: Select Ubuntu's Python 3.12
+        run: |
+          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+          echo /usr/bin >> "$GITHUB_PATH"
+      - name: Select authenticated dependency trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          clients: pip,python,composer,curl,git
+      - name: Disable APT download retries (CVE-2026-109518)
+        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" --cache-downloads "8.1" carbon2
+      - *restore-composer-dist-cache
+      - name: Constrain the manifest to the oldest supported Carbon major
+        run: |
+          php -r '$path = "composer.json";
+            $manifest = json_decode((string) file_get_contents($path), flags: JSON_THROW_ON_ERROR);
+            $manifest->require->{"nesbot/carbon"} = "^2.72.6";
+            // Carbon 2 has no release fixing these two advisories (first fix: 3.15.2), so
+            // Composer blocks every 2.x release. This cell only proves Carbon 2 compatibility;
+            // WorkflowDuration bounds its parts before calling CarbonInterval::fromString().
+            $manifest->config->audit->ignore->{"GHSA-2v85-79j8-g549"} = ["apply" => "block",
+                "reason" => "Carbon 2 compatibility cell only; the SDK does not call isoFormat() or translatedFormat()."];
+            $manifest->config->audit->ignore->{"GHSA-5m4p-gmwq-gpww"} = ["apply" => "block",
+                "reason" => "Carbon 2 compatibility cell only; WorkflowDuration refuses more than 32 parts first."];
+            file_put_contents($path, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n");'
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Require Carbon 2
+        run: |
+          php -r 'require "vendor/autoload.php";
+            $version = ltrim((string) Composer\InstalledVersions::getPrettyVersion("nesbot/carbon"), "v");
+            fwrite(STDOUT, "nesbot/carbon {$version}\n");
+            exit(str_starts_with($version, "2.") ? 0 : 1);'
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      - run: |
+          mkdir -p build
+          php scripts/ci/reference-replay-clock-numbers.php > build/replay-clock-numbers.json
+          composer test
+      - name: Retain Carbon 2 source numeric observations
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: replay-clock-numbers-php-8.1-carbon-2
+          path: build/replay-clock-numbers.json
+          if-no-files-found: error
+          retention-days: 90
+      - *save-composer-dist-cache
+
   framework-compat:
     name: ${{ matrix.framework }} ${{ matrix.version }}
     runs-on: ubuntu-24.04
@@ -1719,6 +1786,7 @@ jobs:
       - regression-corpus
       - test
       - test-php83
+      - carbon-2
       - framework-compat
       - framework-compat81
       - framework-compat84
@@ -1743,6 +1811,7 @@ jobs:
           CORPUS_RESULT: ${{ needs.regression-corpus.result }}
           TEST_RESULT: ${{ needs.test.result }}
           PHP_83_RESULT: ${{ needs.test-php83.result }}
+          CARBON_2_RESULT: ${{ needs.carbon-2.result }}
           FRAMEWORK_RESULT: ${{ needs.framework-compat.result }}
           FRAMEWORK_81_RESULT: ${{ needs.framework-compat81.result }}
           FRAMEWORK_84_RESULT: ${{ needs.framework-compat84.result }}
@@ -1757,6 +1826,7 @@ jobs:
           test "$CORPUS_RESULT" = success
           test "$TEST_RESULT" = success
           test "$PHP_83_RESULT" = success
+          test "$CARBON_2_RESULT" = success
           test "$FRAMEWORK_RESULT" = success
           test "$FRAMEWORK_81_RESULT" = success
           test "$FRAMEWORK_84_RESULT" = success

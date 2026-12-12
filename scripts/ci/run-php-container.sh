@@ -35,6 +35,14 @@ if [[ -n "${SDK_PHP_CI_COMPOSER_DIST_DIR:-}" ]]; then
     options+=(--mount "type=bind,source=$dist_cache,target=$state/data/composer-home/cache/files")
 fi
 
+# Only the fixed Carbon 2 caller intentionally rewrites its root manifest.
+# The host creates this marker before running any container; state stays RO.
+if [[ -e "$state/writable-manifest" || -L "$state/writable-manifest" ]]; then
+    [[ -f "$state/writable-manifest" && ! -L "$state/writable-manifest" ]]
+    [[ "$(cat "$state/writable-manifest")" = carbon2 ]]
+    options+=(--mount "type=bind,source=$root/composer.json,target=$root/composer.json")
+fi
+
 # Composer's guard is a composite action outside the repository checkout.
 if [[ -n "${GITHUB_ACTION_PATH:-}" ]]; then
     options+=(--mount "type=bind,source=$GITHUB_ACTION_PATH,target=$GITHUB_ACTION_PATH,readonly")

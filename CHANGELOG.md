@@ -26,8 +26,7 @@ project follows [Semantic Versioning](https://semver.org/).
   `fromString()`, and 3.51.0 already refuses string durations with more than 32
   parts before Carbon parses them; that bound stays. Every supported Laravel line
   (12.77.0 and later, 13.46.0 and later) already requires Carbon 3, and Carbon
-  3.15.2 supports the SDK's PHP 8.1 floor. The PHP 8.1 with Carbon 2 CI cell is
-  removed.
+  3.15.2 supports the SDK's PHP 8.1 floor.
 
 ### Upgrade
 

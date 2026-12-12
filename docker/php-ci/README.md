@@ -13,7 +13,7 @@ archive from that immutable image. It runs on the fixed linux/amd64 Bookworm
 parent already bound by the official 8.2/8.4 images, checks the APT prerequisite
 before any APT request, then installs the PHP ABI/runtime and build libraries.
 It never starts the old image or runs its APT. This source proposal preserves
-the existing PHP 8.1 jobs; the actual build, modules, Composer TLS
+the existing PHP 8.1 and Carbon 2 jobs; the actual build, modules, Composer TLS
 and original consumers must qualify independently before caller activation.
 
 The common runtime compiles bcmath, intl, mbstring, pcntl, sockets and zip with
