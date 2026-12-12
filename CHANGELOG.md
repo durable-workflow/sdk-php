@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.52.0] - 2026-12-12
+
 ### Changed
 
 - The quickstart contract (`docs/quickstart-contract.json`) names the canonical
@@ -2593,7 +2595,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.51.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.52.0...HEAD
+[3.52.0]: https://github.com/durable-workflow/sdk-php/compare/3.51.0...3.52.0
 [3.51.0]: https://github.com/durable-workflow/sdk-php/compare/3.50.0...3.51.0
 [3.50.0]: https://github.com/durable-workflow/sdk-php/compare/3.49.0...3.50.0
 [3.49.0]: https://github.com/durable-workflow/sdk-php/compare/3.48.1...3.49.0
