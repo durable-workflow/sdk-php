@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.53.0] - 2026-12-12
+
 ### Added
 
 - Portable activity failure causes (Server #1477). Chain `FailureCause`
@@ -33,9 +35,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade
 
+- Causes need Native Server 3.54.0 or later with
+  `DW_ACTIVITY_FAILURE_CAUSES_ENABLED` on. On an earlier Server, or with the
+  setting off, the Server advertises no descriptor and the Worker sends no
+  causes, so nothing changes.
 - Roll out in this order: deploy this release to every workflow worker of a
-  queue, then enable `DW_ACTIVITY_FAILURE_CAUSES_ENABLED` on Native, then
-  rely on activity workers sending causes.
+  queue, so each one registers as a reader, then enable
+  `DW_ACTIVITY_FAILURE_CAUSES_ENABLED` on Native, then rely on activity workers
+  sending causes.
 
 ## [3.52.1] - 2026-12-12
 
@@ -2654,7 +2661,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.52.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.53.0...HEAD
+[3.53.0]: https://github.com/durable-workflow/sdk-php/compare/3.52.1...3.53.0
 [3.52.1]: https://github.com/durable-workflow/sdk-php/compare/3.52.0...3.52.1
 [3.52.0]: https://github.com/durable-workflow/sdk-php/compare/3.51.0...3.52.0
 [3.51.0]: https://github.com/durable-workflow/sdk-php/compare/3.50.0...3.51.0
