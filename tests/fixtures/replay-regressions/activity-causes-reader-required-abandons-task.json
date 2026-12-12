@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-activity-causes-reader-required-abandons-task",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.activity-causes-reader-required", "input": []},
+  "history": [
+    {"event_type": "WorkflowStarted", "payload": {"workflow_type": "golden.activity-causes-reader-required"}}
+  ],
+  "expected": {
+    "abandon_reason": "activity_failure_causes_reader_required",
+    "failed": false,
+    "completed": false,
+    "worker_kept_polling": true,
+    "reader_registered": true
+  }
+}

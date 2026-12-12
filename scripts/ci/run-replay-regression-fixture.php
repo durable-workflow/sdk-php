@@ -777,6 +777,15 @@ final class ReplayRegressionConsumer
             return;
         }
 
+        if ($workflowType === 'golden.activity-causes-reader-required') {
+            require_once __DIR__.'/../../tests/Support/FakeTransport.php';
+            require_once __DIR__.'/../../tests/Support/ActivityCauseReaderRequiredScenario.php';
+            $observed = \DurableWorkflow\Tests\Support\ActivityCauseReaderRequiredScenario::run();
+            self::assertMatches($fixture['expected'], $observed, $identity.self::EXPECTED_CONTEXT);
+
+            return;
+        }
+
         if ($workflowType === 'golden.grouped-condition') {
             require_once __DIR__.'/../../tests/Support/FakeTransport.php';
             require_once __DIR__.'/../../tests/Support/GroupedConditionRefusalScenario.php';
