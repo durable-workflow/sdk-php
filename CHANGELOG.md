@@ -6,6 +6,19 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Replay of a condition wait that was woken by one signal while another was
+  received but not yet applied (durable-workflow/server#1750). That task
+  records the applied-only signal marker between the satisfied wait and its
+  reopen, and replay counted the marker as a step, so the reopen looked like a
+  new wait: the next task failed with `NonDeterministicWorkflow` ("Workflow
+  reached complete_workflow before consuming its recorded durable history")
+  and the run never completed. The marker is now left out before physical
+  reopens are joined. Runs whose condition waits began before the Server
+  advertised ordered condition input hit it, such as runs carried across a
+  Server upgrade.
+
 ## [3.53.0] - 2026-12-12
 
 ### Added

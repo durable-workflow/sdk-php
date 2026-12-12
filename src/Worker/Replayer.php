@@ -372,22 +372,13 @@ final class Replayer
             throw new NonDeterministicWorkflow($error->getMessage(), reason: 'invalid_cooperative_cancellation_history');
         }
         $strictSequences = $cancellation->request !== null || $scopes->openings !== [];
-        $steps = $this->recordedSteps($history, $strictSequences, $scopes);
         // sdk-php#434: the applied-only signal marker is transparent to the
         // authored command sequence; only its position selects the view.
+        $steps = $this->recordedSteps($history, $strictSequences, $scopes);
+        $signalMarkerSequences = AppliedSignals::markerSequences($history);
         $appliedSignals = AppliedSignals::fromHistory($history, $task);
         $orderedConditions = new ConditionInputOrder($history);
         $authorOrderedConditions = ($task[ConditionInputOrder::AUTHORING] ?? null) === true;
-        $signalMarkerSequences = [];
-        $steps = array_values(array_filter($steps, static function (array $step) use (&$signalMarkerSequences): bool {
-            if ($step['shape'] === 'version_marker' && $step['detail'] === AppliedSignals::CHANGE_ID) {
-                $signalMarkerSequences[$step['sequence']] = true;
-
-                return false;
-            }
-
-            return true;
-        }));
         $stepsBySequence = [];
         foreach ($steps as $step) {
             $stepsBySequence[$step['sequence']] = $step;
@@ -2865,6 +2856,13 @@ final class Replayer
             }
         }
         ksort($steps, SORT_NUMERIC);
+        // The applied-only signal marker is not an authored step (sdk-php#434).
+        // Leave it out before physical condition opens are chained: the marker
+        // is recorded when a reopened wait's predicate first hides an unapplied
+        // signal, so it sits between two opens of one wait, and left in it
+        // would split that wait into a satisfied one and a new one
+        // (durable-workflow/server#1750).
+        $steps = array_filter($steps, static fn (array $step): bool => !AppliedSignals::isMarkerStep($step));
         $steps = $this->bindConditionReopens($this->collapseGroupedConditionReopens(array_values($steps)));
 
         return $preserveConditionReopens ? $steps : $this->collapseConditionReopens($steps);
