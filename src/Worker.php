@@ -269,6 +269,7 @@ final class Worker
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
      * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
+     *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
      */
     public function __construct(
         Client $client,
@@ -366,6 +367,7 @@ final class Worker
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
      * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
+     *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
      * @param bool|null $enableActivityContinuation See the constructor: null uses v2 only when the Server
      *     negotiates it, true also falls back to v1, false keeps the ordinary activity completion.
      */
@@ -3045,7 +3047,7 @@ final class Worker
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => (string) ($read['workflow_id'] ?? ''),
                 'run_id' => (string) ($read['run_id'] ?? ''), 'cancel_requested' => false,
-            ], allowNewSideEffects: false);
+            ], stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false);
         } catch (Throwable $error) {
             $this->diagnostic('worker.activity_continuation_skipped', [
                 'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'error' => $error::class,
@@ -3166,7 +3168,7 @@ final class Worker
             WorkflowEntryArguments::validate($handler, $input, $workflowType);
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => $workflowId, 'run_id' => $runId, 'cancel_requested' => false,
-            ], allowNewSideEffects: false);
+            ], stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false);
         } catch (Throwable $error) {
             $this->diagnostic('worker.activity_continuation_skipped', [
                 'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'version' => 2, 'error' => $error::class,
@@ -3819,7 +3821,7 @@ final class Worker
                     prepareCancellationScopeDelivery: $this->enableCancellationScopes,
                     allowScopedPreparedLocalActivities: $this->enableCancellationScopes && $this->enablePreparedLocalActivities,
                     allowContinueAsNewTargetBuild: $this->client->supportsContinueAsNewTargetBuild((string) ($task['lease_owner'] ?? $this->workerId)),
-                    stagedPatchIds: $this->negotiatedStagedPatches() ? $this->supportedPatchIds : null);
+                    stagedPatchIds: $this->supportedPatchIds);
             } catch (CooperativeCancellationObserved) {
                 if (($confirmed = $this->replayer->conditionClockConfirmation()) !== null) {
                     return $this->confirmBeforeClaimBoundary($task, new ReplayResult([], conditionWaitResolutionClockWaitId: $confirmed),

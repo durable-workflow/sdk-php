@@ -215,6 +215,10 @@ final class ReplayRegressionFixture
             return self::executeStagedPatchHistoricalTail($fixture, $history, $input[0]);
         }
 
+        if ($workflowType === 'golden.staged-patch-unnegotiated-server') {
+            return self::executeStagedPatchUnnegotiatedServer($fixture, $history, $input[0]);
+        }
+
         if ($workflowType === 'golden.staged-patch-mixed-queue') {
             $codec = new AvroPayloadCodec();
             $replayer = new Replayer($codec);
@@ -788,6 +792,93 @@ final class ReplayRegressionFixture
         }
 
         return [$result];
+    }
+
+    /**
+     * A managed worker declares the patch on a Server that negotiates workflow turns but not
+     * staged patches. A fresh run keeps the legacy branch without a marker. The fixture history
+     * is a run that PHP SDK 3.52.0 recorded there with an ordinary marker, and it replays that
+     * recorded branch.
+     *
+     * @param array<string, mixed> $fixture
+     * @param list<array<string, mixed>> $history
+     * @return list<array<string, mixed>>
+     */
+    private static function executeStagedPatchUnnegotiatedServer(array $fixture, array $history, string $change): array
+    {
+        $codec = new AvroPayloadCodec();
+        $workflowType = $fixture['workflow']['type'];
+        $recordedAt = null;
+        foreach ($history as $offset => $event) {
+            if (($event['event_type'] ?? null) === 'VersionMarkerRecorded' && $recordedAt === null) {
+                $recordedAt = $offset;
+            }
+        }
+        if ($recordedAt === null) {
+            throw new RuntimeException('The unnegotiated staged patch fixture needs a recorded marker.');
+        }
+        $claims = ['fresh' => array_slice($history, 0, $recordedAt), 'recorded' => $history];
+        $commands = [];
+        $turns = ['supported' => true, 'minimum_protocol_version' => '1.24'];
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
+            use ($workflowType, &$claims, &$commands, $turns): array {
+            if (str_ends_with($uri, '/cluster/info')) {
+                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['workflow_task_turns' => $turns]]];
+            }
+            if (str_ends_with($uri, '/worker/register')) {
+                return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
+                    'registration_token' => str_repeat('3', 32), 'protocol_version' => '1.20',
+                    'server_capabilities' => ['workflow_task_turns' => $turns]];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/poll')
+                && ($headers['X-Durable-Workflow-Protocol-Version'] ?? null) === '1.20' && ($id = array_key_first($claims)) !== null) {
+                $events = $claims[$id];
+                unset($claims[$id]);
+
+                return ['poll_status' => 'leased', 'task' => [
+                    'task_id' => $id, 'workflow_task_attempt' => 1, 'lease_owner' => 'worker', 'workflow_id' => $id,
+                    'run_id' => $id, 'workflow_type' => $workflowType, 'payload_codec' => 'avro', 'history_events' => $events,
+                ]];
+            }
+            if (str_ends_with($uri, '/poll')) {
+                return ['task' => null, 'poll_status' => 'empty'];
+            }
+            if (preg_match('~/workflow-tasks/([a-z]+)/heartbeat$~', $uri, $match) === 1) {
+                return ['task_id' => $match[1], 'workflow_task_attempt' => 1, 'lease_owner' => 'worker', 'renewed' => true];
+            }
+            if (preg_match('~/workflow-tasks/([a-z]+)/complete$~', $uri, $match) === 1 && is_array($body['commands'] ?? null)) {
+                $commands[$match[1]] = $body['commands'];
+
+                return ['recorded' => true, 'outcome' => 'completed', 'run_status' => 'completed'];
+            }
+
+            $failure = $body['failure']['message'] ?? 'no failure message';
+            throw new RuntimeException("The worker did not complete the unnegotiated claim: {$method} {$uri}: {$failure}");
+        });
+        $client = new Client('https://replay.invalid', transport: $transport);
+        $client->registerWorker('worker', 'queue', [$workflowType], [], [], 1, 1, null, null, null, 10, null, [$change]);
+        if ($client->stagedWorkflowPatchesNegotiated('worker', 'queue')) {
+            throw new RuntimeException('The unnegotiated Server acknowledged staged patches.');
+        }
+        $worker = new Worker($client, 'queue', workerId: 'worker', supportedPatchIds: [$change]);
+        $worker->registerWorkflow($workflowType,
+            static fn (WorkflowContext $context): string => $context->patched($change) ? 'active' : 'legacy');
+        if (!$worker->tick(0) || !$worker->tick(0) || array_keys($commands) !== ['fresh', 'recorded']) {
+            throw new RuntimeException('The worker did not complete both unnegotiated claims.');
+        }
+        $sequence = [];
+        foreach ($commands as $completed) {
+            foreach ($completed as $command) {
+                $sequence[] = $command['type'] === 'complete_workflow'
+                    ? [...$command, 'result' => $codec->decodeEnvelope($command['result'])] : $command;
+            }
+        }
+        if ($sequence !== $fixture['expected']['command_sequence']) {
+            throw new RuntimeException('A declared patch on a Server without staged patches must keep the legacy branch '
+                .'on a fresh run and replay a recorded decision: '.json_encode($sequence));
+        }
+
+        return $sequence;
     }
 
     /**

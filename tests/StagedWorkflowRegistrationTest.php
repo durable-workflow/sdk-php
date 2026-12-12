@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\QueryContext;
@@ -194,6 +195,61 @@ final class StagedWorkflowRegistrationTest extends TestCase
         self::assertSame(1, $releases);
     }
 
+    /** @return iterable<string, array{array<string, mixed>, array<string, mixed>}> */
+    public static function serversWithoutStagedPatches(): iterable
+    {
+        yield 'capability absent' => [[], []];
+        yield 'staged patches not offered' => [['workflow_task_turns' => self::DESCRIPTOR], ['workflow_task_turns' => self::DESCRIPTOR]];
+        yield 'registration not acknowledged' => [self::CAPABILITIES, []];
+    }
+
+    /**
+     * @param array<string, mixed> $discovered
+     * @param array<string, mixed> $acknowledged
+     */
+    #[DataProvider('serversWithoutStagedPatches')]
+    public function testDeclaredPatchKeepsTheLegacyBranchWhenTheServerDoesNotNegotiateStagedPatches(
+        array $discovered, array $acknowledged,
+    ): void {
+        $completed = self::runLegacyClaims($discovered, $acknowledged, [
+            'fresh' => [['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []]],
+        ]);
+
+        // The undeclared ID keeps ordinary patched() behaviour on the same worker.
+        self::assertSame([
+            ['type' => 'record_version_marker', 'change_id' => 'ordinary', 'version' => 1, 'min_supported' => -1, 'max_supported' => 1],
+        ], array_slice($completed['fresh'], 0, -1));
+        self::assertSame('complete_workflow', $completed['fresh'][1]['type']);
+        self::assertSame([false, true], (new AvroPayloadCodec())->decodeEnvelope($completed['fresh'][1]['result']));
+    }
+
+    /**
+     * @param array<string, mixed> $discovered
+     * @param array<string, mixed> $acknowledged
+     */
+    #[DataProvider('serversWithoutStagedPatches')]
+    public function testDecisionRecordedByAnEarlierWorkerOnTheSameServerStillReplays(
+        array $discovered, array $acknowledged,
+    ): void {
+        // PHP SDK 3.52.0 recorded ordinary markers for declared patches on these Servers.
+        $marker = static fn (int $sequence, string $change, int $version): array => [
+            'sequence' => $sequence + 1, 'event_type' => 'VersionMarkerRecorded', 'payload' => [
+                'sequence' => $sequence, 'change_id' => $change, 'version' => $version, 'min_supported' => -1, 'max_supported' => 1,
+            ],
+        ];
+        $started = ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []];
+        $completed = self::runLegacyClaims($discovered, $acknowledged, [
+            'recorded-new' => [$started, $marker(1, 'rollout', 1), $marker(2, 'ordinary', 1)],
+            'recorded-legacy' => [$started, $marker(1, 'rollout', -1), $marker(2, 'ordinary', -1)],
+        ]);
+
+        $codec = new AvroPayloadCodec();
+        foreach (['recorded-new' => [true, true], 'recorded-legacy' => [false, false]] as $task => $result) {
+            self::assertSame(['complete_workflow'], array_column($completed[$task], 'type'), $task);
+            self::assertSame($result, $codec->decodeEnvelope($completed[$task][0]['result']), $task);
+        }
+    }
+
     public function testDuplicatePatchNamesAreRejectedBeforeDiscovery(): void
     {
         $transport = new FakeTransport();
@@ -204,6 +260,78 @@ final class StagedWorkflowRegistrationTest extends TestCase
         } finally {
             self::assertSame([], $transport->requests);
         }
+    }
+
+    /**
+     * Run a managed worker that declares `rollout` against a Server without staged patches.
+     *
+     * @param array<string, mixed> $discovered
+     * @param array<string, mixed> $acknowledged
+     * @param array<string, list<array<string, mixed>>> $histories
+     * @return array<string, list<array<string, mixed>>>
+     */
+    private static function runLegacyClaims(array $discovered, array $acknowledged, array $histories): array
+    {
+        $registration = self::registration();
+        $registration['protocol_version'] = '1.20';
+        $registration['server_capabilities'] = $acknowledged + ['worker_deregistration_fencing' => [
+            'schema' => 'durable-workflow.v2.worker-deregistration.v1', 'supported' => true,
+            'endpoint' => '/worker/registrations/{workerId}/deregister', 'receipt_retention_seconds' => 600,
+        ]];
+        $completed = [];
+        $worker = null;
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
+            use ($discovered, $registration, &$histories, &$completed, &$worker): array {
+                if (str_ends_with($uri, '/cluster/info')) {
+                    return self::discovery($discovered);
+                }
+                if (str_ends_with($uri, '/register')) {
+                    return $registration;
+                }
+                if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                    self::assertSame('1.20', $headers[self::HEADER]);
+                    $id = array_key_first($histories);
+                    if ($id === null) {
+                        $worker?->requestShutdown();
+
+                        return ['task' => null, 'poll_status' => 'empty'];
+                    }
+                    $history = $histories[$id];
+                    unset($histories[$id]);
+
+                    return ['poll_status' => 'leased', 'task' => [
+                        'task_id' => $id, 'workflow_task_attempt' => 1, 'lease_owner' => 'worker',
+                        'workflow_id' => "workflow-{$id}", 'run_id' => "run-{$id}", 'workflow_type' => 'flow',
+                        'payload_codec' => 'avro', 'history_events' => $history,
+                    ]];
+                }
+                if (str_ends_with($uri, '/activity-tasks/poll') || str_ends_with($uri, '/query-tasks/poll')) {
+                    return ['task' => null, 'poll_status' => 'empty'];
+                }
+                if (preg_match('~/workflow-tasks/([^/]+)/heartbeat$~', $uri, $match) === 1) {
+                    return ['task_id' => $match[1], 'workflow_task_attempt' => 1, 'lease_owner' => 'worker', 'renewed' => true];
+                }
+                if (preg_match('~/workflow-tasks/([^/]+)/complete$~', $uri, $match) === 1) {
+                    $completed[$match[1]] = $body['commands'] ?? [];
+
+                    return ['completed' => true];
+                }
+                if (str_ends_with($uri, '/deregister')) {
+                    return ['worker_id' => 'worker', 'registration_token' => self::TOKEN,
+                        'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
+                }
+
+                throw new \RuntimeException("Unexpected request {$method} {$uri}.");
+            });
+        $worker = new Worker(new Client('https://runtime.test', transport: $transport), 'queue',
+            workerId: 'worker', supportedPatchIds: ['rollout']);
+        $worker->registerWorkflow('flow', static fn (WorkflowContext $context): array => [
+            $context->patched('rollout'), $context->patched('ordinary'),
+        ]);
+
+        $worker->run(0);
+
+        return $completed;
     }
 
     /** @param array<string, mixed> $capabilities

@@ -104,6 +104,43 @@ final class WorkflowVersioningTest extends TestCase
         }
     }
 
+    public function testUntrackedRunsReplayDecisionsRecordedBeforeTheDeclaredPatchFallback(): void
+    {
+        // PHP SDK 3.52.0 recorded these ordinary markers for declared IDs on Servers without staged patches.
+        $codec = $this->codec();
+        $workflow = static fn (WorkflowContext $context): array => [
+            $context->patched('rate'), $context->patched('rate'), $context->getVersion('format', 0, 3),
+        ];
+        $started = ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []];
+        $cases = [
+            'fresh run' => [[$started], [false, false, 3], ['format']],
+            'recorded new branch' => [[$started, $this->marker(1, 'rate', 1, -1, 1), $this->marker(2, 'format', 2, 0, 3)], [true, true, 2], []],
+            'recorded legacy branch' => [[$started, $this->marker(1, 'rate', -1, -1, 1), $this->marker(2, 'format', 0, 0, 3)], [false, false, 0], []],
+            'patch reached after recorded work' => [[$started, $this->marker(1, 'format', 1, 0, 3)], [false, false, 1], []],
+        ];
+        foreach ($cases as $case => [$history, $result, $recorded]) {
+            $commands = (new Replayer($codec))->replay($workflow, $history, [], 'test', stagedPatchIds: ['rate', 'format'])->commands;
+            $markers = array_values(array_filter($commands, static fn (array $command): bool => $command['type'] === 'record_version_marker'));
+            self::assertSame($recorded, array_column($markers, 'change_id'), $case);
+            self::assertSame($result, $codec->decodeEnvelope($commands[array_key_last($commands)]['result']), $case);
+        }
+    }
+
+    public function testTrackedClaimsStillRequireTheStagedRangeForADeclaredId(): void
+    {
+        $turn = ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => null];
+        try {
+            (new Replayer($this->codec()))->replay(static fn (WorkflowContext $context): int => $context->getVersion('format', 0, 3),
+                [['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []]], [], 'test', [
+                    'workflow_task_turn' => $turn, 'workflow_task_turns' => [$turn], 'workflow_task_turn_inputs' => [],
+                    'last_history_sequence' => 1, 'staged_workflow_patch_state' => ['turn_sequence' => 1, 'states' => []],
+                ], stagedPatchIds: ['format']);
+            self::fail('A tracked claim accepted a declared ID outside the staged range.');
+        } catch (NonDeterministicWorkflow $exception) {
+            self::assertSame('version_marker_incompatible_range', $exception->reason);
+        }
+    }
+
     public function testEarlierDecisionSurvivesTheRecordedTimerApplicationAndColdReplay(): void
     {
         $codec = $this->codec();
