@@ -374,8 +374,8 @@ final class Replayer
         $strictSequences = $cancellation->request !== null || $scopes->openings !== [];
         // sdk-php#434: the applied-only signal marker is transparent to the
         // authored command sequence; only its position selects the view.
-        $signalMarkerSequences = [];
-        $steps = $this->recordedSteps($history, $strictSequences, $scopes, $signalMarkerSequences);
+        $steps = $this->recordedSteps($history, $strictSequences, $scopes);
+        $signalMarkerSequences = AppliedSignals::markerSequences($history);
         $appliedSignals = AppliedSignals::fromHistory($history, $task);
         $orderedConditions = new ConditionInputOrder($history);
         $authorOrderedConditions = ($task[ConditionInputOrder::AUTHORING] ?? null) === true;
@@ -2224,15 +2224,7 @@ final class Replayer
      *     external_signal?: array{workflow_id: string, run_id: ?string, signal_name: string, arguments: string}
      * }>
      */
-    /**
-     * @param array<int, true> $appliedSignalMarkers set to the sequences of the applied-only signal marker
-     */
-    private function recordedSteps(
-        array $history,
-        bool $preserveConditionReopens,
-        CancellationScopeHistory $scopes,
-        array &$appliedSignalMarkers = [],
-    ): array
+    private function recordedSteps(array $history, bool $preserveConditionReopens, CancellationScopeHistory $scopes): array
     {
         $steps = [];
         $childPolicies = [];
@@ -2870,16 +2862,7 @@ final class Replayer
         // signal, so it sits between two opens of one wait, and left in it
         // would split that wait into a satisfied one and a new one
         // (durable-workflow/server#1750).
-        $appliedSignalMarkers = [];
-        $steps = array_filter($steps, static function (array $step) use (&$appliedSignalMarkers): bool {
-            if ($step['shape'] === 'version_marker' && $step['detail'] === AppliedSignals::CHANGE_ID) {
-                $appliedSignalMarkers[$step['sequence']] = true;
-
-                return false;
-            }
-
-            return true;
-        });
+        $steps = array_filter($steps, static fn (array $step): bool => !AppliedSignals::isMarkerStep($step));
         $steps = $this->bindConditionReopens($this->collapseGroupedConditionReopens(array_values($steps)));
 
         return $preserveConditionReopens ? $steps : $this->collapseConditionReopens($steps);

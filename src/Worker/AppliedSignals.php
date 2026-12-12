@@ -102,6 +102,35 @@ final class AppliedSignals
             && is_int($payload['sequence'] ?? null) && $payload['sequence'] > 0;
     }
 
+    /**
+     * The workflow sequences of the applied-only marker in a history.
+     *
+     * @param list<array<string, mixed>> $history
+     * @return array<int, true>
+     */
+    public static function markerSequences(array $history): array
+    {
+        $sequences = [];
+        foreach ($history as $event) {
+            $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
+            if (self::isMarker($event['event_type'] ?? $event['type'] ?? null, $payload)) {
+                $sequences[$payload['sequence']] = true;
+            }
+        }
+
+        return $sequences;
+    }
+
+    /**
+     * @internal Whether a recorded replay step is the applied-only marker.
+     *
+     * @param array<string, mixed> $step
+     */
+    public static function isMarkerStep(array $step): bool
+    {
+        return ($step['shape'] ?? null) === 'version_marker' && ($step['detail'] ?? null) === self::CHANGE_ID;
+    }
+
     /** @internal The Replayer reports its position: the next authored sequence and whether it is the live end. */
     public function bind(Closure $position): void
     {
