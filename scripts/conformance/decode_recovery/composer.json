@@ -8,6 +8,9 @@
         "durable-workflow/sdk": "3.52.0"
     },
     "config": {
+        "platform": {
+            "php": "8.3.37"
+        },
         "sort-packages": true
     }
 }

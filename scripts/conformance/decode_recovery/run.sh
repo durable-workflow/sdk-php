@@ -19,7 +19,7 @@ store="$work/external"
 consumer="$work/consumer"
 mkdir -m 0777 "$store"
 mkdir "$consumer"
-cp "$here/composer.json" "$here/run.php" "$consumer/"
+cp "$here/composer.json" "$here/composer.lock" "$here/run.php" "$consumer/"
 token="dr-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 cleanup() {
   docker rm -f "$prefix-server" >/dev/null 2>&1 || true
@@ -34,11 +34,10 @@ docker run -d --rm --name "$prefix-server" --network "$prefix" \
   -v "$store:/external" "$image" >/dev/null
 timeout 60 bash -c "until docker logs '$prefix-server' 2>&1 | grep -q listening; do sleep 1; done"
 docker inspect "$image" --format '{{index .RepoDigests 0}}' > "$results/server-image.txt"
-# Resolve dependencies for the PHP that runs the cases, not the Composer image's PHP.
-php_version=$(docker run --rm "$php_image" php -r 'echo PHP_VERSION;')
+# Install the locked dependencies (resolved for the PHP in composer.json's platform config).
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer \
-  -e PHP_VERSION_TARGET="$php_version" -v "$consumer:/app" -w /app "$composer_image" \
-  sh -c 'composer config platform.php "$PHP_VERSION_TARGET" && composer install --no-dev --no-interaction --no-progress --prefer-dist --ignore-platform-req=ext-* >/dev/null && composer --version' \
+  -v "$consumer:/app" -w /app "$composer_image" \
+  sh -c 'composer install --no-dev --no-interaction --no-progress --prefer-dist --ignore-platform-req=ext-* >/dev/null && composer --version' \
   > "$results/composer.txt"
 cp "$consumer/composer.lock" "$results/composer.lock"
 status=0

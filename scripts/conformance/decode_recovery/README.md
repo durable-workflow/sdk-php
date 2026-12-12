@@ -3,14 +3,16 @@
 Runs the five cases of the shared
 [payload decode-recovery corpus](https://github.com/durable-workflow/.github/blob/main/conformance/payloads/payload-decode-recovery-v1.json)
 with the published PHP SDK that `composer.json` here requires, installed from
-Packagist into a fresh consumer, and a published Native image on SQLite:
+Packagist into a fresh consumer from the committed `composer.lock`, and a
+published Native image on SQLite:
 
 ```sh
 scripts/conformance/decode_recovery/run.sh durableworkflow/server:3.53.0 /tmp/decode-recovery
 ```
 
 Set `DR_CASES` to run a subset, `DR_CONTAINER_PREFIX` to name the containers
-and network (removed on exit), and `DR_PHP_IMAGE` to change the PHP runtime.
+and network (removed on exit), and `DR_PHP_IMAGE` to change the PHP runtime. After changing the SDK version or
+the platform PHP in `composer.json`, refresh the lock with `composer update`.
 The result directory receives one JSON report per case, the Native image
 digest, the Composer version and the consumer's `composer.lock`.
 
