@@ -6,6 +6,30 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A patch declared in `supportedPatchIds` now keeps the legacy branch and
+  records no marker when the Server does not negotiate staged patches, for
+  example a Native Server with `DW_WORKFLOW_TURN_ENROLLMENT` off or one without
+  the capability. This matches the Go, Python and Rust SDKs. Earlier releases
+  fell back to ordinary `patched()` behaviour there, so a new run could record
+  version `1` and take the new branch before the deployment staged the patch.
+  Undeclared patch IDs keep ordinary `patched()` behaviour. In a run without
+  staged decisions, a declared ID used with `getVersion()` outside the range
+  `-1..1` also keeps the ordinary rule instead of failing replay. (#671)
+
+### Upgrade
+
+- Runs that earlier releases started on such a Server keep the decision they
+  recorded. A recorded `1` marker replays the new branch and a recorded `-1`
+  marker replays the legacy branch. A run reaching the patch for the first time
+  after the upgrade takes the legacy branch, as it would with the patch staged
+  but not yet active. To take the new branch there, enable workflow turn
+  enrollment and stage and activate the patch, or remove the ID from
+  `supportedPatchIds` to use ordinary `patched()`. Finish the worker rollout
+  before relying on the new rule: during it, an older worker on the queue can
+  still record `1` for a new run.
+
 ## [3.52.0] - 2026-12-12
 
 ### Changed

@@ -1031,7 +1031,10 @@ final class Replayer
                     $changeId = (string) $suspended->attributes['change_id'];
                     $min = (int) $suspended->attributes['min_supported'];
                     $max = (int) $suspended->attributes['max_supported'];
-                    $declared = $stagedPatchIds !== null && in_array($changeId, $stagedPatchIds, true);
+                    // A run without staged decisions treats only the staged range as declared, so a
+                    // getVersion() call that reuses the ID keeps the ordinary rule it always had there.
+                    $declared = $stagedPatchIds !== null && in_array($changeId, $stagedPatchIds, true)
+                        && ($patchReplay !== null || ($min === -1 && $max === 1));
                     $staged = $declared || $patchReplay?->staged($changeId) === true;
                     if ($staged && ($min !== -1 || $max !== 1)) {
                         throw new NonDeterministicWorkflow("Staged workflow patch {$changeId} requires range -1..1.",

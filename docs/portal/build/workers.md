@@ -106,8 +106,11 @@ $worker = Worker::create($client, 'orders', supportedPatchIds: ['shipping-rate']
 Use the same ID in the workflow, for example
 `$context->patched('shipping-rate')`. The worker negotiates tracked protocol
 1.24 with a supporting Native Server. A Server that does not offer the
-capability gets ordinary registration. A registered worker releases a tracked
-claim with an unknown recorded patch so a compatible worker can take it.
+capability gets ordinary registration. On that Server a declared patch keeps
+the legacy branch and records no marker until the Server negotiates staged
+patches, as in the Go, Python and Rust SDKs. A run that already recorded a
+decision replays it. A registered worker releases a tracked claim with an
+unknown recorded patch so a compatible worker can take it.
 
 Enable workflow turn enrollment for the rollout and stage the patch inactive.
 Deploy compatible workers that advertise the patch ID, then activate it for the
