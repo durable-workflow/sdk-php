@@ -16,10 +16,12 @@ class PhpContainerIsolationTests(unittest.TestCase):
     def test_unit_controls_are_read_only(self):
         self.check_boundary(False)
 
-    def test_carbon_manifest_is_the_only_extra_writable_file(self):
+    def test_retired_manifest_marker_does_not_make_the_manifest_writable(self):
+        # The retired Carbon 2 caller once mounted composer.json writable when
+        # this marker existed. The predecessor launcher fails this control.
         self.check_boundary(True)
 
-    def check_boundary(self, carbon):
+    def check_boundary(self, retired_marker):
         # Use disposable controls so the predecessor can demonstrate its escape
         # without changing the checkout or executing a substituted host wrapper.
         with tempfile.TemporaryDirectory(prefix="sdk-php-isolation-") as directory:
@@ -39,7 +41,7 @@ class PhpContainerIsolationTests(unittest.TestCase):
             (state / "data/tmp").mkdir(parents=True)
             for name in ("vendor", "build", ".phpunit.cache"):
                 (source / name).mkdir()
-            if carbon:
+            if retired_marker:
                 (state / "writable-manifest").write_text("carbon2\n")
             (source / "composer.lock").write_text("{}\n")
             (source / "composer.json").write_text('{"name":"sdk-php/isolation-control"}\n')
@@ -51,9 +53,8 @@ class PhpContainerIsolationTests(unittest.TestCase):
             environment.update({"SDK_PHP_CI_ROOT": str(source), "SDK_PHP_CI_STATE": str(state),
                                 "SDK_PHP_CI_IMAGE": os.environ["SDK_PHP_CI_TEST_IMAGE"]})
             targets = [launcher, setup, state / "bin/php", state / "bin/composer",
-                       source / "json.py", state / "bin/new-wrapper", state / "writable-manifest"]
-            if not carbon:
-                targets.append(source / "composer.json")
+                       source / "json.py", state / "bin/new-wrapper", state / "writable-manifest",
+                       source / "composer.json"]
             program = r'''
                 $targets = json_decode($argv[1], true, 512, JSON_THROW_ON_ERROR);
                 $data = $argv[2]; $results = [];
@@ -66,14 +67,13 @@ class PhpContainerIsolationTests(unittest.TestCase):
                 }
                 $outputs = [$data.'/canary', $argv[3].'/vendor/canary', $argv[3].'/composer.lock',
                             $argv[3].'/build/canary', $argv[3].'/.phpunit.cache/canary'];
-                if ($argv[4] === 'carbon2') { $outputs[] = $argv[3].'/composer.json'; }
                 foreach ($outputs as $output) {
                     if (file_put_contents($output, '{}') === false) { throw new RuntimeException('Writable output refused'); }
                 }
                 echo json_encode($results, JSON_THROW_ON_ERROR);
             '''
             result = subprocess.run([str(state / "bin/php"), "-r", program,
-                                     json.dumps([str(path) for path in targets]), str(state / "data/tmp"), str(source), "carbon2" if carbon else "unit"],
+                                     json.dumps([str(path) for path in targets]), str(state / "data/tmp"), str(source)],
                                     cwd=source, env=environment, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), [[False, False]] * len(targets),

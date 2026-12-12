@@ -11,9 +11,8 @@ if [[ "${1:-}" = --cache-downloads ]]; then
     cache_downloads=true
     shift
 fi
-minor="${1:?Usage: setup-php-container.sh prepare [--cache-downloads] 8.1|8.2|8.3|8.4 [carbon2]}"
-mode="${2:-unit}"
-case "$mode:$minor" in unit:8.1|unit:8.2|unit:8.3|unit:8.4|carbon2:8.1) ;; *) echo 'Unsupported PHP CI caller mode.' >&2; exit 2 ;; esac
+minor="${1:?Usage: setup-php-container.sh prepare [--cache-downloads] 8.1|8.2|8.3|8.4}"
+case "$#:$minor" in 1:8.1|1:8.2|1:8.3|1:8.4) ;; *) echo 'Unsupported PHP CI caller mode.' >&2; exit 2 ;; esac
 container_prefix="${SDK_PHP_CI_CONTAINER_PREFIX:-sdk-php-ci}"
 [[ "$container_prefix" =~ ^[a-z0-9][a-z0-9-]*$ ]]
 image="$(python3 -I -S - "$root/scripts/ci/php-container-images.json" "$minor" <<'PY'
@@ -72,9 +71,6 @@ if [[ ! -e "$root/composer.lock" ]]; then
     printf '{}\n' > "$root/composer.lock"
 fi
 [[ -d "$root/vendor" && -d "$root/build" && -d "$root/.phpunit.cache" && -f "$root/composer.lock" && -f "$root/composer.json" ]]
-if [[ "$mode" = carbon2 ]]; then
-    printf 'carbon2\n' > "$state/writable-manifest"
-fi
 ln -sf "$root/scripts/ci/run-php-container.sh" "$state/bin/php"
 ln -sf "$root/scripts/ci/run-php-container.sh" "$state/bin/composer"
 SDK_PHP_CI_TEST_IMAGE="$runtime_id" \
