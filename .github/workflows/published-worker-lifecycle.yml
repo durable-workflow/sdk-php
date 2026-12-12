@@ -33,8 +33,8 @@ jobs:
     env:
       SDK_VERSION: ${{ inputs.sdk_version || '3.52.0' }}
       CANDIDATE_SOURCE: ${{ inputs.candidate_source || (github.event_name != 'workflow_dispatch' && github.sha) || '' }}
-      SERVER_VERSION: '3.35.0'
-      SERVER_IMAGE: durableworkflow/server@sha256:c23dd7b7e288fab2c69d04e6e837998d3f4684e4140a02247d8db16aa5097ec0
+      SERVER_VERSION: '3.53.0'
+      SERVER_IMAGE: durableworkflow/server@sha256:99ade010fea78b0d7110270597c0546fd6b257d8e315f0aa684114c27c1925c8
       # worker-lifecycle-v1 fixture and the receipt validator (.github#542 and #562).
       LIFECYCLE_CONTRACT: fe82fd46f1c8b10652d28a1e067d2f2a67995631
       LIFECYCLE_TOKEN: published-lifecycle-test-token
