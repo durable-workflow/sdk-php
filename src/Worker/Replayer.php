@@ -372,22 +372,13 @@ final class Replayer
             throw new NonDeterministicWorkflow($error->getMessage(), reason: 'invalid_cooperative_cancellation_history');
         }
         $strictSequences = $cancellation->request !== null || $scopes->openings !== [];
-        $steps = $this->recordedSteps($history, $strictSequences, $scopes);
         // sdk-php#434: the applied-only signal marker is transparent to the
         // authored command sequence; only its position selects the view.
+        $signalMarkerSequences = [];
+        $steps = $this->recordedSteps($history, $strictSequences, $scopes, $signalMarkerSequences);
         $appliedSignals = AppliedSignals::fromHistory($history, $task);
         $orderedConditions = new ConditionInputOrder($history);
         $authorOrderedConditions = ($task[ConditionInputOrder::AUTHORING] ?? null) === true;
-        $signalMarkerSequences = [];
-        $steps = array_values(array_filter($steps, static function (array $step) use (&$signalMarkerSequences): bool {
-            if ($step['shape'] === 'version_marker' && $step['detail'] === AppliedSignals::CHANGE_ID) {
-                $signalMarkerSequences[$step['sequence']] = true;
-
-                return false;
-            }
-
-            return true;
-        }));
         $stepsBySequence = [];
         foreach ($steps as $step) {
             $stepsBySequence[$step['sequence']] = $step;
@@ -2233,7 +2224,15 @@ final class Replayer
      *     external_signal?: array{workflow_id: string, run_id: ?string, signal_name: string, arguments: string}
      * }>
      */
-    private function recordedSteps(array $history, bool $preserveConditionReopens, CancellationScopeHistory $scopes): array
+    /**
+     * @param array<int, true> $appliedSignalMarkers set to the sequences of the applied-only signal marker
+     */
+    private function recordedSteps(
+        array $history,
+        bool $preserveConditionReopens,
+        CancellationScopeHistory $scopes,
+        array &$appliedSignalMarkers = [],
+    ): array
     {
         $steps = [];
         $childPolicies = [];
@@ -2865,6 +2864,22 @@ final class Replayer
             }
         }
         ksort($steps, SORT_NUMERIC);
+        // The applied-only signal marker is not an authored step (sdk-php#434).
+        // Leave it out before physical condition opens are chained: the marker
+        // is recorded when a reopened wait's predicate first hides an unapplied
+        // signal, so it sits between two opens of one wait, and left in it
+        // would split that wait into a satisfied one and a new one
+        // (durable-workflow/server#1750).
+        $appliedSignalMarkers = [];
+        $steps = array_filter($steps, static function (array $step) use (&$appliedSignalMarkers): bool {
+            if ($step['shape'] === 'version_marker' && $step['detail'] === AppliedSignals::CHANGE_ID) {
+                $appliedSignalMarkers[$step['sequence']] = true;
+
+                return false;
+            }
+
+            return true;
+        });
         $steps = $this->bindConditionReopens($this->collapseGroupedConditionReopens(array_values($steps)));
 
         return $preserveConditionReopens ? $steps : $this->collapseConditionReopens($steps);

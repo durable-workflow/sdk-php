@@ -1235,6 +1235,12 @@ final class ReplayRegressionConsumer
 
                 return ['result' => $result, 'signals' => $context->signals('approve')];
             },
+            // durable-workflow/server#1750: a wait on one signal that another signal name keeps waking.
+            'golden.signal-nudged-condition' => static function (WorkflowContext $context): array {
+                $context->waitCondition(static fn (): bool => $context->signals('release') !== [], key: 'release-nudged');
+
+                return ['nudges' => $context->signals('nudge'), 'released' => $context->signals('release')];
+            },
             'golden.immediate-condition' => static function (WorkflowContext $context): array {
                 $first = $context->activity('golden.first');
                 $satisfied = $context->waitCondition(static fn (): bool => true, key: 'already-ready');

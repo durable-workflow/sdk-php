@@ -195,6 +195,60 @@ final class AppliedSignalsTest extends TestCase
         self::assertSame([['first']], $this->codec->decodeEnvelope($result->commands[0]['result']));
     }
 
+    /**
+     * durable-workflow/server#1750: one task delivers one signal that wakes a
+     * condition wait while another signal is received but not yet applied.
+     * The predicate hides the unapplied signal, so the task records the
+     * marker between the satisfied open and the reopen of the same wait.
+     * Replay must keep those opens one wait instead of letting the marker
+     * split them, whether the wait reopened before (a run carried across a
+     * Server upgrade) or not.
+     *
+     * @dataProvider wakesBeforeTheMarker
+     */
+    public function testAMarkerBetweenReopensOfOneConditionWaitKeepsItOneWait(int $earlierWakes): void
+    {
+        $history = [];
+        $sequence = 1;
+        for ($wake = 1; $wake <= $earlierWakes; ++$wake) {
+            $history[] = $this->reopened($sequence, "wait-{$sequence}");
+            $history[] = $this->received("signal-nudge-{$wake}", "command-nudge-{$wake}", 'nudge', "nudge-{$wake}");
+            $history[] = $this->applied("signal-nudge-{$wake}", "command-nudge-{$wake}", 'nudge', "nudge-{$wake}");
+            $history[] = $this->satisfied($sequence, "wait-{$sequence}", "signal-nudge-{$wake}");
+            ++$sequence;
+        }
+        $history[] = $this->reopened($sequence, "wait-{$sequence}");
+        $history[] = $this->received('signal-nudge-last', 'command-nudge-last', 'nudge', 'nudge-last');
+        $history[] = $this->received('signal-release', 'command-release', 'release');
+        $nudgeTask = ['resume_source_kind' => 'workflow_signal', 'workflow_signal_id' => 'signal-nudge-last',
+            'workflow_command_id' => 'command-nudge-last', 'signal_name' => 'nudge'];
+
+        // The live task: the release signal is not applied yet, so the wait reopens.
+        $live = $this->replayNudged($history, $nudgeTask);
+        self::assertSame(['record_version_marker', 'open_condition_wait'], array_column($live->commands, 'type'));
+
+        $history[] = $this->applied('signal-nudge-last', 'command-nudge-last', 'nudge', 'nudge-last');
+        $history[] = $this->satisfied($sequence, "wait-{$sequence}", 'signal-nudge-last');
+        $history[] = $this->marker($sequence + 1);
+        $history[] = $this->reopened($sequence + 2, 'wait-after-marker');
+
+        // The release signal's own task replays the one wait and completes the run.
+        $result = $this->replayNudged($history, ['resume_source_kind' => 'workflow_signal',
+            'workflow_signal_id' => 'signal-release', 'workflow_command_id' => 'command-release', 'signal_name' => 'release']);
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
+        $nudges = array_map(static fn (int $wake): array => ["nudge-{$wake}"], range(1, $earlierWakes + 1));
+        $nudges[$earlierWakes] = ['nudge-last'];
+        self::assertSame(['nudges' => $earlierWakes === 0 ? [['nudge-last']] : $nudges, 'released' => [['go']]],
+            $this->codec->decodeEnvelope($result->commands[0]['result']));
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function wakesBeforeTheMarker(): iterable
+    {
+        yield 'first open' => [0];
+        yield 'after earlier wakes' => [2];
+    }
+
     private static function decision(): \Closure
     {
         return static function (WorkflowContext $context): array {
@@ -210,6 +264,44 @@ final class AppliedSignalsTest extends TestCase
     {
         return ['event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => 1,
             'condition_wait_id' => 'wait-release', 'condition_key' => 'release', 'timeout_seconds' => 300]];
+    }
+
+    /** @return array<string, mixed> */
+    private function reopened(int $sequence, string $waitId): array
+    {
+        return ['event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => $sequence, 'condition_wait_id' => $waitId,
+            'condition_wait_occurrence_id' => 'php:condition-wait:0', 'condition_key' => 'release-nudged']];
+    }
+
+    /** @return array<string, mixed> */
+    private function satisfied(int $sequence, string $waitId, string $signalId): array
+    {
+        return ['event_type' => 'ConditionWaitSatisfied', 'payload' => ['sequence' => $sequence, 'condition_wait_id' => $waitId,
+            'condition_wait_occurrence_id' => 'php:condition-wait:0', 'condition_key' => 'release-nudged',
+            'workflow_signal_id' => $signalId]];
+    }
+
+    /** @return array<string, mixed> */
+    private function applied(string $signalId, string $commandId, string $name, string $value): array
+    {
+        return ['event_type' => 'SignalApplied', 'payload' => ['signal_id' => $signalId, 'workflow_command_id' => $commandId,
+            'signal_name' => $name, 'value' => $this->codec->envelope([$value])]];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $history
+     * @param array<string, mixed> $task
+     */
+    private function replayNudged(array $history, array $task): ReplayResult
+    {
+        $workflow = static function (WorkflowContext $context): array {
+            $context->waitCondition(static fn (): bool => $context->signals('release') !== [], key: 'release-nudged');
+
+            return ['nudges' => $context->signals('nudge'), 'released' => $context->signals('release')];
+        };
+
+        return (new Replayer($this->codec))->replay($workflow, $history, [], 'php-workers',
+            ['workflow_id' => 'workflow-1750', 'run_id' => 'run-1750'] + $task);
     }
 
     /** @return array<string, mixed> */
