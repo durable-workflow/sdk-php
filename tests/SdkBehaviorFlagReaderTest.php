@@ -296,7 +296,7 @@ final class SdkBehaviorFlagReaderTest extends TestCase
     public function testTheEffectiveSetMustMatchTheClaim(array $claim): void
     {
         SdkBehaviorFlags::registerKnownFlagForTesting(self::FLAG);
-        $run = self::runWorker($claim, release: static fn (array $body): never => self::fail('A mismatch is not a release.'));
+        $run = self::runWorker($claim, release: static function (array $body): never { self::fail('A mismatch is not a release.'); });
 
         self::assertSame(0, $run['callbacks']);
         self::assertSame([], $run['releases']);
@@ -309,7 +309,7 @@ final class SdkBehaviorFlagReaderTest extends TestCase
     public function testAKnownFlagReplaysAndCompletesTheLiveTurn(): void
     {
         SdkBehaviorFlags::registerKnownFlagForTesting(self::FLAG);
-        $run = self::runWorker(self::flaggedClaim(), release: static fn (array $body): never => self::fail('A known flag is not released.'));
+        $run = self::runWorker(self::flaggedClaim(), release: static function (array $body): never { self::fail('A known flag is not released.'); });
 
         self::assertSame(1, $run['callbacks']);
         self::assertSame([], $run['releases']);
@@ -319,7 +319,7 @@ final class SdkBehaviorFlagReaderTest extends TestCase
 
     public function testOrdinaryHistoryStillCompletesOnAReader(): void
     {
-        $run = self::runWorker(self::ordinaryClaim(), release: static fn (array $body): never => self::fail('Nothing to release.'));
+        $run = self::runWorker(self::ordinaryClaim(), release: static function (array $body): never { self::fail('Nothing to release.'); });
 
         self::assertSame(1, $run['callbacks']);
         self::assertSame(['complete_workflow'], array_column($run['completions'][0], 'type'));
@@ -330,7 +330,7 @@ final class SdkBehaviorFlagReaderTest extends TestCase
         $claim = self::flaggedClaim();
         unset($claim['workflow_task_turn'], $claim['workflow_task_turns'], $claim['workflow_task_turn_inputs'],
             $claim['workflow_task_pending_input'], $claim['effective_sdk_behavior_flags']);
-        $run = self::runWorker($claim, release: static fn (array $body): never => self::fail('Not a reader claim.'));
+        $run = self::runWorker($claim, release: static function (array $body): never { self::fail('Not a reader claim.'); });
 
         self::assertSame(0, $run['callbacks']);
         self::assertSame([], $run['completions']);
