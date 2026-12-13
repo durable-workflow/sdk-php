@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.55.0] - 2026-12-13
+
+Optional Avro JSON payloads. Binary Avro stays the default, and nothing
+changes until an application opts in and its Server turns the matching
+switches on.
+
 ### Added
 
 - Optional Avro JSON payloads (server#1598). `new Client(..., avroJson: true)`,
@@ -40,6 +46,17 @@ project follows [Semantic Versioning](https://semver.org/).
   operation's request without regard to map order. History that a Server
   stored from Avro JSON holds map entries in UTF-8 key order, which the SDK's
   own encoding of the same value need not match.
+
+### Upgrade
+
+- Deploy this release to every PHP workflow worker before any client or
+  worker opts in to Avro JSON on a Server with the switches on. Earlier
+  releases replay signal-to-workflow arguments and service-operation requests
+  byte for byte, so they can report a nondeterminism for history whose maps
+  were stored in canonical order.
+- To opt in, set `avroJson: true` (Laravel `DURABLE_WORKFLOW_AVRO_JSON=true`,
+  Symfony `durable_workflow.avro_json: true`) after the Server switches are
+  on. Turning the option or the switches off again needs no migration.
 
 ## [3.54.0] - 2026-12-13
 
@@ -2751,7 +2768,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.54.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.55.0...HEAD
+[3.55.0]: https://github.com/durable-workflow/sdk-php/compare/3.54.0...3.55.0
 [3.54.0]: https://github.com/durable-workflow/sdk-php/compare/3.53.1...3.54.0
 [3.53.1]: https://github.com/durable-workflow/sdk-php/compare/3.53.0...3.53.1
 [3.53.0]: https://github.com/durable-workflow/sdk-php/compare/3.52.1...3.53.0
