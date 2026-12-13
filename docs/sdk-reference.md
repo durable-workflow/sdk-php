@@ -1005,6 +1005,14 @@ $result = (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(
 );
 ```
 
+A history that records SDK behaviour flags needs its recorded
+`workflow_task_turns`. If a flag this SDK does not know is effective at any
+logical turn, replay raises `DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag`
+before calling the workflow. Its `flagId` and `turnSequence` name the flag and
+the first turn it affects, and its `reason` is
+`unsupported_sdk_behavior_flag`. A history that ends at the turn that
+recorded the flag replays normally.
+
 For a recorded remote activity failure, `ActivityFailed::causes()` returns
 the immediate cause first. Each cause exposes `failureType` and `message`.
 An absent list returns an empty array. The outer failure still carries the

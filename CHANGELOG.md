@@ -6,6 +6,32 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- SDK behaviour-flag reader (worker protocol 1.24, sdk-php#683). A worker
+  that negotiates tracked turns (`supportedPatchIds`, even an empty list)
+  offers `sdk_behavior_flags_reader` in its registration when the Server
+  advertises it, and fails registration with
+  `sdk_behavior_flags_reader_registration_mismatch` if the offer is not
+  acknowledged. Without tracked turns the worker is not a reader, and a
+  Native Server keeps flagged runs away from it. Before any workflow code
+  runs, the worker binds each `SdkBehaviorFlagsActivated` event to the turn
+  that recorded it and checks that the flags effective at the claimed turn
+  equal the claim's `effective_sdk_behavior_flags`. Invalid evidence abandons
+  the claim like other invalid tracked history. A flag applies only to turns
+  after the one that recorded it, and the activation event is not a replay
+  step. This release knows no flags: a claim with an unknown effective flag
+  is released through `Client::releaseUnsupportedSdkBehaviorFlag()` as
+  `unsupported_sdk_behavior_flag`, keeping its retry budget for a worker that
+  knows the flag. The receipt is checked against the claim, and an
+  unconfirmed release is logged as
+  `worker.sdk_behavior_flag_release_unconfirmed`, never reported as a task
+  failure. Queries and update validations refuse such a snapshot with the
+  same reason. Offline replay raises `UnsupportedSdkBehaviorFlag` with the
+  flag ID and the first affected turn, and a history that ends at the
+  recording turn still replays. Go, PHP, Python and Rust readers behave the
+  same way.
+
 ## [3.53.1] - 2026-12-12
 
 ### Fixed

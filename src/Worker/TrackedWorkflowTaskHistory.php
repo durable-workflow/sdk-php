@@ -26,6 +26,7 @@ final class TrackedWorkflowTaskHistory
      * @param list<Input> $applications
      * @param Input|null $pendingInput
      * @param array<int|string, string>|null $patchStates
+     * @param list<string> $effectiveSdkBehaviorFlags
      */
     private function __construct(
         public readonly string $taskId,
@@ -37,6 +38,7 @@ final class TrackedWorkflowTaskHistory
         public readonly array $applications,
         public readonly ?array $pendingInput,
         public readonly ?array $patchStates,
+        public readonly array $effectiveSdkBehaviorFlags = [],
     ) {
     }
 
@@ -63,6 +65,7 @@ final class TrackedWorkflowTaskHistory
             throw self::invalid('the pending input does not belong to the original claim');
         }
         $states = self::decodePatchStates($claim['staged_workflow_patch_state'] ?? null, $current['turn_sequence']);
+        $effectiveFlags = SdkBehaviorFlags::effectiveMember($claim);
         $head = $originalHead;
         $streams = ['history_events' => [], 'workflow_task_turns' => [], 'workflow_task_turn_inputs' => []];
         if ($refreshPageToken === null) {
@@ -91,6 +94,10 @@ final class TrackedWorkflowTaskHistory
                 || ($firstRefresh ? $pageHead < $originalHead : $pageHead !== $head)) {
                 throw self::invalid('a continuation page changed the claim snapshot');
             }
+            if (array_key_exists(SdkBehaviorFlags::EFFECTIVE_MEMBER, $page)
+                && !SdkBehaviorFlags::sameSet(SdkBehaviorFlags::effectiveMember($page), $effectiveFlags)) {
+                throw self::invalid('a continuation page changed the claim\'s effective flag set');
+            }
             $head = $pageHead;
             $seen[$token] = true;
             $token = self::appendPage($page, $streams, $head, $current['turn_sequence']);
@@ -111,7 +118,7 @@ final class TrackedWorkflowTaskHistory
             $pending = self::pendingInput($pending, $events, $applications, $refreshPageToken !== null);
         }
 
-        return new self($taskId, $attempt, $head, $events, $current, $turns, $applications, $pending, $states);
+        return new self($taskId, $attempt, $head, $events, $current, $turns, $applications, $pending, $states, $effectiveFlags);
     }
 
     /** @param Row $page

@@ -121,6 +121,29 @@ for the activation checks and deprecation sequence.
 A worker using tracked turns completes activities through the ordinary
 path and applies the result in the subsequent workflow claim.
 
+## SDK behaviour flags
+
+A worker that negotiates tracked turns also reads SDK behaviour flags. When
+the Server advertises `sdk_behavior_flags_reader` at protocol 1.24, the
+worker offers it in its registration with `workflow_task_turns`. A
+registration that does not acknowledge the offer fails with
+`sdk_behavior_flags_reader_registration_mismatch`. Without
+`supportedPatchIds` the worker negotiates no tracked turns and is not a
+reader, so a Native Server keeps flagged runs away from it and it still takes
+ordinary work.
+
+A flag recorded by one logical turn applies to every later turn of that run,
+and turns up to and including the recording turn replay without it. This
+release knows no flags. If a claim's effective flags include one it does not
+know, the worker releases the claim as `unsupported_sdk_behavior_flag` before
+any workflow code runs. The task keeps its retry budget, and a worker that
+knows the flag continues the run. Queries and update validations refuse such
+a snapshot with the same reason. Offline replay with `Replayer` raises
+`UnsupportedSdkBehaviorFlag`, which names the flag and the first logical turn
+it affects. A history that ends at the recording turn still replays. Go, PHP,
+Python and Rust read flags the same way; see the
+[flag lifecycle guide](https://github.com/durable-workflow/workflow/blob/main/docs/architecture/sdk-behavior-flags.md#introduce-enable-and-retire-a-flag).
+
 
 ## Let the managed loop own the protocol
 

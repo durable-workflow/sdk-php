@@ -266,6 +266,16 @@ final class Replayer
         return $this->conditionClockConfirmation;
     }
 
+    /**
+     * @internal Whether an SDK behaviour flag applies to the logical turn the
+     * current replay is executing. Turns before and at the activating turn
+     * replay without it.
+     */
+    public function sdkBehaviorFlag(string $id): bool
+    {
+        return $this->patchReplay?->behaviorFlag($id) ?? false;
+    }
+
     /** @internal Whether the most recent replay asked for business time it could not have. */
     public function lastReplayReadUnavailableTime(): bool
     {
@@ -2251,6 +2261,14 @@ final class Replayer
         $fallbackSequence = 1_000_000;
         foreach ($history as $resolutionOrder => $event) {
             $type = (string) ($event['event_type'] ?? $event['type'] ?? '');
+            if ($type === SdkBehaviorFlags::ACTIVATION_EVENT) {
+                // A flag activation is neither a command step nor an input application.
+                if ($this->patchReplay?->boundActivation($resolutionOrder) !== true) {
+                    throw new NonDeterministicWorkflow('An SDK behaviour flag activation has no validated logical turn.',
+                        reason: 'sdk_behavior_flag_history_invalid');
+                }
+                continue;
+            }
             $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
             $sequence = match ($type) {
                 'VersionMarkerRecorded' => $this->versionMarkerSequence($payload),
