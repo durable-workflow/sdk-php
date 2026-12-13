@@ -301,8 +301,10 @@ final class WorkerTransientOutageTest extends TestCase
         self::assertCount(3, $errors, 'At about 60 s, then about every 5 minutes: '.json_encode($errors));
         self::assertGreaterThanOrEqual(60.0, $errors[0]);
         self::assertLessThan(75.0, $errors[0]);
-        self::assertGreaterThanOrEqual(300.0, $errors[1] - $errors[0]);
-        self::assertGreaterThanOrEqual(300.0, $errors[2] - $errors[1]);
+        // outage_seconds is rounded to 0.1 s, so the difference of two
+        // reports can fall up to 0.1 s short of the real 300 s spacing.
+        self::assertGreaterThanOrEqual(299.9, $errors[1] - $errors[0]);
+        self::assertGreaterThanOrEqual(299.9, $errors[2] - $errors[1]);
     }
 
     /** Review HIGH 2: a failing heartbeat during a poll retry wait must not end run(). */
