@@ -27,6 +27,7 @@ use DurableWorkflow\Exception\SignalWithStartFailed;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateFailed;
 use DurableWorkflow\Exception\UpdateStillPending;
+use DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowFailed;
 use DurableWorkflow\Exception\WorkflowTerminated;
@@ -90,6 +91,7 @@ use DurableWorkflow\Worker\ActivityLeaseProcess;
 use DurableWorkflow\Worker\TaskDelivery;
 use DurableWorkflow\Worker\TaskDeliveryAttempt;
 use DurableWorkflow\Worker\TrackedWorkflowTaskHistory;
+use DurableWorkflow\Worker\SdkBehaviorFlags;
 use DurableWorkflow\Transport\PollTransport;
 use DurableWorkflow\Exception\PaginationException;
 use InvalidArgumentException;
@@ -139,6 +141,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private readonly \ArrayObject $continueAsNewTargetWorkers;
     /** @var \ArrayObject<string, string> Worker ID to its negotiated task queue. */
     private readonly \ArrayObject $stagedWorkflowWorkers;
+    /** @var \ArrayObject<string, string> Worker ID to the task queue whose registration acknowledged the flag reader. */
+    private readonly \ArrayObject $sdkBehaviorFlagReaders;
     /**
      * Registration tokens by worker ID, attached to that worker's lease requests once its
      * registration acknowledged server support for lease_registration_token.
@@ -242,6 +246,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         /** @var \ArrayObject<string, string> $stagedWorkflowWorkers */
         $stagedWorkflowWorkers = new \ArrayObject();
         $this->stagedWorkflowWorkers = $stagedWorkflowWorkers;
+        /** @var \ArrayObject<string, string> $sdkBehaviorFlagReaders */
+        $sdkBehaviorFlagReaders = new \ArrayObject();
+        $this->sdkBehaviorFlagReaders = $sdkBehaviorFlagReaders;
         /** @var \ArrayObject<string, string> $leaseRegistrationTokens */
         $leaseRegistrationTokens = new \ArrayObject();
         $this->leaseRegistrationTokens = $leaseRegistrationTokens;
@@ -2694,24 +2701,32 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         $offerStagedPatches = false;
+        $offerFlagReader = false;
         if ($supportedPatchIds !== null) {
             self::assertSupportedPatchIds($supportedPatchIds);
             if ($workflowTypes !== [] && $this->workerProtocolVersion === Version::WORKER_PROTOCOL) {
                 $protocol = $this->workerClusterInfo()->raw['worker_protocol'] ?? null;
                 $offerStagedPatches = is_array($protocol)
                     && self::supportsStagedWorkflowPatches($protocol['server_capabilities'] ?? null);
+                // A flag reader needs logical turns, so it is offered only with the tracked profile.
+                $offerFlagReader = $offerStagedPatches
+                    && self::supportsSdkBehaviorFlagReader($protocol['server_capabilities'] ?? null);
             }
         }
         if ($offerStagedPatches) {
             $descriptor = ['supported' => true, 'minimum_protocol_version' => Version::TRACKED_WORKFLOW_TASK_PROTOCOL];
             $capabilityManifest['workflow_task_turns'] = $descriptor;
             $capabilityManifest['staged_workflow_patches'] = $descriptor;
+            if ($offerFlagReader) {
+                $capabilityManifest[SdkBehaviorFlags::CAPABILITY] = $descriptor;
+            }
             // The tracked profile uses the established workflow poll transport.
             $capabilities = array_values(array_filter($capabilities,
                 static fn (string $capability): bool => $capability !== TaskDelivery::CAPABILITY));
         }
 
-        unset($this->continueAsNewTargetWorkers[$workerId], $this->stagedWorkflowWorkers[$workerId]);
+        unset($this->continueAsNewTargetWorkers[$workerId], $this->stagedWorkflowWorkers[$workerId],
+            $this->sdkBehaviorFlagReaders[$workerId]);
         $registration = $this->worker('POST', '/worker/register', $this->withoutNulls([
             'worker_id' => $workerId,
             'task_queue' => $taskQueue,
@@ -2743,6 +2758,15 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     'invalid_staged_workflow_patch_registration');
             }
             $this->stagedWorkflowWorkers[$workerId] = $taskQueue;
+            if ($offerFlagReader && self::supportsSdkBehaviorFlagReader($registration['server_capabilities'] ?? null)) {
+                $this->sdkBehaviorFlagReaders[$workerId] = $taskQueue;
+            }
+        }
+        if ($offerFlagReader && !isset($this->sdkBehaviorFlagReaders[$workerId])) {
+            // Never run as a non-reader after offering: the Server's eligibility would disagree with this worker's.
+            unset($this->stagedWorkflowWorkers[$workerId]);
+            throw new ServerException('The worker registration did not acknowledge the offered SDK behaviour flag reader.', 200,
+                'sdk_behavior_flags_reader_registration_mismatch', $registration);
         }
         $this->taskDelivery->registered($workerId, $taskQueue, $this->workerProtocolVersion, $capabilities, $registration);
         // Server #1477: a producer sends causes only while the Server advertises version 1.
@@ -2814,9 +2838,24 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return true;
     }
 
+    private static function supportsSdkBehaviorFlagReader(mixed $capabilities): bool
+    {
+        $descriptor = is_array($capabilities) ? ($capabilities[SdkBehaviorFlags::CAPABILITY] ?? null) : null;
+
+        return is_array($descriptor) && ($descriptor['supported'] ?? null) === true
+            && ($descriptor['minimum_protocol_version'] ?? null) === Version::TRACKED_WORKFLOW_TASK_PROTOCOL;
+    }
+
     public function stagedWorkflowPatchesNegotiated(string $workerId, string $taskQueue): bool
     {
         return ($this->stagedWorkflowWorkers[$workerId] ?? null) === $taskQueue;
+    }
+
+    /** Whether this worker's live registration acknowledged the SDK behaviour flag reader. */
+    public function sdkBehaviorFlagReaderNegotiated(string $workerId, string $taskQueue): bool
+    {
+        return ($this->sdkBehaviorFlagReaders[$workerId] ?? null) === $taskQueue
+            && $this->stagedWorkflowPatchesNegotiated($workerId, $taskQueue);
     }
 
     private function workflowTaskProtocol(string $leaseOwner): ?string
@@ -2893,7 +2932,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     {
         unset($this->continueAsNewTargetWorkers[$workerId]);
         $this->control('DELETE', '/workers/'.$this->segment($workerId));
-        unset($this->stagedWorkflowWorkers[$workerId]);
+        unset($this->stagedWorkflowWorkers[$workerId], $this->sdkBehaviorFlagReaders[$workerId]);
         $this->taskDelivery->forget($workerId);
     }
 
@@ -2924,7 +2963,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         $this->taskDelivery->forget($workerId);
-        unset($this->stagedWorkflowWorkers[$workerId]);
+        unset($this->stagedWorkflowWorkers[$workerId], $this->sdkBehaviorFlagReaders[$workerId]);
         if (($this->leaseRegistrationTokens[$workerId] ?? null) === $registrationToken) {
             unset($this->leaseRegistrationTokens[$workerId]);
         }
@@ -3558,6 +3597,50 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     ): array {
         return $this->releaseUnsupportedStagedPatch('workflow', $taskId, $leaseOwner, $attempt, $registrationToken,
             $changeId, $recordedVersion);
+    }
+
+    /**
+     * Release a workflow claim whose effective SDK behaviour flags include one
+     * this worker does not know, before any workflow code runs. The task stays
+     * pending with its retry budget, for a worker that knows the flag.
+     * Supply the token returned by the registration that acquired the claim.
+     *
+     * @return array<string, mixed>
+     */
+    public function releaseUnsupportedSdkBehaviorFlag(
+        string $taskId,
+        string $runId,
+        string $leaseOwner,
+        int $attempt,
+        string $registrationToken,
+        string $flagId,
+        int $turnSequence,
+        ?RequestBudget $budget = null,
+    ): array {
+        if (!isset($this->sdkBehaviorFlagReaders[$leaseOwner]) || $this->workflowTaskProtocol($leaseOwner) === null) {
+            throw new InvalidArgumentException('This worker has no SDK behaviour flag reader registration.');
+        }
+        if ($taskId === '' || $runId === '' || $attempt < 1 || $turnSequence < 1 || $flagId === ''
+            || trim($flagId) !== $flagId || preg_match('/\A[a-f0-9]{32}\z/', $registrationToken) !== 1) {
+            throw new InvalidArgumentException('Releasing an SDK behaviour flag requires the exact claim, turn and registration.');
+        }
+
+        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $receipt = $client->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/fail', [
+            'lease_owner' => $leaseOwner,
+            'workflow_task_attempt' => $attempt,
+            'registration_token' => $registrationToken,
+            'sdk_behavior_flag_incompatibility' => ['flag_id' => $flagId, 'turn_sequence' => $turnSequence],
+        ], $budget, protocolOverride: Version::TRACKED_WORKFLOW_TASK_PROTOCOL);
+        if (($receipt['task_id'] ?? null) !== $taskId || ($receipt['run_id'] ?? null) !== $runId
+            || ($receipt['workflow_task_attempt'] ?? null) !== $attempt
+            || ($receipt['outcome'] ?? null) !== 'released' || ($receipt['recorded'] ?? null) !== true
+            || ($receipt['reason'] ?? null) !== UnsupportedSdkBehaviorFlag::REASON) {
+            throw new ServerException('The SDK behaviour flag release receipt is invalid.', 200,
+                'invalid_sdk_behavior_flag_release_receipt', $receipt);
+        }
+
+        return $receipt;
     }
 
     /** @internal Release a workflow, query, or update-validation claim without settling the work.

@@ -118,6 +118,84 @@ final class ReplayRegressionFixture
         return [$outcome];
     }
 
+    /**
+     * Replay a live-recorded Native portable export of the `sdkq.flags.timer`
+     * run (turn 1 sleeps one second, turn 2 returns "done") on a flag reader.
+     * The ordinary state replays with no flag at any turn. In the flagged state
+     * the unknown flag stops replay before workflow code, a prefix through the
+     * emitting turn replays without it, and a known flag applies to turn 2 only.
+     *
+     * @param array<string, mixed> $fixture
+     * @return list<array<string, mixed>>
+     */
+    private static function executeSdkBehaviorFlags(array $fixture, string $identity, mixed $export, bool $flagged): array
+    {
+        if (!is_array($export)) {
+            throw new RuntimeException("{$identity}.workflow.input[0] must be a portable history export.");
+        }
+        $flag = 'php.fixture-future-order';
+        $codec = new AvroPayloadCodec();
+        $replayer = new Replayer($codec);
+        $calls = 0;
+        $observed = [];
+        $workflow = static function (WorkflowContext $context) use ($replayer, $flag, &$calls, &$observed): string {
+            ++$calls;
+            $observed[] = $replayer->sdkBehaviorFlag($flag);
+            $context->sleep(1);
+            $observed[] = $replayer->sdkBehaviorFlag($flag);
+
+            return 'done';
+        };
+        $json = json_encode($export, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        $decode = static fn (array $commands): array => array_map(
+            static fn (array $command): array => self::decodeEnvelopes($command, $codec), $commands);
+        $outcome = [];
+        if ($flagged) {
+            try {
+                $replayer->replayPortableHistory($workflow, $json, 'regression-corpus');
+                throw new RuntimeException("{$identity} replayed an unknown effective SDK behaviour flag.");
+            } catch (\DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag $error) {
+                $outcome = ['type' => $error->reason, 'flag_id' => $error->flagId, 'turn_sequence' => $error->turnSequence,
+                    'workflow_callbacks' => $calls];
+            }
+            $body = $export['replay_body'];
+            $emitter = $body['workflow_task_turns'][0];
+            $calls = 0;
+            $observed = [];
+            $prefix = $replayer->replay($workflow, array_slice($body['history_events'], 0, $emitter['history_end_sequence']), [],
+                'regression-corpus', ['workflow_type' => $body['workflow']['workflow_type'],
+                    'workflow_task_turns' => [$emitter], 'workflow_task_turn_inputs' => []]);
+            $outcome['emitter_prefix'] = ['commands' => $decode($prefix->commands), 'flag_at_turns' => $observed,
+                'workflow_callbacks' => $calls];
+            \DurableWorkflow\Worker\SdkBehaviorFlags::registerKnownFlagForTesting($flag);
+        }
+        try {
+            $calls = 0;
+            $observed = [];
+            $commands = $decode($replayer->replayPortableHistory($workflow, $json, 'regression-corpus')->commands);
+        } finally {
+            \DurableWorkflow\Worker\SdkBehaviorFlags::forgetKnownFlagsForTesting();
+        }
+        if (!$flagged) {
+            if ($observed !== [false, false]) {
+                throw new RuntimeException("{$identity} saw an SDK behaviour flag in ordinary history.");
+            }
+            self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
+            self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
+
+            return $commands;
+        }
+        if ($commands !== [['type' => 'complete_workflow', 'result' => 'done']]) {
+            throw new RuntimeException("{$identity} did not complete with the flag registered as known.");
+        }
+        // The refusal is this fixture's outcome; the known-flag replay is part of its evidence.
+        $outcome += ['known_flag_at_turns' => $observed];
+        self::assertMatches($fixture['command_sequence'], [$outcome], "{$identity}.command_sequence");
+        self::assertMatches($fixture['expected'], $outcome, "{$identity}.expected");
+
+        return [$outcome];
+    }
+
     /** @return list<array<string, mixed>> */
     public static function executeFile(string $path): array
     {
@@ -193,6 +271,11 @@ final class ReplayRegressionFixture
             self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
 
             return $commands;
+        }
+
+        if ($workflowType === 'golden.sdk-behavior-flags-ordinary' || $workflowType === 'golden.sdk-behavior-flags-flagged') {
+            return self::executeSdkBehaviorFlags($fixture, $identity, $input[0] ?? null,
+                $workflowType === 'golden.sdk-behavior-flags-flagged');
         }
 
         $history = $fixture['history'] ?? [];

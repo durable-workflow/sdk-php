@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Worker;
 
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
+use DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag;
 use UnexpectedValueException;
 
 /** @internal The current logical turn during one replay of a tracked history. */
@@ -23,6 +24,7 @@ final class WorkflowPatchReplay
         private readonly array $stagedMarkers,
         private readonly array $applyingTurns,
         private readonly ?int $pendingAt,
+        private readonly ?SdkBehaviorFlags $behaviorFlags,
     ) {
     }
 
@@ -51,6 +53,7 @@ final class WorkflowPatchReplay
             throw new UnexpectedValueException('Tracked workflow replay does not match the open claim snapshot.');
         }
         $states = TrackedWorkflowTaskHistory::decodePatchStates($state, $tail['turn_sequence']) ?? [];
+        $behaviorFlags = self::behaviorFlags($projection, $tail, $current !== null ? $task : null);
         $applyingTurns = array_column($projection->inputs, 'turn_sequence', 'history_sequence');
         if ($pending !== null) {
             $sequence = $pending['history_sequence'];
@@ -87,7 +90,52 @@ final class WorkflowPatchReplay
         }
 
         return new self($projection, $states, $stagedMarkers, $applyingTurns,
-            $pending === null ? null : $pending['history_sequence'] - 1);
+            $pending === null ? null : $pending['history_sequence'] - 1, $behaviorFlags);
+    }
+
+    /**
+     * Validate flag activations before any workflow code runs. A live claim's
+     * effective set must match the recorded boundaries, and an unknown flag
+     * effective at any turn of the snapshot stops the replay.
+     *
+     * @param array{turn_sequence: int, history_start_sequence: int, history_end_sequence: ?int} $tail
+     * @param array<string, mixed>|null $claim
+     */
+    private static function behaviorFlags(WorkflowTaskTurnProjection $projection, array $tail, ?array $claim): ?SdkBehaviorFlags
+    {
+        try {
+            $flags = SdkBehaviorFlags::read($projection->events, $projection->turns);
+            $effective = $flags?->effectiveAt($tail['turn_sequence']) ?? [];
+            if ($claim !== null && !SdkBehaviorFlags::sameSet(SdkBehaviorFlags::effectiveMember($claim), $effective)) {
+                throw new UnexpectedValueException('SDK behaviour flag history: the claim\'s effective set does not match its logical turn.');
+            }
+        } catch (UnexpectedValueException $error) {
+            throw new NonDeterministicWorkflow($error->getMessage(), reason: 'sdk_behavior_flag_history_invalid');
+        }
+        $unsupported = $flags?->firstUnsupported($tail['turn_sequence']);
+        if ($unsupported instanceof UnsupportedSdkBehaviorFlag) {
+            throw $unsupported;
+        }
+
+        return $flags;
+    }
+
+    /** Whether a flag applies to the logical turn this replay is executing. */
+    public function behaviorFlag(string $id): bool
+    {
+        return $this->behaviorFlags?->effective($id, $this->turn) ?? false;
+    }
+
+    /** Whether this replay validated the activation at a zero-based history offset. */
+    public function boundActivation(int $historyOffset): bool
+    {
+        foreach ($this->behaviorFlags->activations ?? [] as $activation) {
+            if ($activation['effective_history_sequence'] === $historyOffset + 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @param array<string, mixed> $event
