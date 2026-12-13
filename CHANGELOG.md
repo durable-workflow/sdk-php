@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.54.0] - 2026-12-13
+
+Workers read recorded SDK behaviour flags. Native release builds do not
+author flags yet (durable-workflow/server#1784). This release is one of the
+readers that must be deployed before authoring is turned on.
+
 ### Added
 
 - SDK behaviour-flag reader (worker protocol 1.24, sdk-php#683). A worker
@@ -31,6 +37,14 @@ project follows [Semantic Versioning](https://semver.org/).
   flag ID and the first affected turn, and a history that ends at the
   recording turn still replays. Go, PHP, Python and Rust readers behave the
   same way.
+
+### Upgrade
+
+- Nothing changes until a Server records a flag. Native release builds do
+  not author flags yet (durable-workflow/server#1784), so no run carries one.
+- Deploy this release to every PHP workflow worker that negotiates tracked
+  turns before flag authoring is turned on, so each one registers as a
+  reader.
 
 ## [3.53.1] - 2026-12-12
 
@@ -2702,7 +2716,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.53.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.54.0...HEAD
+[3.54.0]: https://github.com/durable-workflow/sdk-php/compare/3.53.1...3.54.0
 [3.53.1]: https://github.com/durable-workflow/sdk-php/compare/3.53.0...3.53.1
 [3.53.0]: https://github.com/durable-workflow/sdk-php/compare/3.52.1...3.53.0
 [3.52.1]: https://github.com/durable-workflow/sdk-php/compare/3.52.0...3.52.1
