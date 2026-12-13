@@ -6,6 +6,32 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Workers no longer ask for Avro JSON workflow-task responses
+  (durable-workflow/server#1794). An opted-in worker (`avroJson: true`) with
+  workflows no longer lists `avro_json_workflow_task_responses_v1` at
+  registration, even when the Server advertises it, and sends no Avro JSON
+  `registration_token` on polls, history pages or completions, so it receives
+  binary answers. The Server's projection (Native 3.55.0 and later) writes
+  every map in UTF-8 key order, while stored binary keeps the order its
+  writer used, and PHP arrays are ordered. A worker reading it saw
+  side-effect and local-activity results sorted on replay but in their own
+  order on the first run. A run that moved between such a worker and a binary
+  worker, in a mixed fleet or on rollback, saw two orders for the same
+  payload. The response normalizer stays: an Avro JSON payload in any answer
+  is still converted to canonical binary before SDK code reads it. Client
+  input, worker writes and the `422 unsupported_payload_codec` fallback are
+  unchanged. PHP will ask for the responses again once the Server projects
+  maps in stored order under a new descriptor version.
+
+### Upgrade
+
+- Deploy this release to every PHP workflow worker that runs with
+  `avroJson: true`. A 3.55.0 worker keeps the responses it registered for
+  until it restarts on this release, which then registers without the flag.
+  No migration is needed.
+
 ## [3.55.0] - 2026-12-13
 
 Optional Avro JSON payloads. Binary Avro stays the default, and nothing
