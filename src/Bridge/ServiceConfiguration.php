@@ -20,6 +20,7 @@ final class ServiceConfiguration
      * @param list<string> $interceptors ordered worker interceptor service names
      * @param bool|null $activityContinuation the Worker's enableActivityContinuation; null uses v2 only
      *     when the Server negotiates it, false keeps the ordinary activity completion
+     * @param bool $avroJson both role clients' Avro JSON payload opt-in (server#1598); false keeps binary Avro
      */
     public function __construct(
         public readonly string $endpoint,
@@ -36,6 +37,7 @@ final class ServiceConfiguration
         public readonly ?float $workerRequestTimeoutSeconds = null,
         public readonly array $interceptors = [],
         public readonly ?bool $activityContinuation = null,
+        public readonly bool $avroJson = false,
     ) {
         foreach (['token' => $this->token, 'control_token' => $this->controlToken, 'worker_token' => $this->workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, 'credentials.'.$setting);
@@ -75,6 +77,11 @@ final class ServiceConfiguration
             throw new InvalidArgumentException('Durable Workflow worker.activity_continuation must be true, false or null.');
         }
 
+        $avroJson = $values['avro_json'] ?? false;
+        if (!is_bool($avroJson)) {
+            throw new InvalidArgumentException('Durable Workflow avro_json must be true or false.');
+        }
+
         return new self(
             self::string($values, 'endpoint'),
             self::string($values, 'namespace', 'default'),
@@ -90,6 +97,7 @@ final class ServiceConfiguration
             self::requestTimeout($values, 'worker_request_timeout_seconds'),
             self::interceptors($interceptors),
             $activityContinuation,
+            $avroJson,
         );
     }
 
@@ -116,6 +124,7 @@ final class ServiceConfiguration
             controlToken: $this->controlToken,
             requestTimeoutSeconds: $this->requestTimeoutSeconds,
             workerRequestTimeoutSeconds: $this->workerRequestTimeoutSeconds,
+            avroJson: $this->avroJson,
         );
     }
 
@@ -135,6 +144,7 @@ final class ServiceConfiguration
             token: $this->token,
             workerToken: $this->workerToken,
             workerRequestTimeoutSeconds: $this->workerRequestTimeoutSeconds,
+            avroJson: $this->avroJson,
         );
     }
 

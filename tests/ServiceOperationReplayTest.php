@@ -288,6 +288,23 @@ final class ServiceOperationReplayTest extends TestCase
         }
     }
 
+    public function testARequestRecordedInCanonicalMapOrderReplays(): void
+    {
+        // History written through Avro JSON (server#1598) holds map entries in UTF-8 key order.
+        $codec = new AvroPayloadCodec();
+        $history = [self::event('ServiceCallStarted', ['request_payload' => $codec->envelope(['amount' => 5, 'invoice_id' => 42])])];
+        $replay = static fn (array $events): \DurableWorkflow\Worker\ReplayResult => (new Replayer($codec))->replay(
+            static function (WorkflowContext $context): mixed {
+                return $context->serviceOperation('billing', 'invoices', 'create', ['invoice_id' => 42, 'amount' => 5],
+                    ['idempotency_key' => 'call-key'])->responsePayload;
+            }, $events, [], 'callers', self::task());
+
+        self::assertSame([], $replay($history)->commands);
+
+        $this->expectException(NonDeterministicWorkflow::class);
+        $replay([self::event('ServiceCallStarted', ['request_payload' => $codec->envelope(['amount' => 6, 'invoice_id' => 42])])]);
+    }
+
     public function testAnotherCallOrContradictoryTerminalCannotResolveTheOriginalSequence(): void
     {
         $this->expectException(NonDeterministicWorkflow::class);

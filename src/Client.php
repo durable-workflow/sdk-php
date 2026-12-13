@@ -7,6 +7,7 @@ namespace DurableWorkflow;
 use DurableWorkflow\Auth\Authentication;
 use DurableWorkflow\Auth\StaticCredential;
 use DurableWorkflow\Auth\TokenAuthentication;
+use DurableWorkflow\Codec\AvroJsonException;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
@@ -64,6 +65,8 @@ use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Transport\RawJsonTransport;
 use DurableWorkflow\Worker\PortableReplayHistory;
 use DurableWorkflow\Transport\BoundedTransport;
+use DurableWorkflow\Transport\AvroJsonPayloads;
+use DurableWorkflow\Transport\AvroJsonState;
 use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Transport\BoundedPayloadTransport;
 use DurableWorkflow\Transport\BoundedPayloadUploadTransport;
@@ -174,7 +177,35 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private ?array $activityFailureCauseBounds = null;
     /** @var (\Closure(ServerException): void)|null */
     private ?\Closure $activityFailureCauseObserver = null;
+    /** Avro JSON discovery, refused members and response tokens, shared with this Client's clones. */
+    private readonly AvroJsonState $avroJsonState;
 
+    /**
+     * `$avroJson` opts in to Avro JSON payloads (server#1598); the default
+     * false keeps every payload binary Avro. When enabled, the client sends a
+     * payload as `{"codec": "avro-json", "value": ...}` only in the members a
+     * route admits and only while `GET /api/cluster/info` advertises that
+     * route's switch: keyed signals (current or selected run), the
+     * `signal_input` of signal-with-start, keyed updates, message-stream
+     * appends, activity results, failure details and binary heartbeat-details
+     * envelopes, and workflow-task, continuation and query-task completions
+     * (except side-effect and local-activity results and the continuation
+     * result, whose value workflow code already read in PHP key order).
+     * Everything else stays binary: start input (including signal-with-start's
+     * `input`), query arguments, run-scoped stream items, schedules, protected
+     * payloads, external references and any payload that is not one plain
+     * inline Value. Payload protection turns the option off. If the answering
+     * Server refuses the codec with `422 unsupported_payload_codec` (a rolling
+     * deploy or rollback), the client resends the same request once as binary
+     * under the same key or lease, and that route stays binary until discovery
+     * is read again (at most a minute later). A Worker on this client also asks
+     * for Avro JSON workflow-task responses when the Server advertises
+     * `avro_json_workflow_task_responses_v1`. Every Avro JSON payload in an
+     * answer is converted to canonical binary before the SDK reads it, so
+     * history and replay stay binary. Strict JSON-only mode is not exposed: SDK
+     * workers use the negotiated mode with binary fallback. A custom Transport
+     * must encode floats with round-trip precision, as JsonDocument does.
+     */
     public function __construct(
         string $baseUri,
         ?Authentication $authentication = null,
@@ -190,6 +221,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?float $workerRequestTimeoutSeconds = null,
         ?MetricsRecorder $metrics = null,
         private readonly ?PayloadProtection $payloadProtection = null,
+        public readonly bool $avroJson = false,
     ) {
         foreach (['token' => $token, 'controlToken' => $controlToken, 'workerToken' => $workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, $setting);
@@ -252,6 +284,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         /** @var \ArrayObject<string, string> $leaseRegistrationTokens */
         $leaseRegistrationTokens = new \ArrayObject();
         $this->leaseRegistrationTokens = $leaseRegistrationTokens;
+        $this->avroJsonState = new AvroJsonState();
         $this->metricsObserver = new MetricsObserver($metrics ?? new NoopMetricsRecorder());
     }
 
@@ -466,6 +499,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             maxExternalPayloadBytes: $this->maxExternalPayloadBytes,
             workerProtocolVersion: $this->workerProtocolVersion,
             payloadProtection: $this->payloadProtection,
+            avroJson: $this->avroJson,
         );
         $copy->activityLeaseBootstrap = $this->activityLeaseBootstrap;
         if ($namespace === $this->namespace) {
@@ -488,6 +522,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $path = $includeDiagnostics ? self::CLUSTER_INFO_PATH.'?include=diagnostics' : self::CLUSTER_INFO_PATH;
 
         $info = $this->control('GET', $path);
+        $this->avroJsonState->observe($info);
         $this->observabilityContextSupported = TraceCarrier::supported($info);
         $this->rememberClaimedTaskReadyAge($info['worker_protocol']['server_capabilities'] ?? null);
 
@@ -653,6 +688,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $this->observabilityContextSupported = false;
         $this->claimedTaskReadyAgeSupported = false;
         $info = $this->worker('GET', self::CLUSTER_INFO_PATH);
+        $this->avroJsonState->observe($info);
         $this->observabilityContextSupported = TraceCarrier::supported($info);
         $this->rememberClaimedTaskReadyAge($info['worker_protocol']['server_capabilities'] ?? null);
 
@@ -2725,8 +2761,14 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 static fn (string $capability): bool => $capability !== TaskDelivery::CAPABILITY));
         }
 
+        // server#1598 W2: ask for Avro JSON workflow-task responses only where the Server advertises them.
+        $avroJsonResponses = $this->avroJsonResponsesRequested($workflowTypes);
+        if ($avroJsonResponses && !in_array(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES, $capabilities, true)) {
+            $capabilities[] = AvroJsonPayloads::WORKFLOW_TASK_RESPONSES;
+        }
         unset($this->continueAsNewTargetWorkers[$workerId], $this->stagedWorkflowWorkers[$workerId],
             $this->sdkBehaviorFlagReaders[$workerId]);
+        $this->avroJsonState->setToken($workerId, null);
         $registration = $this->worker('POST', '/worker/register', $this->withoutNulls([
             'worker_id' => $workerId,
             'task_queue' => $taskQueue,
@@ -2786,8 +2828,24 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         // Low-level callers prove their leases the same way a Worker does.
         $this->setLeaseRegistrationToken($workerId, self::advertisedLeaseToken($registration, $workerId));
+        // The token is kept only when the acknowledgement confirms the Avro JSON registration.
+        $this->avroJsonState->setToken($workerId,
+            $avroJsonResponses ? AvroJsonPayloads::registrationToken($registration, $workerId) : null);
 
         return $registration;
+    }
+
+    /**
+     * Whether a registration lists `avro_json_workflow_task_responses_v1`: the
+     * Client opted in, the worker has workflows, payloads are unprotected, and
+     * discovery advertises the descriptor under `worker_protocol.server_capabilities`.
+     *
+     * @param list<string> $workflowTypes
+     */
+    private function avroJsonResponsesRequested(array $workflowTypes): bool
+    {
+        return $this->avroJson && $workflowTypes !== [] && $this->payloadProtection === null
+            && AvroJsonPayloads::discoveryResponsesAdvertised($this->avroJsonDiscovery(true));
     }
 
     /**
@@ -2933,6 +2991,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         unset($this->continueAsNewTargetWorkers[$workerId]);
         $this->control('DELETE', '/workers/'.$this->segment($workerId));
         unset($this->stagedWorkflowWorkers[$workerId], $this->sdkBehaviorFlagReaders[$workerId]);
+        $this->avroJsonState->setToken($workerId, null);
         $this->taskDelivery->forget($workerId);
     }
 
@@ -2966,6 +3025,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         unset($this->stagedWorkflowWorkers[$workerId], $this->sdkBehaviorFlagReaders[$workerId]);
         if (($this->leaseRegistrationTokens[$workerId] ?? null) === $registrationToken) {
             unset($this->leaseRegistrationTokens[$workerId]);
+        }
+        if ($registrationToken === null || $this->avroJsonState->token($workerId) === $registrationToken) {
+            $this->avroJsonState->setToken($workerId, null);
         }
 
         /** @var array{worker_id: string, outcome: string, recovered_workflow_task_count: int} $response */
@@ -4482,6 +4544,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     ): array {
         if ($worker && $body !== null) {
             $body = $this->withLeaseCredential($method, $path, $body);
+            if ($this->avroJson) {
+                $body = AvroJsonPayloads::withRegistrationToken($method, $path, $body, $this->avroJsonState->tokens());
+            }
         }
         if ($this->metricsRequest !== null || !$this->metricsObserver->enabled()) {
             return $this->performRequest($method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId,
@@ -4601,11 +4666,30 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $sourceBody = $body;
             $body = $this->encodeRequestBody($sourceBody, $method, $logicalPath, $worker, $headers, $budget,
                 $preparedPayloads);
+            // Avro JSON is chosen last, from the final binary envelopes, so a
+            // binary resend after a codec refusal is exactly the binary request.
+            [$wireBody, $avroJsonMember] = $this->avroJsonRequest($method, $logicalPath, $worker, $body);
             try {
                 try {
-                    $response = $this->sendTransportRequest($method, $path, $worker, $wireHeaders, $body, $budget);
-                } finally {
-                    $observation?->captureStatus($this->transport);
+                    try {
+                        $response = $this->sendTransportRequest($method, $path, $worker, $wireHeaders, $wireBody, $budget);
+                    } finally {
+                        $observation?->captureStatus($this->transport);
+                    }
+                } catch (TransportException $refusal) {
+                    if ($avroJsonMember === null || !AvroJsonPayloads::refusedCodec($refusal->status, $refusal->response)) {
+                        throw $refusal;
+                    }
+                    // The answering instance has this switch off (a rolling deploy
+                    // or rollback). The refusal wrote nothing, so resend the same
+                    // request once as binary, under the same key or lease.
+                    $this->avroJsonState->refused($avroJsonMember);
+                    $wireBody = $body;
+                    try {
+                        $response = $this->sendTransportRequest($method, $path, $worker, $wireHeaders, $body, $budget);
+                    } finally {
+                        $observation?->captureStatus($this->transport);
+                    }
                 }
             } catch (TransportException $refusal) {
                 if (!$worker || $method !== 'POST' || $sourceBody === null || !self::isCompletion($path)
@@ -4621,7 +4705,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 // fails as not sent, and the Worker repeats the request.
                 $this->payloadUploads->forgetPolicies();
                 $reencoded = $this->encodeRequestBody($sourceBody, $method, $logicalPath, $worker, $headers, $budget);
-                if ($reencoded === $body) {
+                // An Avro JSON body is larger than its binary form, which is sent instead.
+                if ($reencoded === $body && $wireBody === $body) {
                     throw $refusal;
                 }
                 $body = $reencoded;
@@ -4633,6 +4718,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             }
 
             $budget?->remainingSeconds();
+            if ($this->avroJson && is_array($response)) {
+                $response = self::binaryAnswer($response);
+            }
             if ($responseValidator !== null) {
                 if (!is_array($response) || array_is_list($response)) {
                     throw new ServerException('The task-delivery response is invalid.', 200, 'invalid_task_delivery_response');
@@ -4708,6 +4796,74 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         return $body;
+    }
+
+    /**
+     * The body to send and its Avro JSON discovery member, or the binary body and null.
+     *
+     * @param array<string, mixed>|null $body
+     * @return array{0: array<string, mixed>|null, 1: ?string}
+     */
+    private function avroJsonRequest(string $method, string $path, bool $worker, ?array $body): array
+    {
+        if (!$this->avroJson || $this->payloadProtection !== null || $body === null) {
+            return [$body, null];
+        }
+        $route = AvroJsonPayloads::route($method, $path, $body);
+        if ($route === null || !$this->avroJsonState->available($route[0])
+            || !AvroJsonPayloads::hasCandidate($body, $route[1])) {
+            return [$body, null];
+        }
+        [$member, $slots] = $route;
+        $info = $this->avroJsonDiscovery($worker);
+        if (!AvroJsonPayloads::ingressAdvertised($info, $member)) {
+            return [$body, null];
+        }
+        $limit = AvroJsonPayloads::payloadLimit($info);
+        [$converted, $count] = AvroJsonPayloads::convert($body, $slots, $limit);
+        $budget = str_ends_with($path, '/fail') ? $this->failureReports->effectiveLimit() : $limit;
+        if ($count === 0 || !AvroJsonPayloads::fits($body, $converted, $budget)) {
+            return [$body, null];
+        }
+
+        return [$converted, $member];
+    }
+
+    /**
+     * Discovery for Avro JSON routes, read with the request's own credential at most once a TTL.
+     * A failed read counts as nothing advertised, so the request stays binary.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function avroJsonDiscovery(bool $worker): ?array
+    {
+        if ($this->avroJsonState->stale()) {
+            try {
+                $this->avroJsonState->observe($worker
+                    ? $this->worker('GET', self::CLUSTER_INFO_PATH) : $this->control('GET', self::CLUSTER_INFO_PATH));
+            } catch (\Throwable) {
+                $this->avroJsonState->observe(null);
+            }
+        }
+
+        return $this->avroJsonState->discovery();
+    }
+
+    /**
+     * Normalize every Avro JSON payload in a Server answer to canonical binary.
+     *
+     * @param array<array-key, mixed> $answer
+     * @return array<array-key, mixed>
+     */
+    private static function binaryAnswer(array $answer): array
+    {
+        try {
+            /** @var array<array-key, mixed> */
+            return AvroJsonPayloads::normalize($answer);
+        } catch (AvroJsonException $error) {
+            throw new ServerException('The Server answered with an Avro JSON payload that is not a valid Value: '
+                .$error->reason, 200, 'invalid_avro_json_payload', null, $error);
+        }
     }
 
     /** Activity and workflow-task completions, whose outcome is already computed. */

@@ -6,6 +6,41 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Optional Avro JSON payloads (server#1598). `new Client(..., avroJson: true)`,
+  default `false`; a `Worker` uses its client's setting, and the Laravel
+  (`avro_json`, `DURABLE_WORKFLOW_AVRO_JSON`) and Symfony
+  (`durable_workflow.avro_json`) bridges pass it to both role clients. The
+  client sends a payload as `{"codec": "avro-json", "value": ...}` only on
+  routes whose Server switch `GET /api/cluster/info` advertises: keyed signals
+  (current and selected run), the `signal_input` of `signalWithStart()`,
+  updates, message-stream appends, activity results, failure details and
+  binary heartbeat-details envelopes, workflow-task completion and checkpoint
+  commands, activity-continuation commands and query-task `result_envelope`.
+  Start input, query arguments, schedules, run-scoped stream items, protected
+  payloads, external references, side-effect and local-activity results, and
+  the continuation's activity result stay binary. A `422
+  unsupported_payload_codec` (or a `validation_failed` naming it) from an
+  instance with the switch off is resent once as binary under the same key or
+  lease, and the route stays binary until discovery is read again (at most a
+  minute later). A worker on such a client registers
+  `avro_json_workflow_task_responses_v1` when the Server advertises it and
+  sends its registration token on polls, offers, history pages and
+  completions. Every Avro JSON payload in an answer is converted to canonical
+  binary before SDK code reads it, so history and replay stay binary. Strict
+  JSON-only mode is not exposed: SDK workers use the negotiated mode with
+  binary fallback. Activity arguments stay binary until the SDK implements
+  provisional activity delivery. The codec passes the Server's 26 valid and 40
+  invalid shared vectors (server `dadc8e01`), vendored and pinned by SHA-256.
+
+### Fixed
+
+- Replay compares the arguments of a signal to another workflow and a service
+  operation's request without regard to map order. History that a Server
+  stored from Avro JSON holds map entries in UTF-8 key order, which the SDK's
+  own encoding of the same value need not match.
+
 ## [3.54.0] - 2026-12-13
 
 Workers read recorded SDK behaviour flags. Native release builds do not

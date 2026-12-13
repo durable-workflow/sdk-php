@@ -82,6 +82,85 @@ ciphertext, and wrong namespaces or boundaries cause explicit errors. Strict
 reads are the default. `allowPlaintext: true` allows applications to read old
 plaintext Avro history during a planned migration.
 
+## Avro JSON payloads
+
+Binary Avro stays the default. With `new Client(..., avroJson: true)` the
+client may send a payload as Avro JSON, `{"codec": "avro-json", "value": ...}`,
+which Native Server admits route by route from 3.53.0 on (server#1598). A
+`Worker` uses its client's setting. In Laravel set `avro_json` in
+`config/durable-workflow.php` (`DURABLE_WORKFLOW_AVRO_JSON=true`); in Symfony set
+`durable_workflow.avro_json: true`. Both role clients then use it.
+
+```php
+$client = new Client('http://server:8080', token: 'operator-token', avroJson: true);
+```
+
+The client sends Avro JSON only where the Server switch for that route is on,
+which `GET /api/cluster/info` advertises under `capabilities`. The client reads
+discovery with the request's own credential at most once a minute, and
+`clusterInfo()` or `workerClusterInfo()` refreshes it. The last column is the
+first Native release with that switch:
+
+| Route and member | Discovery member | Native Server |
+| --- | --- | --- |
+| `signalWorkflow()` without a run: `input` | `avro_json_signal_input_v1` | 3.53.0 |
+| `signalWorkflow()` with a run: `input` | `avro_json_selected_run_signal_input_v1` | 3.54.0 |
+| `signalWithStart()`: `signal_input` only | `avro_json_signal_with_start_input_v1` | 3.54.0 |
+| `updateWorkflow()` and `updateWorkflowReceipt()`: `input` | `avro_json_update_input_v1` | 3.56.0 |
+| `appendMessageStream()`: `input` | `avro_json_message_stream_input_v1` | 3.56.0 |
+| Activity complete, fail and heartbeat: `result`, `failure.details`, a binary heartbeat `details` envelope | `avro_json_activity_worker_input_v1` | 3.55.0 |
+| Workflow-task completion and checkpoint commands, activity-continuation commands, query-task `result_envelope` | `avro_json_workflow_worker_input_v1` | 3.55.0 |
+
+Everything else stays binary Avro: start input (including the start `input`
+of `signalWithStart()`), query arguments, schedules, run-scoped stream items
+(`appendWorkflowStream()`), payloads protected with `payloadProtection` (which
+turns the option off, so prepared signals and updates stay binary), external
+storage references, bare blob strings, and any payload that is not one plain
+Value within the Server's bounds (64 levels, 16,384 values, and the payload byte
+limit as Avro JSON). Plain JSON heartbeat details, PHP's default, stay plain
+JSON. Signals and updates always carry a `request_id`, and stream appends a
+`message_id`, so a retry in either encoding returns the original receipt.
+
+Three admitted members stay binary on purpose: the `result` of
+`record_side_effect` and `record_local_activity` commands, and the activity
+result of an activity continuation. Workflow code has already read those values
+in the order PHP built them, and the Server stores an Avro JSON payload with its
+map entries in UTF-8 key order. Keeping them binary keeps their stored order.
+
+Discovery describes the instance that answered. If another instance refuses
+the codec during a rolling deploy or rollback (`422 unsupported_payload_codec`,
+or `422 validation_failed` naming it), the client resends the same request once
+as binary, under the same key or lease. The refusal wrote nothing, so the
+resend is the first write. That route then stays binary until discovery is
+read again. Every other refusal is raised as before.
+
+A workflow worker also asks for Avro JSON workflow-task responses when the
+Server advertises `worker_protocol.server_capabilities.avro_json_workflow_task_responses_v1`
+(the Server's `DW_AVRO_JSON_WORKFLOW_TASK_RESPONSES_ENABLED`, Native 3.55.0 and
+later). It registers `avro_json_workflow_task_responses_v1`, keeps the
+registration's token only when the acknowledgement confirms it, and sends that
+`registration_token` on workflow, query and update-validation polls and offers,
+history pages and completions. The client turns every Avro JSON payload in an
+answer back into canonical binary before any SDK code reads it, so workflow
+code, replay, history checks and payload decoders see binary Avro only. The
+Server can still answer any response in binary, which the worker always
+accepts. Activity arguments stay binary: PHP does not implement provisional
+activity delivery, which `avro_json_activity_arguments_v1` needs.
+
+Map order: a payload that arrives as Avro JSON decodes with its map entries in
+UTF-8 key order, while the same payload read in binary keeps the order it was
+written in. Replay compares signal and service-operation arguments without
+regard to map order. Workflow code that branches on the key order of a decoded
+map, such as the first key of an activity result, should sort the map first,
+because one replay can read history as Avro JSON and another as binary.
+
+Strict JSON-only mode is not exposed. The SDK always ships a binary codec, so
+SDK workers use the negotiated mode with binary fallback. See
+[Avro JSON workers](https://durable-workflow.com/docs/2.0/polyglot/avro-json-workers/)
+for the Server switches, strict workers and rollback order. A custom
+`Transport` must encode request floats with round-trip precision, as the default
+transport does, so a double such as `-0.0` or `0.1` keeps its exact value.
+
 ## Operator dashboards
 
 Use an operator credential to read dashboard aggregates for the client's

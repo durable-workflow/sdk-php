@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Worker;
 
+use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\ServiceOperationFailed;
@@ -113,8 +114,10 @@ final class ServiceOperationHistory
                 $this->reject('Authored service mode changed during replay.');
             }
             if (array_key_exists('request_payload', $payload) && $payload['request_payload'] !== null
-                && $this->codec->encode($this->decode($payload['request_payload']))
-                    !== $this->codec->encode($command->attributes['request_payload_value'] ?? null)) {
+                // Compare in canonical map order: history written as Avro JSON holds
+                // sorted map entries, this codec insertion order (server#1598).
+                && AvroPayloadCodec::canonicalize($this->codec->encode($this->decode($payload['request_payload'])))
+                    !== AvroPayloadCodec::canonicalize($this->codec->encode($command->attributes['request_payload_value'] ?? null))) {
                 $this->reject('Authored service request changed during replay.');
             }
         }

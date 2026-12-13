@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Worker;
 
 use DurableWorkflow\Codec\AvroMapValue;
+use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\PayloadProtection;
@@ -3690,7 +3691,7 @@ final class Replayer
             $arguments = ['codec' => $payload['payload_codec'] ?? $this->codec->name(), 'blob' => $arguments];
         }
         try {
-            $canonical = $this->codec->encode($this->codec->decodeEnvelope($arguments));
+            $canonical = AvroPayloadCodec::canonicalize($this->codec->encode($this->codec->decodeEnvelope($arguments)));
         } catch (Throwable) {
             $invalid('has arguments this worker cannot decode');
         }
@@ -3768,7 +3769,9 @@ final class Replayer
                 );
             }
         }
-        if ($this->codec->encode($authored['arguments_value'] ?? []) !== $recorded['arguments']) {
+        // Canonical map order on both sides: history written as Avro JSON is stored with sorted
+        // map entries, while this codec writes insertion order (server#1598).
+        if (AvroPayloadCodec::canonicalize($this->codec->encode($authored['arguments_value'] ?? [])) !== $recorded['arguments']) {
             throw new NonDeterministicWorkflow(
                 'A replayed signal to another workflow changed its arguments.',
                 $step['sequence'],

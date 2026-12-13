@@ -56,6 +56,10 @@ return [
     // complete, fail, deregister). Long polls keep their own wait-based budget.
     'worker_request_timeout_seconds' => env('DURABLE_WORKFLOW_WORKER_REQUEST_TIMEOUT_SECONDS'),
 
+    // Opt in to Avro JSON payloads where the Server advertises them (server#1598).
+    // Both role clients and the worker use it; false keeps every payload binary Avro.
+    'avro_json' => env('DURABLE_WORKFLOW_AVRO_JSON', false),
+
     'worker' => [
         // Process-local durable history only; misses/expiry still replay authoritative history.
         'sticky_cache' => [

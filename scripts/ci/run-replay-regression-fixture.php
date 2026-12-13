@@ -1271,6 +1271,12 @@ final class ReplayRegressionConsumer
                     'target_run_id' => $result->targetRunId, 'target_command_id' => $result->targetCommandId,
                 ];
             },
+            // server#1598: history written from Avro JSON holds map entries in UTF-8 key order.
+            'golden.signal-external-map' => static function (WorkflowContext $context): array {
+                $result = $context->signalExternalWorkflow('order-42', 'approve', [['zeta' => 1, 'alpha' => ['y' => true, 'b' => null]]]);
+
+                return ['outcome' => $result->outcome->value];
+            },
             'golden.child-start-handle' => static function (
                 WorkflowContext $context,
                 mixed $workflowType,

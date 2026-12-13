@@ -42,6 +42,7 @@ final class ProcessCredentialResolver
             transport: $transport,
             token: $clientToken === null ? $token : null,
             controlToken: $clientToken,
+            avroJson: $configuration->avroJson,
         ))->withTransportFailureMessage(static fn (int $status): ?string => RuntimeDiagnostics::message($configuration, 'client', $status));
     }
 
@@ -65,6 +66,7 @@ final class ProcessCredentialResolver
             transport: $transport,
             token: $workerToken === null ? $token : null,
             workerToken: $workerToken,
+            avroJson: $configuration->avroJson,
         ))->withTransportFailureMessage(static fn (int $status): ?string => RuntimeDiagnostics::message($configuration, 'worker', $status));
     }
 
