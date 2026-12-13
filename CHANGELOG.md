@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.55.1] - 2026-12-13
+
+Workers stop asking for Avro JSON workflow-task responses, because the
+Server's projection sorts map keys and PHP arrays are ordered.
+
 ### Changed
 
 - Workers no longer ask for Avro JSON workflow-task responses
@@ -2794,7 +2799,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.55.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.55.1...HEAD
+[3.55.1]: https://github.com/durable-workflow/sdk-php/compare/3.55.0...3.55.1
 [3.55.0]: https://github.com/durable-workflow/sdk-php/compare/3.54.0...3.55.0
 [3.54.0]: https://github.com/durable-workflow/sdk-php/compare/3.53.1...3.54.0
 [3.53.1]: https://github.com/durable-workflow/sdk-php/compare/3.53.0...3.53.1
