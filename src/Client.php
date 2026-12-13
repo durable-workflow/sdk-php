@@ -198,11 +198,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * Server refuses the codec with `422 unsupported_payload_codec` (a rolling
      * deploy or rollback), the client resends the same request once as binary
      * under the same key or lease, and that route stays binary until discovery
-     * is read again (at most a minute later). A Worker on this client also asks
-     * for Avro JSON workflow-task responses when the Server advertises
-     * `avro_json_workflow_task_responses_v1`. Every Avro JSON payload in an
-     * answer is converted to canonical binary before the SDK reads it, so
-     * history and replay stay binary. Strict JSON-only mode is not exposed: SDK
+     * is read again (at most a minute later). A Worker on this client does not
+     * ask for Avro JSON workflow-task responses
+     * (`avro_json_workflow_task_responses_v1`): that projection writes maps in
+     * UTF-8 key order, and PHP arrays are ordered (server#1794). Every Avro JSON
+     * payload in an answer is still converted to canonical binary before the
+     * SDK reads it, so history and replay stay binary. Strict JSON-only mode is not exposed: SDK
      * workers use the negotiated mode with binary fallback. A custom Transport
      * must encode floats with round-trip precision, as JsonDocument does.
      */
@@ -2761,11 +2762,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 static fn (string $capability): bool => $capability !== TaskDelivery::CAPABILITY));
         }
 
-        // server#1598 W2: ask for Avro JSON workflow-task responses only where the Server advertises them.
-        $avroJsonResponses = $this->avroJsonResponsesRequested($workflowTypes);
-        if ($avroJsonResponses && !in_array(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES, $capabilities, true)) {
-            $capabilities[] = AvroJsonPayloads::WORKFLOW_TASK_RESPONSES;
-        }
+        // server#1794: never list avro_json_workflow_task_responses_v1. Its v1 projection writes every map
+        // in UTF-8 key order, stored binary keeps the writer's order and PHP arrays are ordered, so a
+        // replay could see another key order than the first run or a binary worker. Answers are still
+        // normalized to binary if Avro JSON ever arrives, and no Avro JSON registration token is kept.
         unset($this->continueAsNewTargetWorkers[$workerId], $this->stagedWorkflowWorkers[$workerId],
             $this->sdkBehaviorFlagReaders[$workerId]);
         $this->avroJsonState->setToken($workerId, null);
@@ -2828,24 +2828,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         // Low-level callers prove their leases the same way a Worker does.
         $this->setLeaseRegistrationToken($workerId, self::advertisedLeaseToken($registration, $workerId));
-        // The token is kept only when the acknowledgement confirms the Avro JSON registration.
-        $this->avroJsonState->setToken($workerId,
-            $avroJsonResponses ? AvroJsonPayloads::registrationToken($registration, $workerId) : null);
 
         return $registration;
-    }
-
-    /**
-     * Whether a registration lists `avro_json_workflow_task_responses_v1`: the
-     * Client opted in, the worker has workflows, payloads are unprotected, and
-     * discovery advertises the descriptor under `worker_protocol.server_capabilities`.
-     *
-     * @param list<string> $workflowTypes
-     */
-    private function avroJsonResponsesRequested(array $workflowTypes): bool
-    {
-        return $this->avroJson && $workflowTypes !== [] && $this->payloadProtection === null
-            && AvroJsonPayloads::discoveryResponsesAdvertised($this->avroJsonDiscovery(true));
     }
 
     /**
