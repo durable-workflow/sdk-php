@@ -161,6 +161,7 @@ token overrides it for that role. The aliases remain supported.
 - Signals, queries, updates, condition waits, and message streams
 - Parallel work, sagas, cancellation, continue-as-new, and version markers
 - Schedules, search attributes, memo, external payloads, and worker versioning
+- Optional [Avro JSON payloads](docs/sdk-reference.md#avro-json-payloads) where the Server advertises them
 - Replay testing, in-memory client fakes, Laravel and Symfony test helpers
 - Stable workflow handles and machine-readable runtime diagnostics
 

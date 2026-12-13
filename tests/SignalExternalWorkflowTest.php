@@ -169,6 +169,29 @@ final class SignalExternalWorkflowTest extends TestCase
         }
     }
 
+    public function testArgumentsRecordedInCanonicalMapOrderReplay(): void
+    {
+        // History written through Avro JSON (server#1598) holds map entries in UTF-8 key order,
+        // while this codec writes the workflow's insertion order. Map order is not a change.
+        $authored = ['zeta' => 1, 'alpha' => ['y' => true, 'b' => null]];
+        $workflow = static function (WorkflowContext $context) use ($authored): string {
+            $context->signalExternalWorkflow('order-42', 'approve', [$authored]);
+
+            return 'done';
+        };
+        $history = $this->recorded($this->delivered());
+        $history[0]['payload']['arguments'] = $this->codec->envelope([['alpha' => ['b' => null, 'y' => true], 'zeta' => 1]]);
+        self::assertNotSame($this->codec->encode([$authored]), $history[0]['payload']['arguments']['blob']);
+
+        $commands = (new Replayer($this->codec))->replay($workflow, $history, [], 'php-workers')->commands;
+
+        self::assertSame(['complete_workflow'], array_column($commands, 'type'));
+
+        $history[0]['payload']['arguments'] = $this->codec->envelope([['alpha' => ['b' => null, 'y' => false], 'zeta' => 1]]);
+        $this->expectException(NonDeterministicWorkflow::class);
+        (new Replayer($this->codec))->replay($workflow, $history, [], 'php-workers');
+    }
+
     public function testAnotherCommandAtTheRecordedSequenceIsNondeterministic(): void
     {
         $workflow = static fn (WorkflowContext $context): mixed => $context->activity('notify');

@@ -37,16 +37,7 @@ final class AvroPayloadCodec implements PayloadCodec
     public function encode(mixed $value): string
     {
         try {
-            return self::withoutApacheDeprecations(static function () use ($value): string {
-                $io = new AvroStringIO();
-                $io->write(self::SINGLE_OBJECT_MAGIC . self::VALUE_SCHEMA_FINGERPRINT);
-                (new ValueDatumWriter())->write(
-                    self::toDatum($value),
-                    new AvroIOBinaryEncoder($io),
-                );
-
-                return base64_encode($io->string());
-            });
+            return self::encodeValueDatum(self::toDatum($value));
         } catch (CodecException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
@@ -54,7 +45,89 @@ final class AvroPayloadCodec implements PayloadCodec
         }
     }
 
+    /**
+     * @internal Write one Value datum, in the shape ValueDatumWriter accepts, as a base64 single-object frame.
+     *
+     * @param array{value: mixed} $datum
+     */
+    public static function encodeValueDatum(array $datum): string
+    {
+        return self::withoutApacheDeprecations(static function () use ($datum): string {
+            $io = new AvroStringIO();
+            $io->write(self::SINGLE_OBJECT_MAGIC . self::VALUE_SCHEMA_FINGERPRINT);
+            (new ValueDatumWriter())->write($datum, new AvroIOBinaryEncoder($io));
+
+            return base64_encode($io->string());
+        });
+    }
+
+    /**
+     * @internal Re-encode one frame with every map's entries in UTF-8 key order.
+     *
+     * Avro maps carry no order. Since Native 3.55.0 the Server stores a payload
+     * it received as Avro JSON with canonical (sorted) map entries, while this
+     * codec writes PHP insertion order. Replay compares two encodings of the
+     * same value through this form, so map order never reads as a change.
+     */
+    public static function canonicalize(string $blob): string
+    {
+        try {
+            return self::encodeValueDatum(self::canonicalDatum(self::decodeValueDatum($blob)));
+        } catch (CodecException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            throw new CodecException('invalid_payload_framing: malformed Avro Value datum: ' . $exception->getMessage(), $exception);
+        }
+    }
+
+    /** @return array{value: mixed} */
+    private static function canonicalDatum(mixed $datum): array
+    {
+        if (! is_array($datum) || ! array_key_exists('value', $datum)) {
+            throw new CodecException('invalid_payload_framing: datum is not a durable_workflow.protocol.Value record.');
+        }
+        $branch = $datum['value'];
+        if (is_array($branch) && array_key_exists('items', $branch) && is_array($branch['items'])) {
+            return ['value' => ['items' => array_map(
+                static fn (mixed $item): array => self::canonicalDatum($item),
+                array_values($branch['items']),
+            )]];
+        }
+        if (is_array($branch) && array_key_exists('entries', $branch) && is_array($branch['entries'])) {
+            $pairs = [];
+            foreach ($branch['entries'] as $key => $item) {
+                $pairs[] = [(string) $key, self::canonicalDatum($item)];
+            }
+            usort($pairs, static fn (array $left, array $right): int => strcmp($left[0], $right[0]));
+
+            return ['value' => ['entries' => AvroMapValue::fromPairs($pairs)]];
+        }
+
+        /** @var array{value: mixed} $datum */
+        return $datum;
+    }
+
     public function decode(string $blob): mixed
+    {
+        $datum = self::decodeValueDatum($blob);
+        try {
+            return self::fromDatum($datum);
+        } catch (CodecException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            throw new CodecException(
+                'invalid_payload_framing: malformed Avro Value datum: ' . $exception->getMessage(),
+                $exception,
+            );
+        }
+    }
+
+    /**
+     * @internal Read one base64 single-object frame as the raw Value datum, in wire order.
+     *
+     * @throws CodecException for a frame that is not exactly one plain Value
+     */
+    public static function decodeValueDatum(string $blob): mixed
     {
         $bytes = base64_decode($blob, true);
         if ($bytes !== false && self::looksLikeJsonDocument($bytes)) {
@@ -87,7 +160,7 @@ final class AvroPayloadCodec implements PayloadCodec
                     );
                 }
 
-                return self::fromDatum($datum);
+                return $datum;
             });
         } catch (CodecException $exception) {
             throw $exception;

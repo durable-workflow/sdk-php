@@ -1298,6 +1298,24 @@ def _codec_fixture(
                 "wire_base64": sealed_wire,
             },
         }
+    if "avro_json" in document:
+        # server#1598: the frame's Avro JSON datum and the canonical frame it reads back as.
+        projection = _object(document["avro_json"], f"{path}.avro_json")
+        if set(projection) != {"value", "canonical_wire_base64"}:
+            raise CorpusError(f"{path}.avro_json contains unsupported fields")
+        if operation != "round_trip" or "php" not in bindings:
+            raise CorpusError(f"{path}.avro_json requires a PHP round trip")
+        _object(projection["value"], f"{path}.avro_json.value")
+        semantic = {
+            "payload": semantic,
+            "avro_json": {
+                "value": projection["value"],
+                "canonical_wire_base64": _canonical_base64(
+                    _string(projection["canonical_wire_base64"], f"{path}.avro_json.canonical_wire_base64"),
+                    f"{path}.avro_json.canonical_wire_base64",
+                ),
+            },
+        }
     return [
         _fixture_evidence(
             category="codec",
@@ -1838,7 +1856,8 @@ def _verify_new_codec_evidence(
             task_transport = consumer_contract_changed and "task_transport" in fixture_document
             protected_value = consumer_contract_changed and "protected_value" in fixture_document
             map_reads = consumer_contract_changed and fixture_document["value"].get("php_map_reads") is True
-            use_candidate_consumer = task_transport or protected_value or map_reads
+            avro_json = consumer_contract_changed and "avro_json" in fixture_document
+            use_candidate_consumer = task_transport or protected_value or map_reads or avro_json
             used_task_transport = used_task_transport or task_transport
             used_protected_value = used_protected_value or protected_value
             codec_runner = (

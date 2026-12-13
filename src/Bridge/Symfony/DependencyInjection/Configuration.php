@@ -41,6 +41,9 @@ final class Configuration implements ConfigurationInterface
         $children->floatNode('worker_request_timeout_seconds')->defaultNull()->min(0.001)
             ->info('Worker register, heartbeat, complete, fail and deregister budget; null uses the SDK default. Long polls keep their own budget.');
 
+        $children->booleanNode('avro_json')->defaultFalse()
+            ->info('Opt in to Avro JSON payloads where the Server advertises them (server#1598). False keeps binary Avro.');
+
         $worker = $children->arrayNode('worker')->addDefaultsIfNotSet();
         $stickyCache = $worker->children()->arrayNode('sticky_cache')->addDefaultsIfNotSet();
         $cacheChildren = $stickyCache->children();

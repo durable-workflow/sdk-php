@@ -1091,6 +1091,27 @@ raise SystemExit(0)
         self.assertNotEqual(0, result.returncode, result.stdout)
         self.assertIn("immutable fixture file", result.stderr)
 
+    def test_avro_json_projection_rejects_unsupported_fields(self) -> None:
+        fixture = self.codec_fixture("avro-json-extra-field", "2", "Ag==")
+        fixture["avro_json"] = {"value": {"value": None}, "canonical_wire_base64": "Ag==", "strict": True}
+        self.write_json("tests/fixtures/codec-regressions/avro-json-extra-field.json", fixture)
+
+        result = self.validate()
+
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertIn("avro_json contains unsupported fields", result.stderr)
+
+    def test_avro_json_projection_requires_a_php_round_trip(self) -> None:
+        fixture = self.codec_fixture("avro-json-rejection", "2", "Ag==")
+        fixture["failure_policy"] = {"operation": "decode_reject", "error": "invalid_payload_framing"}
+        fixture["avro_json"] = {"value": {"value": None}, "canonical_wire_base64": "Ag=="}
+        self.write_json("tests/fixtures/codec-regressions/avro-json-rejection.json", fixture)
+
+        result = self.validate()
+
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertIn("avro_json requires a PHP round trip", result.stderr)
+
     def test_codec_schema_metadata_cannot_disguise_duplicate_behavior(self) -> None:
         (self.root / "src/Codec/Example.php").write_text("<?php\nreturn 'changed';\n")
         fixture = self.codec_fixture("duplicate-with-other-schema", "0", "AA==")
