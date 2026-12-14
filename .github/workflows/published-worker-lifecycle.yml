@@ -33,10 +33,11 @@ jobs:
     env:
       SDK_VERSION: ${{ inputs.sdk_version || '3.56.0' }}
       CANDIDATE_SOURCE: ${{ inputs.candidate_source || (github.event_name != 'workflow_dispatch' && github.sha) || '' }}
-      SERVER_VERSION: '3.53.0'
-      SERVER_IMAGE: durableworkflow/server@sha256:99ade010fea78b0d7110270597c0546fd6b257d8e315f0aa684114c27c1925c8
-      # worker-lifecycle-v1 fixture and the receipt validator (.github#542 and #562).
-      LIFECYCLE_CONTRACT: fe82fd46f1c8b10652d28a1e067d2f2a67995631
+      SERVER_VERSION: '3.57.0'
+      SERVER_IMAGE: durableworkflow/server@sha256:50e353f1dc3b243867200b2573fffe047c2b567655e2dc2e57d8ab94175fd3ac
+      # worker-lifecycle-v1 fixture and the receipt validator (.github#542 and #562), with the
+      # provisional delivery matrix (.github#584 and #668).
+      LIFECYCLE_CONTRACT: 6a0e1b21c558ef14ea3f81d8cd3ac66f1867955e
       LIFECYCLE_TOKEN: published-lifecycle-test-token
       LIFECYCLE_ACTIVITY_LEASE_SECONDS: '30'
     steps:
@@ -139,13 +140,21 @@ jobs:
             sleep 1
           done
           curl --fail --silent http://127.0.0.1:8080/api/ready > /dev/null
+      # A worker that negotiates provisional activity delivery (server#1598) runs the
+      # provisional matrix in place of the two v1 delivery cells.
       - name: Run the seven lifecycle cases against the installed SDK
         run: |
           python3 -I -B scripts/ci/worker-lifecycle/run.py --image "$SDK_PHP_SMOKE_IMAGE" \
             --consumer "$CONSUMER" --runtime-image "$SERVER_IMAGE" \
             --runtime-port 8080 --output build/worker-lifecycle --container-prefix sdk-php-lifecycle
       - name: Validate the receipts with the pinned lifecycle validator
-        run: python3 -I -B .lifecycle-contract/conformance/lifecycle/check_receipts.py build/worker-lifecycle/worker-lifecycle-receipt.json
+        run: |
+          receipt=build/worker-lifecycle/worker-lifecycle-receipt.json
+          matrix=()
+          if python3 -I -B -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["provenance"]["activity_delivery_admission"] is True else 1)' "$receipt"; then
+            matrix=(--provisional-matrix)
+          fi
+          python3 -I -B .lifecycle-contract/conformance/lifecycle/check_receipts.py "${matrix[@]}" "$receipt"
       - name: Retain the receipts, sanitized observations and installed dependency graph
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

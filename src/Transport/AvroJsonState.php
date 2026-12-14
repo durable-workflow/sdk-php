@@ -12,7 +12,8 @@ namespace DurableWorkflow\Transport;
  * - the ingress members an answering Server refused with
  *   `422 unsupported_payload_codec`, which stay binary until discovery is read again;
  * - by worker ID, the registration tokens of registrations the Server confirmed
- *   for Avro JSON workflow-task responses.
+ *   for Avro JSON workflow-task responses, and separately of those confirmed
+ *   for Avro JSON activity arguments.
  */
 final class AvroJsonState
 {
@@ -26,6 +27,8 @@ final class AvroJsonState
     private array $unavailable = [];
     /** @var array<string, string> */
     private array $tokens = [];
+    /** @var array<string, string> */
+    private array $argumentTokens = [];
 
     /**
      * Remember a discovery document read by this Client; every refused member may be tried again.
@@ -80,6 +83,27 @@ final class AvroJsonState
     public function tokens(): array
     {
         return $this->tokens;
+    }
+
+    public function setArgumentToken(string $workerId, ?string $token): void
+    {
+        if ($token === null) {
+            unset($this->argumentTokens[$workerId]);
+
+            return;
+        }
+        $this->argumentTokens[$workerId] = $token;
+    }
+
+    public function argumentToken(string $workerId): ?string
+    {
+        return $this->argumentTokens[$workerId] ?? null;
+    }
+
+    /** @return array<string, string> */
+    public function argumentTokens(): array
+    {
+        return $this->argumentTokens;
     }
 
     private static function now(): float

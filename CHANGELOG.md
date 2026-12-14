@@ -6,6 +6,33 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Provisional activity delivery (`activity_delivery_release_v1`,
+  durable-workflow/server#1598, sdk-php#698). A `Worker` with activities lists
+  the flag, and once the registration reply advertises version 1 its activity
+  polls arrive as reservations (`admission_required: true`). The worker admits
+  a reservation before the activity runs, then maintains the lease the grant
+  gives. A draining worker releases an unadmitted reservation instead. A
+  refused admission (`409`) or an expired reservation is abandoned without
+  running, and the Server returns it to its queue with no retry recorded.
+  `Client::admitActivityTask()`, `Client::releaseActivityTask()` and
+  `Client::activityDeliveryRegistrationToken()` serve low-level callers, which
+  opt in by listing `activity_delivery_release_v1` in their capabilities.
+- Avro JSON activity arguments v2. An opted-in worker (`avroJson: true`) with
+  activities lists `avro_json_activity_arguments_v2` when discovery advertises
+  it with `version: 2` together with provisional delivery (Native 3.57.0 and
+  later), and proves the confirmed registration on its activity polls. Avro
+  JSON arguments become their stored binary, maps in member order, before the
+  activity reads them. It never lists `avro_json_activity_arguments_v1`.
+
+### Changed
+
+- The worker lifecycle runner reads whether the worker negotiates provisional
+  delivery and then runs the provisional matrix
+  (`shutdown_provisional_delivery`, `shutdown_provisional_expiry`) in place of
+  the two v1 delivery cells, on Native 3.57.0.
+
 ## [3.56.0] - 2026-12-14
 
 Workers ask for Avro JSON workflow-task responses again, under the Server's
