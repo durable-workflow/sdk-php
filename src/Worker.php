@@ -348,7 +348,7 @@ final class Worker
             : \Closure::fromCallable($diagnosticListener);
         $workerClient = $telemetry === null ? $client : $client->withTelemetry($telemetry);
         $workerClient = $enableCooperativeCancellation ? $workerClient->withBoundedWorkerRequests() : $workerClient;
-        $this->client = $workerClient->withWorkerPayloadObserver($this->workerPayloadProgress(...))
+        $this->client = $workerClient->withWorkerPayloadObserver($this->observeWorkerPayload(...))
             ->withWorkerPollCutoffObserver(fn (array $context) => $this->diagnostic('worker.poll_ended_early', $context, 'warning'))
             ->withActivityFailureCauseObserver(fn (ServerException $refusal) => $this->diagnostic(
                 'worker.activity_failure_causes_refused', [
@@ -3530,6 +3530,23 @@ final class Worker
     }
 
     /**
+     * A provisional activity reservation (server#1598) is not maintained
+     * while it arrives: nothing may renew or heartbeat it before admission,
+     * which starts its maintenance.
+     * @param array<string, mixed>|null $body
+     * @param array<string, mixed> $response
+     */
+    private function observeWorkerPayload(string $path, ?array $body, array $response, ?RequestBudget $budget): ?\Closure
+    {
+        if ($path === '/worker/activity-tasks/poll' && is_array($response['task'] ?? null)
+            && ActivityDelivery::required($response['task'])) {
+            return null;
+        }
+
+        return $this->workerPayloadProgress($path, $body, $response, $budget);
+    }
+
+    /**
      * @param array<string, mixed>|null $body
      * @param array<string, mixed> $response
      * @return (\Closure(): void)|null
@@ -3545,11 +3562,28 @@ final class Worker
             // progress and cannot renew an activity or query execution budget.
             $task = $response['task'];
             $activity = $path === '/worker/activity-tasks/poll';
-            // A provisional reservation has no lease to maintain until it is admitted (server#1598).
-            if ($activity && $this->activityLeaseRenewalSupported && !ActivityDelivery::required($task)) {
-                $startedAt = $this->activityPollStartedAt;
+            if ($activity && $this->activityLeaseRenewalSupported) {
+                // Recorded before anything can refuse it, so no refusal drops it silently.
+                $this->claimingActivityTask = $task;
+                $this->claimingActivityDeadline = $this->conservativeActivityDeadline($task, $response['server_time'] ?? null);
+                if ($this->activityLeaseProcess !== null) {
+                    throw new WorkflowClaimRevoked('activity_supervisor_conflict', 'A previous activity supervisor is still active.');
+                }
+                $presence = ['registered' => $this->registered, 'heartbeat_interval' => $this->heartbeatIntervalSeconds,
+                    'presence_due_in' => max(0.0, $this->heartbeatIntervalSeconds - $this->elapsedSinceHeartbeat()),
+                    'poll_started_at' => $this->activityPollStartedAt];
                 $this->activityPollStartedAt = null;
-                $process = $this->startActivityLeaseMaintenance($task, $response['server_time'] ?? null, $startedAt);
+                if ($this->activityLeaseHelper === null) {
+                    $this->activityLeaseHelper = new ActivityLeaseProcess($this->client, $task, $this->workerId,
+                        $this->taskQueue, $response['server_time'] ?? null, hrtime(true) / 1e9, $presence);
+                } else {
+                    $this->activityLeaseHelper->start($this->client, $task, $this->workerId,
+                        $this->taskQueue, $response['server_time'] ?? null, hrtime(true) / 1e9, $presence);
+                }
+                $this->activityLeaseProcess = $this->activityLeaseHelper;
+                $this->unbindActivityLease = $this->client->bindActivityLease($this->activityLeaseProcess);
+
+                $process = $this->activityLeaseProcess;
 
                 return static fn () => $process->checkTransfer();
             }
@@ -6952,12 +6986,12 @@ final class Worker
      * A new claim's conservative grant end, or 0 when it cannot be read (never released then).
      * @param array<string, mixed> $task
      */
-    private function conservativeActivityDeadline(array $task, mixed $serverTime, ?float $startedAt): float
+    private function conservativeActivityDeadline(array $task, mixed $serverTime, ?float $startedAt = null): float
     {
         try {
             $received = hrtime(true) / 1e9;
             [$authority] = ActivityLeaseAuthority::capturePollGrant($task, $this->client->namespace, $this->workerId,
-                $this->taskQueue, $serverTime, $received, $startedAt);
+                $this->taskQueue, $serverTime, $received, $startedAt ?? $this->activityPollStartedAt);
 
             return $received + $authority->remaining();
         } catch (Throwable) {
