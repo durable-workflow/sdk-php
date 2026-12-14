@@ -106,6 +106,8 @@ use Throwable;
 /** Managed synchronous remote worker for workflow, activity, query, and update tasks. */
 final class Worker
 {
+    private const ACTIVITY_POLL_PATH = '/worker/activity-tasks/poll';
+
     private const PROTECTED_ACTIVITY_FAILURE = 'Protected activity task failed.';
 
     private const DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30;
@@ -3538,7 +3540,7 @@ final class Worker
      */
     private function observeWorkerPayload(string $path, ?array $body, array $response, ?RequestBudget $budget): ?\Closure
     {
-        if ($path === '/worker/activity-tasks/poll' && is_array($response['task'] ?? null)
+        if ($path === self::ACTIVITY_POLL_PATH && is_array($response['task'] ?? null)
             && ActivityDelivery::required($response['task'])) {
             return null;
         }
@@ -6906,48 +6908,15 @@ final class Worker
         }
         if ($token === null || $deadline === null) {
             // Nothing can admit it; the reservation expires and returns to the queue.
-            $this->diagnostic('worker.activity_delivery_invalid', $context + [
-                'reason' => $token === null ? 'unacknowledged_registration' : 'invalid_reservation_time'], 'error');
+            $reason = $token === null ? 'unacknowledged_registration' : 'invalid_reservation_time';
+            $this->diagnostic('worker.activity_delivery_invalid', $context + ['reason' => $reason], 'error');
 
             return null;
         }
         $release = $this->shutdownRequested || $this->drainingCarriedLease;
-        $receipt = null;
-        for ($try = 0; $receipt === null; ++$try) {
-            $remaining = $deadline - hrtime(true) / 1e9;
-            if ($remaining < ($this->client->supportsBoundedWorkerRequests() ? 1 : 0)) {
-                $this->diagnostic('worker.activity_delivery_expired', $context, 'warning');
-
-                return null;
-            }
-            $budget = null;
-            if ($this->client->supportsBoundedWorkerRequests()) {
-                $budget = new RequestBudget(max(1, min(3, (int) floor($remaining))), $deadline);
-            }
-            try {
-                $receipt = $release
-                    ? $this->client->releaseActivityTask($taskId, $attemptId, $owner, $token, $budget)
-                    : $this->client->admitActivityTask($taskId, $attemptId, $owner, $token, $budget);
-            } catch (Throwable $error) {
-                $status = $error instanceof ServerException ? $error->status
-                    : ($error instanceof TransportException ? $error->status : null);
-                if ($status === 409) {
-                    $this->diagnostic('worker.activity_delivery_abandoned', $context + [
-                        'operation' => $release ? 'release' : 'admit',
-                        'reason' => $error instanceof ServerException ? $error->reason : null], 'warning');
-
-                    return null;
-                }
-                if ($try === 0 && TransientFailure::is($error)) {
-                    continue;
-                }
-                if (hrtime(true) / 1e9 >= $deadline) {
-                    $this->diagnostic('worker.activity_delivery_expired', $context + ['exception' => $error], 'warning');
-
-                    return null;
-                }
-                throw $error;
-            }
+        $receipt = $this->settleReservation([$taskId, $attemptId, $owner], $token, $deadline, $release, $context);
+        if ($receipt === null) {
+            return null;
         }
         $arrived = hrtime(true) / 1e9;
         if ($release) {
@@ -6962,16 +6931,28 @@ final class Worker
         unset($task['admission_required']);
         $task['lease_expires_at'] = $receipt['lease_expires_at'];
         $task['deadlines'] = $receipt['deadlines'];
+
+        // Admission starts a fresh heartbeat interval: anchor maintenance at admission, not at the poll.
+        // The grant is charged from the poll's request advanced by the local wait since its reply, so it
+        // never outlasts the Server's lease, and a prompt poll and admission need no confirming renewal.
+        return $this->maintainAdmittedActivity($task, $anchor, $requested + ($arrived - $pollReceived));
+    }
+
+    /**
+     * Start lease maintenance for an admitted attempt, or give it up as an
+     * ordinary claim when maintenance cannot start.
+     * @param array<string, mixed> $task
+     * @return array<string, mixed>|null
+     */
+    private function maintainAdmittedActivity(array $task, string $anchor, float $charged): ?array
+    {
         if ($this->activityLeaseRenewalSupported) {
             try {
-                // Admission starts a fresh heartbeat interval: anchor maintenance at admission, not at the poll.
-                // The grant is charged from the poll's request advanced by the local wait since its reply, so it
-                // never outlasts the Server's lease, and a prompt poll and admission need no confirming renewal.
-                $this->startActivityLeaseMaintenance($task, $anchor, $requested + ($arrived - $pollReceived));
+                $this->startActivityLeaseMaintenance($task, $anchor, $charged);
             } catch (WorkflowClaimRevoked $revoked) {
                 $this->stopActivityLease();
                 $this->claimingActivityTask = null;
-                $this->diagnostic('worker.claim_aborted', ['task_kind' => 'activity', 'task_id' => $taskId,
+                $this->diagnostic('worker.claim_aborted', ['task_kind' => 'activity', 'task_id' => $task['task_id'],
                     'reason' => $revoked->reason, 'message' => $revoked->getMessage()], 'warning');
                 $this->releaseAbandonedActivityClaim($task, $revoked->reason, $this->claimingActivityDeadline);
 
@@ -6980,6 +6961,60 @@ final class Worker
         }
 
         return $task;
+    }
+
+    /**
+     * Admit or release a reservation within its provisional lease: one
+     * ambiguous failure is resent with the same fence, and a refusal or the
+     * lease's end gives the delivery up.
+     * @param array{string, string, string} $fence task id, attempt id and lease owner
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>|null the receipt, or null when the delivery was given up
+     */
+    private function settleReservation(array $fence, string $token, float $deadline, bool $release, array $context): ?array
+    {
+        [$taskId, $attemptId, $owner] = $fence;
+        $bounded = $this->client->supportsBoundedWorkerRequests();
+        for ($try = 0; ; ++$try) {
+            $remaining = $deadline - hrtime(true) / 1e9;
+            if ($remaining < ($bounded ? 1 : 0)) {
+                $this->diagnostic('worker.activity_delivery_expired', $context, 'warning');
+
+                return null;
+            }
+            $budget = $bounded ? new RequestBudget(max(1, min(3, (int) floor($remaining))), $deadline) : null;
+            try {
+                return $release
+                    ? $this->client->releaseActivityTask($taskId, $attemptId, $owner, $token, $budget)
+                    : $this->client->admitActivityTask($taskId, $attemptId, $owner, $token, $budget);
+            } catch (Throwable $error) {
+                if (self::failureStatus($error) === 409) {
+                    $this->diagnostic('worker.activity_delivery_abandoned', $context + [
+                        'operation' => $release ? 'release' : 'admit',
+                        'reason' => $error instanceof ServerException ? $error->reason : null], 'warning');
+
+                    return null;
+                }
+                if ($try === 0 && TransientFailure::is($error)) {
+                    continue;
+                }
+                if (hrtime(true) / 1e9 < $deadline) {
+                    throw $error;
+                }
+                $this->diagnostic('worker.activity_delivery_expired', $context + ['exception' => $error], 'warning');
+
+                return null;
+            }
+        }
+    }
+
+    private static function failureStatus(Throwable $error): ?int
+    {
+        if ($error instanceof ServerException) {
+            return $error->status;
+        }
+
+        return $error instanceof TransportException ? $error->status : null;
     }
 
     /**
