@@ -54,11 +54,35 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
     if (isset($state['heartbeat_seconds'])) {
         $deadlines['heartbeat'] = $stamp($now + $state['heartbeat_seconds']);
     }
+    $provisional = ($state['provisional'] ?? false) ? ['admission_required' => true] : [];
+    if ($provisional !== []) {
+        // server#1598: a reservation starts no clocks; admission grants the lease and deadlines.
+        $state['admitted'] = false;
+        $state['expiry'] = $now + ($state['provisional_seconds'] ?? 5);
+        $deadlines = [];
+    }
     $response = ['task' => $state['identity'] + ['workflow_id' => 'workflow', 'run_id' => 'run', 'attempt_number' => 1,
         'activity_type' => 'slow', 'task_queue' => 'queue', 'lease_owner' => 'owner', 'payload_codec' => 'avro',
         'namespace' => 'tenant', 'lease_expires_at' => $stamp($state['expiry']), 'deadlines' => $deadlines,
-        'retry_policy' => ['heartbeat_timeout' => $state['heartbeat_seconds'] ?? null]],
+        'retry_policy' => ['heartbeat_timeout' => $state['heartbeat_seconds'] ?? null]] + $provisional,
         'server_time' => $stamp($now), 'poll_status' => 'leased'];
+} elseif (str_ends_with($path, '/admit') && ($state['provisional'] ?? false)) {
+    $state['admit_requests'] = ($state['admit_requests'] ?? 0) + 1;
+    $state['renewals_before_admission'] = $state['renewals'] ?? 0;
+    $state['admitted'] = true;
+    $state['expiry'] = $now + ($state['lease_seconds'] ?? 3);
+    $state['progress_at'] = $now;
+    $state['business_at'] = isset($state['business_seconds']) ? $now + $state['business_seconds'] : null;
+    $deadlines = [];
+    if ($state['business_at'] !== null) {
+        $deadlines['start_to_close'] = $stamp($state['business_at']);
+    }
+    if (isset($state['heartbeat_seconds'])) {
+        $deadlines['heartbeat'] = $stamp($now + $state['heartbeat_seconds']);
+    }
+    $response = ['task_id' => $state['identity']['task_id'], 'activity_attempt_id' => $state['identity']['activity_attempt_id'],
+        'lease_owner' => 'owner', 'attempt_number' => 1, 'outcome' => 'admitted',
+        'lease_expires_at' => $stamp($state['expiry']), 'deadlines' => $deadlines];
 } elseif (str_ends_with($path, '/poll')) {
     $response = ['task' => null, 'poll_status' => 'empty'];
 } elseif (str_ends_with($path, '/renew-lease') && (isset($state['renew_status'])
@@ -73,6 +97,7 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
 } elseif (str_ends_with($path, '/renew-lease') || str_ends_with($path, '/heartbeat')) {
     $heartbeat = str_ends_with($path, '/heartbeat');
     $live = $now < $state['expiry'] && !($state['closed'] ?? false)
+        && (!($state['provisional'] ?? false) || ($state['admitted'] ?? false))
         && !($heartbeat && ($state['deny_heartbeat'] ?? false))
         && ($state['business_at'] === null || $now < $state['business_at'])
         && (!isset($state['heartbeat_seconds']) || $now < $state['progress_at'] + $state['heartbeat_seconds']);
@@ -112,7 +137,8 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
         $status = 409;
     }
 } elseif (str_ends_with($path, '/complete') || str_ends_with($path, '/fail')) {
-    $live = $now < $state['expiry'] && ($state['business_at'] === null || $now < $state['business_at']);
+    $live = $now < $state['expiry'] && ($state['business_at'] === null || $now < $state['business_at'])
+        && (!($state['provisional'] ?? false) || ($state['admitted'] ?? false));
     if ($live) {
         $state['outcomes'][] = $body;
         $state['closed'] = true;
@@ -131,6 +157,9 @@ ftruncate($handle, 0);
 fwrite($handle, json_encode($state, JSON_THROW_ON_ERROR));
 flock($handle, LOCK_UN);
 fclose($handle);
+if (str_ends_with($path, '/admit')) {
+    usleep($state['admit_delay_micros'] ?? 0);
+}
 if ($renewDelay > 0) {
     usleep($renewDelay);
 }

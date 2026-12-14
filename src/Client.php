@@ -89,6 +89,7 @@ use DurableWorkflow\Worker\PromotedBuildUnavailable;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowClaimDeferred;
 use DurableWorkflow\Worker\WorkerSessionOptions;
+use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityLeaseBinding;
 use DurableWorkflow\Worker\ActivityLeaseProcess;
 use DurableWorkflow\Worker\TaskDelivery;
@@ -153,6 +154,13 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @var \ArrayObject<string, string>
      */
     private readonly \ArrayObject $leaseRegistrationTokens;
+    /**
+     * Registration tokens by worker ID of registrations that acknowledged
+     * provisional activity delivery (`activity_delivery_release_v1`).
+     *
+     * @var \ArrayObject<string, string>
+     */
+    private readonly \ArrayObject $activityDeliveryTokens;
     private bool $continueAsNewTargetProtocol = false;
     /** Explicit activity_lease_renewal discovery, kept for this Client's lifetime. */
     private bool $activityLeaseRenewalDiscovered = false;
@@ -287,6 +295,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         /** @var \ArrayObject<string, string> $leaseRegistrationTokens */
         $leaseRegistrationTokens = new \ArrayObject();
         $this->leaseRegistrationTokens = $leaseRegistrationTokens;
+        /** @var \ArrayObject<string, string> $activityDeliveryTokens */
+        $activityDeliveryTokens = new \ArrayObject();
+        $this->activityDeliveryTokens = $activityDeliveryTokens;
         $this->avroJsonState = new AvroJsonState();
         $this->metricsObserver = new MetricsObserver($metrics ?? new NoopMetricsRecorder());
     }
@@ -2773,9 +2784,18 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if ($avroJsonResponses && !in_array(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES, $capabilities, true)) {
             $capabilities[] = AvroJsonPayloads::WORKFLOW_TASK_RESPONSES;
         }
+        // server#1598: Avro JSON activity arguments ride only on provisional deliveries, and only under v2.
+        $capabilities = array_values(array_filter($capabilities,
+            static fn (string $capability): bool => $capability !== AvroJsonPayloads::ACTIVITY_ARGUMENTS_V1));
+        $offersActivityDelivery = in_array(ActivityDelivery::CAPABILITY, $capabilities, true);
+        $avroJsonArguments = $offersActivityDelivery && $this->avroJsonArgumentsRequested($activityTypes);
+        if ($avroJsonArguments && !in_array(AvroJsonPayloads::ACTIVITY_ARGUMENTS, $capabilities, true)) {
+            $capabilities[] = AvroJsonPayloads::ACTIVITY_ARGUMENTS;
+        }
         unset($this->continueAsNewTargetWorkers[$workerId], $this->stagedWorkflowWorkers[$workerId],
-            $this->sdkBehaviorFlagReaders[$workerId]);
+            $this->sdkBehaviorFlagReaders[$workerId], $this->activityDeliveryTokens[$workerId]);
         $this->avroJsonState->setToken($workerId, null);
+        $this->avroJsonState->setArgumentToken($workerId, null);
         $registration = $this->worker('POST', '/worker/register', $this->withoutNulls([
             'worker_id' => $workerId,
             'task_queue' => $taskQueue,
@@ -2838,8 +2858,92 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         // The token is kept only when the acknowledgement confirms the v2 Avro JSON registration.
         $this->avroJsonState->setToken($workerId,
             $avroJsonResponses ? AvroJsonPayloads::registrationToken($registration, $workerId) : null);
+        // Provisional delivery is in effect only for an incarnation whose receipt acknowledged it.
+        $deliveryToken = $offersActivityDelivery
+            ? ActivityDelivery::confirmedToken($registration, $workerId, $this->namespace, $taskQueue) : null;
+        if ($deliveryToken !== null) {
+            $this->activityDeliveryTokens[$workerId] = $deliveryToken;
+        }
+        $this->avroJsonState->setArgumentToken($workerId, $avroJsonArguments && $deliveryToken !== null
+            ? AvroJsonPayloads::argumentsRegistrationToken($registration, $workerId) : null);
 
         return $registration;
+    }
+
+    /**
+     * Whether a registration lists `avro_json_activity_arguments_v2`: the
+     * Client opted in, the worker has activities, payloads are unprotected,
+     * and discovery advertises the v2 descriptor with version 2 together with
+     * `activity_delivery_release_v1` under `worker_protocol.server_capabilities`.
+     *
+     * @param list<string> $activityTypes
+     */
+    private function avroJsonArgumentsRequested(array $activityTypes): bool
+    {
+        return $this->avroJson && $activityTypes !== [] && $this->payloadProtection === null
+            && AvroJsonPayloads::discoveryArgumentsAdvertised($this->avroJsonDiscovery(true));
+    }
+
+    /**
+     * The registration token of a worker whose current registration acknowledged
+     * provisional activity delivery, or null when its polls are not provisional.
+     */
+    public function activityDeliveryRegistrationToken(string $workerId): ?string
+    {
+        return $this->activityDeliveryTokens[$workerId] ?? null;
+    }
+
+    /**
+     * Admit a provisional activity delivery (`task.admission_required: true`)
+     * before invoking its activity: this records `ActivityStarted` and starts
+     * the attempt's clocks. Retrying an ambiguous admit with the same fence
+     * returns the existing grant. The answer is validated against the fence;
+     * a reservation that expired, was released or was cancelled is refused 409.
+     *
+     * @return array<string, mixed> the grant: `attempt_number`, `lease_expires_at` and `deadlines`
+     */
+    public function admitActivityTask(string $taskId, string $activityAttemptId, string $leaseOwner,
+        ?string $registrationToken = null, ?RequestBudget $budget = null): array
+    {
+        return $this->settleActivityDelivery('admit', 'admitted', $taskId, $activityAttemptId, $leaseOwner,
+            $registrationToken, $budget);
+    }
+
+    /**
+     * Release a provisional activity delivery this worker has not admitted. The
+     * task returns to its queue with its next attempt number and no failure or
+     * retry recorded. A repeat with the same fence returns the earlier receipt.
+     *
+     * @return array<string, mixed>
+     */
+    public function releaseActivityTask(string $taskId, string $activityAttemptId, string $leaseOwner,
+        ?string $registrationToken = null, ?RequestBudget $budget = null): array
+    {
+        return $this->settleActivityDelivery('release', 'released', $taskId, $activityAttemptId, $leaseOwner,
+            $registrationToken, $budget);
+    }
+
+    /** @return array<string, mixed> */
+    private function settleActivityDelivery(string $operation, string $outcome, string $taskId, string $activityAttemptId,
+        string $leaseOwner, ?string $registrationToken, ?RequestBudget $budget): array
+    {
+        $registrationToken ??= $this->activityDeliveryTokens[$leaseOwner] ?? null;
+        if ($taskId === '' || $activityAttemptId === '' || $leaseOwner === ''
+            || !is_string($registrationToken) || preg_match('/\A[a-f0-9]{32}\z/', $registrationToken) !== 1) {
+            throw new InvalidArgumentException('Settling a provisional activity delivery requires its fence and an acknowledged registration.');
+        }
+        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $receipt = $client->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).'/'.$operation, [
+            'activity_attempt_id' => $activityAttemptId,
+            'lease_owner' => $leaseOwner,
+            'registration_token' => $registrationToken,
+        ], $budget);
+        if (!ActivityDelivery::answers($receipt, $outcome, $taskId, $activityAttemptId, $leaseOwner)) {
+            throw new ServerException('The activity delivery '.$operation.' receipt is invalid.', 200,
+                'invalid_activity_delivery_receipt', $receipt);
+        }
+
+        return $receipt;
     }
 
     /**
@@ -2998,8 +3102,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     {
         unset($this->continueAsNewTargetWorkers[$workerId]);
         $this->control('DELETE', '/workers/'.$this->segment($workerId));
-        unset($this->stagedWorkflowWorkers[$workerId], $this->sdkBehaviorFlagReaders[$workerId]);
+        unset($this->stagedWorkflowWorkers[$workerId], $this->sdkBehaviorFlagReaders[$workerId],
+            $this->activityDeliveryTokens[$workerId]);
         $this->avroJsonState->setToken($workerId, null);
+        $this->avroJsonState->setArgumentToken($workerId, null);
         $this->taskDelivery->forget($workerId);
     }
 
@@ -3036,6 +3142,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         if ($registrationToken === null || $this->avroJsonState->token($workerId) === $registrationToken) {
             $this->avroJsonState->setToken($workerId, null);
+        }
+        if ($registrationToken === null || $this->avroJsonState->argumentToken($workerId) === $registrationToken) {
+            $this->avroJsonState->setArgumentToken($workerId, null);
+        }
+        if ($registrationToken === null || ($this->activityDeliveryTokens[$workerId] ?? null) === $registrationToken) {
+            unset($this->activityDeliveryTokens[$workerId]);
         }
 
         /** @var array{worker_id: string, outcome: string, recovered_workflow_task_count: int} $response */
@@ -4553,7 +4665,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if ($worker && $body !== null) {
             $body = $this->withLeaseCredential($method, $path, $body);
             if ($this->avroJson) {
-                $body = AvroJsonPayloads::withRegistrationToken($method, $path, $body, $this->avroJsonState->tokens());
+                $body = AvroJsonPayloads::withRegistrationToken($method, $path, $body, $this->avroJsonState->tokens(),
+                    $this->avroJsonState->argumentTokens());
             }
         }
         if ($this->metricsRequest !== null || !$this->metricsObserver->enabled()) {

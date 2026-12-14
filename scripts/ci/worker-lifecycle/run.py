@@ -32,6 +32,11 @@ CANCELLATION_BUDGET_MS = {
     "observation_request_timeout_ms": 5000,
     "callback_cleanup_timeout_ms": 4000,
 }
+DELIVERY_CAPABILITY = "activity_delivery_release_v1"
+# A worker that negotiates provisional delivery (server#1598) never starts an attempt for a
+# held delivery, so the shared contract (.github#668) replaces the two v1 delivery cells.
+V1_DELIVERY_CASES = ("shutdown_deregistration", "shutdown_expiry")
+PROVISIONAL_CASES = ("shutdown_provisional_delivery", "shutdown_provisional_expiry")
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-connection",
        "host", "content-length", "accept-encoding"}
 
@@ -356,6 +361,10 @@ def claimed(entry):
     return isinstance(response, dict) and isinstance(response.get("task"), dict)
 
 
+def provisional(entry):
+    return claimed(entry) and entry["response"]["task"].get("admission_required") is True
+
+
 class Cell:
     """One fresh run on fresh queues, with its own timeline origin."""
 
@@ -373,6 +382,7 @@ class Cell:
         self.original = Container(harness, f"{label}-original",
                                   ["activity", self.activity_queue, f"{self.queue}-original", mode, self.cooperative])
         self.original_id = f"{self.queue}-original"
+        self.original.label_id = self.original_id
         self.replacement = None
         for container in (self.driver, self.original):
             registered(container)
@@ -390,6 +400,7 @@ class Cell:
         self.replacement = Container(self.harness, f"{self.name.replace('_', '-')}-replacement",
                                      ["activity", self.activity_queue, f"{self.queue}-replacement", "quick",
                                       self.cooperative])
+        self.replacement.label_id = f"{self.queue}-replacement"
         registered(self.replacement)
         return self.replacement
 
@@ -600,9 +611,15 @@ def fenced_worker_release(harness):
     # So maintenance has given up once two thirds of the reserve remain. Stop the callback
     # after that, with the original fence still valid: the SDK must release the stopped
     # execution before its grant (measured from the poll's start) ends.
-    grant = lease_seconds(claim)
+    # A provisional delivery's lease starts at admission (server#1598).
+    admit = None
+    if provisional(claim):
+        admit = until(lambda: [e for e in proxy.entries(lambda e: e["actor"] == cell.original_id
+                                                        and activity_call(e, "admit")) if e.get("status") == 200],
+                      30, "admission")[0]
+    grant = lease_seconds(claim, admit)
     reserve = min(10.0, grant / 5)
-    stop_at = claim["t"] / 1000 + grant - min(reserve * 2 / 3, 3.0)
+    stop_at = (admit or claim)["t"] / 1000 + grant - min(reserve * 2 / 3, 3.0)
     until(lambda: CLOCK.now() / 1000 >= stop_at, grant + 5, "maintenance to give up", interval=0.02)
     released_at = CLOCK.now()
     # The original worker must not claim the retry itself: hold its later polls unforwarded.
@@ -622,11 +639,13 @@ def fenced_worker_release(harness):
     return receipt
 
 
-def lease_seconds(claim):
+def lease_seconds(claim, admit=None):
+    """The grant as the SDK charges it: from the poll's request, through the admission grant if any."""
     task = claim["response"]["task"]
-    expires = parse_time(task["lease_expires_at"])
     observed = parse_time(claim["response"].get("server_time") or task.get("leased_at"))
-    return expires - observed
+    if admit is None:
+        return parse_time(task["lease_expires_at"]) - observed
+    return parse_time(admit["response"]["lease_expires_at"]) - observed - (admit["t"] - claim["t"]) / 1000
 
 
 def parse_time(text):
@@ -753,10 +772,120 @@ def delivered_cancellation(entry):
     return entry["path"].endswith("/deliver-cancellation")
 
 
+def held_provisional_claim(harness, cell):
+    held = hold_claim(harness, cell)
+    run = cell.start()
+    claim = until(lambda: held.hits, 30, "held claim")[0]
+    if not provisional(claim):
+        raise Failure("the worker did not negotiate provisional delivery")
+    task = claim["response"]["task"]
+    original = {"id": task["activity_attempt_id"], "owner": task["lease_owner"], "number": task["attempt_number"]}
+    return held, run, claim, original
+
+
+def provisional_outcome(cell, run, original, replacement):
+    """Close the run on the replacement and read the single admitted attempt from history."""
+    cell.await_closed(120)
+    completion = until(lambda: [e for e in cell.harness.proxy.entries(lambda e: e["actor"] == replacement.label_id
+                                                                    and activity_call(e, "complete"))
+                                if e.get("status") == 200], 30, "replacement completion")[0]
+    cell.stop(replacement, cell.driver)
+    events = cell.history()
+    activity_id, attempts, outcomes, retries, policy = activity_records(events, run)
+    starts = [event for event in events if event["event_type"] == "ActivityStarted"
+              and event["payload"].get("activity_execution_id") == activity_id]
+    if 1 not in attempts:
+        raise Failure("the replacement did not start attempt one")
+    receipt = {"run_id": run["run_id"], "activity_id": activity_id,
+               "original_attempt": dict(original, callbacks=cell.callbacks(cell.original, original["id"])),
+               "replacement_attempt": attempt(attempts[1], cell.callbacks(replacement, attempts[1]["id"])),
+               "terminal_outcomes": outcomes, "max_attempts": policy["max_attempts"],
+               "activity_starts": len(starts), "scheduled_retries": len(retries)}
+    return receipt, completion["t_upstream"]
+
+
+def shutdown_provisional_delivery(harness):
+    """SIGTERM while the original's reservation reply is held: it releases instead of admitting."""
+    cell = Cell(harness, "shutdown_provisional_delivery")
+    held, run, claim, original = held_provisional_claim(harness, cell)
+    sigterm = cell.original.signal(signal.SIGTERM)
+    drain = cell.original.wait("drain_started", timeout=30)["t"]
+    held.release.set()
+    released = CLOCK.now()
+    release = until(lambda: [e for e in harness.proxy.entries(lambda e: e["actor"] == cell.original_id
+                                                              and activity_call(e, "release")) if "status" in e],
+                    30, "provisional release")[0]
+    if release["status"] != 200:
+        raise Failure(f"the runtime refused the provisional release with status {release['status']}")
+    exit_status = cell.original.wait_exit(40)
+    if harness.proxy.entries(lambda e: e["actor"] == cell.original_id and activity_call(e, "admit")):
+        raise Failure("the draining worker admitted its reservation")
+    replacement_started = CLOCK.now()
+    replacement = cell.start_replacement()
+    receipt, recorded = provisional_outcome(cell, run, original, replacement)
+    answer = release["response"]
+    receipt.update(release={"attempt_id": answer["activity_attempt_id"], "owner": answer["lease_owner"],
+                            "outcome": answer["outcome"]}, exit_status=exit_status)
+    receipt["timeline_ms"] = {"claim": cell.ms(claim["t_upstream"]), "sigterm": cell.ms(sigterm),
+                              "drain_started": cell.ms(drain), "reply_released": cell.ms(released),
+                              "release_acknowledged": cell.ms(release["t_upstream"]),
+                              "exit": cell.ms(cell.original.t_exit),
+                              "replacement_started": cell.ms(replacement_started),
+                              "outcome_recorded": cell.ms(recorded)}
+    return receipt
+
+
+def shutdown_provisional_expiry(harness):
+    """Kill the holder of an unadmitted reservation; the reservation expires without a retry."""
+    cell = Cell(harness, "shutdown_provisional_expiry")
+    held, run, claim, original = held_provisional_claim(harness, cell)
+    cell.original.kill()
+    cell.original.wait_exit(30)
+    stopped = cell.original.t_exit
+    held.release.set()
+    if harness.proxy.entries(lambda e: e["actor"] == cell.original_id
+                             and (activity_call(e, "release") or activity_call(e, "admit"))):
+        raise Failure("the killed worker settled its reservation")
+    replacement_started = CLOCK.now()
+    replacement = cell.start_replacement()
+    receipt, recorded = provisional_outcome(cell, run, original, replacement)
+    receipt["timeline_ms"] = {"claim": cell.ms(claim["t_upstream"]), "process_stopped": cell.ms(stopped),
+                              "replacement_started": cell.ms(replacement_started),
+                              "outcome_recorded": cell.ms(recorded)}
+    receipt["_reservation"] = {"lease_seconds": lease_seconds(claim)}
+    return receipt
+
+
 CELLS = {"sigterm_drain": sigterm_drain, "shutdown_deregistration": shutdown_deregistration,
          "shutdown_expiry": shutdown_expiry, "fenced_worker_release": fenced_worker_release,
          "stale_report": stale_report, "terminal_report": terminal_report,
-         "cancellation_latency": cancellation_latency}
+         "cancellation_latency": cancellation_latency,
+         "shutdown_provisional_delivery": shutdown_provisional_delivery,
+         "shutdown_provisional_expiry": shutdown_provisional_expiry}
+V1_MATRIX = ("sigterm_drain", "shutdown_deregistration", "shutdown_expiry", "fenced_worker_release",
+             "stale_report", "terminal_report", "cancellation_latency")
+PROVISIONAL_MATRIX = ("sigterm_drain", "shutdown_provisional_delivery", "shutdown_provisional_expiry",
+                      "fenced_worker_release", "stale_report", "terminal_report", "cancellation_latency")
+
+
+def negotiates_delivery_admission(harness):
+    """Whether an activity worker offered provisional delivery and the runtime acknowledged it."""
+    harness.reset_control()
+    worker_id = f"lifecycle-negotiation-{secrets.token_hex(4)}"
+    probe = Container(harness, "negotiation", ["activity", f"{worker_id}-activities", worker_id, "quick", "0"])
+    try:
+        registered(probe)
+        registration = [e for e in harness.proxy.entries(lambda e: e["actor"] == worker_id
+                                                         and e["path"] == "/api/worker/register")
+                        if e.get("status") == 200][-1]
+    finally:
+        if probe.exit_status is None:
+            probe.signal(signal.SIGTERM)
+        probe.wait_exit(40)
+    offered = DELIVERY_CAPABILITY in ((registration.get("body") or {}).get("capabilities") or [])
+    descriptor = ((registration.get("response") or {}).get("server_capabilities") or {}).get(DELIVERY_CAPABILITY)
+    accepted = isinstance(descriptor, dict) and descriptor.get("supported") is True and descriptor.get("version") == 1
+    return offered and accepted
 
 
 def sdk_artifact(consumer):
@@ -806,6 +935,7 @@ def main():
     harness = Harness(options)
     digest, compared = sdk_artifact(harness.consumer)
     cases, details, failures = {}, {}, {}
+    delivery_admission = None
     try:
         harness.reset_control()
         harness.control_process = Container(harness, "control", ["control"], stdin=True)
@@ -813,7 +943,15 @@ def main():
         if not identity["installed_package"] or not identity["pcntl"] or identity["implementation"] != "rust":
             raise Failure(f"unexpected installed tuple: {identity}")
         print(json.dumps(identity), flush=True)
-        for name in options.case or CELLS:
+        delivery_admission = negotiates_delivery_admission(harness)
+        print(json.dumps({"activity_delivery_admission": delivery_admission}), flush=True)
+        selected = options.case or (PROVISIONAL_MATRIX if delivery_admission else V1_MATRIX)
+        mismatched = set(selected).intersection(V1_DELIVERY_CASES if delivery_admission else PROVISIONAL_CASES)
+        if mismatched:
+            raise Failure(f"{', '.join(sorted(mismatched))} cannot run: the worker "
+                          + ("negotiates" if delivery_admission else "does not negotiate")
+                          + " provisional activity delivery")
+        for name in selected:
             print(f"running {name}", flush=True)
             harness.proxy.clear()
             try:
@@ -843,6 +981,7 @@ def main():
             "runtime_configuration": {"DB_CONNECTION": "sqlite", "DW_AUTH_DRIVER": "token",
                                       "DW_ACTIVITY_TASK_TIMEOUT": os.environ.get("LIFECYCLE_ACTIVITY_LEASE_SECONDS", "30")},
             "worker_poll_timeout_seconds": 2,
+            "activity_delivery_admission": delivery_admission,
             "cancellation_budget_sources": BUDGET_SOURCES,
             "observations": details, "harness_failures": failures,
         },

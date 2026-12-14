@@ -6,6 +6,7 @@ namespace DurableWorkflow\Transport;
 
 use DurableWorkflow\Codec\AvroJsonCodec;
 use DurableWorkflow\Codec\AvroJsonException;
+use DurableWorkflow\Worker\ActivityDelivery;
 use Throwable;
 
 /**
@@ -24,6 +25,11 @@ use Throwable;
  * worker sees what a binary worker sees for the same history. The v1 flag is
  * never listed: a Server that advertises only v1 (Native 3.56.0 or older)
  * stored Avro JSON input with its maps in UTF-8 key order.
+ *
+ * Likewise a worker with activities asks for Avro JSON activity arguments only
+ * under `avro_json_activity_arguments_v2`, and only together with provisional
+ * delivery (`activity_delivery_release_v1`), the only deliveries that carry
+ * them. The confirmed registration's token goes on its ordinary activity polls.
  *
  * The route table follows the Server contract `avro-json-ingress.md`. Each
  * route converts only its listed members, under its own discovery member:
@@ -65,6 +71,15 @@ final class AvroJsonPayloads
     public const WORKFLOW_TASK_RESPONSES_VERSION = 2;
     /** W2 as Native 3.55.0 to 3.56.0 advertise it; never listed, because those Servers sort Avro JSON input. */
     public const WORKFLOW_TASK_RESPONSES_V1 = 'avro_json_workflow_task_responses_v1';
+    /**
+     * Avro JSON arguments on provisional activity polls, with maps in stored
+     * order (server#1794): the only arguments flag a worker lists. It needs
+     * provisional delivery (`activity_delivery_release_v1`).
+     */
+    public const ACTIVITY_ARGUMENTS = 'avro_json_activity_arguments_v2';
+    public const ACTIVITY_ARGUMENTS_VERSION = 2;
+    /** The same projection as Native 3.43.0 to 3.56.0 advertise it; never listed, for the reason W2 v1 is not. */
+    public const ACTIVITY_ARGUMENTS_V1 = 'avro_json_activity_arguments_v1';
 
     /** The Server's default DW_MAX_PAYLOAD_BYTES, used until discovery names one. */
     public const DEFAULT_PAYLOAD_LIMIT = 2 * 1024 * 1024;
@@ -110,6 +125,8 @@ final class AvroJsonPayloads
 
     /** Requests that carry the Avro JSON registration's token (W2): polls and offers, and lease requests whose answer can carry a workflow task or history. */
     private const RESPONSE_POLLS = '~\A/worker/(?:workflow|query|update-validation)-tasks/(?:poll|offers)\z~';
+    /** The poll that carries the Avro JSON arguments registration's token. */
+    private const ARGUMENT_POLL = '/worker/activity-tasks/poll';
     private const RESPONSE_LEASE_REQUESTS = '~\A/worker/(?:workflow-tasks/[^/]+/(?:history|complete)'
         .'|activity-tasks/[^/]+/(?:complete|continuation/(?:complete|history)))\z~';
 
@@ -208,6 +225,27 @@ final class AvroJsonPayloads
         $protocol = $info['worker_protocol'] ?? null;
 
         return is_array($protocol) && self::responsesAdvertised($protocol['server_capabilities'] ?? null);
+    }
+
+    /**
+     * Whether worker `server_capabilities` advertise Avro JSON activity
+     * arguments in stored map order (`avro_json_activity_arguments_v2` with
+     * version 2) together with provisional delivery, which the projection
+     * applies to. The v1 member alone does not count.
+     */
+    public static function argumentsAdvertised(mixed $serverCapabilities): bool
+    {
+        return is_array($serverCapabilities)
+            && self::advertised($serverCapabilities[self::ACTIVITY_ARGUMENTS] ?? null, self::ACTIVITY_ARGUMENTS_VERSION)
+            && ActivityDelivery::advertised($serverCapabilities);
+    }
+
+    /** @param array<string, mixed>|null $info */
+    public static function discoveryArgumentsAdvertised(?array $info): bool
+    {
+        $protocol = $info['worker_protocol'] ?? null;
+
+        return is_array($protocol) && self::argumentsAdvertised($protocol['server_capabilities'] ?? null);
     }
 
     /**
@@ -410,11 +448,25 @@ final class AvroJsonPayloads
      *
      * @param array<string, mixed> $body
      * @param array<string, string> $tokens
+     * @param array<string, string> $argumentTokens registrations confirmed for Avro JSON activity arguments,
+     *        whose token goes only on that worker's ordinary activity polls
      * @return array<string, mixed>
      */
-    public static function withRegistrationToken(string $method, string $path, array $body, array $tokens): array
+    public static function withRegistrationToken(string $method, string $path, array $body, array $tokens, array $argumentTokens = []): array
     {
-        if ($tokens === [] || strtoupper($method) !== 'POST' || array_key_exists('registration_token', $body)
+        if (strtoupper($method) !== 'POST' || array_key_exists('registration_token', $body)) {
+            return $body;
+        }
+        if ($path === self::ARGUMENT_POLL) {
+            $owner = $body['worker_id'] ?? null;
+            $token = is_string($owner) ? ($argumentTokens[$owner] ?? null) : null;
+            if ($token !== null) {
+                $body['registration_token'] = $token;
+            }
+
+            return $body;
+        }
+        if ($tokens === []
             || (preg_match(self::RESPONSE_POLLS, $path) !== 1 && preg_match(self::RESPONSE_LEASE_REQUESTS, $path) !== 1)) {
             return $body;
         }
@@ -446,6 +498,29 @@ final class AvroJsonPayloads
         }
         $flags = $ack['capabilities'] ?? null;
         if (is_array($flags) && !in_array(self::WORKFLOW_TASK_RESPONSES, $flags, true)) {
+            return null;
+        }
+        $token = $ack['registration_token'] ?? null;
+
+        return is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token) === 1 ? $token : null;
+    }
+
+    /**
+     * The token of a registration the Server confirmed for Avro JSON activity
+     * arguments: the receipt advertises the v2 descriptor with version 2 and
+     * provisional delivery and, when it echoes `capabilities`, lists both flags.
+     *
+     * @param array<array-key, mixed> $ack
+     */
+    public static function argumentsRegistrationToken(array $ack, string $workerId): ?string
+    {
+        if (($ack['worker_id'] ?? null) !== $workerId || ($ack['registered'] ?? null) !== true
+            || !self::argumentsAdvertised($ack['server_capabilities'] ?? null)) {
+            return null;
+        }
+        $flags = $ack['capabilities'] ?? null;
+        if (is_array($flags) && (!in_array(self::ACTIVITY_ARGUMENTS, $flags, true)
+            || !in_array(ActivityDelivery::CAPABILITY, $flags, true))) {
             return null;
         }
         $token = $ack['registration_token'] ?? null;

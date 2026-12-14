@@ -23,6 +23,9 @@ const WORKFLOW = 'lifecycle.workflow';
 const ACTIVITY = 'lifecycle.activity';
 // The shared fixture: two attempts and no configured non-retryable types.
 const RETRY_POLICY = ['max_attempts' => 2, 'backoff_seconds' => [0], 'non_retryable_error_types' => []];
+// The provisional delivery cells (.github#668) allow one application attempt: a released or
+// expired reservation must reach its replacement as attempt one, never as a retry.
+const SINGLE_ATTEMPT_POLICY = ['max_attempts' => 1, 'backoff_seconds' => [0], 'non_retryable_error_types' => []];
 
 function emit(array $line): void
 {
@@ -94,7 +97,9 @@ function runWorkflows(string $queue, string $workerId, bool $cooperative): int
     $worker->registerWorkflow(WORKFLOW, static function (WorkflowContext $context, string $case, string $activityQueue): string {
         try {
             // Activities use their own queue, so only the activity worker under test can claim them.
-            return (string) $context->activity(ACTIVITY, [$case], ['queue' => $activityQueue, 'retry_policy' => RETRY_POLICY]);
+            $policy = str_starts_with($case, 'shutdown_provisional_') ? SINGLE_ATTEMPT_POLICY : RETRY_POLICY;
+
+            return (string) $context->activity(ACTIVITY, [$case], ['queue' => $activityQueue, 'retry_policy' => $policy]);
         } catch (ActivityFailed $failure) {
             // The terminal report case: the workflow records the activity failure it observed.
             return 'activity-failed:'.$failure->failureType;

@@ -29,6 +29,7 @@ use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
 use DurableWorkflow\Failure\ActivityFailureClassification;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityHeartbeatResume;
 use DurableWorkflow\Worker\ActivityLeaseProcess;
 use DurableWorkflow\Worker\ActivityLeaseAuthority;
@@ -1197,6 +1198,8 @@ final class Worker
                         'cross_kind_poll_wake',
                         'sticky_history_suffix',
                         ActivityHeartbeatResume::CAPABILITY,
+                        // server#1598: provisional activity delivery, admitted before the activity runs.
+                        ...($this->activities !== [] ? [ActivityDelivery::CAPABILITY] : []),
                         // Server #1477: this worker replays and presents retained activity failure causes.
                         ...($this->workflows !== [] ? [ActivityFailureCauses::READER_CAPABILITY] : []),
                         ...($groupPolicies !== [] ? [ParallelGroupPolicies::CAPABILITY] : []),
@@ -1515,7 +1518,14 @@ final class Worker
                     $pollTimeoutSeconds = 0;
                 }
                 $activityTask = $this->taskFromPoll($activityPoll);
-                if ($activityTask !== null && $this->shutdownRequested && !$this->drainingCarriedLease) {
+                $admitted = false;
+                if ($activityTask !== null && ActivityDelivery::required($activityTask)) {
+                    // server#1598: a reservation runs only once admitted; a draining Worker releases it.
+                    // An admitted attempt is in-flight work, which a drain finishes.
+                    $activityTask = $this->settleProvisionalActivity($activityPoll, $activityTask);
+                    $admitted = $activityTask !== null;
+                }
+                if ($activityTask !== null && !$admitted && $this->shutdownRequested && !$this->drainingCarriedLease) {
                     // SIGINT or SIGTERM arrived while this poll was in flight. Drain finishes
                     // work that was already running and starts none (.github#536).
                     $this->leaveActivityClaimForShutdown($activityTask);
@@ -3535,28 +3545,11 @@ final class Worker
             // progress and cannot renew an activity or query execution budget.
             $task = $response['task'];
             $activity = $path === '/worker/activity-tasks/poll';
-            if ($activity && $this->activityLeaseRenewalSupported) {
-                // Recorded before anything can refuse it, so no refusal drops it silently.
-                $this->claimingActivityTask = $task;
-                $this->claimingActivityDeadline = $this->conservativeActivityDeadline($task, $response['server_time'] ?? null);
-                if ($this->activityLeaseProcess !== null) {
-                    throw new WorkflowClaimRevoked('activity_supervisor_conflict', 'A previous activity supervisor is still active.');
-                }
-                $presence = ['registered' => $this->registered, 'heartbeat_interval' => $this->heartbeatIntervalSeconds,
-                    'presence_due_in' => max(0.0, $this->heartbeatIntervalSeconds - $this->elapsedSinceHeartbeat()),
-                    'poll_started_at' => $this->activityPollStartedAt];
+            // A provisional reservation has no lease to maintain until it is admitted (server#1598).
+            if ($activity && $this->activityLeaseRenewalSupported && !ActivityDelivery::required($task)) {
+                $startedAt = $this->activityPollStartedAt;
                 $this->activityPollStartedAt = null;
-                if ($this->activityLeaseHelper === null) {
-                    $this->activityLeaseHelper = new ActivityLeaseProcess($this->client, $task, $this->workerId,
-                        $this->taskQueue, $response['server_time'] ?? null, hrtime(true) / 1e9, $presence);
-                } else {
-                    $this->activityLeaseHelper->start($this->client, $task, $this->workerId,
-                        $this->taskQueue, $response['server_time'] ?? null, hrtime(true) / 1e9, $presence);
-                }
-                $this->activityLeaseProcess = $this->activityLeaseHelper;
-                $this->unbindActivityLease = $this->client->bindActivityLease($this->activityLeaseProcess);
-
-                $process = $this->activityLeaseProcess;
+                $process = $this->startActivityLeaseMaintenance($task, $response['server_time'] ?? null, $startedAt);
 
                 return static fn () => $process->checkTransfer();
             }
@@ -6813,15 +6806,154 @@ final class Worker
     }
 
     /**
+     * Start lease maintenance for a leased activity attempt: one delivered as
+     * an ordinary claim, or a provisional delivery once admitted.
+     *
+     * @param array<string, mixed> $task
+     */
+    private function startActivityLeaseMaintenance(array $task, mixed $serverTime, ?float $startedAt): ActivityLeaseProcess
+    {
+        // Recorded before anything can refuse it, so no refusal drops it silently.
+        $this->claimingActivityTask = $task;
+        $this->claimingActivityDeadline = $this->conservativeActivityDeadline($task, $serverTime, $startedAt);
+        if ($this->activityLeaseProcess !== null) {
+            throw new WorkflowClaimRevoked('activity_supervisor_conflict', 'A previous activity supervisor is still active.');
+        }
+        $presence = ['registered' => $this->registered, 'heartbeat_interval' => $this->heartbeatIntervalSeconds,
+            'presence_due_in' => max(0.0, $this->heartbeatIntervalSeconds - $this->elapsedSinceHeartbeat()),
+            'poll_started_at' => $startedAt];
+        if ($this->activityLeaseHelper === null) {
+            $this->activityLeaseHelper = new ActivityLeaseProcess($this->client, $task, $this->workerId,
+                $this->taskQueue, $serverTime, hrtime(true) / 1e9, $presence);
+        } else {
+            $this->activityLeaseHelper->start($this->client, $task, $this->workerId,
+                $this->taskQueue, $serverTime, hrtime(true) / 1e9, $presence);
+        }
+        $this->activityLeaseProcess = $this->activityLeaseHelper;
+        $this->unbindActivityLease = $this->client->bindActivityLease($this->activityLeaseProcess);
+
+        return $this->activityLeaseProcess;
+    }
+
+    /**
+     * Settle a provisional activity delivery (`admission_required: true`,
+     * server#1598) before its activity can run.
+     *
+     * A draining Worker releases it, so it returns to its queue without a
+     * failure or retry. Otherwise the Worker admits it, which records
+     * `ActivityStarted`, and continues with the grant's lease and deadlines.
+     * The request is bounded by the provisional lease, and one ambiguous
+     * failure is retried with the same fence. A refusal (409: expired,
+     * released, cancelled or stale) or an expired reservation abandons the
+     * delivery without running it; the Server returns an unadmitted
+     * reservation to its queue when its provisional lease expires.
+     *
+     * @param array<string, mixed> $poll
+     * @param array<string, mixed> $task
+     * @return array<string, mixed>|null the admitted task, or null when nothing may run
+     */
+    private function settleProvisionalActivity(array $poll, array $task): ?array
+    {
+        $requested = $this->activityPollStartedAt;
+        $this->activityPollStartedAt = null;
+        $context = ['worker_id' => $this->workerId, 'task_id' => $task['task_id'] ?? null,
+            'activity_attempt_id' => $task['activity_attempt_id'] ?? null];
+        $token = $this->client->activityDeliveryRegistrationToken($this->workerId);
+        $deadline = $requested === null ? null
+            : ActivityDelivery::reservationDeadline($poll['server_time'] ?? null, $task['lease_expires_at'] ?? null, $requested);
+        try {
+            [$taskId, $attemptId, $owner, $attempt] = ActivityDelivery::fence($task, $this->workerId);
+        } catch (ServerException $error) {
+            $this->diagnostic('worker.activity_delivery_invalid', $context + ['exception' => $error], 'error');
+
+            return null;
+        }
+        if ($token === null || $deadline === null) {
+            // Nothing can admit it; the reservation expires and returns to the queue.
+            $this->diagnostic('worker.activity_delivery_invalid', $context + [
+                'reason' => $token === null ? 'unacknowledged_registration' : 'invalid_reservation_time'], 'error');
+
+            return null;
+        }
+        $release = $this->shutdownRequested || $this->drainingCarriedLease;
+        $receipt = null;
+        for ($try = 0; $receipt === null; ++$try) {
+            $remaining = $deadline - hrtime(true) / 1e9;
+            if ($remaining < ($this->client->supportsBoundedWorkerRequests() ? 1 : 0)) {
+                $this->diagnostic('worker.activity_delivery_expired', $context, 'warning');
+
+                return null;
+            }
+            $budget = null;
+            if ($this->client->supportsBoundedWorkerRequests()) {
+                $budget = new RequestBudget(max(1, min(3, (int) floor($remaining))), $deadline);
+            }
+            try {
+                $receipt = $release
+                    ? $this->client->releaseActivityTask($taskId, $attemptId, $owner, $token, $budget)
+                    : $this->client->admitActivityTask($taskId, $attemptId, $owner, $token, $budget);
+            } catch (Throwable $error) {
+                $status = $error instanceof ServerException ? $error->status
+                    : ($error instanceof TransportException ? $error->status : null);
+                if ($status === 409) {
+                    $this->diagnostic('worker.activity_delivery_abandoned', $context + [
+                        'operation' => $release ? 'release' : 'admit',
+                        'reason' => $error instanceof ServerException ? $error->reason : null], 'warning');
+
+                    return null;
+                }
+                if ($try === 0 && TransientFailure::is($error)) {
+                    continue;
+                }
+                if (hrtime(true) / 1e9 >= $deadline) {
+                    $this->diagnostic('worker.activity_delivery_expired', $context + ['exception' => $error], 'warning');
+
+                    return null;
+                }
+                throw $error;
+            }
+        }
+        $arrived = hrtime(true) / 1e9;
+        if ($release) {
+            $this->diagnostic('worker.activity_delivery_released', $context);
+
+            return null;
+        }
+        $admittedBy = ActivityDelivery::admittedBy($poll['server_time'] ?? null, $requested, $arrived);
+        if (!ActivityDelivery::validGrant($receipt, $attempt) || $admittedBy === null) {
+            throw new ServerException('The activity admission grant is invalid.', 200, 'invalid_activity_admission_grant', $receipt);
+        }
+        unset($task['admission_required']);
+        $task['lease_expires_at'] = $receipt['lease_expires_at'];
+        $task['deadlines'] = $receipt['deadlines'];
+        if ($this->activityLeaseRenewalSupported) {
+            try {
+                // Admission starts a fresh heartbeat interval: anchor maintenance at a Server time no earlier than it.
+                $this->startActivityLeaseMaintenance($task, $admittedBy, null);
+            } catch (WorkflowClaimRevoked $revoked) {
+                $this->stopActivityLease();
+                $this->claimingActivityTask = null;
+                $this->diagnostic('worker.claim_aborted', ['task_kind' => 'activity', 'task_id' => $taskId,
+                    'reason' => $revoked->reason, 'message' => $revoked->getMessage()], 'warning');
+                $this->releaseAbandonedActivityClaim($task, $revoked->reason, $this->claimingActivityDeadline);
+
+                return null;
+            }
+        }
+
+        return $task;
+    }
+
+    /**
      * A new claim's conservative grant end, or 0 when it cannot be read (never released then).
      * @param array<string, mixed> $task
      */
-    private function conservativeActivityDeadline(array $task, mixed $serverTime): float
+    private function conservativeActivityDeadline(array $task, mixed $serverTime, ?float $startedAt): float
     {
         try {
             $received = hrtime(true) / 1e9;
             [$authority] = ActivityLeaseAuthority::capturePollGrant($task, $this->client->namespace, $this->workerId,
-                $this->taskQueue, $serverTime, $received, $this->activityPollStartedAt);
+                $this->taskQueue, $serverTime, $received, $startedAt);
 
             return $received + $authority->remaining();
         } catch (Throwable) {
