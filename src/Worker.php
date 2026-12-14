@@ -6931,7 +6931,9 @@ final class Worker
         if ($this->activityLeaseRenewalSupported) {
             try {
                 // Admission starts a fresh heartbeat interval: anchor maintenance at admission, not at the poll.
-                $this->startActivityLeaseMaintenance($task, $anchor, null);
+                // The grant is charged from the poll's request advanced by the local wait since its reply, so it
+                // never outlasts the Server's lease, and a prompt poll and admission need no confirming renewal.
+                $this->startActivityLeaseMaintenance($task, $anchor, $requested + ($arrived - $pollReceived));
             } catch (WorkflowClaimRevoked $revoked) {
                 $this->stopActivityLease();
                 $this->claimingActivityTask = null;

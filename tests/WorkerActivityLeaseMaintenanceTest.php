@@ -141,6 +141,26 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
             'registration_token' => '0123456789abcdef0123456789abcdef'], $admit[0]['body']);
     }
 
+    /** A prompt poll and admission are a fresh grant: the callback runs while renewals are unavailable. */
+    public function testAPromptAdmissionNeedsNoConfirmingRenewal(): void
+    {
+        $client = new Client($this->uri, namespace: 'tenant', controlToken: 'must-not-reach-maintenance',
+            workerToken: 'fixture-worker');
+        $tokens = (new \ReflectionProperty($client, 'activityDeliveryTokens'))->getValue($client);
+        $tokens['owner'] = '0123456789abcdef0123456789abcdef';
+        $worker = $this->worker(['provisional' => true, 'provisional_seconds' => 5, 'lease_seconds' => 30,
+            'renew_status' => 503], $client);
+        $captured = 0;
+        $worker->registerActivity('slow', static function (ActivityContext $context) use (&$captured): int {
+            return ++$captured;
+        });
+        self::assertTrue($worker->tick(0));
+        self::assertSame(1, $captured);
+        $state = $this->state();
+        self::assertSame(1, $state['admit_requests'] ?? 0);
+        self::assertCount(1, $state['outcomes'] ?? []);
+    }
+
     public function testOneHelperServesDistinctActivitiesWithoutPerActivityBootstrapOrRenewal(): void
     {
         $worker = $this->worker(['activity_count' => 3, 'lease_seconds' => 6]);
