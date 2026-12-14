@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.56.0] - 2026-12-14
+
 Workers ask for Avro JSON workflow-task responses again, under the Server's
 version 2 descriptor, which keeps every map in its stored order.
 
@@ -2842,7 +2844,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.55.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.56.0...HEAD
+[3.56.0]: https://github.com/durable-workflow/sdk-php/compare/3.55.1...3.56.0
 [3.55.1]: https://github.com/durable-workflow/sdk-php/compare/3.55.0...3.55.1
 [3.55.0]: https://github.com/durable-workflow/sdk-php/compare/3.54.0...3.55.0
 [3.54.0]: https://github.com/durable-workflow/sdk-php/compare/3.53.1...3.54.0
