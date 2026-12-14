@@ -6,6 +6,37 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Cancellation scopes (sdk-php#702, durable-workflow/server#1800). When the
+  Server advertises `server_capabilities.cancellation_scopes` version 1 to a
+  worker with `enableCooperativeCancellation: true`, scopes turn on without
+  any other option. `WorkflowContext::cancellationScope()` is public and its
+  body receives a `CancellationScope`. `CancellationScope::cancel()` authors
+  the `request_scope_cancellation` command, which replays against
+  `ScopeCancellationRequested` at its sequence. The cancellation is raised as
+  `WorkflowCancelled` only at the recorded delivery, at the next await inside
+  the scope after the request. Child workflows join scopes: preparation and
+  delivery cover their frozen `child_members`, and a delivery that waits for a
+  `wait_cancellation_completed` child
+  (`cancellation_scope_child_completion_not_established`) completes the task
+  and delivers again when the child closes. Replay accepts the Server's
+  `CancellationScopeRequestConflicted` records.
+- Signal and condition waits, local activities and activities with the
+  `Abandon` policy are refused inside a scope before any command is sent
+  (`cancellation_scope_condition_wait_not_supported`,
+  `cancellation_scope_local_activity_not_supported`,
+  `cancellation_scope_activity_abandon_not_supported`), as are kinds and
+  policies the Server's descriptor does not list.
+
+### Changed
+
+- Without `cancellation_scopes` version 1, `cancellationScope()`,
+  `CancellationScope::cancel()` and a scoped child workflow fail the workflow
+  task with `cancellation_scope_execution_not_supported` before anything is
+  recorded. The `enableCancellationScopes` source opt-in keeps its earlier
+  scope replay and run-cancellation delivery on such a Server.
+
 ## [3.57.0] - 2026-12-14
 
 Workers admit provisional activity deliveries, and opted-in workers take

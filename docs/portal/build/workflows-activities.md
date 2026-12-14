@@ -564,6 +564,64 @@ $worker->registerActivity(
 
 Activities may call databases, HTTP services, queues, and the filesystem. An activity attempt can run again after a retryable failure, so use an idempotency key tied to the workflow, activity, or business identity at the downstream boundary.
 
+## Cancel part of a workflow with a scope
+
+A cancellation scope groups activities, timers and child workflows so the
+workflow can cancel them together and keep running. Open one with
+`cancellationScope()`. Its body receives the `CancellationScope`, whose
+`cancel()` requests the scope's cancellation:
+
+```php
+use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Worker\CancellationScope;
+
+try {
+    $context->cancellationScope(static function (CancellationScope $scope) use ($context): void {
+        $child = $context->startChildWorkflow('inventory.hold', [$orderId], ['cancellation_policy' => 'try_cancel']);
+        $first = $context->select([
+            'quote' => $context->deferActivity('shipping.quote', [$orderId]),
+            'deadline' => $context->deferTimer(30),
+        ]);
+        if ($first->key === 'deadline') {
+            $scope->cancel('no quote within 30 seconds');
+            $context->sleep(60); // the next await inside the scope receives the cancellation
+        }
+        $child->await();
+    });
+} catch (WorkflowCancelled $cancelled) {
+    // The scope's activity, timer and child were cancelled; the workflow continues.
+}
+$context->activity('order.notify', [$orderId]);
+```
+
+- Activities, timers and child workflows started while the body runs belong to
+  the scope. A deferred operation keeps its scope when it is awaited after the
+  body returns.
+- `cancel(?string $reason = null, ?int $cleanupTimeoutSeconds = null)` records
+  a `request_scope_cancellation` command when the workflow task completes. It
+  never throws by itself. The reason is at most 1000 characters; the cleanup
+  budget is 1 to 3600 seconds, 30 by default.
+- On the next workflow task, at the next await inside the scope, the Server
+  fences the scope's activities and timers and asks each child to cancel under
+  its `cancellation_policy` (`try_cancel`, `wait_cancellation_completed` or
+  `abandon`, the default). That await throws `WorkflowCancelled`, whose
+  `context` is a `ScopedCancellationContext`. Catch it outside the scope to
+  continue. A `wait_cancellation_completed` child holds the delivery until it
+  closes.
+- Scopes nest. A request reaches unshielded inner scopes. Pass
+  `shieldParent: true` to keep a scope out of its parent's cancellation and the
+  run's, for example for cleanup.
+- Run cancellation (`requestCancellation()`) still reaches every unshielded
+  scope. Scopes belong to one run: a continued run starts with none.
+- Signal and condition waits, local activities and activities with the
+  `Abandon` policy cannot join a scope. Create them outside the scope. Update
+  and query handlers cannot cancel a scope.
+
+Scopes need a worker with `enableCooperativeCancellation: true` and a Server
+that advertises `server_capabilities.cancellation_scopes` version 1. Without
+it, the workflow task fails with `cancellation_scope_execution_not_supported`
+and nothing is recorded, so the run continues once the Server is upgraded.
+
 ## Compensate completed work with a saga
 
 Create a saga inside the workflow Fiber and register each compensation only

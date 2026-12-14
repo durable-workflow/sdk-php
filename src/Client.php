@@ -83,6 +83,7 @@ use DurableWorkflow\Worker\CapabilityManifest;
 use DurableWorkflow\Worker\CancellationRequest;
 use DurableWorkflow\Worker\CancellationDelivery;
 use DurableWorkflow\Worker\CancellationScopeOpenReceipt;
+use DurableWorkflow\Worker\CancellationScopeChildCompletionPending;
 use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\PromotedBuildUnavailable;
@@ -3489,6 +3490,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         } catch (WorkflowClaimAborted $error) {
             throw $error;
         } catch (\Throwable $error) {
+            if ($delivering && $error instanceof ServerException && CancellationScopeChildCompletionPending::matches($error)) {
+                throw new CancellationScopeChildCompletionPending($error);
+            }
             throw new WorkflowClaimAborted('Scope boundary authority could not be proved on the original claim.', previous: $error);
         }
     }

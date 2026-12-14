@@ -359,6 +359,31 @@ final class WorkflowCommand
         ]);
     }
 
+    /**
+     * Request a cancellation scope's cancellation (Server cancellation_scopes v1).
+     * The command takes the next authored sequence and replays against
+     * ScopeCancellationRequested at that sequence.
+     */
+    public static function requestScopeCancellation(string $scopeId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): self
+    {
+        if ($scopeId === '' || $scopeId === 'root') {
+            throw new InvalidArgumentException('Scope cancellation names an opened scope, never root.');
+        }
+        $characters = $reason === null ? 0 : preg_match_all('/./su', $reason);
+        if ($characters === false || $characters > 1000) {
+            throw new InvalidArgumentException('Scope cancellation reason must be valid UTF-8 of at most 1000 characters.');
+        }
+        if ($cleanupTimeoutSeconds !== null && ($cleanupTimeoutSeconds < 1 || $cleanupTimeoutSeconds > 3600)) {
+            throw new InvalidArgumentException('Scope cancellation cleanup_timeout_seconds must be from 1 to 3600.');
+        }
+
+        return new self('request_scope_cancellation', 'scope_cancellation', array_filter([
+            'scope_id' => $scopeId,
+            'reason' => $reason,
+            'cleanup_timeout_seconds' => $cleanupTimeoutSeconds,
+        ], static fn (mixed $value): bool => $value !== null));
+    }
+
     /** @param callable(): mixed $operation */
     public static function sideEffect(callable $operation): self
     {
