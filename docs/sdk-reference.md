@@ -124,8 +124,10 @@ JSON. Signals and updates always carry a `request_id`, and stream appends a
 Three admitted members stay binary on purpose: the `result` of
 `record_side_effect` and `record_local_activity` commands, and the activity
 result of an activity continuation. Workflow code has already read those values
-in the order PHP built them, and the Server stores an Avro JSON payload with its
-map entries in UTF-8 key order. Keeping them binary keeps their stored order.
+in the order PHP built them. Native 3.53.0 to 3.56.0 store an Avro JSON payload
+with its map entries in UTF-8 key order, and the ingress discovery members do
+not say whether the answering Server still does, so binary is the form whose
+stored order is known on every Server.
 
 Discovery describes the instance that answered. If another instance refuses
 the codec during a rolling deploy or rollback (`422 unsupported_payload_codec`,
@@ -134,30 +136,40 @@ as binary, under the same key or lease. The refusal wrote nothing, so the
 resend is the first write. That route then stays binary until discovery is
 read again. Every other refusal is raised as before.
 
-Workers always receive workflow-task responses in binary. Since 3.55.1 a
-workflow worker does not list `avro_json_workflow_task_responses_v1` at
-registration, even when the Server advertises it
-(`DW_AVRO_JSON_WORKFLOW_TASK_RESPONSES_ENABLED`), and sends no Avro JSON
-`registration_token`. That projection writes every map in UTF-8 key order,
-while stored binary keeps the order its writer used, and PHP arrays are
-ordered. A worker reading it would see a side-effect or local-activity result
-sorted on replay but in its own order on the first run, and a run moving
-between such a worker and a binary worker (a mixed fleet or a rollback) would
-see two orders for the same payload. PHP will ask for the responses again once
-the Server projects maps in stored order under a new descriptor version
-([server#1794](https://github.com/durable-workflow/server/issues/1794)). If an
-answer ever carries an Avro JSON payload, the client still turns it back into
-canonical binary before any SDK code reads it, so workflow code, replay,
-history checks and payload decoders see binary Avro only. Activity arguments
-stay binary too: PHP does not implement provisional activity delivery, which
-`avro_json_activity_arguments_v1` needs.
+Since 3.56.0 a workflow worker on an opted-in client also asks for Avro JSON
+workflow-task responses (`DW_AVRO_JSON_WORKFLOW_TASK_RESPONSES_ENABLED`), but
+only under `avro_json_workflow_task_responses_v2`. It lists that flag at
+registration only when discovery advertises the descriptor
+`{"supported": true, "version": 2}` under `worker_protocol.server_capabilities`
+(Native 3.57.0 and later), and keeps the registration's `registration_token`
+only when the registration reply advertises the same descriptor. It sends the
+token on its polls, history pages and completions, and the Server answers with
+Avro JSON payloads. The worker never lists
+`avro_json_workflow_task_responses_v1`, and removes it from a capability list
+passed to `registerWorker()`. A Server that advertises only v1 is Native 3.56.0
+or older, whose Avro JSON input stored maps sorted, so its workers keep
+receiving binary, as with 3.55.1. Version 2 is the Server's promise that every
+map arrives in its stored order
+([server#1794](https://github.com/durable-workflow/server/issues/1794)).
 
-Map order: the Server stores a payload it received as Avro JSON with its map
-entries in UTF-8 key order, while a payload written in binary keeps the order
-it was written in. Workflow code therefore sees a signal, update or activity
-result sent as Avro JSON with its maps sorted, on the first run and on every
-replay alike. Replay compares signal and service-operation arguments without
-regard to map order.
+The client turns every Avro JSON payload in an answer back into binary before
+any SDK code reads it, writing each map's entries in the order its members
+arrived, not sorted. The result is the frame the Server stored, so workflow
+code, replay, history checks and payload decoders see binary Avro only, in
+the same map order a binary worker sees for the same history. A run can move
+between an opted-in worker and a binary worker, in a mixed fleet or on
+rollback, and replay sees one order. Activity arguments stay binary: PHP does
+not implement provisional activity delivery, which
+`avro_json_activity_arguments_v1` and `avro_json_activity_arguments_v2` need.
+
+Map order: the client writes Avro JSON members in the order of the PHP array,
+and reads Avro JSON members back in the order they arrive, at every depth. A
+Server from Native 3.57.0 on stores an Avro JSON payload in its member order, so
+a signal, update or activity result sent as Avro JSON reads back in the order it
+was written, exactly as if it had been sent in binary. Native 3.53.0 to 3.56.0
+stored Avro JSON input with its maps in UTF-8 key order, and payloads they
+stored keep those bytes. Replay compares signal and service-operation arguments
+without regard to map order, so either kind of history replays.
 
 Strict JSON-only mode is not exposed. The SDK always ships a binary codec, so
 SDK workers use the negotiated mode with binary fallback. See

@@ -114,8 +114,8 @@ final class ServiceOperationHistory
                 $this->reject('Authored service mode changed during replay.');
             }
             if (array_key_exists('request_payload', $payload) && $payload['request_payload'] !== null
-                // Compare in canonical map order: history written as Avro JSON holds
-                // sorted map entries, this codec insertion order (server#1598).
+                // Compare in canonical map order: history written as Avro JSON by Native 3.53.0 to
+                // 3.56.0 holds sorted map entries, this codec insertion order (server#1598, #1794).
                 && AvroPayloadCodec::canonicalize($this->codec->encode($this->decode($payload['request_payload'])))
                     !== AvroPayloadCodec::canonicalize($this->codec->encode($command->attributes['request_payload_value'] ?? null))) {
                 $this->reject('Authored service request changed during replay.');

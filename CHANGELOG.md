@@ -6,6 +6,49 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Workers ask for Avro JSON workflow-task responses again, under the Server's
+version 2 descriptor, which keeps every map in its stored order.
+
+### Added
+
+- Avro JSON workflow-task responses v2 (durable-workflow/server#1794). An
+  opted-in worker (`avroJson: true`) with workflows lists
+  `avro_json_workflow_task_responses_v2` at registration when discovery
+  advertises that descriptor with `version: 2` (Native 3.57.0 and later). It
+  keeps the registration token only when the registration reply advertises
+  the same descriptor, and sends it on polls, history pages and completions,
+  which then carry Avro JSON payloads. It never lists
+  `avro_json_workflow_task_responses_v1`, and removes it from a capability
+  list passed to `Client::registerWorker()`: a Server that advertises only v1
+  is Native 3.56.0 or older, whose Avro JSON input stored maps sorted, so its
+  workers keep receiving binary.
+
+### Changed
+
+- Avro JSON keeps map order both ways. The response normalizer writes each
+  map's entries in the order the JSON members arrived, at every depth, so an
+  Avro JSON answer becomes exactly the frame the Server stored and workflow
+  code sees the same order as a binary worker. The client writes Avro JSON
+  members in PHP array order instead of UTF-8 key order, so on Native 3.57.0
+  and later a signal, update or activity result sent as Avro JSON is stored,
+  and read back, in the order it was written. Both directions pass the
+  Server's `avro-json-value-v2.json` vectors, now vendored next to v1. Numeric
+  member names keep their place and stay string keys, and an empty object
+  stays an empty map.
+- Side-effect and local-activity results and the continuation's activity
+  result still go binary: the ingress discovery members do not say whether
+  the Server stores Avro JSON input in member order. Activity arguments stay
+  binary, because PHP has no provisional activity delivery.
+- The codec regression corpus gains `avro-json-v2-map-member-order`, which
+  supersedes `avro-value-v1-unsorted-map-keys` and its sorted projection.
+
+### Upgrade
+
+- Nothing changes on Native 3.56.0 or older, or with `avroJson` off. On
+  Native 3.57.0 and later with `DW_AVRO_JSON_WORKFLOW_TASK_RESPONSES_ENABLED`
+  on, restarted opted-in workers receive Avro JSON workflow-task responses.
+  Runs can move between these workers and binary workers in either direction.
+
 ## [3.55.1] - 2026-12-13
 
 Workers stop asking for Avro JSON workflow-task responses, because the

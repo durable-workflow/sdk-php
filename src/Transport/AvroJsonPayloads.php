@@ -14,8 +14,16 @@ use Throwable;
  * A Client built with `avroJson: true` sends an inline binary payload as Avro
  * JSON only on a route whose Server switch is advertised, and only in the
  * members that route admits. Every other payload stays binary. Every answer is
- * normalized back to canonical binary before other SDK code reads it, so
- * replay, history and the payload decoders see binary Avro only.
+ * normalized back to binary before other SDK code reads it, so replay,
+ * history and the payload decoders see binary Avro only.
+ *
+ * A worker asks for Avro JSON workflow-task responses only under
+ * `avro_json_workflow_task_responses_v2` (server#1794), which promises that
+ * maps arrive in their stored order. The normalizer writes each map's entries
+ * in the order the members arrived, so the result is the stored frame and the
+ * worker sees what a binary worker sees for the same history. The v1 flag is
+ * never listed: a Server that advertises only v1 (Native 3.56.0 or older)
+ * stored Avro JSON input with its maps in UTF-8 key order.
  *
  * The route table follows the Server contract `avro-json-ingress.md`. Each
  * route converts only its listed members, under its own discovery member:
@@ -35,8 +43,10 @@ use Throwable;
  * workflow code already holds their value before the Server stores it: the
  * `result` of `record_side_effect` and `record_local_activity`, and the
  * continuation `result` the worker replayed speculatively. PHP arrays keep key
- * order, and the Server stores an Avro JSON payload with its map entries in
- * UTF-8 key order, so a later replay could see another order than the first run.
+ * order. Native 3.56.0 and older store an Avro JSON payload with its map
+ * entries in UTF-8 key order, and the ingress discovery members do not say
+ * whether the answering Server still does, so a later replay could see
+ * another order than the first run. Binary is stored as sent on every Server.
  *
  * Start input, query arguments, run-scoped stream items and schedules have no
  * Server gate and always stay binary.
@@ -50,7 +60,11 @@ final class AvroJsonPayloads
     public const MESSAGE_STREAM_INPUT = 'avro_json_message_stream_input_v1';
     public const ACTIVITY_WORKER_INPUT = 'avro_json_activity_worker_input_v1';
     public const WORKFLOW_WORKER_INPUT = 'avro_json_workflow_worker_input_v1';
-    public const WORKFLOW_TASK_RESPONSES = 'avro_json_workflow_task_responses_v1';
+    /** W2 with maps in stored order (server#1794): the only response flag a worker lists. */
+    public const WORKFLOW_TASK_RESPONSES = 'avro_json_workflow_task_responses_v2';
+    public const WORKFLOW_TASK_RESPONSES_VERSION = 2;
+    /** W2 as Native 3.55.0 to 3.56.0 advertise it; never listed, because those Servers sort Avro JSON input. */
+    public const WORKFLOW_TASK_RESPONSES_V1 = 'avro_json_workflow_task_responses_v1';
 
     /** The Server's default DW_MAX_PAYLOAD_BYTES, used until discovery names one. */
     public const DEFAULT_PAYLOAD_LIMIT = 2 * 1024 * 1024;
@@ -162,11 +176,11 @@ final class AvroJsonPayloads
         return $slots;
     }
 
-    /** Whether a discovery member is exactly `{"supported": true, "version": 1}`. */
-    public static function advertised(mixed $descriptor): bool
+    /** Whether a discovery member is exactly `{"supported": true, "version": $version}`. */
+    public static function advertised(mixed $descriptor, int $version = 1): bool
     {
         return is_array($descriptor) && ($descriptor['supported'] ?? null) === true
-            && ($descriptor['version'] ?? null) === 1;
+            && ($descriptor['version'] ?? null) === $version;
     }
 
     /** @param array<string, mixed>|null $info */
@@ -177,10 +191,15 @@ final class AvroJsonPayloads
         return is_array($capabilities) && self::advertised($capabilities[$member] ?? null);
     }
 
-    /** Whether worker `server_capabilities` advertise Avro JSON workflow-task responses. */
+    /**
+     * Whether worker `server_capabilities` advertise Avro JSON workflow-task
+     * responses in stored map order: `avro_json_workflow_task_responses_v2`
+     * with version 2. The v1 member alone does not count.
+     */
     public static function responsesAdvertised(mixed $serverCapabilities): bool
     {
-        return is_array($serverCapabilities) && self::advertised($serverCapabilities[self::WORKFLOW_TASK_RESPONSES] ?? null);
+        return is_array($serverCapabilities) && self::advertised(
+            $serverCapabilities[self::WORKFLOW_TASK_RESPONSES] ?? null, self::WORKFLOW_TASK_RESPONSES_VERSION);
     }
 
     /** @param array<string, mixed>|null $info */
@@ -353,11 +372,12 @@ final class AvroJsonPayloads
     }
 
     /**
-     * Replace each Avro JSON envelope in an answer with canonical binary.
+     * Replace each Avro JSON envelope in an answer with binary.
      *
-     * The Server writes map entries in UTF-8 key order, as this does, so the
-     * result is the frame the Server stores. Binary envelopes and every other
-     * member are returned unchanged.
+     * Each map's entries are written in the order its members arrived, not
+     * sorted. Under v2 the Server projects maps in stored order, so the result
+     * is the frame the Server stores (server#1794). Binary envelopes and every
+     * other member are returned unchanged.
      *
      * @throws AvroJsonException for an Avro JSON payload that is not one valid Value
      */
@@ -412,6 +432,9 @@ final class AvroJsonPayloads
 
     /**
      * The token of a registration the Server confirmed for Avro JSON workflow-task responses.
+     *
+     * The receipt must advertise the v2 descriptor with version 2 and, when it
+     * echoes `capabilities`, list the v2 flag.
      *
      * @param array<array-key, mixed> $ack
      */

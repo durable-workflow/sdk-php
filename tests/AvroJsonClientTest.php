@@ -32,6 +32,11 @@ final class AvroJsonClientTest extends TestCase
 {
     private const TOKEN = '0123456789abcdef0123456789abcdef';
     private const ADVERTISED = ['supported' => true, 'version' => 1];
+    /** What Native 3.57.0 advertises for W2: both descriptors (server#1794). */
+    private const RESPONSES = [
+        AvroJsonPayloads::WORKFLOW_TASK_RESPONSES_V1 => ['supported' => true, 'version' => 1],
+        AvroJsonPayloads::WORKFLOW_TASK_RESPONSES => ['supported' => true, 'version' => 2],
+    ];
     private const INGRESS = [
         AvroJsonPayloads::SIGNAL_INPUT,
         AvroJsonPayloads::SELECTED_RUN_SIGNAL_INPUT,
@@ -46,8 +51,12 @@ final class AvroJsonClientTest extends TestCase
     private array $requests = [];
     /** @var list<string> */
     private array $members = self::INGRESS;
-    private bool $responses = true;
-    private bool $confirm = true;
+    /** @var array<string, mixed> W2 descriptors in discovery */
+    private array $responses = self::RESPONSES;
+    /** @var array<string, mixed>|null W2 descriptors in the registration receipt; null repeats discovery */
+    private ?array $confirmed = null;
+    /** @var list<string>|null the receipt's echoed `capabilities`, if any */
+    private ?array $receiptCapabilities = null;
     private int $payloadLimit = 2 * 1024 * 1024;
     /** @var (\Closure(string, ?array<string, mixed>, bool): ?\Throwable)|null */
     private ?\Closure $refuse = null;
@@ -74,8 +83,7 @@ final class AvroJsonClientTest extends TestCase
             if ($method === 'GET' && $path === '/cluster/info') {
                 return [
                     'capabilities' => array_fill_keys($this->members, self::ADVERTISED) + ['signal_with_start' => true],
-                    'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->responses
-                        ? [AvroJsonPayloads::WORKFLOW_TASK_RESPONSES => self::ADVERTISED] : []],
+                    'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->responses],
                     'limits' => ['max_payload_bytes' => $this->payloadLimit],
                 ];
             }
@@ -84,8 +92,8 @@ final class AvroJsonClientTest extends TestCase
                     'server_capabilities' => ['worker_deregistration_fencing' => [
                         'schema' => 'durable-workflow.v2.worker-deregistration.v1', 'supported' => true,
                         'endpoint' => '/worker/registrations/{workerId}/deregister', 'receipt_retention_seconds' => 600,
-                    ]] + ($this->responses && $this->confirm
-                        ? [AvroJsonPayloads::WORKFLOW_TASK_RESPONSES => self::ADVERTISED] : [])];
+                    ]] + ($this->confirmed ?? $this->responses)]
+                    + ($this->receiptCapabilities === null ? [] : ['capabilities' => $this->receiptCapabilities]);
             }
             if (preg_match('~\A/worker/registrations/([^/]+)/deregister\z~', $path, $match) === 1) {
                 return ['worker_id' => $match[1], 'registration_token' => $wire['registration_token'] ?? null,
@@ -120,12 +128,12 @@ final class AvroJsonClientTest extends TestCase
     }
 
     /** @param array<string, mixed>|null $envelope */
-    private static function assertAvroJson(?array $envelope, string $canonicalBlob): void
+    private static function assertAvroJson(?array $envelope, string $blob): void
     {
         self::assertIsArray($envelope);
         self::assertSame(['codec', 'value'], array_keys($envelope));
         self::assertSame('avro-json', $envelope['codec']);
-        self::assertSame($canonicalBlob, AvroJsonCodec::datumToBlob($envelope['value']));
+        self::assertSame($blob, AvroJsonCodec::datumToBlob($envelope['value']));
     }
 
     /** @param array<string, mixed>|null $envelope */
@@ -192,15 +200,18 @@ final class AvroJsonClientTest extends TestCase
     public function testEachCoveredRouteSendsAvroJsonOnlyWhenItsMemberIsAdvertised(
         string $path, \Closure $call, array $slot, string $member,
     ): void {
-        $canonical = AvroPayloadCodec::canonicalize(self::codec()->encode(['b' => [1, 2.5], 'a' => null]));
+        // The Avro JSON reads back to the SDK's own bytes: members in PHP order, `b` before `a` (server#1794).
+        $own = self::codec()->encode(['b' => [1, 2.5], 'a' => null]);
 
         $call($this->client());
         $body = $this->sent($path)[0]['body'];
         $sent = self::at($body, $slot);
         $expected = $slot === ['details'] || $slot === ['commands', 1, 'result'] || $slot === ['result_envelope']
             || $slot === ['continuation', 'commands', 0, 'arguments'] || $slot === ['result'] || $slot === ['failure', 'details']
-            ? $canonical : AvroPayloadCodec::canonicalize(self::codec()->encode([['b' => [1, 2.5], 'a' => null]]));
+            ? $own : self::codec()->encode([['b' => [1, 2.5], 'a' => null]]);
         self::assertAvroJson($sent, $expected);
+        self::assertNotSame(AvroPayloadCodec::canonicalize($expected), $expected);
+        self::assertMatchesRegularExpression('/"entries":\{"b":.*,"a":/', JsonDocument::encode($sent));
         // One discovery read; signal-with-start's own capability read serves both.
         self::assertSame(1, $this->discoveryReads());
         if ($member === AvroJsonPayloads::SIGNAL_WITH_START_INPUT) {
@@ -460,7 +471,7 @@ final class AvroJsonClientTest extends TestCase
         self::assertSame(0, $this->discoveryReads());
     }
 
-    public function testTheNormalizerReplacesEveryAvroJsonEnvelopeWithCanonicalBinary(): void
+    public function testTheNormalizerReplacesEveryAvroJsonEnvelopeWithTheStoredBinary(): void
     {
         $codec = self::codec();
         $datum = AvroJsonCodec::blobToDatum($codec->encode(['z' => 1, 'a' => [true]]));
@@ -471,9 +482,11 @@ final class AvroJsonClientTest extends TestCase
             'server_capabilities' => ['x' => true],
         ]), true);
         $normalized = AvroJsonPayloads::normalize($answer);
-        $canonical = $codec->encode(['a' => [true], 'z' => 1]);
-        self::assertSame(['codec' => 'avro', 'blob' => $canonical], $normalized['task']['arguments']);
-        self::assertSame(['codec' => 'avro', 'blob' => $canonical], $normalized['task']['history_events'][0]['payload']['result']);
+        // Members in the order received, not sorted: the frame the Server stored (server#1794).
+        $stored = $codec->encode(['z' => 1, 'a' => [true]]);
+        self::assertNotSame($codec->encode(['a' => [true], 'z' => 1]), $stored);
+        self::assertSame(['codec' => 'avro', 'blob' => $stored], $normalized['task']['arguments']);
+        self::assertSame(['codec' => 'avro', 'blob' => $stored], $normalized['task']['history_events'][0]['payload']['result']);
         self::assertSame($answer['task']['history_events'][0]['payload']['kept'], $normalized['task']['history_events'][0]['payload']['kept']);
         self::assertSame(['codec' => 'json-ish'], $normalized['task']['history_events'][0]['payload']['memo']);
         self::assertSame($answer['server_capabilities'], $normalized['server_capabilities']);
@@ -494,18 +507,18 @@ final class AvroJsonClientTest extends TestCase
     }
 
     /**
-     * server#1794: the W2 v1 projection writes maps in UTF-8 key order, while stored binary keeps the
-     * writer's order and PHP arrays are ordered. An opted-in worker therefore never lists the flag,
-     * even where the Server advertises and would confirm it, and sends no Avro JSON registration token.
+     * server#1794: a worker lists `avro_json_workflow_task_responses_v2` where discovery advertises it with
+     * version 2, never the v1 flag, and proves the confirmed registration with its token.
      */
-    public function testAnOptedInWorkerDoesNotListAvroJsonResponsesEvenWhenAdvertised(): void
+    public function testAWorkerAsksForAvroJsonResponsesV2AndProvesItsRegistration(): void
     {
         $client = $this->client();
-        self::assertTrue(AvroJsonPayloads::discoveryResponsesAdvertised($client->workerClusterInfo()->raw));
         $client->registerWorker('worker-1', 'q', ['greeter'], ['greet']);
         $registration = $this->sent('/worker/register')[0]['body'];
-        self::assertNotContains(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES, $registration['capabilities']);
+        self::assertContains('avro_json_workflow_task_responses_v2', $registration['capabilities']);
+        self::assertNotContains('avro_json_workflow_task_responses_v1', $registration['capabilities']);
         self::assertArrayNotHasKey(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES, $registration['capability_manifest']);
+        self::assertArrayNotHasKey(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES_V1, $registration['capability_manifest']);
 
         $client->pollWorkflowTaskResponse('worker-1', 'q', 0);
         $client->workflowTaskHistory('wt-1', 'worker-1', 1, 'page-2');
@@ -515,30 +528,77 @@ final class AvroJsonClientTest extends TestCase
         $client->pollQueryTaskResponse('worker-1', 'q', 0);
         foreach (['/worker/workflow-tasks/poll', '/worker/workflow-tasks/wt-1/history', '/worker/workflow-tasks/wt-1/complete',
             '/worker/activity-tasks/at-1/complete', '/worker/activity-tasks/at-1/continuation/history', '/worker/query-tasks/poll'] as $path) {
-            self::assertArrayNotHasKey('registration_token', $this->sent($path)[0]['body'], $path);
+            self::assertSame(self::TOKEN, $this->sent($path)[0]['body']['registration_token'] ?? null, $path);
         }
-        // Client input and worker writes still convert where their switches are advertised.
-        self::assertSame('avro-json', $this->sent('/worker/workflow-tasks/wt-1/complete')[0]['body']['commands'][0]['result']['codec']);
+        // Requests whose answers carry no workflow task never carry it, and other workers' requests neither.
+        $client->heartbeatActivityTask('at-1', 'attempt-1', 'worker-1', []);
+        $client->pollActivityTaskResponse('worker-1', 'q', 0);
+        $client->pollWorkflowTaskResponse('worker-2', 'q', 0);
+        self::assertArrayNotHasKey('registration_token', $this->sent('/worker/activity-tasks/at-1/heartbeat')[0]['body']);
+        self::assertArrayNotHasKey('registration_token', $this->sent('/worker/activity-tasks/poll')[0]['body']);
+        self::assertArrayNotHasKey('registration_token', $this->sent('/worker/workflow-tasks/poll')[1]['body']);
     }
 
-    /** @return iterable<string, array{string}> */
+    /** @return iterable<string, array{string, bool, bool}> case => [case, lists v2, keeps the token] */
     public static function registrationCases(): iterable
     {
-        foreach (['advertised and confirmed', 'not opted in', 'not advertised', 'not confirmed', 'no workflows'] as $case) {
-            yield $case => [$case];
-        }
+        yield 'advertised and confirmed' => ['advertised and confirmed', true, true];
+        yield 'caller lists v1' => ['caller lists v1', true, true];
+        yield 'not opted in' => ['not opted in', false, false];
+        yield 'only v1 advertised' => ['only v1 advertised', false, false];
+        yield 'v2 advertised as version 1' => ['v2 advertised as version 1', false, false];
+        yield 'v2 not supported' => ['v2 not supported', false, false];
+        yield 'not advertised' => ['not advertised', false, false];
+        yield 'not confirmed' => ['not confirmed', true, false];
+        yield 'confirmed only for v1' => ['confirmed only for v1', true, false];
+        yield 'receipt does not list v2' => ['receipt does not list v2', true, false];
+        yield 'no workflows' => ['no workflows', false, false];
     }
 
     #[DataProvider('registrationCases')]
-    public function testNoRegistrationListsAvroJsonResponses(string $case): void
+    public function testAvroJsonResponsesNeedTheOptInTheV2DescriptorAndTheAcknowledgement(string $case, bool $listed, bool $token): void
     {
-        $this->responses = $case !== 'not advertised';
-        $this->confirm = $case !== 'not confirmed';
+        $this->responses = match ($case) {
+            'only v1 advertised' => [AvroJsonPayloads::WORKFLOW_TASK_RESPONSES_V1 => self::ADVERTISED],
+            'v2 advertised as version 1' => [AvroJsonPayloads::WORKFLOW_TASK_RESPONSES => self::ADVERTISED],
+            'v2 not supported' => [AvroJsonPayloads::WORKFLOW_TASK_RESPONSES => ['supported' => false, 'version' => 2]],
+            'not advertised' => [],
+            default => self::RESPONSES,
+        };
+        $this->confirmed = match ($case) {
+            'not confirmed' => [],
+            'confirmed only for v1' => [AvroJsonPayloads::WORKFLOW_TASK_RESPONSES_V1 => self::ADVERTISED],
+            default => null,
+        };
+        if ($case === 'receipt does not list v2') {
+            $this->receiptCapabilities = [AvroJsonPayloads::WORKFLOW_TASK_RESPONSES_V1];
+        }
         $client = $this->client($case !== 'not opted in');
-        $client->registerWorker('worker-1', 'q', $case === 'no workflows' ? [] : ['greeter'], ['greet']);
-        self::assertNotContains(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES, $this->sent('/worker/register')[0]['body']['capabilities']);
+        if ($case === 'caller lists v1') {
+            $client->registerWorker('worker-1', 'q', ['greeter'], ['greet'],
+                capabilities: ['query_tasks', AvroJsonPayloads::WORKFLOW_TASK_RESPONSES_V1]);
+        } else {
+            $client->registerWorker('worker-1', 'q', $case === 'no workflows' ? [] : ['greeter'], ['greet']);
+        }
+        $capabilities = $this->sent('/worker/register')[0]['body']['capabilities'] ?? [];
+        self::assertSame($listed, in_array('avro_json_workflow_task_responses_v2', $capabilities, true));
+        self::assertNotContains('avro_json_workflow_task_responses_v1', $capabilities);
         $client->pollWorkflowTaskResponse('worker-1', 'q', 0);
-        self::assertArrayNotHasKey('registration_token', $this->sent('/worker/workflow-tasks/poll')[0]['body']);
+        self::assertSame($token ? self::TOKEN : null, $this->sent('/worker/workflow-tasks/poll')[0]['body']['registration_token'] ?? null);
+    }
+
+    public function testDeregistrationForgetsTheTokenAndClonesShareIt(): void
+    {
+        $client = $this->client();
+        $client->registerWorker('worker-1', 'q', ['greeter'], []);
+        $clone = $client->withMetrics(new \DurableWorkflow\Metrics\NoopMetricsRecorder());
+        $clone->pollWorkflowTaskResponse('worker-1', 'q', 0);
+        self::assertSame(self::TOKEN, $this->sent('/worker/workflow-tasks/poll')[0]['body']['registration_token'] ?? null);
+        $this->answers['/worker/registrations/worker-1/deregister'] = ['worker_id' => 'worker-1',
+            'registration_token' => self::TOKEN, 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
+        $client->deregisterWorkerRegistration('worker-1', self::TOKEN);
+        $clone->pollWorkflowTaskResponse('worker-1', 'q', 0);
+        self::assertArrayNotHasKey('registration_token', $this->sent('/worker/workflow-tasks/poll')[1]['body']);
     }
 
     public function testTokensGoOnlyToTheRequestsTheContractLists(): void
@@ -589,21 +649,33 @@ final class AvroJsonClientTest extends TestCase
         $this->answers['/worker/workflow-tasks/wt-1/heartbeat'] = ['task_id' => 'wt-1', 'workflow_task_attempt' => 1,
             'lease_owner' => 'worker-1', 'renewed' => true];
         $worker = new Worker($this->client(), 'q', workerId: 'worker-1');
-        $worker->registerWorkflow('greeter', static function (WorkflowContext $context, array $person): array {
-            return ['greeting' => 'Hello '.$person['name'], 'tags' => $person['tags']];
+        $seen = null;
+        $worker->registerWorkflow('greeter', static function (WorkflowContext $context, array $person) use (&$seen): array {
+            $seen = array_keys($person['tags']);
+            $effect = $context->sideEffect(static fn (): array => ['b' => 1, 'a' => 2]);
+
+            return ['greeting' => 'Hello '.$person['name'], 'tags' => $person['tags'], 'effect' => $effect];
         });
         $worker->run(0);
 
-        // The worker does not ask for Avro JSON answers (server#1794), but one that arrives is still normalized.
-        self::assertNotContains(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES, $this->sent('/worker/register')[0]['body']['capabilities']);
-        self::assertArrayNotHasKey('registration_token', $this->sent('/worker/workflow-tasks/poll')[0]['body']);
+        // The worker asked for v2 Avro JSON answers and proved its registration (server#1794).
+        $capabilities = $this->sent('/worker/register')[0]['body']['capabilities'];
+        self::assertContains('avro_json_workflow_task_responses_v2', $capabilities);
+        self::assertNotContains('avro_json_workflow_task_responses_v1', $capabilities);
+        self::assertSame(self::TOKEN, $this->sent('/worker/workflow-tasks/poll')[0]['body']['registration_token'] ?? null);
+        // The Avro JSON input reached workflow code in member order, not sorted.
+        self::assertSame(['x', 'a'], $seen);
         self::assertIsArray($completion);
-        self::assertArrayNotHasKey('registration_token', $completion);
-        $result = $completion['commands'][0]['result'];
+        self::assertSame(self::TOKEN, $completion['registration_token'] ?? null);
+        $commands = array_column($completion['commands'], null, 'type');
+        // The side-effect result stays the SDK's own binary; the workflow result goes as Avro JSON in PHP order.
+        self::assertSame($codec->encode(['b' => 1, 'a' => 2]), $commands['record_side_effect']['result']);
+        $result = $commands['complete_workflow']['result'];
         self::assertSame('avro-json', $result['codec']);
         $decoded = $codec->decode(AvroJsonCodec::datumToBlob($result['value']));
         self::assertSame('Hello Ada', $decoded['greeting']);
-        self::assertSame(['a', 'x'], array_keys($decoded['tags']));
+        self::assertSame(['x', 'a'], array_keys($decoded['tags']));
+        self::assertSame(['b', 'a'], array_keys($decoded['effect']));
         self::assertSame('-0', (string) $decoded['tags']['x']);
     }
 }
