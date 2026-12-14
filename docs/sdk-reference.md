@@ -158,9 +158,21 @@ arrived, not sorted. The result is the frame the Server stored, so workflow
 code, replay, history checks and payload decoders see binary Avro only, in
 the same map order a binary worker sees for the same history. A run can move
 between an opted-in worker and a binary worker, in a mixed fleet or on
-rollback, and replay sees one order. Activity arguments stay binary: PHP does
-not implement provisional activity delivery, which
-`avro_json_activity_arguments_v1` and `avro_json_activity_arguments_v2` need.
+rollback, and replay sees one order.
+
+Since 3.57.0 an activity worker on an opted-in client also asks for Avro JSON
+activity arguments (`DW_AVRO_JSON_ACTIVITY_ARGUMENTS_ENABLED`), only under
+`avro_json_activity_arguments_v2`, and only together with
+[provisional activity delivery](#provisional-activity-delivery), whose
+deliveries are the only ones that carry them. It lists the flag when discovery
+advertises the v2 descriptor `{"supported": true, "version": 2}` and
+`activity_delivery_release_v1` (Native 3.57.0 and later). It sends the
+registration token on its activity polls only when the registration reply
+advertises both. The worker never lists `avro_json_activity_arguments_v1`, for
+the reason it never lists the v1 responses flag. Arguments still arrive as
+binary from a Server with the switch off, on rollback, or past a projection
+bound, and the activity sees the same values either way, maps in their stored
+order.
 
 Map order: the client writes Avro JSON members in the order of the PHP array,
 and reads Avro JSON members back in the order they arrive, at every depth. A
@@ -1602,6 +1614,39 @@ or authentication refusal prevents that task's publication. An identity-bound
 lost claim is released as usual; other deferred failures remain errors. Shutdown
 settles a known leased task and creates no further prefetch. No throughput
 improvement or default change is claimed.
+
+## Provisional activity delivery
+
+Since 3.57.0 a `Worker` with activities lists `activity_delivery_release_v1`
+at registration. When the registration reply advertises
+`{"supported": true, "version": 1}` for that worker, namespace and queue, Native
+reserves each ordinary activity poll for the worker instead of starting the
+attempt, and marks the task `admission_required: true`
+([contract](https://github.com/durable-workflow/server/blob/main/docs/contracts/activity-delivery-admission.md)).
+Nothing changes otherwise: a Server that does not advertise it, completion-carried
+and offer deliveries, worker sessions and local activities keep the ordinary claim.
+
+- **Admission.** Before the activity runs, the worker posts
+  `POST /api/worker/activity-tasks/{id}/admit` with the delivery's
+  `activity_attempt_id`, its `lease_owner` and the registration token. That
+  records `ActivityStarted` and starts the attempt's clocks, and the activity
+  then runs under the grant's lease and deadlines. Lease maintenance starts
+  only after admission.
+- **Release.** A draining worker releases a delivery it has not admitted
+  (`POST .../release`). The task goes back to its queue with its next attempt
+  number, and no failure or retry is recorded. An admitted attempt is in-flight
+  work, which the drain finishes.
+- **Refusal and expiry.** One ambiguous admit (a connection failure) is resent
+  with the same fence. A `409` (the reservation expired, was released or its
+  run was cancelled) abandons the delivery without running it, and so does a
+  reservation whose provisional `lease_expires_at` has passed. A reservation
+  nobody admits returns to its queue when its provisional lease expires, again
+  without a retry.
+
+A low-level `Client::registerWorker()` caller opts in by listing
+`activity_delivery_release_v1` in its capabilities, then reads
+`Client::activityDeliveryRegistrationToken()` and calls
+`Client::admitActivityTask()` or `Client::releaseActivityTask()`.
 
 ## Activity runtime lease maintenance
 
