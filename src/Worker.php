@@ -6841,7 +6841,8 @@ final class Worker
      *
      * A draining Worker releases it, so it returns to its queue without a
      * failure or retry. Otherwise the Worker admits it, which records
-     * `ActivityStarted`, and continues with the grant's lease and deadlines.
+     * `ActivityStarted`, and continues with the grant's lease and deadlines,
+     * whose maintenance is anchored at admission.
      * The request is bounded by the provisional lease, and one ambiguous
      * failure is retried with the same fence. A refusal (409: expired,
      * released, cancelled or stale) or an expired reservation abandons the
@@ -6855,6 +6856,7 @@ final class Worker
     private function settleProvisionalActivity(array $poll, array $task): ?array
     {
         $requested = $this->activityPollStartedAt;
+        $pollReceived = hrtime(true) / 1e9;
         $this->activityPollStartedAt = null;
         $context = ['worker_id' => $this->workerId, 'task_id' => $task['task_id'] ?? null,
             'activity_attempt_id' => $task['activity_attempt_id'] ?? null];
@@ -6919,8 +6921,8 @@ final class Worker
 
             return null;
         }
-        $admittedBy = ActivityDelivery::admittedBy($poll['server_time'] ?? null, $requested, $arrived);
-        if (!ActivityDelivery::validGrant($receipt, $attempt) || $admittedBy === null) {
+        $anchor = ActivityDelivery::admissionAnchor($poll['server_time'] ?? null, $pollReceived, $arrived, $receipt, $task);
+        if (!ActivityDelivery::validGrant($receipt, $attempt) || $anchor === null) {
             throw new ServerException('The activity admission grant is invalid.', 200, 'invalid_activity_admission_grant', $receipt);
         }
         unset($task['admission_required']);
@@ -6928,8 +6930,8 @@ final class Worker
         $task['deadlines'] = $receipt['deadlines'];
         if ($this->activityLeaseRenewalSupported) {
             try {
-                // Admission starts a fresh heartbeat interval: anchor maintenance at a Server time no earlier than it.
-                $this->startActivityLeaseMaintenance($task, $admittedBy, null);
+                // Admission starts a fresh heartbeat interval: anchor maintenance at admission, not at the poll.
+                $this->startActivityLeaseMaintenance($task, $anchor, null);
             } catch (WorkflowClaimRevoked $revoked) {
                 $this->stopActivityLease();
                 $this->claimingActivityTask = null;

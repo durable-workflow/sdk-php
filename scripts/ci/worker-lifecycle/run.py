@@ -877,7 +877,10 @@ def negotiates_delivery_admission(harness):
         registered(probe)
         registration = [e for e in harness.proxy.entries(lambda e: e["actor"] == worker_id
                                                          and e["path"] == "/api/worker/register")
-                        if e.get("status") == 200][-1]
+                        if 200 <= (e.get("status") or 0) < 300]
+        if not registration:
+            raise Failure("the negotiation probe's registration was not observed")
+        registration = registration[-1]
     finally:
         if probe.exit_status is None:
             probe.signal(signal.SIGTERM)

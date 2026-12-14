@@ -431,13 +431,30 @@ final class ActivityDeliveryTest extends TestCase
         $this->assertSame(['b', 'a'], array_keys($codec->decode($blob)[0]));
     }
 
-    public function testTheAdmissionBoundAdvancesThePollTimeByTheLocalWait(): void
+    public function testTheAnchorAdvancesThePollTimeByTheLocalWaitAfterItsReply(): void
     {
-        self::assertSame('2026-12-09T02:15:42.250001Z', ActivityDelivery::admittedBy('2026-12-09T02:15:42.000000Z', 10.0, 10.25));
-        self::assertSame('2026-12-09T02:15:43.000001Z', ActivityDelivery::admittedBy('2026-12-09T02:15:42.999999Z', 5.0, 5.000001));
-        self::assertNull(ActivityDelivery::admittedBy(null, 1.0, 2.0));
-        self::assertNull(ActivityDelivery::admittedBy('2026-12-09T02:15:42Z', 1.0, 2.0));
-        self::assertNull(ActivityDelivery::admittedBy('2026-12-09T02:15:42.000000Z', 2.0, 1.0));
+        self::assertSame('2026-12-09T02:15:42.250000Z',
+            ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 10.25, ['deadlines' => []], []));
+        self::assertSame('2026-12-09T02:15:43.000000Z',
+            ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.999999Z', 5.0, 5.000001, [], []));
+        self::assertNull(ActivityDelivery::admissionAnchor(null, 1.0, 2.0, [], []));
+        self::assertNull(ActivityDelivery::admissionAnchor('2026-12-09T02:15:42Z', 1.0, 2.0, [], []));
+        self::assertNull(ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 2.0, 1.0, [], []));
+    }
+
+    /** A slow poll reply leaves the estimate before admission; the grant's heartbeat deadline names admission exactly. */
+    public function testAHeartbeatDeadlineRaisesTheAnchorToAdmission(): void
+    {
+        $grant = ['deadlines' => ['heartbeat' => '2026-12-09T02:15:57.000000Z']];
+        $task = ['retry_policy' => ['heartbeat_timeout' => 10]];
+        self::assertSame('2026-12-09T02:15:47.000000Z',
+            ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 10.5, $grant, $task));
+        self::assertSame('2026-12-09T02:15:48.000000Z',
+            ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 16.0, $grant, $task));
+        self::assertSame('2026-12-09T02:15:42.500000Z',
+            ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 10.5, $grant, []));
+        self::assertNull(ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 10.5,
+            ['deadlines' => ['heartbeat' => 'soon']], $task));
     }
 
     public function testTheReservationDeadlineIsChargedFromThePollRequest(): void
@@ -467,9 +484,9 @@ final class ActivityDeliveryTest extends TestCase
         } catch (WorkflowClaimRevoked $error) {
             self::assertSame('invalid_activity_claim', $error->reason);
         }
-        $admittedBy = ActivityDelivery::admittedBy($poll, 999.4, 1000.0);
-        self::assertNotNull($admittedBy);
-        $authority = new ActivityLeaseAuthority($task, 'default', 'worker-1', 'q', $admittedBy, 1000.0, $clock);
+        $anchor = ActivityDelivery::admissionAnchor($poll, 999.4, 1000.0, ['deadlines' => $task['deadlines']], $task);
+        self::assertSame('2026-12-09T02:15:42.600000Z', $anchor);
+        $authority = new ActivityLeaseAuthority($task, 'default', 'worker-1', 'q', $anchor, 1000.0, $clock);
         self::assertGreaterThan(0, $authority->remaining());
     }
 }

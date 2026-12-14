@@ -132,29 +132,47 @@ final class ActivityDelivery
     }
 
     /**
-     * A Server time no earlier than admission, rounded up to the claim's six
-     * digits: the poll's `server_time` (stamped after the poll was sent at
-     * $requested) advanced by the local time until the admission receipt
-     * arrived at $arrived. Admission starts a fresh heartbeat interval, so
-     * activity lease maintenance is anchored here rather than at the poll.
+     * The Server time that activity lease maintenance is anchored at, once the
+     * admission receipt arrived at local time $arrived.
+     *
+     * The poll's `server_time` was stamped before its reply arrived at
+     * $pollReceived, so advancing it by the local wait gives a Server time no
+     * later than the receipt's arrival: no later renewal can predate it, and
+     * the initial renewal confirms the grant as it does for an ordinary claim.
+     * Admission starts a fresh heartbeat interval, and a slow poll reply can put
+     * that estimate before admission. A heartbeat deadline in the grant is
+     * exactly one policy interval after admission, so the anchor is raised to
+     * that admission time when the estimate is earlier.
+     *
+     * @param array<array-key, mixed> $grant the admission receipt
+     * @param array<array-key, mixed> $task the delivery, for its heartbeat policy
      */
-    public static function admittedBy(mixed $pollServerTime, float $requested, float $arrived): ?string
+    public static function admissionAnchor(mixed $pollServerTime, float $pollReceived, float $arrived,
+        array $grant, array $task): ?string
     {
+        if ($arrived < $pollReceived) {
+            return null;
+        }
         try {
-            ActivityLeaseAuthority::timestamp($pollServerTime);
+            $polled = ActivityLeaseAuthority::timestamp($pollServerTime);
         } catch (\UnexpectedValueException) {
             return null;
         }
-        /** @var string $pollServerTime */
-        $polled = DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s.u\Z', $pollServerTime, new DateTimeZone('UTC'));
-        if ($polled === false || $arrived < $requested) {
-            return null;
+        $micros = (int) round($polled * 1e6) + (int) floor(round(($arrived - $pollReceived) * 1e6, 3));
+        $deadlines = is_array($grant['deadlines'] ?? null) ? $grant['deadlines'] : [];
+        $policy = is_array($task['retry_policy'] ?? null) ? $task['retry_policy'] : [];
+        $interval = $policy['heartbeat_timeout'] ?? null;
+        if (isset($deadlines['heartbeat']) && is_int($interval) && $interval > 0) {
+            try {
+                $heartbeat = ActivityLeaseAuthority::timestamp($deadlines['heartbeat']);
+            } catch (\UnexpectedValueException) {
+                return null;
+            }
+            $micros = max($micros, (int) round($heartbeat * 1e6) - $interval * 1_000_000);
         }
-        $micros = (int) $polled->format('U') * 1_000_000 + (int) $polled->format('u')
-            + (int) ceil(round(($arrived - $requested) * 1e6, 3)) + 1;
-        $bound = DateTimeImmutable::createFromFormat('U.u',
+        $anchor = DateTimeImmutable::createFromFormat('U.u',
             sprintf('%d.%06d', intdiv($micros, 1_000_000), $micros % 1_000_000), new DateTimeZone('UTC'));
 
-        return $bound === false ? null : $bound->format('Y-m-d\TH:i:s.u\Z');
+        return $anchor === false ? null : $anchor->format('Y-m-d\TH:i:s.u\Z');
     }
 }
