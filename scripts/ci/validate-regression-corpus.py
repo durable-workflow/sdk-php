@@ -1316,6 +1316,18 @@ def _codec_fixture(
                 ),
             },
         }
+    if "avro_json_member_order" in document:
+        # server#1794: the frame's Avro JSON datum with maps in entry order, which reads back as the same frame.
+        projection = _object(document["avro_json_member_order"], f"{path}.avro_json_member_order")
+        if set(projection) != {"value"}:
+            raise CorpusError(f"{path}.avro_json_member_order contains unsupported fields")
+        if operation != "round_trip" or "php" not in bindings:
+            raise CorpusError(f"{path}.avro_json_member_order requires a PHP round trip")
+        _object(projection["value"], f"{path}.avro_json_member_order.value")
+        semantic = {
+            "payload": semantic,
+            "avro_json_member_order": {"value": projection["value"]},
+        }
     return [
         _fixture_evidence(
             category="codec",
@@ -1856,7 +1868,9 @@ def _verify_new_codec_evidence(
             task_transport = consumer_contract_changed and "task_transport" in fixture_document
             protected_value = consumer_contract_changed and "protected_value" in fixture_document
             map_reads = consumer_contract_changed and fixture_document["value"].get("php_map_reads") is True
-            avro_json = consumer_contract_changed and "avro_json" in fixture_document
+            avro_json = consumer_contract_changed and (
+                "avro_json" in fixture_document or "avro_json_member_order" in fixture_document
+            )
             use_candidate_consumer = task_transport or protected_value or map_reads or avro_json
             used_task_transport = used_task_transport or task_transport
             used_protected_value = used_protected_value or protected_value

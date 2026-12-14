@@ -177,10 +177,28 @@ final class AvroPayloadCodecTest extends TestCase
         $fixtures = self::policySelectedCodecFixtures();
         self::assertNotSame([], $fixtures);
 
-        foreach ($fixtures as ['format' => $format, 'path' => $path]) {
+        // Immutable evidence is never edited; a deliberate behavior change appends
+        // a fixture that supersedes the old one, and only the current one executes.
+        $documents = [];
+        $superseded = [];
+        foreach ($fixtures as ['path' => $path]) {
             $fixture = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
             self::assertIsArray($fixture);
-            CodecRegressionFixture::execute($format, $fixture, $path);
+            $documents[$path] = $fixture;
+            foreach (is_array($fixture['supersedes'] ?? null) ? $fixture['supersedes'] : [] as $identity) {
+                $superseded[(string) $identity] = true;
+            }
+        }
+        $identities = array_map(static fn (array $fixture): mixed => $fixture['id'] ?? null, $documents);
+        foreach (array_keys($superseded) as $identity) {
+            self::assertContains($identity, $identities, "A fixture supersedes unknown evidence {$identity}.");
+        }
+
+        foreach ($fixtures as ['format' => $format, 'path' => $path]) {
+            if (isset($superseded[(string) $identities[$path]])) {
+                continue;
+            }
+            CodecRegressionFixture::execute($format, $documents[$path], $path);
         }
     }
 

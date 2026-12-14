@@ -17,14 +17,18 @@ use JsonException;
  *
  * - {@see self::blobToDatum()} turns a base64 binary frame into an Avro JSON datum;
  * - {@see self::transcode()} reads Avro JSON text the way the Server does and
- *   returns the canonical base64 frame;
+ *   returns its base64 frame;
  * - {@see self::datumToBlob()} does the same for a datum `json_decode()` already parsed.
  *
- * The canonical frame writes map entries in UTF-8 key order, an exact signed
- * 64-bit `long`, a finite `double` that keeps `-0.0`, and `bytes` as code points
- * U+0000 to U+00FF. The double/long choice always follows the union branch,
- * never PHP's number type. The conversions are checked against the Server's
- * shared vectors.
+ * Map order is kept both ways (server#1794): a frame's map entries become
+ * Avro JSON members in entry order, and Avro JSON members become map entries
+ * in the order they arrived, at every depth. So a frame converted to Avro JSON
+ * and back is the same frame, and an Avro JSON answer converts to the bytes the
+ * Server stored. The frame writes an exact signed 64-bit `long`, a finite
+ * `double` that keeps `-0.0`, and `bytes` as code points U+0000 to U+00FF. The
+ * double/long choice always follows the union branch, never PHP's number type.
+ * The conversions are checked against the Server's shared vectors
+ * (`avro-json-value-v2.json`).
  */
 final class AvroJsonCodec
 {
@@ -78,8 +82,9 @@ final class AvroJsonCodec
     /**
      * Return the Avro JSON datum of one base64 binary Value frame.
      *
-     * Maps are `stdClass` objects with their members in UTF-8 key order, so
-     * `json_encode()` writes them as JSON objects even when empty or numeric.
+     * Maps are `stdClass` objects with their members in the frame's entry
+     * order, so `json_encode()` writes them as JSON objects, in that order,
+     * even when empty or numeric.
      * Throws for a frame that is not one complete plain Value (including a
      * protected frame), a non-finite double, or a Value over the Server's depth
      * or count bounds. A caller then keeps the binary envelope.
@@ -149,13 +154,10 @@ final class AvroJsonCodec
         if (!is_array($entries)) {
             throw new AvroJsonException('invalid_datum');
         }
-        $pairs = [];
-        foreach ($entries as $key => $item) {
-            $pairs[] = [(string) $key, $item];
-        }
-        usort($pairs, static fn (array $left, array $right): int => strcmp($left[0], $right[0]));
         $object = new \stdClass();
-        foreach ($pairs as [$key, $item]) {
+        foreach ($entries as $key => $item) {
+            // A decimal key such as "7" is an integer array key; it is still the string key.
+            $key = (string) $key;
             // PHP objects cannot hold a member name that starts with NUL; keep such a map binary.
             if (str_starts_with($key, "\0") || preg_match('//u', $key) !== 1) {
                 throw new AvroJsonException('invalid_datum');
@@ -177,7 +179,7 @@ final class AvroJsonCodec
     // Avro JSON text -> binary -------------------------------------------------
 
     /**
-     * Read one Avro JSON Value datum and return its canonical base64 frame.
+     * Read one Avro JSON Value datum and return its base64 frame, maps in member order.
      *
      * This follows the Server's reader: one fixed-shape datum, JSON whitespace
      * only, duplicate names refused, an exact decimal `long`, a finite `double`
@@ -302,7 +304,7 @@ final class AvroJsonCodec
             }
         }
 
-        return self::canonicalMap($pairs);
+        return AvroMapValue::fromPairs($pairs);
     }
 
     private function field(string $expected): void
@@ -440,23 +442,16 @@ final class AvroJsonCodec
             $text);
     }
 
-    /** @param list<array{0: string, 1: array{value: mixed}}> $pairs */
-    private static function canonicalMap(array $pairs): AvroMapValue
-    {
-        usort($pairs, static fn (array $left, array $right): int => strcmp($left[0], $right[0]));
-
-        return AvroMapValue::fromPairs($pairs);
-    }
-
     // Parsed Avro JSON -> binary -----------------------------------------------
 
     /**
-     * Return the canonical base64 frame of a datum `json_decode()` already parsed.
+     * Return the base64 frame of a datum `json_decode()` already parsed, maps in member order.
      *
      * The response normalizer uses this on Server answers, which the transport
      * has already decoded: duplicate names and number spellings are no longer
      * visible, and associative decoding cannot tell an empty JSON object from
-     * an empty list, so the shape, types and ranges are checked instead.
+     * an empty list, so the shape, types and ranges are checked instead. Both
+     * decodings keep member order, which is the order the entries are written.
      *
      * @throws AvroJsonException
      */
@@ -549,6 +544,6 @@ final class AvroJsonCodec
             $pairs[] = [$key, self::parsedDatum($item, $depth, $remaining)];
         }
 
-        return self::canonicalMap($pairs);
+        return AvroMapValue::fromPairs($pairs);
     }
 }

@@ -144,6 +144,11 @@ final class CodecRegressionFixture
             self::assertAvroJsonProjection($fixture['avro_json'], $wire, $identity);
         }
 
+        if (array_key_exists('avro_json_member_order', $fixture)) {
+            self::assertIsString($wire);
+            self::assertAvroJsonMemberOrder($fixture['avro_json_member_order'], $wire, $identity);
+        }
+
         if (array_key_exists('task_transport', $fixture)) {
             self::assertTaskTransportCodecRejection($fixture, $path);
         }
@@ -170,6 +175,26 @@ final class CodecRegressionFixture
         self::assertSame($canonical, AvroPayloadCodec::canonicalize($wire), $identity);
         self::assertSame($canonical, AvroJsonCodec::datumToBlob($projection['value']), $identity);
         self::assertSame($canonical, AvroJsonCodec::transcode(JsonDocument::encode(AvroJsonCodec::blobToDatum($wire))), $identity);
+    }
+
+    /**
+     * server#1794: the binary frame reads as the fixture's Avro JSON datum with
+     * each map's members in the frame's entry order, and that datum, parsed or
+     * as text, reads back as the very same frame. Supersedes the sorted
+     * `avro_json` projection of Native 3.53.0 to 3.56.0.
+     */
+    private static function assertAvroJsonMemberOrder(mixed $projection, string $wire, string $identity): void
+    {
+        self::assertIsArray($projection, $identity);
+        self::assertSame(true, array_key_exists('value', $projection), $identity);
+        if (! class_exists(AvroJsonCodec::class)) {
+            throw new CodecRegressionAssertionFailed('The PHP binding cannot read or write Avro JSON.');
+        }
+        $text = JsonDocument::encode(AvroJsonCodec::blobToDatum($wire));
+        self::assertSame($projection['value'], json_decode($text, true, flags: JSON_THROW_ON_ERROR), $identity);
+        self::assertSame($wire, AvroJsonCodec::datumToBlob($projection['value']), $identity);
+        self::assertSame($wire, AvroJsonCodec::datumToBlob(json_decode($text, false, flags: JSON_THROW_ON_ERROR)), $identity);
+        self::assertSame($wire, AvroJsonCodec::transcode($text), $identity);
     }
 
     private static function assertReadableMaps(mixed $value): bool

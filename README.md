@@ -161,9 +161,9 @@ token overrides it for that role. The aliases remain supported.
 - Signals, queries, updates, condition waits, and message streams
 - Parallel work, sagas, cancellation, continue-as-new, and version markers
 - Schedules, search attributes, memo, external payloads, and worker versioning
-- Optional [Avro JSON payloads](docs/sdk-reference.md#avro-json-payloads) where the Server advertises them;
-  workers keep receiving binary workflow-task responses, because PHP arrays are
-  ordered and the Server's Avro JSON responses sort map keys (server#1794)
+- Optional [Avro JSON payloads](docs/sdk-reference.md#avro-json-payloads) where the Server advertises them,
+  including workflow-task responses from Native 3.57.0 on, with every map kept
+  in its stored order (server#1794)
 - Replay testing, in-memory client fakes, Laravel and Symfony test helpers
 - Stable workflow handles and machine-readable runtime diagnostics
 

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.codec-regression/v1",
+  "id": "avro-json-v2-map-member-order",
+  "fixture_revision": 2,
+  "supersedes": ["avro-value-v1-unsorted-map-keys"],
+  "protocol": {"codec": "avro", "schema": "durable_workflow.protocol.Value", "version": "1", "fingerprint": "e2a33dff55802237"},
+  "bindings": ["php"],
+  "value": {
+    "type": "map",
+    "php_map_reads": true,
+    "entries": [
+      {"key": "9", "value": {"type": "long", "value": 1}},
+      {"key": "10", "value": {"type": "map", "entries": [
+        {"key": "7", "value": {"type": "boolean", "value": true}},
+        {"key": "2", "value": {"type": "null"}}
+      ]}}
+    ]
+  },
+  "framing": {"encoding": "avro-single-object", "wire_base64": "wwHioz3/VYAiNw4EAjkEAgQxMA4EAjcCAQIyAAAA"},
+  "failure_policy": {"operation": "round_trip", "error": null},
+  "avro_json_member_order": {
+    "value": {"value": {"durable_workflow.protocol.MapValue": {"entries": {
+      "9": {"value": {"durable_workflow.protocol.LongValue": {"long": 1}}},
+      "10": {"value": {"durable_workflow.protocol.MapValue": {"entries": {
+        "7": {"value": {"durable_workflow.protocol.BooleanValue": {"boolean": true}}},
+        "2": {"value": null}
+      }}}}
+    }}}}
+  }
+}
