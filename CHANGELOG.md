@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.57.0] - 2026-12-14
+
+Workers admit provisional activity deliveries, and opted-in workers take
+Avro JSON activity arguments under the v2 descriptor.
+
 ### Added
 
 - Provisional activity delivery (`activity_delivery_release_v1`,
@@ -2871,7 +2876,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.56.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.57.0...HEAD
+[3.57.0]: https://github.com/durable-workflow/sdk-php/compare/3.56.0...3.57.0
 [3.56.0]: https://github.com/durable-workflow/sdk-php/compare/3.55.1...3.56.0
 [3.55.1]: https://github.com/durable-workflow/sdk-php/compare/3.55.0...3.55.1
 [3.55.0]: https://github.com/durable-workflow/sdk-php/compare/3.54.0...3.55.0
