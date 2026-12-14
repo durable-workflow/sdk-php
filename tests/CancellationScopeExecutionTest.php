@@ -126,7 +126,7 @@ final class CancellationScopeExecutionTest extends TestCase
     {
         try {
             $this->replay(static function (WorkflowContext $context): void {
-                $context->cancellationScope(static fn (): null => null);
+                $context->cancellationScope(static fn (): mixed => null);
                 $context->sleep(5);
             }, [self::opening(1), self::request(2)]);
             self::fail('A removed request must not replay.');
