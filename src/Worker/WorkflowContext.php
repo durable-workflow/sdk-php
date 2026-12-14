@@ -295,23 +295,41 @@ final class WorkflowContext
         private readonly bool $allowContinueAsNewTargetBuild = false,
         private readonly ?PayloadProtection $payloadProtection = null,
         private readonly string $payloadNamespace = 'default',
+        private readonly ?CancellationScopeCapability $cancellationScopeCapability = null,
     ) {
         $this->execution = $execution;
         $this->loadMessageStreamMessages();
     }
 
     /**
-     * @internal Unfrozen candidate authoring, without scoped delivery support.
-     * The body starts only after its original opening has committed. Deferred
-     * operations keep this immediate membership after the body returns.
+     * Run $body inside a new cancellation scope and return its result.
      *
-     * @param callable(): mixed $body
+     * Activities, timers and child workflows started while $body runs belong
+     * to the scope, including deferred operations that are awaited after it
+     * returns. $body receives the {@see CancellationScope}; its cancel()
+     * requests the scope's cancellation without stopping the workflow. At the
+     * next await inside the scope, the Server fences the scope's activities and
+     * timers, asks its children to cancel under their cancellation_policy, and
+     * the await throws {@see \DurableWorkflow\Exception\WorkflowCancelled}.
+     * Catch it outside the scope to continue. Scopes nest. A scope opened with
+     * $shieldParent stays out of its parent's and the run's cancellation.
+     *
+     * Needs a Server that advertises `cancellation_scopes` version 1 and a
+     * worker that enables cooperative cancellation. Otherwise the workflow
+     * task fails with `cancellation_scope_execution_not_supported` and nothing
+     * is recorded. Signal and condition waits, local activities and activities
+     * with the Abandon policy cannot join a scope.
+     *
+     * @template T
+     * @param callable(CancellationScope): T $body
+     * @return T
      */
     public function cancellationScope(callable $body, bool $shieldParent = false): mixed
     {
         $this->assertActiveFiber();
         if (!$this->allowCancellationScopeAuthoring) {
-            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker has not enabled candidate scope authoring.');
+            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need a Server that '
+                .'advertises cancellation_scopes version 1 and a worker that enables cooperative cancellation.');
         }
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId])) {
             throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new scope.');
@@ -329,10 +347,27 @@ final class WorkflowContext
         $this->cancellationScopeId = $scopeId;
         $this->hasAuthoredCancellationScopes = true;
         try {
-            return $body();
+            return $body(new CancellationScope($this, $scopeId, $parent, $shieldParent));
         } finally {
             $this->cancellationScopeId = $parent;
         }
+    }
+
+    /** @internal Called by CancellationScope::cancel(). */
+    public function requestScopeCancellation(CancellationScope $scope, ?string $reason, ?int $cleanupTimeoutSeconds): void
+    {
+        $this->assertActiveFiber();
+        if (!$scope->belongsTo($this)) {
+            throw new LogicException('A cancellation scope can only be cancelled by the workflow execution that opened it.');
+        }
+        if ($this->cancellationScopeCapability === null) {
+            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancelling a scope needs a Server that '
+                .'advertises cancellation_scopes version 1.');
+        }
+        if ($this->isCapturing()) {
+            throw new LogicException('CancellationScope::cancel() cannot run inside an all(), parallel() or select() group.');
+        }
+        $this->suspend(WorkflowCommand::requestScopeCancellation($scope->id, $reason, $cleanupTimeoutSeconds));
     }
 
     public function messageStream(string $name): MessageStream
@@ -1389,6 +1424,9 @@ final class WorkflowContext
         if (array_key_exists('cancellation_scope_id', $command->attributes)) {
             throw new \InvalidArgumentException('Operation scope membership is assigned by the workflow authoring boundary.');
         }
+        if ($this->cancellationScopeId !== 'root' && !$this->isScopeCleanup($command)) {
+            $this->assertScopeMemberSupported($command);
+        }
         if ($command->type === 'start_timer' && isset($this->deliveredScopeCancellations[$this->cancellationScopeId])) {
             $snapshot = $this->deliveredScopeCleanup[$this->cancellationScopeId]
                 ?? throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: cleanup timer requires its original delivery.');
@@ -1398,6 +1436,37 @@ final class WorkflowContext
 
         return $this->cancellationScopeId === 'root' ? $command
             : $command->withAttributes(['cancellation_scope_id' => $this->cancellationScopeId]);
+    }
+
+    /** Refuse, before any command is sent, an operation the Server cannot run inside a scope. */
+    private function assertScopeMemberSupported(WorkflowCommand $command): void
+    {
+        $capability = $this->cancellationScopeCapability;
+        if ($capability === null) {
+            // The earlier source opt-in keeps its unchecked profile; the Worker refuses a new
+            // scoped child before submitting it to a Server without the capability.
+            return;
+        }
+        [$kind, $policy, $policies] = match ($command->type) {
+            'schedule_activity' => ['activity', $command->attributes['cancellation_policy'] ?? CancellationPolicy::TryCancel->value,
+                $capability->activityCancellationPolicies],
+            'start_timer' => ['timer', null, []],
+            'start_child_workflow' => ['child_workflow', $command->attributes['cancellation_policy'] ?? CancellationPolicy::Abandon->value,
+                $capability->childCancellationPolicies],
+            'open_condition_wait' => ['condition_wait', null, []],
+            'open_signal_wait' => ['signal_wait', null, []],
+            'record_local_activity' => ['local_activity', null, []],
+            default => [$command->type, null, []],
+        };
+        if (!$capability->admitsMember($kind)) {
+            throw new WorkflowClaimAborted("cancellation_scope_{$kind}_not_supported: a {$kind} cannot join a cancellation scope. "
+                .'Start it outside the scope, before cancellationScope().');
+        }
+        if ($policy !== null && !in_array($policy, $policies, true)) {
+            throw new WorkflowClaimAborted($kind === 'activity' && $policy === CancellationPolicy::Abandon->value
+                ? 'cancellation_scope_activity_abandon_not_supported: an activity with the Abandon cancellation_policy cannot join a cancellation scope.'
+                : "cancellation_scope_{$kind}_policy_not_supported: the Server does not run a scoped {$kind} with the {$policy} cancellation_policy.");
+        }
     }
 
     private function isScopeCleanup(WorkflowCommand $command): bool

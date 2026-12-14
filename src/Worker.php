@@ -43,6 +43,8 @@ use DurableWorkflow\Worker\ParallelGroupPolicies;
 use DurableWorkflow\Worker\CancellationHistory;
 use DurableWorkflow\Worker\CancellationDelivery;
 use DurableWorkflow\Worker\CancellationRequest;
+use DurableWorkflow\Worker\CancellationScopeCapability;
+use DurableWorkflow\Worker\CancellationScopeChildCompletionPending;
 use DurableWorkflow\Worker\CancellationScopeDeliveryClaim;
 use DurableWorkflow\Worker\TimeoutCleanup;
 use DurableWorkflow\Worker\CarriedPoll;
@@ -269,6 +271,8 @@ final class Worker
     private bool $preparedLocalActivityGroupsSupported = false;
     /** @var list<string> */
     private array $preparedLocalActivityCancellationPolicies = [];
+    /** Server cancellation_scopes v1, for a cooperative registration on protocol 1.20 (sdk-php#702). */
+    private ?CancellationScopeCapability $cancellationScopeCapability = null;
     /** @var (\Closure(string, array<string, mixed>): void)|null */
     private readonly ?\Closure $diagnosticListener;
 
@@ -301,7 +305,11 @@ final class Worker
         private readonly bool $enableCooperativeCancellation = false,
         /** Source opt-in for durably admitted sequential local callbacks. */
         private readonly bool $enablePreparedLocalActivities = false,
-        /** Unfrozen source opt-in for scalar/all-group scope delivery and committed scope replay. */
+        /**
+         * Cancellation scopes turn on by themselves for a cooperative worker when the Server
+         * advertises cancellation_scopes version 1. This earlier source opt-in still enables scope
+         * replay and run-cancellation delivery into scopes on a Server without it.
+         */
         private readonly bool $enableCancellationScopes = false,
         private readonly bool $requireQueryTaskAuthority = false,
         private readonly ?ExecutionTelemetry $telemetry = null,
@@ -756,12 +764,26 @@ final class Worker
         }
     }
 
+    /**
+     * Scopes run when the Server advertises cancellation_scopes v1 to this cooperative
+     * worker. The earlier source opt-in, enableCancellationScopes, still turns on scope
+     * replay and run-cancellation delivery on a Server without it (sdk-php#702).
+     */
+    private function cancellationScopesEnabled(): bool
+    {
+        return $this->enableCooperativeCancellation
+            && ($this->enableCancellationScopes || $this->cancellationScopeCapability !== null);
+    }
+
     /** @param array<string, mixed> $registration */
     private function establishRegistration(array $registration): void
     {
         $this->applyHeartbeatInterval($registration);
         $this->captureRegistrationFence($registration);
         $this->activityContinuationV2Refused = false;
+        $this->cancellationScopeCapability = $this->enableCooperativeCancellation
+            && Version::supportsCooperativeCancellation($this->client->workerProtocolVersion)
+            ? CancellationScopeCapability::fromServerCapabilities($registration['server_capabilities'] ?? null) : null;
         $this->discoverGroupedConditionWaitSupport($registration);
         $this->queryTaskAuthoritySupported = $this->client->workerProtocolVersion === '1.20'
             && ($registration['server_capabilities']['query_task_authority'] ?? null) === true
@@ -2676,6 +2698,7 @@ final class Worker
             $this->assertChildStartTurnAvailable($commands);
             $this->assertChildWorkflowIdsAvailable($commands);
             $this->assertSignalExternalWorkflowAvailable($commands);
+            $this->assertCancellationScopeCommandsAvailable($commands);
             $this->assertCancellationPoliciesAvailable($commands);
             $stickyClaim = $this->stickyCacheClaim($task);
             // Server #1181: seed the cache for a v2 continuation of the activity this completion schedules.
@@ -3882,12 +3905,13 @@ final class Worker
                     fn (string $activityType, array $arguments, array $options): array => $this->executeLocalActivity(
                         $task, $activityType, $arguments, $options,
                     ), $this->enablePreparedLocalActivities, $this->preparedLocalActivityGroupsSupported,
-                    $this->preparedLocalActivityCancellationPolicies, allowCancellationScopeAuthoring: $this->enableCooperativeCancellation,
-                    replayCommittedCancellationScopes: $this->enableCancellationScopes,
-                    prepareCancellationScopeDelivery: $this->enableCancellationScopes,
+                    $this->preparedLocalActivityCancellationPolicies, allowCancellationScopeAuthoring: $this->cancellationScopesEnabled(),
+                    replayCommittedCancellationScopes: $this->cancellationScopesEnabled(),
+                    prepareCancellationScopeDelivery: $this->cancellationScopesEnabled(),
                     allowScopedPreparedLocalActivities: $this->enableCancellationScopes && $this->enablePreparedLocalActivities,
                     allowContinueAsNewTargetBuild: $this->client->supportsContinueAsNewTargetBuild((string) ($task['lease_owner'] ?? $this->workerId)),
-                    stagedPatchIds: $this->supportedPatchIds);
+                    stagedPatchIds: $this->supportedPatchIds,
+                    cancellationScopes: $this->cancellationScopeCapability);
             } catch (CooperativeCancellationObserved) {
                 if (($confirmed = $this->replayer->conditionClockConfirmation()) !== null) {
                     return $this->confirmBeforeClaimBoundary($task, new ReplayResult([], conditionWaitResolutionClockWaitId: $confirmed),
@@ -3951,6 +3975,14 @@ final class Worker
                         $history = $receipt->history;
                         $scopeClaims[$key]['phase'] = 'delivered';
                     }
+                } catch (CancellationScopeChildCompletionPending $pending) {
+                    // The scope's waited child has not closed. Its close wakes this run, and
+                    // the next task delivers again from the retained preparation.
+                    $this->diagnostic('worker.cancellation_scope_delivery_waiting', [
+                        'task_id' => $task['task_id'] ?? null, 'scope_id' => $key, 'reason' => CancellationScopeChildCompletionPending::REASON,
+                    ]);
+
+                    return new ReplayResult([], $replay->messageStreamCursors, $replay->messageStreamWaits);
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
                     throw $error;
                 } catch (Throwable $error) {
@@ -4008,7 +4040,7 @@ final class Worker
                         return $history;
                     }
                 } catch (ScopedActivityCancellationObserved $error) {
-                    if (!$this->enableCancellationScopes || $error->historyRefreshPageToken === null
+                    if (!$this->cancellationScopesEnabled() || $error->historyRefreshPageToken === null
                         || trim($error->historyRefreshPageToken) === '') {
                         throw new WorkflowClaimAborted('Scoped local stop lacks canonical scope replay authority.', previous: $error);
                     }
@@ -4562,6 +4594,28 @@ final class Worker
                 throw new WorkflowClaimAborted(
                     'signal_external_workflow_unavailable: signalExternalWorkflow() needs a runtime that advertises signal_external_workflow.',
                 );
+            }
+        }
+    }
+
+    /**
+     * A Server without cancellation_scopes v1 refuses a scoped child and the request command
+     * (sdk-php#702). Refuse them here, before anything is recorded.
+     *
+     * @param list<array<string, mixed>> $commands
+     */
+    private function assertCancellationScopeCommandsAvailable(array $commands): void
+    {
+        if ($this->cancellationScopeCapability !== null) {
+            return;
+        }
+        foreach ($commands as $command) {
+            $type = $command['type'] ?? null;
+            if ($type === CancellationScopeCapability::REQUEST_COMMAND
+                || ($type === 'start_child_workflow' && ($command['cancellation_scope_id'] ?? 'root') !== 'root')) {
+                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: '.($type === 'start_child_workflow'
+                    ? 'a child workflow joins a cancellation scope' : 'cancelling a scope works')
+                    .' only on a Server that advertises cancellation_scopes version 1.');
             }
         }
     }

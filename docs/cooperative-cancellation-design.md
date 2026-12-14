@@ -2,8 +2,11 @@
 
 Workers use protocol 1.20 by default. Cooperative cancellation still requires
 `enableCooperativeCancellation: true` and a compatible runtime that explicitly
-advertises the capability. Experimental cancellation scope options retain their
-separate qualification requirements.
+advertises the capability. Cancellation scopes run when the Server also
+advertises `server_capabilities.cancellation_scopes` version 1 (sdk-php#702);
+the sections below describe the scope replay and delivery they use. The
+earlier `enableCancellationScopes` source opt-in still enables scope replay and
+run-cancellation delivery on a Server without the capability.
 
 ## Recorded context
 

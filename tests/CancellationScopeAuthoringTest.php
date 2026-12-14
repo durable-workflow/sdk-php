@@ -353,7 +353,7 @@ final class CancellationScopeAuthoringTest extends TestCase
             }
         };
         $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true);
+            'queue', workerId: 'owner', enableCooperativeCancellation: true, enableCancellationScopes: true);
         $entered = false;
         $effects = 0;
         $worker->registerWorkflow('scope-workflow', static function (WorkflowContext $context) use (&$entered, &$effects): void {

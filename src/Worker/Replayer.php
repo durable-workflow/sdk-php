@@ -68,6 +68,7 @@ final class Replayer
         'MemoUpserted' => 'memo',
         'SearchAttributesUpserted' => 'search_attributes',
         'CancellationScopeOpened' => 'cancellation_scope',
+        'ScopeCancellationRequested' => 'scope_cancellation',
         'WorkflowContinuedAsNew' => 'continue_as_new',
     ];
 
@@ -327,6 +328,7 @@ final class Replayer
         bool $allowContinueAsNewTargetBuild = false,
         ?array $stagedPatchIds = null,
         bool $allowNewSideEffects = true,
+        ?CancellationScopeCapability $cancellationScopes = null,
     ): ReplayResult {
         if ($prepareLocalActivityGroups && !$prepareLocalActivities) {
             throw new LogicException('Prepared local groups require prepared local activity admission.');
@@ -351,7 +353,8 @@ final class Replayer
         $patchReplay = $this->patchReplay = WorkflowPatchReplay::read($history, $task);
         $input = WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
         $this->validateParallelPolicyHistory($history);
-        $hasScopes = $this->assertCancellationScopeReplaySupported($history, $allowCancellationScopeAuthoring, $task, $replayCommittedCancellationScopes);
+        $hasScopes = $this->assertCancellationScopeReplaySupported($history, $allowCancellationScopeAuthoring, $task,
+            $replayCommittedCancellationScopes, $cancellationScopes !== null);
         $scopes = new CancellationScopeHistory($hasScopes ? $history : [], (string) ($task['run_id'] ?? ''));
         // Unfrozen source profile, enabled only by the Worker's explicit scope opt-in.
         $scopeDeliveries = [];
@@ -407,6 +410,7 @@ final class Replayer
                 $cancelledConditionSequences[$conditionCancellation->sequence] = true;
             }
         }
+        $authoredScopeRequests = self::authoredScopeRequests($history);
         $selectionResolutionOrders = [];
         $selectionResolutions = $this->selectionResolutions($history, $selectionResolutionOrders);
         $selectionCancellationOrders = [];
@@ -433,7 +437,7 @@ final class Replayer
 
             return ((int) $stepCursor).':'.$authored;
         };
-        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $appliedSignals, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $allowScopeAuthoring, $allowScopedPreparedLocalActivities, $allowContinueAsNewTargetBuild, $replaying, &$context): mixed {
+        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $appliedSignals, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $allowScopeAuthoring, $allowScopedPreparedLocalActivities, $allowContinueAsNewTargetBuild, $replaying, $cancellationScopes, &$context): mixed {
             $current = Fiber::getCurrent();
             if ($current === null) {
                 throw new LogicException('Workflow execution did not start inside its Fiber.');
@@ -460,6 +464,7 @@ final class Replayer
                 $allowContinueAsNewTargetBuild,
                 $this->payloadProtection,
                 $this->namespace,
+                $allowScopeAuthoring ? $cancellationScopes : null,
             );
 
             $context->bindReplayObservation($replaying, $this->collectWorkflowLog(...), [
@@ -561,6 +566,11 @@ final class Replayer
                 }
                 if ($prepareCancellationScopeDelivery && !$context->isCancellationShielded()) {
                     $pending = $committedScopes->pendingRequestForScope($context->currentCancellationScopeId(), $scopes);
+                    // A request this workflow authored is delivered only at an await after its own
+                    // sequence: the calls before it had already run when it was requested.
+                    if ($pending !== null && ($authoredScopeRequests[$pending['context']->requestId] ?? 0) >= $nextSequence) {
+                        $pending = null;
+                    }
                     if ($pending !== null) {
                         $request = $pending['context'];
                         $preparation = $committedScopes->preparations[$request->scopeId] ?? null;
@@ -1272,7 +1282,7 @@ final class Replayer
                     return $encodingFailure;
                 }
                 ++$nextSequence;
-                if (in_array($suspended->type, ['record_side_effect', 'upsert_memo', 'upsert_search_attributes'], true)) {
+                if (in_array($suspended->type, ['record_side_effect', 'upsert_memo', 'upsert_search_attributes', 'request_scope_cancellation'], true)) {
                     $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->localResult);
                     continue;
                 }
@@ -2172,10 +2182,34 @@ final class Replayer
         }
     }
 
+    /**
+     * The first authored sequence of each scope request that workflow code made
+     * (ScopeCancellationRequested), by request id.
+     *
+     * @param list<array<string, mixed>> $history
+     * @return array<string, int>
+     */
+    private static function authoredScopeRequests(array $history): array
+    {
+        $requests = [];
+        foreach ($history as $event) {
+            if (($event['event_type'] ?? $event['type'] ?? null) !== 'ScopeCancellationRequested') {
+                continue;
+            }
+            $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
+            if (is_string($payload['request_id'] ?? null) && is_int($payload['sequence'] ?? null)) {
+                $requests[$payload['request_id']] = min($requests[$payload['request_id']] ?? PHP_INT_MAX, $payload['sequence']);
+            }
+        }
+
+        return $requests;
+    }
+
     /** @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
      */
-    private function assertCancellationScopeReplaySupported(array $history, bool $allowAuthoring, array $task, bool $replayCommittedScopes): bool
+    private function assertCancellationScopeReplaySupported(array $history, bool $allowAuthoring, array $task, bool $replayCommittedScopes,
+        bool $scopeExecution = false): bool
     {
         $hasScopes = false;
         $hasCancellation = ($task['cancellation_request'] ?? null) !== null || ($task['cancel_requested'] ?? false) === true;
@@ -2184,7 +2218,7 @@ final class Replayer
             $kind = $event['event_type'] ?? $event['type'] ?? null;
             $hasCancellation = $hasCancellation || in_array($kind, [CancellationHistory::REQUEST_EVENT, CancellationHistory::DELIVERY_EVENT], true);
             $hasRunRequest = $hasRunRequest || $kind === CancellationHistory::REQUEST_EVENT;
-            if ($kind === 'CancellationScopeRequestConflicted'
+            if (($kind === 'CancellationScopeRequestConflicted' && !$scopeExecution)
                 || (!$replayCommittedScopes && in_array($kind, ['CancellationScopeRequested', 'CancellationScopeDeliveryPrepared', 'CancellationScopeDelivered'], true))
                 || (!$allowAuthoring && $kind === 'CancellationScopeOpened')) {
                 throw new WorkflowClaimAborted(
@@ -2399,6 +2433,18 @@ final class Replayer
                     ? $steps[$key]['value'] : new ServiceOperationHistory($this->codec, $sequence);
                 $delivery->record($type, $payload, $resolutionOrder);
                 $steps[$key]['value'] = $delivery;
+            } elseif ($type === 'ScopeCancellationRequested') {
+                if (isset($steps[$key])) {
+                    throw new NonDeterministicWorkflow('Scope cancellation request collides with another durable command.', $sequence,
+                        reason: 'durable_command_sequence_collision');
+                }
+                $scopeId = $payload['scope_id'] ?? null;
+                if (!is_string($scopeId) || $scopeId === '' || $scopeId === 'root'
+                    || !in_array($scopeId, array_column($scopes->openings, 'scope_id'), true)) {
+                    throw new NonDeterministicWorkflow('Scope cancellation request names no scope opened in this run.', $sequence,
+                        reason: 'invalid_cancellation_scope_history');
+                }
+                $steps[$key] = $this->resolvedStep($sequence, 'scope_cancellation', null, detail: $scopeId, resolutionOrder: $resolutionOrder);
             } elseif ($type === 'CancellationScopeOpened') {
                 if (isset($steps[$key])) {
                     throw new NonDeterministicWorkflow('Scope opening collides with another durable command.', $sequence, reason: 'durable_command_sequence_collision');
@@ -3332,7 +3378,7 @@ final class Replayer
      */
     private function blockingResolutionOrders(array $step): array
     {
-        if (in_array($step['shape'], ['side_effect', 'version_marker', 'memo', 'search_attributes'], true)) {
+        if (in_array($step['shape'], ['side_effect', 'version_marker', 'memo', 'search_attributes', 'scope_cancellation'], true)) {
             return [];
         }
 
@@ -3926,6 +3972,10 @@ final class Replayer
         }
 
         $actualDetail = $this->commandDetail($command);
+        if ($command->historyShape === 'scope_cancellation' && $step['detail'] !== $actualDetail) {
+            throw new NonDeterministicWorkflow('The workflow requested the cancellation of another scope at this sequence.',
+                $step['sequence'], $step['detail'], $actualDetail, 'cancellation_scope_request_changed');
+        }
         if ($command->type !== 'open_condition_wait'
             && $step['detail'] !== null
             && $actualDetail !== null
@@ -4281,6 +4331,7 @@ final class Replayer
             'timer' => $command->attributes['delay_seconds'] ?? null,
             'child_workflow' => $command->attributes['workflow_type'] ?? null,
             'version_marker' => $command->attributes['change_id'] ?? null,
+            'scope_cancellation' => $command->attributes['scope_id'] ?? null,
             'memo' => $this->codec->encode(
                 WorkflowCommand::canonicalMemoEntries($command->attributes['entries'] ?? []),
             ),
@@ -4744,6 +4795,7 @@ final class Replayer
 
         return match ($type) {
             'CancellationScopeOpened' => 'cancellation_scope',
+            'ScopeCancellationRequested' => 'scope_cancellation',
             'SideEffectRecorded' => 'side_effect',
             'ExternalSignalRequested', 'ExternalSignalDelivered', 'ExternalSignalFailed' => 'external_signal',
             'VersionMarkerRecorded' => 'version_marker',

@@ -286,6 +286,13 @@ final class ReplayRegressionFixture
             throw new RuntimeException("{$identity}.history must not be empty.");
         }
 
+        if ($workflowType === NativeCancellationScopeScenario::PARENT) {
+            $commands = NativeCancellationScopeScenario::replay($history, $input, is_array($workflow['task'] ?? null) ? $workflow['task'] : []);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.staged-patch-claim-release') {
             return self::executeStagedPatchRelease($fixture, $history);
         }
