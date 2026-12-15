@@ -7,7 +7,7 @@ Packagist into a fresh consumer from the committed `composer.lock`, and a
 published Native image on SQLite:
 
 ```sh
-scripts/conformance/decode_recovery/run.sh durableworkflow/server:3.53.0 /tmp/decode-recovery
+scripts/conformance/decode_recovery/run.sh ghcr.io/durable-workflow/server:3.53.0 /tmp/decode-recovery
 ```
 
 Set `DR_CASES` to run a subset, `DR_CONTAINER_PREFIX` to name the containers

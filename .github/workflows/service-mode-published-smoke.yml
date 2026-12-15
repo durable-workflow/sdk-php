@@ -226,7 +226,7 @@ jobs:
         env:
           SERVER_VERSION: ${{ inputs.server_version }}
         run: |
-          image="durableworkflow/server:${SERVER_VERSION}"
+          image="ghcr.io/durable-workflow/server:${SERVER_VERSION}"
           docker pull "$image"
           docker image inspect "$image" --format '{{index .RepoDigests 0}}'
           docker run --detach --name published-sdk-runtime \
@@ -334,7 +334,7 @@ jobs:
           COOPERATIVE_SERVER_VERSION: ${{ inputs.cooperative_server_version }}
         run: |
           set -euo pipefail
-          [[ "$COOPERATIVE_SERVER_IMAGE" =~ ^durableworkflow/server@sha256:[0-9a-f]{64}$ ]]
+          [[ "$COOPERATIVE_SERVER_IMAGE" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
           [[ "$COOPERATIVE_SERVER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           docker pull "$COOPERATIVE_SERVER_IMAGE"
           docker run --detach --name published-sdk-cooperative-runtime \

@@ -1454,7 +1454,7 @@ jobs:
       DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION: '1'
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
       NATIVE_VERSION: '3.58.0'
-      NATIVE_IMAGE: durableworkflow/server@sha256:fed9099ad2d2afb8c91ba89d6915397df998f946259d12d254dcc7e2c92ee39f
+      NATIVE_IMAGE: ghcr.io/durable-workflow/server@sha256:fed9099ad2d2afb8c91ba89d6915397df998f946259d12d254dcc7e2c92ee39f
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -1543,7 +1543,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$COOPERATIVE_RUNTIME" =~ ^php-native-cooperative-[0-9]+-[0-9]+$ ]]
-          [[ "$NATIVE_IMAGE" =~ ^durableworkflow/server@sha256:[0-9a-f]{64}$ ]]
+          [[ "$NATIVE_IMAGE" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
           echo "started=true" >> "$GITHUB_OUTPUT"
           docker pull --quiet "$NATIVE_IMAGE" > /dev/null
           docker run --detach --init --name "$COOPERATIVE_RUNTIME" \
@@ -1624,9 +1624,9 @@ jobs:
       SCOPE_RUNTIME_PREFIX: php-native-scope-${{ github.run_id }}-${{ github.run_attempt }}
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
       SCOPES_VERSION: '3.58.0'
-      SCOPES_IMAGE: durableworkflow/server@sha256:fed9099ad2d2afb8c91ba89d6915397df998f946259d12d254dcc7e2c92ee39f
+      SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:fed9099ad2d2afb8c91ba89d6915397df998f946259d12d254dcc7e2c92ee39f
       PRE_SCOPES_VERSION: '3.57.0'
-      PRE_SCOPES_IMAGE: durableworkflow/server@sha256:50e353f1dc3b243867200b2573fffe047c2b567655e2dc2e57d8ab94175fd3ac
+      PRE_SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:50e353f1dc3b243867200b2573fffe047c2b567655e2dc2e57d8ab94175fd3ac
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -1669,7 +1669,7 @@ jobs:
             else
               image="$PRE_SCOPES_IMAGE"; version="$PRE_SCOPES_VERSION"; variable=DURABLE_WORKFLOW_PRE_SCOPES_URL
             fi
-            [[ "$image" =~ ^durableworkflow/server@sha256:[0-9a-f]{64}$ ]]
+            [[ "$image" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
             docker pull --quiet "$image" > /dev/null
             docker run --detach --init --name "$SCOPE_RUNTIME_PREFIX-$role" \
               --cpus 1 --memory 1g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges \

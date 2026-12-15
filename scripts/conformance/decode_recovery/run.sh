@@ -8,7 +8,7 @@
 # Containers and the network are named after DR_CONTAINER_PREFIX and removed on exit.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-image=${1:-durableworkflow/server:3.53.0}
+image=${1:-ghcr.io/durable-workflow/server:3.53.0}
 results=${2:-$here/results}
 prefix=${DR_CONTAINER_PREFIX:-decode-recovery}
 php_image=${DR_PHP_IMAGE:-php:8.3.37-cli-bookworm@sha256:ab657f49471efd8ec265ce14ee20a855e19aee3f3ed3c55910528dab9fa3ffd8}

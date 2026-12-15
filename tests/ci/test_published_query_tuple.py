@@ -8,8 +8,8 @@ import unittest
 
 
 SELECTOR = "(inputs.completion_limits || inputs.query_results)"
-IMAGE = "durableworkflow/server@sha256:946c65eb70e8b4b7c4694be8a181c9669d46c3408b80d4e44d96f2030ea3cf51"
-OLD_IMAGE = "durableworkflow/server@sha256:7988a23525d9e50e997a9f6f02e801300ed4f626de3cf6977033657ae7e9f58e"
+IMAGE = "ghcr.io/durable-workflow/server@sha256:946c65eb70e8b4b7c4694be8a181c9669d46c3408b80d4e44d96f2030ea3cf51"
+OLD_IMAGE = "ghcr.io/durable-workflow/server@sha256:7988a23525d9e50e997a9f6f02e801300ed4f626de3cf6977033657ae7e9f58e"
 
 
 def require_tuple(source: str) -> None:

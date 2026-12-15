@@ -97,7 +97,7 @@ final class CompletionPollLoadEvidence
             }
             if (!is_string($identity['sdk_version'] ?? null) || !is_string($result['server_version'] ?? null)
                 || !is_string($result['caller_server_image'] ?? null)
-                || preg_match('~\A(?:ghcr\.io/durable-workflow/server|durableworkflow/server)@sha256:[a-f0-9]{64}\z~', $result['caller_server_image']) !== 1) {
+                || preg_match('~\Aghcr\.io/durable-workflow/server@sha256:[a-f0-9]{64}\z~', $result['caller_server_image']) !== 1) {
                 throw new RuntimeException('completion_load_result_identity');
             }
             $selected = ['sdk_version' => $identity['sdk_version'], 'sdk_reference' => $identity['sdk_reference'],

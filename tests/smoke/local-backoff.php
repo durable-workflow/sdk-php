@@ -24,7 +24,7 @@ if ($version !== '3.18.2' || getenv('SDK_VERSION') !== $version
     || $reference !== 'f9483bb2b5b45f591a82d9e5419c5b60a6e967c6'
     || $root === false || $implementation === false || !str_starts_with($implementation, $root.'/')
     || getenv('SERVER_VERSION') !== '3.8.0'
-    || getenv('SERVER_IMAGE') !== 'durableworkflow/server@sha256:7988a23525d9e50e997a9f6f02e801300ed4f626de3cf6977033657ae7e9f58e') {
+    || getenv('SERVER_IMAGE') !== 'ghcr.io/durable-workflow/server@sha256:7988a23525d9e50e997a9f6f02e801300ed4f626de3cf6977033657ae7e9f58e') {
     throw new RuntimeException('Require the exact published SDK 3.18.2/native 3.8.0 tuple.');
 }
 $installed = json_decode(file_get_contents(dirname($argv[1]).'/composer/installed.json'), true, flags: JSON_THROW_ON_ERROR);
