@@ -1654,18 +1654,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/connected/polyglot-evidence
-          if [[ "${DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION:-}" == 1 ]]; then
-            socket="$CONNECTED_PHP_STATE/scope/native.sock"
-            /usr/bin/python3 -I -S -B scripts/ci/connected-native-scope.py "$socket" &
-            fixture_pid=$!
-            trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
-            for attempt in {1..50}; do
-              [[ ! -S "$socket" ]] || break
-              kill -0 "$fixture_pid"
-              sleep 0.1
-            done
-            test -S "$socket"
-          fi
           connected-php-test cancellation | tee build/connected/cooperative-scenarios.log
           connected-php-test memo
       - name: Retain connected scenario results
@@ -1711,6 +1699,123 @@ jobs:
           python3 -I -S -B "$VERIFIER_CONTEXT/../../../scripts/composer_container_trust.py" cleanup-ca
           --ca-file "$STAGED_CA" --ca-sha256 "$CA_SHA256" --compose-directory .
 
+  # Workflow-requested scope cancellation (#705) on the immutable published
+  # Native images: 3.58.0 advertises cancellation_scopes v1 and records the
+  # real request_scope_cancellation command, and 3.57.0 keeps the Worker's
+  # refusal covered. It needs no Laravel or source overlay, so it runs apart
+  # from the historical Server stack, through the same hardened PHP runner.
+  native-scope-integration:
+    name: Connected Native scope cancellation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SCOPE_RUNTIME_PREFIX: php-native-scope-${{ github.run_id }}-${{ github.run_attempt }}
+      DURABLE_WORKFLOW_AUTH_TOKEN: test-token
+      SCOPES_VERSION: '3.58.0'
+      SCOPES_IMAGE: durableworkflow/server@sha256:fed9099ad2d2afb8c91ba89d6915397df998f946259d12d254dcc7e2c92ee39f
+      PRE_SCOPES_VERSION: '3.57.0'
+      PRE_SCOPES_IMAGE: durableworkflow/server@sha256:50e353f1dc3b243867200b2573fffe047c2b567655e2dc2e57d8ab94175fd3ac
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          path: sdk-php
+          persist-credentials: false
+      - name: Select Ubuntu's Python 3.12
+        run: |
+          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+          echo /usr/bin >> "$GITHUB_PATH"
+      - name: Select authenticated dependency trust
+        id: trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          clients: python,composer,curl,git
+      - name: Prepare the pinned connected PHP runtime
+        run: sdk-php/scripts/ci/connected-php-runtime.sh setup
+      - name: Require the forking worker capabilities
+        run: |
+          php -r 'foreach (["pcntl", "posix"] as $extension) {
+            if (!extension_loaded($extension)) { throw new RuntimeException("Missing ".$extension); }
+          }
+          foreach (["pcntl_fork", "pcntl_waitpid", "posix_kill"] as $function) {
+            if (!function_exists($function)) { throw new RuntimeException("Missing ".$function); }
+          }'
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          working-directory: sdk-php
+      - run: composer install --no-interaction --prefer-dist --no-progress
+        working-directory: sdk-php
+      - name: Start the published Native scope pair
+        id: scope-servers
+        run: |
+          set -euo pipefail
+          [[ "$SCOPE_RUNTIME_PREFIX" =~ ^php-native-scope-[0-9]+-[0-9]+$ ]]
+          echo "started=true" >> "$GITHUB_OUTPUT"
+          for role in scopes pre-scopes; do
+            if [[ "$role" == scopes ]]; then
+              image="$SCOPES_IMAGE"; version="$SCOPES_VERSION"; variable=DURABLE_WORKFLOW_SCOPES_URL
+            else
+              image="$PRE_SCOPES_IMAGE"; version="$PRE_SCOPES_VERSION"; variable=DURABLE_WORKFLOW_PRE_SCOPES_URL
+            fi
+            [[ "$image" =~ ^durableworkflow/server@sha256:[0-9a-f]{64}$ ]]
+            docker pull --quiet "$image" > /dev/null
+            docker run --detach --init --name "$SCOPE_RUNTIME_PREFIX-$role" \
+              --cpus 1 --memory 1g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges \
+              --publish 127.0.0.1::8080 \
+              --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
+              "$image" > /dev/null
+            port="$(docker port "$SCOPE_RUNTIME_PREFIX-$role" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
+            [[ "$port" =~ ^[0-9]+$ ]]
+            endpoint="http://127.0.0.1:$port"
+            for attempt in {1..60}; do
+              if curl --fail --silent "$endpoint/api/ready" > /dev/null; then break; fi
+              sleep 1
+            done
+            info="$(curl --fail --silent --show-error --header "Authorization: Bearer $DURABLE_WORKFLOW_AUTH_TOKEN" "$endpoint/api/cluster/info")"
+            [[ "$(jq -r .version <<< "$info")" == "$version" ]]
+            if [[ "$role" == scopes ]]; then
+              jq -e '.worker_protocol.server_capabilities.cancellation_scopes
+                | .supported == true and .version == 1 and .request_command == "request_scope_cancellation"' <<< "$info" > /dev/null
+            else
+              jq -e '.worker_protocol.server_capabilities.cancellation_scopes.supported != true' <<< "$info" > /dev/null
+            fi
+            printf '%s=%s\n' "$variable" "$endpoint" >> "$GITHUB_ENV"
+          done
+      - name: Qualify workflow-requested scope cancellation
+        working-directory: sdk-php
+        run: |
+          set -euo pipefail
+          mkdir -p build/connected
+          DURABLE_WORKFLOW_RUNTIME_URL="$DURABLE_WORKFLOW_SCOPES_URL" connected-php-test scope \
+            | tee build/connected/scope-scenarios.log
+          # Every case must run: three child policies on 3.58.0 and the refusal on 3.57.0.
+          /usr/bin/python3 -I -S -B - build/connected/scope-results.xml <<'PY'
+          import sys, xml.etree.ElementTree as ElementTree
+          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
+          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
+          assert counts == {'tests': 4, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
+          PY
+      - name: Retain scope scenario results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: php-connected-native-scope-${{ github.sha }}
+          path: |
+            sdk-php/build/connected/scope-results.xml
+            sdk-php/build/connected/scope-scenarios.log
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Emit bounded published Native diagnostics
+        if: ${{ failure() && steps.scope-servers.outputs.started == 'true' }}
+        run: |
+          for role in scopes pre-scopes; do
+            docker logs --tail 100 "$SCOPE_RUNTIME_PREFIX-$role" 2>&1 || true
+          done
+      - name: Remove the published Native scope pair
+        if: ${{ always() && steps.scope-servers.outputs.started == 'true' }}
+        run: docker rm --force --volumes "$SCOPE_RUNTIME_PREFIX-scopes" "$SCOPE_RUNTIME_PREFIX-pre-scopes" || true
+
   target-branch-qualification:
     name: Target branch qualification
     if: ${{ always() && github.server_url == 'https://github.com' }}
@@ -1730,6 +1835,7 @@ jobs:
       - package-smoke
       - example-lock-audit
       - cooperative-integration
+      - native-scope-integration
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -1771,4 +1877,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification }}
         env:
           CONNECTED_RESULT: ${{ needs.cooperative-integration.result }}
-        run: test "$CONNECTED_RESULT" = success
+          SCOPE_RESULT: ${{ needs.native-scope-integration.result }}
+        run: |
+          test "$CONNECTED_RESULT" = success
+          test "$SCOPE_RESULT" = success

@@ -133,15 +133,24 @@ runs `CooperativeCancellationTest` plus the persisted memo restart case, retains
 the JUnit results and raw scenario histories for 90 days and
 removes the stack and images. The ordinary worker default is protocol 1.20.
 
-With the Native overlay, scope boundary cases use the explicit testing-only
-`native-scope-request.php` fixture to admit a request for their synthetic run.
-Server has no public per-scope request endpoint yet. Actual Server preparation,
-delivery and original-claim history paging must then preserve that request,
-deadline and preparation, including lost accepted replies. Duplicate Native
-admission keeps the original context. The fixture runs as UID/GID 1000 with
-bounded process time, and its source is mounted read-only in the isolated stack.
-These cases prove internal controls and canonical receipts. They do not enable
-Worker scope execution or qualify live scoped cleanup and replacement.
+The same dispatch also runs `Connected Native scope cancellation`, which
+qualifies workflow-requested scope cancellation (#705) on the immutable
+published Native images rather than a source overlay. It starts
+`durableworkflow/server@sha256:fed9099a…` (3.58.0, which advertises
+`cancellation_scopes` v1) and `durableworkflow/server@sha256:50e353f1…`
+(3.57.0), each alone on loopback with SQLite, checks each one's reported
+version and scope capability, and runs `NativeCancellationScopeTest` through
+the same pinned PHP runner with `DURABLE_WORKFLOW_SCOPES_URL` and
+`DURABLE_WORKFLOW_PRE_SCOPES_URL`. On 3.58.0 the workflow authors the real
+`request_scope_cancellation` command for each child policy (`try_cancel`,
+`wait_cancellation_completed`, `abandon`), and the scope's timer, activity and
+child stop before delivery while the parent continues. On 3.57.0 the Worker
+refuses the scope before anything is recorded. All four cases must run: a skip
+fails the job. The JUnit results and the scenario log are retained, and both
+containers are removed. The earlier testing-only `native-scope-request.php`
+stand-in, which admitted a request through the Laravel overlay before Server
+had a per-scope request command, is gone, along with the boundary cases that
+depended on it.
 
 The run/scope composition cases use the normal run cancellation API with the
 explicit scalar scope Worker opt-in. They interrupt either a timer or a running

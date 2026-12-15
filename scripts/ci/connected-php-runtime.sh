@@ -13,7 +13,7 @@ prefix="${CONNECTED_PHP_CONTAINER_PREFIX:-sdk-php-connected}"
 if [[ "$program" == connected-php-runtime.sh && "${1:-}" == setup ]]; then
     [[ "$#" == 1 ]]
     state="$(mktemp -d "$runner/published-cancellation.XXXXXXXX")"
-    mkdir "$state/home" "$state/cache" "$state/tmp" "$state/connected-bin" "$state/scope"
+    mkdir "$state/home" "$state/cache" "$state/tmp" "$state/connected-bin"
     mkdir -p "$source/build/consumer" "$source/vendor"
     [[ ! -L "$source/composer.lock" && "$(realpath -e "$source/vendor")" == "$source/vendor" ]]
     if [[ ! -e "$source/composer.lock" ]]; then printf '{}\n' > "$source/composer.lock"; fi
@@ -106,6 +106,7 @@ case "$program" in
         case "$1" in
             cancellation) suite=CooperativeCancellationTest; result=cooperative-results.xml ;;
             memo) suite=PortableMemoRestartTest; result=memo-restart-results.xml ;;
+            scope) suite=NativeCancellationScopeTest; result=scope-results.xml ;;
             *) exit 2 ;;
         esac
         network=host
@@ -114,10 +115,16 @@ case "$program" in
         mounts+=(--mount "type=bind,src=$output,dst=$output")
         variables+=(--env DURABLE_WORKFLOW_RUNTIME_URL --env DURABLE_WORKFLOW_AUTH_TOKEN
             --env DURABLE_WORKFLOW_COOPERATIVE_QUALIFICATION --env DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION)
-        if [[ "${DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION:-}" == 1 ]]; then
-            [[ -S "$state/scope/native.sock" ]]
-            mounts+=(--mount "type=bind,src=$state/scope,dst=$state/scope,readonly")
-            variables+=(--env "DURABLE_WORKFLOW_NATIVE_SCOPE_SOCKET=$state/scope/native.sock")
+        skips=()
+        if [[ "$suite" == NativeCancellationScopeTest ]]; then
+            # The published Native scope pair: one Server that advertises
+            # cancellation_scopes and one that refuses it, each on loopback.
+            # A case skipped for a missing endpoint fails the lane.
+            [[ "${DURABLE_WORKFLOW_SCOPES_URL:?}" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+            [[ "${DURABLE_WORKFLOW_PRE_SCOPES_URL:?}" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+            [[ "$DURABLE_WORKFLOW_SCOPES_URL" != "$DURABLE_WORKFLOW_PRE_SCOPES_URL" ]]
+            variables+=(--env DURABLE_WORKFLOW_SCOPES_URL --env DURABLE_WORKFLOW_PRE_SCOPES_URL)
+            skips=(--fail-on-skipped)
         fi
         if [[ "${DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION:-}" == 1 ]]; then
             binary="$state/rust-worker/target/debug/dw-polyglot-cancellation-activity"
@@ -136,7 +143,7 @@ case "$program" in
             mounts+=(--mount "type=bind,src=$cli,dst=$cli,readonly")
             variables+=(--env DURABLE_WORKFLOW_CANCELLATION_CLI_BINARY)
         fi
-        set -- vendor/bin/phpunit "tests/Integration/$suite.php" --display-warnings --fail-on-warning \
+        set -- vendor/bin/phpunit "tests/Integration/$suite.php" --display-warnings --fail-on-warning "${skips[@]}" \
             --do-not-cache-result --log-junit "$output/$result"
         ;;
     *) exit 2 ;;
