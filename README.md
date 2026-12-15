@@ -200,7 +200,7 @@ the Client's `workerProtocolVersion` to `'1.20'`, and construct the Worker with
 `enableCooperativeCancellation: true`. Enable `enablePreparedLocalActivities`
 for durable local callback admission, stop receipts and explicit local policies.
 Cancellation scopes turn on by themselves when the Server advertises
-`cancellation_scopes` version 1: `WorkflowContext::cancellationScope()` groups
+`cancellation_scopes` version 1 (Native 3.58.0 and later): `WorkflowContext::cancellationScope()` groups
 activities, timers and child workflows, and `CancellationScope::cancel()`
 cancels them while the workflow keeps running. See
 [cancel part of a workflow with a scope](docs/portal/build/workflows-activities.md#cancel-part-of-a-workflow-with-a-scope).
