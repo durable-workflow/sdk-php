@@ -91,7 +91,7 @@ jobs:
               raise RuntimeError("An exact trusted runner source is required")
           path="tests/smoke/command_key_cohort.py"
           raw=subprocess.check_output(["/usr/bin/git","--no-replace-objects","show",source+":"+path],timeout=10)
-          if hashlib.sha256(raw).hexdigest() != "fb0334dced85a883db1bf52237fd4e37cd778e29463341949ba5599d45c846c0":
+          if hashlib.sha256(raw).hexdigest() != "0f43297c50da2a858e21ce6123d3c8cd7ccaac55ad9df9f1716ba0cc36d3e0de":
               raise RuntimeError("The captured controller differs from its independently fixed digest")
           exec(compile(raw,path,"exec"),{"__name__":"__main__","__file__":str(Path.cwd()/path)})
           ' \
@@ -129,7 +129,7 @@ jobs:
               raise RuntimeError("An exact trusted runner source is required")
           path="tests/smoke/command_key_cohort.py"
           raw=subprocess.check_output(["/usr/bin/git","--no-replace-objects","show",source+":"+path],timeout=10)
-          if hashlib.sha256(raw).hexdigest() != "fb0334dced85a883db1bf52237fd4e37cd778e29463341949ba5599d45c846c0":
+          if hashlib.sha256(raw).hexdigest() != "0f43297c50da2a858e21ce6123d3c8cd7ccaac55ad9df9f1716ba0cc36d3e0de":
               raise RuntimeError("The captured controller differs from its independently fixed digest")
           exec(compile(raw,path,"exec"),{"__name__":"__main__","__file__":str(Path.cwd()/path)})
           ' \
@@ -156,7 +156,7 @@ jobs:
               raise RuntimeError("An exact trusted runner source is required")
           path="tests/smoke/command_key_cohort.py"
           raw=subprocess.check_output(["/usr/bin/git","--no-replace-objects","show",source+":"+path],timeout=10)
-          if hashlib.sha256(raw).hexdigest() != "fb0334dced85a883db1bf52237fd4e37cd778e29463341949ba5599d45c846c0":
+          if hashlib.sha256(raw).hexdigest() != "0f43297c50da2a858e21ce6123d3c8cd7ccaac55ad9df9f1716ba0cc36d3e0de":
               raise RuntimeError("The captured controller differs from its independently fixed digest")
           exec(compile(raw,path,"exec"),{"__name__":"__main__","__file__":str(Path.cwd()/path)})
           ' \

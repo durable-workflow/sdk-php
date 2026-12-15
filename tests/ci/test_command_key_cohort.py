@@ -25,7 +25,7 @@ ROOT = Path("/run/sdk-php-command-keys.abcdef")
 
 def runtime():
     return {"Id": IDENTITY, "Image": SUPPLY["server_config"], "State": {"Running": True},
-            "Config": {"Image": "durableworkflow/server@" + SUPPLY["server_index"],
+            "Config": {"Image": "ghcr.io/durable-workflow/server@" + SUPPLY["server_index"],
                        "Labels": {"org.opencontainers.image.revision": SUPPLY["server_source"]}},
             "HostConfig": {"ReadonlyRootfs": True, "Privileged": False, "Binds": None,
                            "Init": True, "CapDrop": ["ALL"], "CapAdd": None,

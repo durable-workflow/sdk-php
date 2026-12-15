@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       server_image:
-        description: Immutable durableworkflow/server@sha256 digest
+        description: Immutable ghcr.io/durable-workflow/server@sha256 digest
         required: true
         type: string
       php_version:
@@ -55,7 +55,7 @@ jobs:
       - name: Require exact published identities
         run: |
           set -euo pipefail
-          [[ "$DW_PUBLISHED_SERVER_IMAGE" =~ ^durableworkflow/server@sha256:[0-9a-f]{64}$ ]]
+          [[ "$DW_PUBLISHED_SERVER_IMAGE" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
           [[ "$SERVER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           for version in "$PHP_SDK_VERSION" "$PYTHON_SDK_VERSION" "$RUST_SDK_VERSION" "$CLI_VERSION"; do
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]]

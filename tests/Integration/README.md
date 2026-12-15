@@ -13,7 +13,7 @@ directory containing an ordinary Composer installation of the SDK. Do not use
 a path repository or source override for published-package acceptance.
 
 ```sh
-export DW_PUBLISHED_SERVER_IMAGE=durableworkflow/server@sha256:<published-digest>
+export DW_PUBLISHED_SERVER_IMAGE=ghcr.io/durable-workflow/server@sha256:<published-digest>
 export DW_HAPROXY_IMAGE=haproxy@sha256:<published-digest>
 export DW_SDK_CONSUMER_PATH=/absolute/path/to/composer-consumer
 export COMPOSE_PROJECT_NAME=php-claimed-task-qualification
@@ -129,7 +129,7 @@ autoloader for post-release validation.
 
 The CI workflow accepts `cooperative_qualification=true`. The `Connected
 cooperative cancellation` job starts the published Native image
-`durableworkflow/server@sha256:fed9099a…` (3.58.0) alone on loopback with
+`ghcr.io/durable-workflow/server@sha256:fed9099a…` (3.58.0) alone on loopback with
 SQLite, checks its reported version, protocol 1.20, `cooperative_cancellation`
 and `activity_cancellation_acknowledgement`, and runs `CooperativeCancellationTest`
 plus the persisted memo restart case with
@@ -148,8 +148,8 @@ durable-workflow/server#1821).
 The same dispatch also runs `Connected Native scope cancellation`, which
 qualifies workflow-requested scope cancellation (#705) on the immutable
 published Native images rather than a source overlay. It starts
-`durableworkflow/server@sha256:fed9099a…` (3.58.0, which advertises
-`cancellation_scopes` v1) and `durableworkflow/server@sha256:50e353f1…`
+`ghcr.io/durable-workflow/server@sha256:fed9099a…` (3.58.0, which advertises
+`cancellation_scopes` v1) and `ghcr.io/durable-workflow/server@sha256:50e353f1…`
 (3.57.0), each alone on loopback with SQLite, checks each one's reported
 version and scope capability, and runs `NativeCancellationScopeTest` through
 the same pinned PHP runner with `DURABLE_WORKFLOW_SCOPES_URL` and

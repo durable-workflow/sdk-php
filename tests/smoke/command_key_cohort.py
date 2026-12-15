@@ -69,7 +69,7 @@ def stage_inventory(root, expected, root_identity, closure, supply, approved_fix
 def selected_image(record, supply, role):
     configuration = supply[role + "_config"]
     index = supply[role + "_index"]
-    repository = "durableworkflow/server" if role == "server" else "php"
+    repository = "ghcr.io/durable-workflow/server" if role == "server" else "php"
     require(record["Config"]["Image"] == repository + "@" + index,
             "The fixture must select its exact public image index")
     descriptor = record.get("ImageManifestDescriptor")
@@ -174,7 +174,7 @@ def php_consumer_arguments(root, supply):
 
 def prepare_containers(resources, supply, token, root):
     try:
-        server_image = "durableworkflow/server@" + supply["server_index"]
+        server_image = "ghcr.io/durable-workflow/server@" + supply["server_index"]
         native = resources.pull(server_image, supply["server_config"])
         require(native["Config"]["Labels"].get("org.opencontainers.image.revision") == supply["server_source"],
                 "The selected native source differs")

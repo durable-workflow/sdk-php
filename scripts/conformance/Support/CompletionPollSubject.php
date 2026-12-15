@@ -124,7 +124,7 @@ final class CompletionPollSubject
             }
         }
         if (!is_string($data['server_image'])
-            || preg_match('~\A(?:ghcr\.io/durable-workflow/server|durableworkflow/server)@sha256:[a-f0-9]{64}\z~', $data['server_image']) !== 1
+            || preg_match('~\Aghcr\.io/durable-workflow/server@sha256:[a-f0-9]{64}\z~', $data['server_image']) !== 1
             || !is_string($data['namespace']) || preg_match('/\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $data['namespace']) !== 1
             || !in_array($data['scenario'], self::SCENARIOS, true)
             || !is_int($data['deadline_seconds']) || $data['deadline_seconds'] < 15 || $data['deadline_seconds'] > 120) {

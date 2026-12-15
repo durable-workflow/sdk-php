@@ -103,7 +103,7 @@ class Containers:
         return record
 
     def pull(self, image, configuration):
-        require(re.fullmatch(r"(?:php|durableworkflow/server)@sha256:[0-9a-f]{64}", image) is not None,
+        require(re.fullmatch(r"(?:php|ghcr\.io/durable-workflow/server)@sha256:[0-9a-f]{64}", image) is not None,
                 "An exact public fixture image is required")
         require(self.command(["pull", "--platform", "linux/amd64", image], timeout=180).returncode == 0,
                 "The selected public fixture image could not be pulled")
