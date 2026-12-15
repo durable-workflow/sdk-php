@@ -1570,10 +1570,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/connected/polyglot-evidence
-          connected-php-test cancellation | tee build/connected/cooperative-scenarios.log
-          connected-php-test memo
-          # Every scenario must run; only the mixed cascade may skip, when
-          # no Python and Rust candidates were selected.
+          # Run both suites before judging either, so one result never hides
+          # the other.
+          connected-php-test cancellation | tee build/connected/cooperative-scenarios.log || true
+          connected-php-test memo || true
+          # Every scenario must run and pass; only the mixed cascade may
+          # skip, when no Python and Rust candidates were selected.
           /usr/bin/python3 -I -S -B - build/connected/cooperative-results.xml build/connected/memo-restart-results.xml <<'PY'
           import os, sys, xml.etree.ElementTree as ElementTree
           optional = set() if os.environ.get('DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION') == '1' else {
