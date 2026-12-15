@@ -1565,6 +1565,10 @@ jobs:
             and .worker_protocol.server_capabilities.cooperative_cancellation == true
             and .worker_protocol.server_capabilities.activity_cancellation_acknowledgement == true' <<< "$info" > /dev/null
           printf 'DURABLE_WORKFLOW_RUNTIME_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
+          # The judge allows a prepared-local scenario to skip only when this
+          # Server does not advertise the capability it needs.
+          jq '.worker_protocol.server_capabilities | {prepared_local_activities, prepared_local_activity_groups}' \
+            <<< "$info" > sdk-php/build/cooperative-server-capabilities.json
       - name: Qualify cooperative worker behavior against the Server
         working-directory: sdk-php
         run: |
@@ -1574,17 +1578,35 @@ jobs:
           # the other.
           connected-php-test cancellation | tee build/connected/cooperative-scenarios.log || true
           connected-php-test memo || true
-          # Every scenario must run and pass; only the mixed cascade may
-          # skip, when no Python and Rust candidates were selected.
-          /usr/bin/python3 -I -S -B - build/connected/cooperative-results.xml build/connected/memo-restart-results.xml <<'PY'
-          import os, sys, xml.etree.ElementTree as ElementTree
-          optional = set() if os.environ.get('DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION') == '1' else {
-              'testPolyglotCascadeRecoversPhpCleanupWithinOriginalThirtySeconds'}
-          for path in sys.argv[1:]:
+          # Every scenario must run and pass. The mixed cascade may skip when
+          # no Python and Rust candidates were selected. A prepared-local
+          # scenario may skip only when the Server's cluster info does not
+          # advertise the capability it needs.
+          /usr/bin/python3 -I -S -B - build/cooperative-server-capabilities.json \
+            build/connected/cooperative-results.xml build/connected/memo-restart-results.xml <<'PY'
+          import json, os, sys, xml.etree.ElementTree as ElementTree
+          with open(sys.argv[1], encoding='utf-8') as handle:
+              advertised = json.load(handle)
+          optional = {} if os.environ.get('DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION') == '1' else {
+              'testPolyglotCascadeRecoversPhpCleanupWithinOriginalThirtySeconds': 'no mixed-language candidates'}
+          prepared = {
+              'testRunCancellationResumesInheritedScopedCleanupBeforeRootDelivery': 'prepared_local_activities',
+              'testPreparedLocalStopReceiptAndCleanupUseBackendAttempts': 'prepared_local_activities',
+              'testPreparedCleanupResumesAfterWorkerSigkillWithinOriginalThirtySeconds': 'prepared_local_activities',
+              'testPreparedGroupStopsBothMembersAndReplaysCleanupWithinOriginalDeadline': 'prepared_local_activities',
+              'testPolyglotCascadeRecoversPhpCleanupWithinOriginalThirtySeconds': 'prepared_local_activities',
+          }
+          if advertised.get('prepared_local_activities') is True:
+              prepared['testPreparedGroupStopsBothMembersAndReplaysCleanupWithinOriginalDeadline'] = 'prepared_local_activity_groups'
+          for method, capability in prepared.items():
+              if method not in optional and advertised.get(capability) is not True:
+                  optional[method] = capability + ' not advertised'
+          print('Skips allowed:', json.dumps(optional, sort_keys=True))
+          for path in sys.argv[2:]:
               cases = list(ElementTree.parse(path).getroot().iter('testcase'))
               assert cases, path
               skipped = [case.get('name') for case in cases if case.find('skipped') is not None]
-              assert set(skipped) <= optional, (path, skipped)
+              assert all(name.split(' with data set ')[0] in optional for name in skipped), (path, skipped)
               failed = [case.get('name') for case in cases if case.find('failure') is not None or case.find('error') is not None]
               assert not failed, (path, failed)
           PY
