@@ -127,11 +127,23 @@ finished. `RUNTIME_SDK_AUTOLOAD` can select a clean installed consumer's Compose
 autoloader for post-release validation.
 ## Cooperative cancellation source qualification
 
-The CI workflow accepts `cooperative_qualification=true` with an exact public
-`server_commit` SHA. It builds that source in an isolated MySQL/Redis stack,
-runs `CooperativeCancellationTest` plus the persisted memo restart case, retains
-the JUnit results and raw scenario histories for 90 days and
-removes the stack and images. The ordinary worker default is protocol 1.20.
+The CI workflow accepts `cooperative_qualification=true`. The `Connected
+cooperative cancellation` job starts the published Native image
+`durableworkflow/server@sha256:fed9099a…` (3.58.0) alone on loopback with
+SQLite, checks its reported version, protocol 1.20, `cooperative_cancellation`
+and `activity_cancellation_acknowledgement`, and runs `CooperativeCancellationTest`
+plus the persisted memo restart case with
+`DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION=1`. Only the mixed-language case
+may skip, when no Python and Rust candidates are given. It retains the JUnit
+results and raw scenario histories for 90 days and removes the container. The
+ordinary worker default is protocol 1.20.
+
+This job used to build a historical Laravel Server commit from source.
+Every such commit pins Workflow 2.15.x, which Composer refuses for security
+advisories, so the job moved to published Native (#710). On Native 3.58.0 most
+cooperative cleanup scenarios fail: Native refuses local activity commands in
+cooperative cleanup (`cancellation_cleanup_command_not_available`,
+durable-workflow/server#1821).
 
 The same dispatch also runs `Connected Native scope cancellation`, which
 qualifies workflow-requested scope cancellation (#705) on the immutable
@@ -174,7 +186,7 @@ The local cases use a 60-second callback, request cancellation while it is activ
 and require canonical cleanup in less than ten seconds. They verify that both
 callback and relay processes stop and that no late return marker appears.
 
-With an exact `native_commit` overlay, the prepared group cases require explicit
+The prepared group cases require explicit
 `prepared_local_activity_groups` discovery. They admit two local members before
 either callback starts, cancel both blocked callbacks without application
 heartbeats and run a two-member shielded cleanup group. The cold case sends
@@ -186,7 +198,7 @@ events. This source qualification does not replace the published mixed-language
 cancellation cascade gate.
 
 The optional `python_commit` and `rust_commit` inputs must both be exact public
-Source SHAs and require the Native overlay. They build an actual Python child
+Source SHAs. They build an actual Python child
 worker and Rust activity consumer alongside the PHP worker. The mixed case
 starts the child and a prepared PHP local activity together, waits for both
 callbacks to enter, then requests cancellation with a 30-second budget. It
@@ -204,11 +216,6 @@ workflow Fibers. Delivery must yield the identical value after replacement.
 After prepared cleanup completes, the value must match that committed outcome's
 timestamp and the original deadline, with positive remaining time. The retained
 observations separate deterministic workflow time from runtime authority time.
-
-The optional `cli_commit` input requires both language candidates and the Native
-overlay. It runs the exact CLI against the final real cascade in JSON and human
-formats. JSON must preserve Server's view, and the human output must show the
-root, both runs, stop receipts, cleanup outcome and worker recovery.
 
 The Rust consumer's published dependency is replaced by the exact Source
 checkout in this qualification. Provenance retains each selected source commit, the actual
