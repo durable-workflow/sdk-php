@@ -88,7 +88,9 @@ final class NativeCancellationScopeTest extends TestCase
         $kinds = array_column($client->workflowHistory($queue, $handle->selectedRunId, 500)['events'], 'event_type');
         self::assertNotContains('CancellationScopeOpened', $kinds);
         self::assertNotContains('ChildWorkflowScheduled', $kinds);
-        self::assertSame('running', strtolower((string) $handle->describe()->status));
+        // Nothing was recorded, so the run is still open: Native reports it pending
+        // in the running bucket until a workflow task completes.
+        self::assertSame('running', strtolower((string) $handle->describe()->statusBucket));
         $handle->terminateSelectedRun('scope refusal check complete');
         unlink($log);
     }
@@ -129,8 +131,12 @@ final class NativeCancellationScopeTest extends TestCase
             $worker = new Worker($this->connect(), $queue,
                 workerId: $queue.'-'.$role.'-'.getmypid(), enableCooperativeCancellation: true,
                 diagnosticListener: static function (string $event, array $context) use ($log): void {
-                    if ($log !== null && in_array($event, ['worker.claim_aborted', 'worker.task_failed'], true)) {
-                        file_put_contents($log, json_encode(['event' => $event, 'message' => $context['message'] ?? null])."\n", FILE_APPEND);
+                    if ($log !== null && in_array($event, ['worker.claim_aborted', 'worker.task_failed', 'worker.handler_failed'], true)) {
+                        // An opening refused by the worker surfaces as a failed workflow handler
+                        // whose exception carries the reason.
+                        $exception = $context['exception'] ?? null;
+                        $message = $context['message'] ?? ($exception instanceof \Throwable ? $exception->getMessage() : null);
+                        file_put_contents($log, json_encode(['event' => $event, 'message' => $message])."\n", FILE_APPEND);
                     }
                 });
             if ($role === 'workflows') {
