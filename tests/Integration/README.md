@@ -133,8 +133,15 @@ cooperative cancellation` job starts the published Native image
 SQLite, checks its reported version, protocol 1.20, `cooperative_cancellation`
 and `activity_cancellation_acknowledgement`, and runs `CooperativeCancellationTest`
 plus the persisted memo restart case with
-`DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION=1`. Only the mixed-language case
-may skip, when no Python and Rust candidates are given. It retains the JUnit
+`DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION=1`. The mixed-language case may
+skip when no Python and Rust candidates are given. The prepared-local cases
+(run and scope composition, prepared stop receipts, prepared cleanup after a
+SIGKILL, prepared groups and the mixed cascade) skip when the Server's cluster
+info does not advertise `prepared_local_activities` (or
+`prepared_local_activity_groups` for the group case). The job allows those
+skips only when the cluster info it captured at startup lacks that capability.
+Native does not serve prepared local activities yet (durable-workflow/server#1824).
+Any other skip, and any failure, fails the job. It retains the JUnit
 results and raw scenario histories for 90 days and removes the container. The
 ordinary worker default is protocol 1.20.
 

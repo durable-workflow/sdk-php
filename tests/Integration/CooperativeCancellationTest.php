@@ -233,21 +233,25 @@ final class CooperativeCancellationTest extends TestCase
                         $context->deferChildWorkflow('tests.php-scope-child'),
                     ];
                 });
-                $results = $context->all($leaves);
+                // The scoped child is awaited in its own child-only barrier:
+                // Native does not yet admit a child in a mixed all() group
+                // (durable-workflow/server#1826).
+                $results = $context->all([$leaves[0], $leaves[1]]);
+                $results[] = $context->all([$leaves[2]])[0];
                 $results[] = $context->activity('tests.php-scope-leaf', ['root']);
                 return $results;
             });
             $worker->registerWorkflow('tests.php-scope-child', static fn (WorkflowContext $_context): string => 'child');
             $worker->registerActivity('tests.php-scope-leaf', static fn (ActivityContext $_context, string $value): string => $value);
-            $client->registerWorker($owner, $queue, ['tests.php-scope-authoring', 'tests.php-scope-child'], ['tests.php-scope-leaf'],
-                capabilities: ['query_tasks', 'workflow_updates', 'durable_history_replay', 'graceful_shutdown',
-                    'message_streams', 'memo_upserts', 'typed_search_attributes', 'durable_selection', 'local_activities',
-                    'worker_sessions', 'sticky_execution', 'cross_kind_poll_wake', 'cooperative_cancellation'],
-                workflowCommandContracts: $worker->contracts()['workflow_commands'], capabilityManifest: [
-                    ...CapabilityManifest::portableWorkerAffinity(),
-                    'cooperative_cancellation' => ['supported' => true, 'minimum_protocol_version' => '1.20',
-                        'implementation' => 'authored_call_canonical_delivery'],
-                ]);
+            // The fixture drives tick() itself, so it registers as run() does:
+            // the Worker's own registration, with its capabilities, then the
+            // receipt. The Worker learns the Server's cancellation_scopes
+            // capability and its registration token from the receipt; the
+            // Server requires the token on every lease request.
+            $worker->validate();
+            $registration = (new \ReflectionMethod($worker, 'registerWithRetry'))->invoke($worker);
+            self::assertIsArray($registration);
+            (new \ReflectionMethod($worker, 'establishRegistration'))->invoke($worker, $registration);
             $registeredOwners[$owner] = true;
             return $worker;
         };
@@ -314,6 +318,8 @@ final class CooperativeCancellationTest extends TestCase
         if (getenv('DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION') !== '1') {
             self::markTestSkipped('Run and scope composition requires the exact Native source overlay.');
         }
+        // The scoped work and cleanup are prepared local activities.
+        $this->requireServerCapability('prepared_local_activities');
         $queue = $this->queue('run-scope');
         $client = $this->client();
         [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true,
@@ -628,7 +634,20 @@ final class CooperativeCancellationTest extends TestCase
             && getenv('DURABLE_WORKFLOW_PUBLISHED_CANCELLATION_QUALIFICATION') !== '1') {
             self::markTestSkipped('Prepared local qualification requires a selected runtime with prepared-local support.');
         }
-        self::assertTrue($this->client()->clusterInfo()->raw['worker_protocol']['server_capabilities']['prepared_local_activities'] ?? false);
+        $this->requireServerCapability('prepared_local_activities');
+    }
+
+    /**
+     * A prepared-local scenario runs only on a Server that advertises the
+     * capability. The connected lane allows this skip only when the cluster
+     * info it captured at startup lacks the capability.
+     */
+    private function requireServerCapability(string $capability): void
+    {
+        $capabilities = $this->client()->clusterInfo()->raw['worker_protocol']['server_capabilities'] ?? [];
+        if (($capabilities[$capability] ?? false) !== true) {
+            self::markTestSkipped('The Server does not advertise '.$capability.'.');
+        }
     }
 
     public function testPolyglotCascadeRecoversPhpCleanupWithinOriginalThirtySeconds(): void
@@ -934,7 +953,7 @@ final class CooperativeCancellationTest extends TestCase
     public function testPreparedGroupStopsBothMembersAndReplaysCleanupWithinOriginalDeadline(bool $killDuringCleanup): void
     {
         $this->requirePreparedLocalSource();
-        self::assertTrue($this->client()->clusterInfo()->raw['worker_protocol']['server_capabilities']['prepared_local_activity_groups'] ?? false);
+        $this->requireServerCapability('prepared_local_activity_groups');
         $queue = $this->queue('prepared-group');
         $client = $this->client();
         [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, blockCleanup: $killDuringCleanup, preparedLocal: true);
@@ -1270,6 +1289,10 @@ final class CooperativeCancellationTest extends TestCase
                         self::assertSame($reports[0]['reply']['history_event_id'], $reports[1]['reply']['history_event_id']);
                     }
                 }
+                // The duplicate report comes from the original owner, so it
+                // proves that owner's registration token as the worker did.
+                $client->setLeaseRegistrationToken($fence['lease_owner'],
+                    (string) file_get_contents($this->directory.'/remote-owner-registration-token'));
                 $duplicate = $client->acknowledgeActivityCancellation($fence['task_id'], $fence['activity_attempt_id'],
                     $fence['lease_owner'], $receipt['request_id']);
                 self::assertTrue($duplicate['acknowledged']);
@@ -2326,10 +2349,13 @@ final class RemoteOwnerObservationTransport implements \DurableWorkflow\Transpor
     public function supportsBoundedRequests(): bool { return $this->inner->supportsBoundedRequests(); }
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
-        return $this->inner->send($method, $uri, $headers, $body);
+        return $this->retainRegistrationToken($uri, $this->inner->send($method, $uri, $headers, $body));
     }
     public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
     {
+        if (str_ends_with($uri, '/worker/register')) {
+            return $this->retainRegistrationToken($uri, $this->inner->sendBounded($method, $uri, $headers, $body, $timeoutSeconds));
+        }
         $stopReport = $this->receiptFault !== null && str_ends_with($uri, '/acknowledge-cancellation');
         if ($stopReport && !$this->receiptFaultInjected && $this->receiptFault === 'connection') {
             $this->receiptFaultInjected = true;
@@ -2348,6 +2374,21 @@ final class RemoteOwnerObservationTransport implements \DurableWorkflow\Transpor
         if (!$this->notified && str_ends_with($uri, '/worker/heartbeat') && ($reply['acknowledged'] ?? false) === true) {
             $this->notified = true;
             ($this->notify)('owner-heartbeat');
+        }
+        return $reply;
+    }
+
+    /**
+     * The owner's lease requests carry its registration token, which only
+     * this worker received. The test's own stop report, sent as the original
+     * owner, must present the same credential.
+     */
+    private function retainRegistrationToken(string $uri, ?array $reply): ?array
+    {
+        if ($this->directory !== null && str_ends_with($uri, '/worker/register')
+            && is_string($reply['registration_token'] ?? null)) {
+            file_put_contents($this->directory.'/remote-owner-registration-token', $reply['registration_token']);
+            chmod($this->directory.'/remote-owner-registration-token', 0600);
         }
         return $reply;
     }
