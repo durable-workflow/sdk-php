@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.58.0] - 2026-12-15
+
+Cancellation scopes turn on for workers with cooperative cancellation when
+the Server advertises `cancellation_scopes` version 1. Native 3.58.0 is the
+first published release that does.
+
 ### Added
 
 - Cancellation scopes (sdk-php#702, durable-workflow/server#1800). When the
@@ -2907,7 +2913,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.57.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.58.0...HEAD
+[3.58.0]: https://github.com/durable-workflow/sdk-php/compare/3.57.0...3.58.0
 [3.57.0]: https://github.com/durable-workflow/sdk-php/compare/3.56.0...3.57.0
 [3.56.0]: https://github.com/durable-workflow/sdk-php/compare/3.55.1...3.56.0
 [3.55.1]: https://github.com/durable-workflow/sdk-php/compare/3.55.0...3.55.1
