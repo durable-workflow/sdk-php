@@ -6,6 +6,18 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Update handlers can cancel a cancellation scope (sdk-php#704).
+  `QueryContext::cancellationScopeId()` names the scope of the operation the
+  run is waiting on. `QueryContext::requestScopeCancellation()` sends
+  `request_scope_cancellation` in the same completion as the update's
+  `complete_update`, and the Server delivers it on a later workflow task. A
+  failed update commits no request, and query handlers stay read-only.
+- Replay leaves a scope request that an update made out of the workflow's
+  authored commands. It recognises the request by the update's workflow task
+  in history.
+
 ## [3.58.1] - 2026-12-16
 
 ### Fixed

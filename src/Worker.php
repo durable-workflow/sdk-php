@@ -2630,7 +2630,7 @@ final class Worker
                     $this->client->observabilityContextAvailable()),
                 function () use ($task, $history, $workflowType, $updateId, &$messageStreamCursors, &$messageStreamWaits, &$selectionChildAwait, &$conditionClockConfirmation): array {
                     if ($updateId !== null && $updateId !== '') {
-                        $commands = [$this->executeUpdate($workflowType, $updateId, $history, $task)];
+                        $commands = $this->executeUpdate($workflowType, $updateId, $history, $task);
                     } else {
                         $handler = $this->workflows[$workflowType] ?? null;
                         if ($handler === null) {
@@ -5888,7 +5888,7 @@ final class Worker
     /**
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
-     * @return array<string, mixed>
+     * @return list<array<string, mixed>> The update's scope requests, then its outcome.
      */
     private function executeUpdate(string $workflowType, string $updateId, array $history, array $task): array
     {
@@ -5906,13 +5906,13 @@ final class Worker
         $updateName = (string) ($accepted['update_name'] ?? $task['update_name'] ?? '');
         $handler = $this->updates[$workflowType][$updateName] ?? null;
         if ($handler === null) {
-            return [
+            return [[
                 'type' => 'fail_update',
                 'update_id' => $updateId,
                 'message' => "No update handler is registered for {$workflowType}.{$updateName}.",
                 'exception_type' => 'UnknownUpdate',
                 'non_retryable' => true,
-            ];
+            ]];
         }
         $context = new QueryContext(
             (string) ($task['workflow_id'] ?? ''),
@@ -5920,6 +5920,8 @@ final class Worker
             $history,
             $task,
         );
+        // sdk-php#704: an update handler may cancel a scope in its completion.
+        $context->allowScopeRequests($this->cancellationScopesEnabled() && $this->cancellationScopeCapability !== null);
         $bound = false;
         try {
             $arguments = $this->bindUpdateArguments(
@@ -5927,11 +5929,19 @@ final class Worker
             );
             $bound = true;
 
-            return [
+            $outcome = [
                 'type' => 'complete_update',
                 'update_id' => $updateId,
                 'result' => $this->client->payloadCodec()->envelope($handler($context, ...$arguments)),
             ];
+            // Scope requests precede the outcome: the Server records each at
+            // the next authored sequence and the update outcome after them.
+            $requests = array_map(
+                fn (WorkflowCommand $request): array => $request->toWire($this->client->payloadCodec(), $this->taskQueue),
+                $context->scopeRequests(),
+            );
+
+            return [...$requests, $outcome];
         } catch (Throwable $exception) {
             if (!$bound) {
                 // Caller input, not a worker fault: settle the update with fixed text and keep the run moving.
@@ -5939,7 +5949,7 @@ final class Worker
             }
             $this->handlerFailure('update', "{$workflowType}.{$updateName}", $exception);
 
-            return [
+            return [[
                 'type' => 'fail_update',
                 'update_id' => $updateId,
                 'message' => match (true) {
@@ -5950,7 +5960,7 @@ final class Worker
                 'exception_type' => $exception instanceof UpdateArgumentDecodeFailed
                     ? UpdateArgumentDecodeFailed::REASON : $exception::class,
                 'non_retryable' => true,
-            ];
+            ]];
         }
     }
 

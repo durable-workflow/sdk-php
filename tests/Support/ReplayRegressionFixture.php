@@ -286,8 +286,9 @@ final class ReplayRegressionFixture
             throw new RuntimeException("{$identity}.history must not be empty.");
         }
 
-        if ($workflowType === NativeCancellationScopeScenario::PARENT) {
-            $commands = NativeCancellationScopeScenario::replay($history, $input, is_array($workflow['task'] ?? null) ? $workflow['task'] : []);
+        if (in_array($workflowType, [NativeCancellationScopeScenario::PARENT, NativeCancellationScopeScenario::UPDATED], true)) {
+            $commands = NativeCancellationScopeScenario::replay($history, $input,
+                ['workflow_type' => $workflowType, ...(is_array($workflow['task'] ?? null) ? $workflow['task'] : [])]);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;

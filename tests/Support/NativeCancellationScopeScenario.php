@@ -8,6 +8,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\CancellationScopeCapability;
+use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use RuntimeException;
@@ -22,6 +23,11 @@ final class NativeCancellationScopeScenario
 {
     public const PARENT = 'golden.native-scope-parent';
 
+    /** sdk-php#704: an update handler cancels the scope the run waits in. */
+    public const UPDATED = 'golden.native-scope-update';
+
+    public const STOP_UPDATE = 'stop';
+
     /**
      * @param list<array<string, mixed>> $history
      * @param list<mixed> $input
@@ -34,7 +40,8 @@ final class NativeCancellationScopeScenario
             throw new RuntimeException('A Native scope fixture names its recorded workflow_id and run_id in workflow.task.');
         }
         $codec = new AvroPayloadCodec();
-        $result = (new Replayer($codec))->replay(self::parent(...), $history, $input, 'regression-corpus', $task,
+        $workflow = ($task['workflow_type'] ?? self::PARENT) === self::UPDATED ? self::updated(...) : self::parent(...);
+        $result = (new Replayer($codec))->replay($workflow, $history, $input, 'regression-corpus', $task,
             allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true,
             prepareCancellationScopeDelivery: true, cancellationScopes: CancellationScopeCapability::version1());
         $commands = [];
@@ -80,5 +87,40 @@ final class NativeCancellationScopeScenario
         $events[] = $context->activity('scope.after');
 
         return $events;
+    }
+
+    /**
+     * The scope waits on a slow activity until an update cancels it; the
+     * workflow catches the scoped cancellation and continues.
+     *
+     * @return list<string>
+     */
+    public static function updated(WorkflowContext $context): array
+    {
+        $events = [];
+        try {
+            $events[] = $context->cancellationScope(static function (CancellationScope $scope) use ($context, &$events): string {
+                $events[] = 'scope opened';
+
+                return $context->activity('scope.slow', [], ['start_to_close_timeout' => 300]);
+            });
+        } catch (WorkflowCancelled $cancelled) {
+            $events[] = 'cancelled: '.$cancelled->getMessage();
+        }
+        $events[] = $context->activity('scope.after');
+
+        return $events;
+    }
+
+    /** The update: cancel the scope of the operation the run waits on, and name it. */
+    public static function stop(QueryContext $context): string
+    {
+        $scopeId = $context->cancellationScopeId();
+        if ($scopeId === null) {
+            throw new RuntimeException('The run is not waiting inside a scope.');
+        }
+        $context->requestScopeCancellation($scopeId, 'the stop update arrived', 30);
+
+        return $scopeId;
     }
 }

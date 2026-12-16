@@ -614,13 +614,46 @@ $context->activity('order.notify', [$orderId]);
 - Run cancellation (`requestCancellation()`) still reaches every unshielded
   scope. Scopes belong to one run: a continued run starts with none.
 - Signal and condition waits, local activities and activities with the
-  `Abandon` policy cannot join a scope. Create them outside the scope. Update
-  and query handlers cannot cancel a scope.
+  `Abandon` policy cannot join a scope. Create them outside the scope.
+- An update handler can cancel a scope; a query handler cannot. See below.
 
 Scopes need a worker with `enableCooperativeCancellation: true` and a Server
 that advertises `server_capabilities.cancellation_scopes` version 1. Without
 it, the workflow task fails with `cancellation_scope_execution_not_supported`
 and nothing is recorded, so the run continues once the Server is upgraded.
+
+### Cancel a scope from an update
+
+An update handler receives the run's committed state as a `QueryContext`.
+`cancellationScopeId()` names the scope of the operation the run is waiting
+on, or returns `null` when that operation runs outside every scope.
+`requestScopeCancellation()` cancels a scope this run opened:
+
+```php
+use DurableWorkflow\Worker\QueryContext;
+
+$worker->registerUpdate('order.workflow', 'stopShipping', static function (QueryContext $context): ?string {
+    $scopeId = $context->cancellationScopeId();
+    if ($scopeId !== null) {
+        $context->requestScopeCancellation($scopeId, 'the customer cancelled shipping', 30);
+    }
+
+    return $scopeId;
+});
+```
+
+- The request is committed with the update's `complete_update`, in the same
+  workflow task completion. If the handler throws, the update fails and no
+  request is committed.
+- The Server delivers the cancellation on a later workflow task, exactly as for
+  `CancellationScope::cancel()`: the await inside the scope throws
+  `WorkflowCancelled`.
+- Replay recognises the request as the update's, not the workflow's, so the
+  workflow code doesn't author it.
+- A query handler that calls `requestScopeCancellation()` gets a
+  `LogicException`; queries stay read-only. Without a Server that advertises
+  `cancellation_scopes` version 1, the call throws
+  `cancellation_scope_execution_not_supported` and the update fails.
 
 ## Compensate completed work with a saga
 
