@@ -107,7 +107,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /** Worker lease requests that carry the lease owner's registration token. */
     private const LEASE_REQUEST_PATH = '~\A/worker/(?:workflow|activity|query|update-validation)-tasks/[^/]+/'
         .'(?:complete|fail|heartbeat|history|deliver-cancellation|cancellation-scopes/(?:open|prepare|deliver|checkpoint)'
-        .'|renew-lease|acknowledge-cancellation|continuation/(?:history|complete)|approve|reject)\z~';
+        .'|renew-lease|acknowledge-cancellation|continuation/(?:history|complete)|approve|reject'
+        .'|local-activities/(?:prepare|recover|checkpoint|checkpoint-group|[^/]+/(?:control|heartbeat|outcome|acknowledge-cancellation)))\z~';
 
 
     /** Default request bound for listAllWorkers(): 5,000 registrations at the native page size. */

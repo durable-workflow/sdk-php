@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Prepared local activities send the lease owner's `registration_token` on
+  the `local-activities` routes: prepare, recover, checkpoint,
+  checkpoint-group, and each attempt's control, heartbeat, outcome and
+  acknowledge-cancellation (durable-workflow/server#1827). Native refuses a
+  prepared request without the token with `409 lease_credential_mismatch`.
+
 ## [3.58.0] - 2026-12-15
 
 Cancellation scopes turn on for workers with cooperative cancellation when
