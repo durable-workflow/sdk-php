@@ -389,7 +389,8 @@ final class Replayer
         // sdk-php#434: the applied-only signal marker is transparent to the
         // authored command sequence; only its position selects the view.
         $steps = $this->recordedSteps($history, $strictSequences, $scopes);
-        $signalMarkerSequences = AppliedSignals::markerSequences($history);
+        // Update-authored scope requests are transparent to the body too (sdk-php#704).
+        $signalMarkerSequences = AppliedSignals::markerSequences($history) + self::updateScopeRequestSequences($history);
         $appliedSignals = AppliedSignals::fromHistory($history, $task);
         $orderedConditions = new ConditionInputOrder($history);
         $authorOrderedConditions = ($task[ConditionInputOrder::AUTHORING] ?? null) === true;
@@ -2183,6 +2184,38 @@ final class Replayer
     }
 
     /**
+     * sdk-php#704: the sequences of scope requests an update handler made.
+     * The Server records them in the update task's completion, ahead of its
+     * UpdateApplied or UpdateCompleted, so they share that event's
+     * workflow_task_id. The body never authors them: its sequence skips them.
+     *
+     * @param list<array<string, mixed>> $history
+     * @return array<int, true>
+     */
+    public static function updateScopeRequestSequences(array $history): array
+    {
+        $updateTasks = [];
+        foreach ($history as $event) {
+            $taskId = $event['workflow_task_id'] ?? null;
+            if (in_array($event['event_type'] ?? $event['type'] ?? null, ['UpdateApplied', 'UpdateCompleted'], true)
+                && is_string($taskId) && $taskId !== '') {
+                $updateTasks[$taskId] = true;
+            }
+        }
+        $sequences = [];
+        foreach ($history as $event) {
+            $taskId = $event['workflow_task_id'] ?? null;
+            $sequence = is_array($event['payload'] ?? null) ? ($event['payload']['sequence'] ?? null) : null;
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'ScopeCancellationRequested'
+                && is_string($taskId) && isset($updateTasks[$taskId]) && is_int($sequence)) {
+                $sequences[$sequence] = true;
+            }
+        }
+
+        return $sequences;
+    }
+
+    /**
      * The first authored sequence of each scope request that workflow code made
      * (ScopeCancellationRequested), by request id.
      *
@@ -2192,8 +2225,10 @@ final class Replayer
     private static function authoredScopeRequests(array $history): array
     {
         $requests = [];
+        $updateRequests = self::updateScopeRequestSequences($history);
         foreach ($history as $event) {
-            if (($event['event_type'] ?? $event['type'] ?? null) !== 'ScopeCancellationRequested') {
+            if (($event['event_type'] ?? $event['type'] ?? null) !== 'ScopeCancellationRequested'
+                || isset($updateRequests[$event['payload']['sequence'] ?? null])) {
                 continue;
             }
             $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
@@ -2927,7 +2962,11 @@ final class Replayer
         // signal, so it sits between two opens of one wait, and left in it
         // would split that wait into a satisfied one and a new one
         // (durable-workflow/server#1750).
-        $steps = array_filter($steps, static fn (array $step): bool => !AppliedSignals::isMarkerStep($step));
+        // An update handler's scope request is not authored by the body either
+        // (sdk-php#704): the update's completion recorded it.
+        $updateRequests = self::updateScopeRequestSequences($history);
+        $steps = array_filter($steps, static fn (array $step): bool => !AppliedSignals::isMarkerStep($step)
+            && !(($step['shape'] ?? null) === 'scope_cancellation' && isset($updateRequests[$step['sequence']])));
         $steps = $this->bindConditionReopens($this->collapseGroupedConditionReopens(array_values($steps)));
 
         return $preserveConditionReopens ? $steps : $this->collapseConditionReopens($steps);

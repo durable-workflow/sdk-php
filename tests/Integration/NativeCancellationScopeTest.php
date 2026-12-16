@@ -71,6 +71,52 @@ final class NativeCancellationScopeTest extends TestCase
         }
     }
 
+    public function testAnUpdateHandlerCancelsTheScopeTheRunWaitsIn(): void
+    {
+        $client = $this->client('DURABLE_WORKFLOW_SCOPES_URL');
+        $queue = 'php-scope-update-'.bin2hex(random_bytes(4));
+        $this->spawn($queue, 'workflows');
+        $this->spawn($queue, 'activities');
+
+        $handle = $client->startWorkflow(NativeCancellationScopeScenario::UPDATED, $queue, $queue, []);
+        $deadline = microtime(true) + 60;
+        do {
+            usleep(200_000);
+            $kinds = array_column($client->workflowHistory($queue, $handle->selectedRunId, 500)['events'], 'event_type');
+        } while (!in_array('ActivityStarted', $kinds, true) && microtime(true) < $deadline);
+        self::assertContains('ActivityStarted', $kinds, implode(',', $kinds));
+
+        $scopeId = $client->updateWorkflow($queue, NativeCancellationScopeScenario::STOP_UPDATE, [], 'completed', 30,
+            runId: $handle->selectedRunId);
+        self::assertIsString($scopeId);
+        self::assertNotSame('root', $scopeId);
+        self::assertSame(['cancelled: Workflow cancellation was requested.', 'after ran'],
+            array_slice($handle->resultOfSelectedRun(120, 0.5), -2));
+
+        $events = $client->workflowHistory($queue, $handle->selectedRunId, 500)['events'];
+        $kinds = array_column($events, 'event_type');
+        $order = ['CancellationScopeOpened', 'ActivityScheduled', 'ScopeCancellationRequested', 'UpdateCompleted',
+            'ActivityCancelled', 'CancellationScopeDelivered', 'WorkflowCompleted'];
+        $positions = array_map(static fn (string $kind): int|false => array_search($kind, $kinds, true), $order);
+        self::assertNotContains(false, $positions, implode(',', $kinds));
+        $sorted = $positions;
+        sort($sorted);
+        self::assertSame($sorted, $positions, implode(',', $kinds));
+        $request = $events[array_search('ScopeCancellationRequested', $kinds, true)];
+        self::assertSame($scopeId, $request['payload']['scope_id']);
+        // The export keeps each event's workflow task: the request rides in
+        // the update's completion, which is how replay tells it from the body.
+        $exported = $client->exportWorkflowHistory($queue, $handle->selectedRunId)['history_events'];
+        $tasks = array_column($exported, 'workflow_task_id', 'type');
+        self::assertIsString($tasks['ScopeCancellationRequested'] ?? null);
+        self::assertSame($tasks['UpdateCompleted'] ?? null, $tasks['ScopeCancellationRequested']);
+        $fixture = getenv('DURABLE_WORKFLOW_SCOPE_UPDATE_FIXTURE');
+        if (is_string($fixture) && $fixture !== '') {
+            file_put_contents($fixture, json_encode(['workflow_id' => $queue, 'run_id' => $handle->selectedRunId,
+                'events' => $events], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
+        }
+    }
+
     public function testAServerWithoutScopesRefusesBeforeAnythingIsRecorded(): void
     {
         $client = $this->client('DURABLE_WORKFLOW_PRE_SCOPES_URL');
@@ -141,6 +187,9 @@ final class NativeCancellationScopeTest extends TestCase
                 });
             if ($role === 'workflows') {
                 $worker->registerWorkflow(NativeCancellationScopeScenario::PARENT, NativeCancellationScopeScenario::parent(...));
+                $worker->registerWorkflow(NativeCancellationScopeScenario::UPDATED, NativeCancellationScopeScenario::updated(...));
+                $worker->registerUpdate(NativeCancellationScopeScenario::UPDATED, NativeCancellationScopeScenario::STOP_UPDATE,
+                    NativeCancellationScopeScenario::stop(...));
                 $worker->registerWorkflow('scope.child', static function (WorkflowContext $context): string {
                     $context->sleep(3600);
 
