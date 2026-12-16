@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.58.1] - 2026-12-16
+
 ### Fixed
 
 - Prepared local activities send the lease owner's `registration_token` on
@@ -2921,7 +2923,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.58.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.58.1...HEAD
+[3.58.1]: https://github.com/durable-workflow/sdk-php/compare/3.58.0...3.58.1
 [3.58.0]: https://github.com/durable-workflow/sdk-php/compare/3.57.0...3.58.0
 [3.57.0]: https://github.com/durable-workflow/sdk-php/compare/3.56.0...3.57.0
 [3.56.0]: https://github.com/durable-workflow/sdk-php/compare/3.55.1...3.56.0
