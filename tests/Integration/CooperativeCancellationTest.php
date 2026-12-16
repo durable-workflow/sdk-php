@@ -1276,8 +1276,15 @@ final class CooperativeCancellationTest extends TestCase
                 self::assertFalse($status['heartbeat_recorded']);
                 self::assertFalse($status['can_continue']);
                 if ($receiptFault !== null) {
-                    $reports = array_map(static fn (string $line): array => json_decode($line, true, flags: JSON_THROW_ON_ERROR),
-                        file($this->directory.'/remote-receipt-requests.jsonl', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES));
+                    // A lost reply's first report is already committed, so the
+                    // receipt reads stopped before the worker's retry arrives.
+                    $until = microtime(true) + 5;
+                    do {
+                        $lines = file($this->directory.'/remote-receipt-requests.jsonl', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+                        if (count($lines) >= 2) { break; }
+                        usleep(50_000);
+                    } while (microtime(true) < $until);
+                    $reports = array_map(static fn (string $line): array => json_decode($line, true, flags: JSON_THROW_ON_ERROR), $lines);
                     self::assertCount(2, $reports);
                     self::assertSame($reports[0]['body'], $reports[1]['body']);
                     self::assertSame($accepted['cancellation_request']['request_id'], $reports[0]['body']['request_id']);
