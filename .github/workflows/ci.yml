@@ -1453,8 +1453,8 @@ jobs:
       DURABLE_WORKFLOW_COOPERATIVE_QUALIFICATION: '1'
       DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION: '1'
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      NATIVE_VERSION: '3.59.0'
-      NATIVE_IMAGE: ghcr.io/durable-workflow/server@sha256:2ab3bfbc0a861f3346fc83c4b2c9f7aad31fb117b1616e9e89f43607736abefd
+      NATIVE_VERSION: '3.60.1'
+      NATIVE_IMAGE: ghcr.io/durable-workflow/server@sha256:dbd67fb523e4cd938b0104238a94ef9a8c66620b5278a1527a0734e769b8bf2e
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -1645,8 +1645,8 @@ jobs:
     env:
       SCOPE_RUNTIME_PREFIX: php-native-scope-${{ github.run_id }}-${{ github.run_attempt }}
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      SCOPES_VERSION: '3.59.0'
-      SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:2ab3bfbc0a861f3346fc83c4b2c9f7aad31fb117b1616e9e89f43607736abefd
+      SCOPES_VERSION: '3.60.1'
+      SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:dbd67fb523e4cd938b0104238a94ef9a8c66620b5278a1527a0734e769b8bf2e
       PRE_SCOPES_VERSION: '3.57.0'
       PRE_SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:50e353f1dc3b243867200b2573fffe047c2b567655e2dc2e57d8ab94175fd3ac
     steps:
