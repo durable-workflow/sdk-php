@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.59.0] - 2026-12-16
+
+Update handlers can cancel a cancellation scope. This works on Native 3.58.0
+and later, the same Servers that run scopes.
+
 ### Added
 
 - Update handlers can cancel a cancellation scope (sdk-php#704).
@@ -2935,7 +2940,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.58.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.59.0...HEAD
+[3.59.0]: https://github.com/durable-workflow/sdk-php/compare/3.58.1...3.59.0
 [3.58.1]: https://github.com/durable-workflow/sdk-php/compare/3.58.0...3.58.1
 [3.58.0]: https://github.com/durable-workflow/sdk-php/compare/3.57.0...3.58.0
 [3.57.0]: https://github.com/durable-workflow/sdk-php/compare/3.56.0...3.57.0
