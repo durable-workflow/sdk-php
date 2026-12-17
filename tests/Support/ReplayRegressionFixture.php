@@ -294,6 +294,14 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === NativeCancellationScopeWaitScenario::WORKFLOW) {
+            $commands = NativeCancellationScopeWaitScenario::replay($history, $input,
+                ['workflow_type' => $workflowType, ...(is_array($workflow['task'] ?? null) ? $workflow['task'] : [])]);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.staged-patch-claim-release') {
             return self::executeStagedPatchRelease($fixture, $history);
         }

@@ -44,9 +44,24 @@ final class CommittedCancellationScopeHistory
         $localActivities = [];
         /** @var array<string, true> $deliveredScopes */
         $deliveredScopes = [];
+        /** @var array<string, array<string, mixed>> $preparationEvents */
+        $preparationEvents = [];
+        /** @var array<string, string> $requestEvents */
+        $requestEvents = [];
+        /** @var list<array<string, mixed>> $cancelledWaits */
+        $cancelledWaits = [];
         foreach ($history as $historyIndex => $event) {
             $kind = $event['event_type'] ?? $event['type'] ?? null;
             $eventPayload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
+            if (CancellationScopeWaitFence::isScopedCancellation($event)) {
+                try {
+                    $cancelledWaits[] = CancellationScopeWaitFence::assertCancellation(array_slice($history, 0, $historyIndex),
+                        $preparationEvents, $requestEvents, $event, $runId);
+                } catch (InvalidArgumentException $error) {
+                    throw new NonDeterministicWorkflow($error->getMessage(), reason: 'cancellation_scope_wait_history_invalid');
+                }
+                continue;
+            }
             $timerCleanup = null;
             if ($kind === 'TimerScheduled') {
                 try {
@@ -111,6 +126,7 @@ final class CommittedCancellationScopeHistory
                     }
                     $requests[$scopeId] = ['context' => $context, 'time' => $recordedAt, 'index' => $historyIndex];
                     $requestIds[$context->requestId] = true;
+                    $requestEvents[$scopeId] = (string) ($event['id'] ?? '');
                     continue;
                 }
                 $request = $requests[$scopeId] ?? null;
@@ -178,12 +194,14 @@ final class CommittedCancellationScopeHistory
                             'SignalWaitOpened' => array_values(array_filter($waits, static fn (array $wait): bool => $wait['kind'] === 'signal')),
                         ];
                     }
-                    $operationScope = $scopes->memberships[$boundary->sequence] ?? $scopeId;
+                    $operationScope = $scopes->memberships[$boundary->operationSequence ?? $boundary->sequence] ?? $scopeId;
                     if (!isset($projectionsByScope[$operationScope])) {
                         throw new InvalidArgumentException('Scope boundary cannot consume an operation outside its frozen subtree.');
                     }
                     if ($boundary->callKind === 'parallel') {
                         self::assertCompleteGroup($boundary, $operationScope, array_slice($history, 0, $historyIndex), $scopes);
+                    } elseif ($boundary->callKind === 'selection_handle') {
+                        self::assertHandleRange($boundary, $projectionsByScope, $admissions, $scopes);
                     } elseif (!in_array($boundary->callKind, ['activity', 'timer', 'condition', 'child'], true)
                         && !($allowPreparedLocalBoundary && $boundary->callKind === 'local_activity')) {
                         throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker only supports committed single activity, timer, condition and child scope boundaries.');
@@ -205,6 +223,7 @@ final class CommittedCancellationScopeHistory
                             }
                         }
                     }
+                    $preparationEvents[(string) $event['id']] = $event;
                     $preparations[$scopeId] = ['id' => $event['id'], 'boundary' => $boundary, 'deadline' => $deadline, 'time' => $recordedAt];
                     $verifiedPreparations[$scopeId] = ['context' => $context, 'boundary' => $boundary, 'event' => $event];
                     continue;
@@ -222,6 +241,14 @@ final class CommittedCancellationScopeHistory
                 unset($preparations[$scopeId]);
             } catch (InvalidArgumentException $error) {
                 throw new NonDeterministicWorkflow($error->getMessage(), reason: 'invalid_cancellation_scope_history');
+            }
+        }
+        foreach ($cancelledWaits as $member) {
+            try {
+                // A cancelled wait has no other outcome, before or after its fence.
+                CancellationScopeWaitFence::terminal($history, $member);
+            } catch (InvalidArgumentException $error) {
+                throw new NonDeterministicWorkflow($error->getMessage(), reason: 'cancellation_scope_wait_history_invalid');
             }
         }
         $coveredRequests = [];
@@ -281,6 +308,35 @@ final class CommittedCancellationScopeHistory
         }
 
         return $states;
+    }
+
+    /**
+     * A selection handle names a range already authored below its await, whose every
+     * admitted operation belongs to the frozen subtree.
+     *
+     * @param array<string, array<string, list<array<string, mixed>>>> $projectionsByScope
+     * @param array<string, array<int, string>> $admissions
+     */
+    private static function assertHandleRange(CancellationDelivery $boundary, array $projectionsByScope, array $admissions,
+        CancellationScopeHistory $scopes): void
+    {
+        $start = (int) $boundary->operationSequence;
+        $admitted = false;
+        foreach ($admissions as $admission => $addressesBySequence) {
+            foreach ($addressesBySequence as $sequence => $address) {
+                if (!$boundary->interrupts($sequence)) {
+                    continue;
+                }
+                $admitted = $admitted || $sequence === $start;
+                if (!isset($projectionsByScope[$address]) || ($scopes->memberships[$sequence] ?? 'root') !== $address
+                    || !in_array($sequence, array_column($projectionsByScope[$address][$admission] ?? [], 'sequence'), true)) {
+                    throw new InvalidArgumentException('Scope selection handle names an operation outside its frozen subtree.');
+                }
+            }
+        }
+        if (!$admitted) {
+            throw new InvalidArgumentException('Scope selection handle names no authored operation.');
+        }
     }
 
     /** @param list<array<string, mixed>> $prefix */

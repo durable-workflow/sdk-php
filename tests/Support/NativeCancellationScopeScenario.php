@@ -39,11 +39,26 @@ final class NativeCancellationScopeScenario
         if (!is_string($task['workflow_id'] ?? null) || !is_string($task['run_id'] ?? null)) {
             throw new RuntimeException('A Native scope fixture names its recorded workflow_id and run_id in workflow.task.');
         }
-        $codec = new AvroPayloadCodec();
         $workflow = ($task['workflow_type'] ?? self::PARENT) === self::UPDATED ? self::updated(...) : self::parent(...);
+
+        return self::replayWith($workflow, CancellationScopeCapability::version1(), $history, $input, $task);
+    }
+
+    /**
+     * Replay a Native scope history as a Worker on a Server with this descriptor does, and list
+     * the commands, and the scope delivery, the task would send.
+     *
+     * @param list<array<string, mixed>> $history
+     * @param list<mixed> $input
+     * @param array<string, mixed> $task
+     * @return list<array<string, mixed>>
+     */
+    public static function replayWith(callable $workflow, CancellationScopeCapability $capability, array $history, array $input, array $task): array
+    {
+        $codec = new AvroPayloadCodec();
         $result = (new Replayer($codec))->replay($workflow, $history, $input, 'regression-corpus', $task,
             allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true,
-            prepareCancellationScopeDelivery: true, cancellationScopes: CancellationScopeCapability::version1());
+            prepareCancellationScopeDelivery: true, cancellationScopes: $capability);
         $commands = [];
         foreach ($result->commands as $command) {
             if (is_array($command['result'] ?? null) && isset($command['result']['codec'], $command['result']['blob'])) {
@@ -56,7 +71,9 @@ final class NativeCancellationScopeScenario
         if ($delivery !== null) {
             $commands[] = ['type' => 'cancellation_scope_delivery', 'scope_id' => $delivery->context->scopeId,
                 'sequence' => $delivery->boundary->sequence, 'call_kind' => $delivery->boundary->callKind,
-                'prepared' => $delivery->preparationHistoryEventId !== null];
+                'prepared' => $delivery->preparationHistoryEventId !== null,
+                ...($delivery->boundary->operationSequence === null ? [] : ['operation_sequence' => $delivery->boundary->operationSequence,
+                    'operation_sequence_span' => $delivery->boundary->operationSequenceSpan])];
         }
 
         return $commands;
