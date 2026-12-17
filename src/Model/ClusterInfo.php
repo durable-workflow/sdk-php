@@ -16,6 +16,13 @@ final class ClusterInfo
     /** Atomic signal-with-start intake (native Server, server#1133). */
     public const SIGNAL_WITH_START = 'signal_with_start';
 
+    /**
+     * A completion applies a `record_side_effect` command's `workflow_stream` directive
+     * (native Server 3.62.0, server#1870). Earlier releases recorded the side effect and
+     * dropped the directive.
+     */
+    public const WORKFLOW_STREAM_DIRECTIVES = 'workflow_stream_directives';
+
     /** Read-only v1 open-run version usage; availability is discovered, never inferred from a version. */
     public const WORKFLOW_VERSION_USAGE = 'workflow_version_usage';
 
@@ -81,6 +88,11 @@ final class ClusterInfo
     public function supportsSignalWithStart(): bool
     {
         return ($this->capabilities[self::SIGNAL_WITH_START] ?? null) === true;
+    }
+
+    public function supportsWorkflowStreamDirectives(): bool
+    {
+        return ($this->capabilities[self::WORKFLOW_STREAM_DIRECTIVES] ?? null) === true;
     }
 
     public function supportsWorkflowVersionUsage(): bool

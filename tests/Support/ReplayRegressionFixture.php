@@ -470,6 +470,14 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
+        if ($workflowType === 'golden.workflow-stream-directives-gate') {
+            $observed = WorkflowStreamDirectivesGateScenario::run();
+            self::assertMatches($fixture['command_sequence'], $observed, $identity.'.command_sequence');
+            self::assertMatches($fixture['expected'], ['command_sequence' => $observed], $identity.'.expected');
+
+            return $observed;
+        }
+
         if ($workflowType === 'golden.continuation-empty-tail') {
             $observed = ContinuationEmptyTailScenario::run();
             self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');

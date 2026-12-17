@@ -1,0 +1,73 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-workflow-stream-directives-gate",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.workflow-stream-directives-gate",
+    "input": []
+  },
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "workflow_stream_directives_gate",
+        "observed": [
+          {
+            "advertised": null,
+            "endpoint": "fail",
+            "failure_type": "RuntimeCapabilityUnsupported",
+            "reason": "workflow_stream_directives_unavailable"
+          },
+          {
+            "advertised": false,
+            "endpoint": "fail",
+            "failure_type": "RuntimeCapabilityUnsupported",
+            "reason": "workflow_stream_directives_unavailable"
+          },
+          {
+            "advertised": true,
+            "endpoint": "complete",
+            "stream_operations": [
+              "append",
+              "close"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "command_sequence": [
+    {
+      "type": "workflow_stream_directives_gate",
+      "observed": [
+        {
+          "advertised": null,
+          "endpoint": "fail",
+          "failure_type": "RuntimeCapabilityUnsupported",
+          "reason": "workflow_stream_directives_unavailable"
+        },
+        {
+          "advertised": false,
+          "endpoint": "fail",
+          "failure_type": "RuntimeCapabilityUnsupported",
+          "reason": "workflow_stream_directives_unavailable"
+        },
+        {
+          "advertised": true,
+          "endpoint": "complete",
+          "stream_operations": [
+            "append",
+            "close"
+          ]
+        }
+      ]
+    }
+  ],
+  "provenance": {
+    "issue": "durable-workflow/sdk-php#727",
+    "observation": "Native before 3.62.0 recorded a record_side_effect carrying a workflow_stream directive and dropped the directive (durable-workflow/server#1870), so stream items, closes and errors a workflow emitted were lost while the task completed. A client whose cluster info lacks a true workflow_stream_directives capability fails that workflow task with workflow_stream_directives_unavailable (RuntimeCapabilityUnsupported) and sends no completion; a Server that advertises it receives the append and close directives."
+  }
+}
