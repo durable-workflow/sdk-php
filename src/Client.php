@@ -170,6 +170,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private ?bool $updateOutcomeReadsSupported = null;
     /** Cached once a Server has advertised signal_with_start (server#1133). */
     private ?bool $signalWithStartSupported = null;
+
+    /** Read from each cluster info response; refreshed while false, so an upgraded Server is discovered. */
+    private bool $workflowStreamDirectivesSupported = false;
     private MetricsObserver $metricsObserver;
     private ?ClientRequestObservation $metricsRequest = null;
     /** @var (\Closure(string, array<string, mixed>|null, array<string, mixed>, RequestBudget|null): (?\Closure))|null */
@@ -541,8 +544,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $this->avroJsonState->observe($info);
         $this->observabilityContextSupported = TraceCarrier::supported($info);
         $this->rememberClaimedTaskReadyAge($info['worker_protocol']['server_capabilities'] ?? null);
+        $clusterInfo = ClusterInfo::fromArray($info);
+        $this->workflowStreamDirectivesSupported = $clusterInfo->supportsWorkflowStreamDirectives();
 
-        return ClusterInfo::fromArray($info);
+        return $clusterInfo;
     }
 
     /**
@@ -707,8 +712,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $this->avroJsonState->observe($info);
         $this->observabilityContextSupported = TraceCarrier::supported($info);
         $this->rememberClaimedTaskReadyAge($info['worker_protocol']['server_capabilities'] ?? null);
+        $clusterInfo = ClusterInfo::fromArray($info);
+        $this->workflowStreamDirectivesSupported = $clusterInfo->supportsWorkflowStreamDirectives();
 
-        return ClusterInfo::fromArray($info);
+        return $clusterInfo;
     }
 
     /** @internal Read cached discovery without adding I/O to task dispatch. */
@@ -3288,6 +3295,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             || array_key_exists('lease_owner', $body) || array_key_exists('workflow_task_attempt', $body)) {
             throw new InvalidArgumentException('Invalid prepared local operation or claim authority.');
         }
+        if (in_array($operation, ['checkpoint', 'checkpoint-group'], true)
+            && is_array($body['commands'] ?? null) && self::carriesWorkflowStream($body['commands'])
+            && !$this->supportsWorkflowStreamDirectives()) {
+            throw new WorkflowClaimDeferred(self::WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE);
+        }
         $path = '/worker/workflow-tasks/'.$this->segment($taskId).'/local-activities/'
             .($activityAttemptId === null ? '' : $this->segment($activityAttemptId).'/').$operation;
 
@@ -3674,6 +3686,16 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             );
         }
 
+        if (self::carriesWorkflowStream($commands) && !$this->supportsWorkflowStreamDirectives()) {
+            return $this->failWorkflowTask(
+                $taskId,
+                $leaseOwner,
+                $attempt,
+                self::WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE,
+                'RuntimeCapabilityUnsupported',
+            );
+        }
+
         $client = $this;
         $supportsTarget = $this->supportsContinueAsNewTargetBuild($leaseOwner);
         foreach ($commands as $command) {
@@ -3719,6 +3741,37 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'condition_wait_resolution_clock_wait_id' => $conditionWaitResolutionClockWaitId,
         ], static fn (mixed $value): bool => $value !== [] && $value !== null),
             protocolOverride: $this->workflowTaskProtocol($leaseOwner));
+    }
+
+    /**
+     * sdk-php#727: Native before 3.62.0 records a `record_side_effect` carrying a
+     * `workflow_stream` directive and drops the directive (server#1870), so emitted
+     * stream items, closes and errors would be lost without an error. Only a Server
+     * whose cluster info advertises `workflow_stream_directives` is sent one.
+     */
+    public const WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE = 'workflow_stream_directives_unavailable: the Server '
+        .'does not apply workflow stream directives; upgrade it to a release that advertises '
+        .'workflow_stream_directives (Native 3.62.0 or later)';
+
+    /** @param array<array-key, mixed> $commands */
+    private static function carriesWorkflowStream(array $commands): bool
+    {
+        foreach ($commands as $command) {
+            if (is_array($command) && array_key_exists('workflow_stream', $command)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function supportsWorkflowStreamDirectives(): bool
+    {
+        if (!$this->workflowStreamDirectivesSupported) {
+            $this->workerClusterInfo();
+        }
+
+        return $this->workflowStreamDirectivesSupported;
     }
 
     /** Native before bare confirmations refuses empty completion commands as a validation failure. */
