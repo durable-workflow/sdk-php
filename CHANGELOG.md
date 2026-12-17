@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.60.0] - 2026-12-17
+
+Condition waits can join cancellation scopes on Native 3.63.0 and later, and
+workflow stream emits refuse cleanly on a Server that would drop them. Both
+are additive. Histories that 3.59.0 wrote replay unchanged.
+
 ### Added
 
 - Condition waits join cancellation scopes on Native 3.63.0 and later, whose
@@ -2987,7 +2993,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.59.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.60.0...HEAD
+[3.60.0]: https://github.com/durable-workflow/sdk-php/compare/3.59.0...3.60.0
 [3.59.0]: https://github.com/durable-workflow/sdk-php/compare/3.58.1...3.59.0
 [3.58.1]: https://github.com/durable-workflow/sdk-php/compare/3.58.0...3.58.1
 [3.58.0]: https://github.com/durable-workflow/sdk-php/compare/3.57.0...3.58.0
