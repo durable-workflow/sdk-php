@@ -1428,6 +1428,9 @@ final class CooperativeCancellationTest extends TestCase
             $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['remote-retry']);
             $this->awaitMessage($ownerMessages, 'remote-entered');
             $original = json_decode((string) file_get_contents($this->directory.'/remote-fence'), true, flags: JSON_THROW_ON_ERROR);
+            // The replacement owner registers later and overwrites the
+            // retained token, so keep the killed owner's credential now.
+            $originalToken = (string) file_get_contents($this->directory.'/remote-owner-registration-token');
             $processes = json_decode((string) file_get_contents($this->directory.'/processes'), true, flags: JSON_THROW_ON_ERROR);
             self::assertSame(1, $original['attempt_number']);
             $leased = $client->activityTaskStatus($original['task_id'], $original['activity_attempt_id'], $original['lease_owner']);
@@ -1464,6 +1467,10 @@ final class CooperativeCancellationTest extends TestCase
             self::assertGreaterThanOrEqual($expiresAt, microtime(true), 'Reclaim must follow actual lease expiry.');
             fwrite(STDOUT, 'SIGKILL replacement activity: '.json_encode($replacement, JSON_THROW_ON_ERROR)."\n");
 
+            // Late requests come from the killed owner, so they prove its
+            // registration token as that worker did. Native checks it before
+            // answering, even for a closed attempt.
+            $client->setLeaseRegistrationToken($original['lease_owner'], $originalToken);
             $closed = $client->activityTaskStatus($original['task_id'], $original['activity_attempt_id'], $original['lease_owner']);
             self::assertSame('expired', $closed['attempt_status']);
             self::assertFalse($closed['can_continue']);
