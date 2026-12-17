@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Tests\Support\ScopeWaitFences;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Transport\RequestBudget;
 use DurableWorkflow\Worker\CancellationDelivery;
@@ -36,10 +37,12 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
             'workflow_task_attempt' => 4, 'history_event_id' => $prepared['id'], 'preparation_history_event_id' => $prepared['id'],
             'history_refresh_page_token' => 'opaque-start', ...$body,
             ...array_intersect_key($payload, array_flip(['cancellation', 'authority_deadline_at', 'activity_members', 'timer_members', 'wait_members', 'child_members']))];
+        // Native fences the group's condition waits before it records the delivery.
+        [$fenced, $waitCancellations] = ScopeWaitFences::fence($history);
         $transport = self::transport([$receipt,
             self::page(array_slice($history, 0, 5), 'next'), self::page(array_slice($history, 5, count($history) - 6)),
-            [...$receipt, 'delivered' => true, 'history_event_id' => $delivered['id']],
-            self::page(array_slice($history, 0, count($history) - 1), 'next'), self::page([$delivered])]);
+            [...$receipt, 'delivered' => true, 'history_event_id' => $delivered['id'], 'wait_cancellations' => $waitCancellations],
+            self::page(array_slice($fenced, 0, count($fenced) - 1), 'next'), self::page([$fenced[count($fenced) - 1]])]);
         $boundary = CancellationDelivery::fromPayload([...$body, 'workflow_command_id' => $body['request_id']]);
         $client = self::client($transport);
         $budget = new RequestBudget(5);
@@ -47,7 +50,8 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
             'original-owner', 4, $fixture['scope_id'], $boundary, 'prepare', $budget);
         $result = $client->cancellationScopeBoundaryOnClaim('task/one', $fixture['task']['run_id'], $fixture['task']['workflow_id'],
             'original-owner', 4, $fixture['scope_id'], $boundary, 'deliver', $budget, $proof);
-        self::assertSame($history, $result->history);
+        self::assertNotSame([], $waitCancellations);
+        self::assertSame($fenced, $result->history);
         self::assertSame($proof->preparationHistoryEventId, $result->preparationHistoryEventId);
         self::assertSame($delivered['id'], $result->deliveryHistoryEventId);
         foreach ([0, 3] as $index) {

@@ -1105,6 +1105,17 @@ final class WorkflowContext
         return TimeoutCleanup::delivered(WorkflowCancelled::forContext($requestId, $context));
     }
 
+    /**
+     * @internal The deterministic clock a scope's cancellation measures its remaining budget by,
+     * for a fenced wait that raises the cancellation after its delivery.
+     *
+     * @return Closure(): DateTimeImmutable
+     */
+    public function scopedCancellationClock(): Closure
+    {
+        return $this->cancellationClock();
+    }
+
     /** @return Closure(): DateTimeImmutable */
     private function cancellationClock(): Closure
     {

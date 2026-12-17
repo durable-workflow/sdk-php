@@ -171,6 +171,23 @@ stand-in, which admitted a request through the Laravel overlay before Server
 had a per-scope request command, is gone, along with the boundary cases that
 depended on it.
 
+`NativeCancellationScopeWaitTest` (sdk-php#729) runs against
+`ghcr.io/durable-workflow/server@sha256:c2d9183b…` (3.63.2, whose
+`cancellation_scopes` lists `condition_wait` and `selection_handle`) with
+`DURABLE_WORKFLOW_SCOPE_WAITS_URL`, and against a Server that runs scopes
+without waits (3.61.0 or 3.62.0) with `DURABLE_WORKFLOW_PRE_SCOPE_WAITS_URL`.
+The connected job does not run it yet. On 3.63.2 a scoped untimed wait and a
+timed wait are cancelled by an update, the timed wait's timeout timer with it,
+and a later signal reaches the next wait. A wait satisfied before the
+cancellation keeps its result. A signal received while the cancelling update's
+task is open stays off the cancelled wait. A scope delivers at a selection
+handle, and a wait fenced at another boundary raises the cancellation when its
+handle is awaited. On the Server without waits, the Worker refuses the scoped
+wait before it is recorded. A case skips without its URL. Set
+`DURABLE_WORKFLOW_SCOPE_WAIT_EXPORTS` to a directory to keep each run's history
+export; the `native-cancellation-scope-wait-*` replay fixtures were cut from
+those exports.
+
 The run/scope composition cases use the normal run cancellation API with the
 explicit scalar scope Worker opt-in. They interrupt either a timer or a running
 prepared local callback, requiring physical callback exit and its original scoped

@@ -194,10 +194,13 @@ final class CancellationScopeOperationProjection
     private static function hash(array $values): string { return hash('sha256', JsonDocument::encodeWith($values, JSON_THROW_ON_ERROR)); }
 
     /**
+     * The group path a member's descriptor hash covers, as the engine's
+     * `ParallelChildGroup::metadataPathFromPayload` normalizes it.
+     *
      * @param array<string, mixed> $payload
      * @return list<array<string, mixed>>
      */
-    private static function groupPath(array $payload): array
+    public static function groupPath(array $payload): array
     {
         $path = [];
         foreach (is_array($payload['parallel_group_path'] ?? null) ? $payload['parallel_group_path'] : [] as $entry) {
@@ -230,8 +233,14 @@ final class CancellationScopeOperationProjection
             || !is_int($payload['parallel_group_index'] ?? null)
             || ($mode === 'select' && !(is_int($key) && $key >= 0) && !(is_string($key) && $key !== ''))) { return null; }
 
+        // An all-group frame keeps its failure policy after the kind, as Native's
+        // descriptor does; a selection refuses a policy, so it carries none.
+        $policy = $payload['parallel_group_policy'] ?? null;
+        $policy = $mode !== 'select' && ParallelGroupPolicies::supports($policy) ? $policy : null;
+
         return array_filter([
             'parallel_group_id' => $id, 'parallel_group_kind' => $kind, 'parallel_group_mode' => $mode === 'select' ? $mode : null,
+            'parallel_group_policy' => $policy,
             'parallel_group_base_sequence' => $payload['parallel_group_base_sequence'], 'parallel_group_size' => $payload['parallel_group_size'],
             'parallel_group_index' => $payload['parallel_group_index'], 'selection_member_key' => $mode === 'select' ? $key : null,
             'selection_member_index' => is_int($payload['selection_member_index'] ?? null) ? $payload['selection_member_index'] : null,

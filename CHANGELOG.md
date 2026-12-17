@@ -6,7 +6,42 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Condition waits join cancellation scopes on Native 3.63.0 and later, whose
+  `cancellation_scopes` descriptor lists `signal_wait` and `condition_wait` in
+  `member_kinds` (sdk-php#729, durable-workflow/server#1808). A
+  `waitCondition()` or `deferCondition()` inside a scope sends
+  `cancellation_scope_id`, and its timeout joins the scope. PHP workflows wait
+  for signals through conditions over `signals()`, so this covers signal waits
+  too; the SDK authors no `open_signal_wait`. Without the member kinds, the
+  refusal (`cancellation_scope_condition_wait_not_supported`) is unchanged.
+- The scope's cancellation closes its open waits and their timeouts. The wait
+  throws `WorkflowCancelled` with the scope's `ScopedCancellationContext`
+  wherever the workflow awaits it: at the wait, at a `select()` handle, or
+  after the delivery landed at another call of the scope. A cancelled wait is
+  never evaluated or reopened again, and while its scope holds an undelivered
+  request a grouped scoped wait is not reopened either. A wait that resolved
+  first keeps its result. A signal received after the fence, or just before
+  it, does not satisfy the cancelled wait; the Server applies it on its own
+  task and the next wait reads it through `signals()`.
+- Selection-handle delivery. When the descriptor's `delivery_call_kinds` lists
+  `selection_handle`, awaiting a resolved scoped `select()`'s other member
+  inside the cancelled scope is the delivery boundary. A descriptor without
+  `delivery_call_kinds` delivers at every call kind except `selection_handle`.
+- The worker checks the `deliver` response's `wait_cancellations`: one receipt
+  per frozen wait, the scope's and each descendant's, naming the wait's first
+  outcome in the refreshed history. Replay checks each scoped
+  `ConditionWaitCancelled` or `SignalWaitCancelled` against the preparation it
+  names: its schema, run, scope, request, timer and opening, and no other
+  outcome for the same wait (`cancellation_scope_wait_history_invalid`).
+
 ### Fixed
+
+- A scope member's descriptor hash keeps an all-group's
+  `parallel_group_policy` after the group kind, as Native's does. Before, the
+  preparation of a scope whose member sat in a group with an explicit failure
+  policy failed replay (`invalid_cancellation_scope_history`).
 
 - A workflow task whose commands append to, close or error a workflow stream
   now fails with `workflow_stream_directives_unavailable` (failure type

@@ -566,8 +566,8 @@ Activities may call databases, HTTP services, queues, and the filesystem. An act
 
 ## Cancel part of a workflow with a scope
 
-A cancellation scope groups activities, timers and child workflows so the
-workflow can cancel them together and keep running. Open one with
+A cancellation scope groups activities, timers, child workflows and condition
+waits so the workflow can cancel them together and keep running. Open one with
 `cancellationScope()`. Its body receives the `CancellationScope`, whose
 `cancel()` requests the scope's cancellation:
 
@@ -594,9 +594,9 @@ try {
 $context->activity('order.notify', [$orderId]);
 ```
 
-- Activities, timers and child workflows started while the body runs belong to
-  the scope. A deferred operation keeps its scope when it is awaited after the
-  body returns.
+- Activities, timers, child workflows and condition waits started while the
+  body runs belong to the scope. A deferred operation keeps its scope when it is
+  awaited after the body returns.
 - `cancel(?string $reason = null, ?int $cleanupTimeoutSeconds = null)` records
   a `request_scope_cancellation` command when the workflow task completes. It
   never throws by itself. The reason is at most 1000 characters; the cleanup
@@ -613,14 +613,54 @@ $context->activity('order.notify', [$orderId]);
   run's, for example for cleanup.
 - Run cancellation (`requestCancellation()`) still reaches every unshielded
   scope. Scopes belong to one run: a continued run starts with none.
-- Signal and condition waits, local activities and activities with the
-  `Abandon` policy cannot join a scope. Create them outside the scope.
+- Local activities and activities with the `Abandon` policy cannot join a
+  scope. Create them outside the scope.
+- Condition waits join a scope on Native 3.63.0 and later. Older Servers refuse
+  a condition wait inside a scope with `cancellation_scope_condition_wait_not_supported`
+  before anything is recorded. See below.
 - An update handler can cancel a scope; a query handler cannot. See below.
 
 Scopes need a worker with `enableCooperativeCancellation: true` and a Server
 that advertises `server_capabilities.cancellation_scopes` version 1. Without
 it, the workflow task fails with `cancellation_scope_execution_not_supported`
 and nothing is recorded, so the run continues once the Server is upgraded.
+
+### Condition waits in a scope
+
+On a Server that lists `condition_wait` in the `cancellation_scopes` descriptor
+(Native 3.63.0 and later), `waitCondition()` and `deferCondition()` inside a
+scope join it. The condition's timeout joins it too. A PHP workflow waits for a
+signal with a condition over `signals()`, so this covers signal waits as well:
+
+```php
+use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Worker\CancellationScope;
+
+try {
+    $context->cancellationScope(static function (CancellationScope $scope) use ($context): void {
+        $context->waitCondition(static fn (): bool => $context->signals('approve') !== [], 'approve', '1 day');
+    });
+} catch (WorkflowCancelled $cancelled) {
+    // An update or another branch cancelled the scope while it waited.
+}
+```
+
+- When the scope is cancelled, the Server closes each open wait of the scope
+  and cancels its timeout in the same step. The wait throws `WorkflowCancelled`
+  with the scope's `ScopedCancellationContext`, wherever the workflow awaits it:
+  at the wait itself, at a `select()` handle, or after the cancellation reached
+  another call of the scope.
+- A wait that was satisfied or timed out before the cancellation keeps its
+  result.
+- A cancelled wait is never evaluated or reopened again. A signal that arrives
+  after the cancellation, or that the Server received just before it, does not
+  satisfy the cancelled wait. The Server applies it on its own workflow task,
+  and the next wait reads it through `signals()`.
+- When a scoped `select()` has resolved and the scope is cancelled, awaiting
+  another member's handle inside the scope receives the cancellation there.
+  The Server must list `selection_handle` in `delivery_call_kinds`. A `select()`
+  that is still waiting when its scope is cancelled is refused with
+  `cancellation_scope_execution_not_supported`.
 
 ### Cancel a scope from an update
 

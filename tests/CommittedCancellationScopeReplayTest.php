@@ -323,11 +323,10 @@ final class CommittedCancellationScopeReplayTest extends TestCase
         $fixture = self::fixture();
         if ($case === 'pending request') { $fixture['history'] = array_slice($fixture['history'], 0, 5); }
         elseif ($case === 'pending preparation') { array_pop($fixture['history']); }
-        elseif (in_array($case, ['parallel', 'selection_handle', 'local_activity', 'signal'], true)) {
+        elseif (in_array($case, ['parallel', 'local_activity', 'signal'], true)) {
             foreach ([5, 6] as $index) {
                 $fixture['history'][$index]['payload']['call_kind'] = $case;
                 if ($case === 'parallel') { $fixture['history'][$index]['payload']['sequence_span'] = 2; }
-                elseif ($case === 'selection_handle') { $fixture['history'][$index]['payload']['operation_sequence'] = 1; }
             }
         } else { $fixture['history'][5]['payload'][$case] = [['unqualified' => true]]; }
         $entered = false;
@@ -347,9 +346,28 @@ final class CommittedCancellationScopeReplayTest extends TestCase
 
     public static function unqualifiedProjections(): array
     {
-        $cases = ['pending request', 'pending preparation', 'parallel', 'selection_handle', 'local_activity', 'signal', 'activity_members', 'timer_members',
+        $cases = ['pending request', 'pending preparation', 'parallel', 'local_activity', 'signal', 'activity_members', 'timer_members',
             'wait_members', 'child_members', 'descendant_members'];
         return array_combine($cases, array_map(static fn (string $case): array => [$case], $cases));
+    }
+
+    /** sdk-php#729: a selection handle boundary names operations of the frozen subtree, never a scope opening. */
+    public function test_a_selection_handle_boundary_must_name_a_frozen_scoped_operation(): void
+    {
+        $fixture = self::fixture();
+        foreach ([5, 6] as $index) {
+            $fixture['history'][$index]['payload']['call_kind'] = 'selection_handle';
+            $fixture['history'][$index]['payload']['operation_sequence'] = 1;
+        }
+        $entered = false;
+        try {
+            $this->replay(static function () use (&$entered): void { $entered = true; }, $fixture);
+            self::fail('A handle over no scoped operation cannot run workflow code.');
+        } catch (NonDeterministicWorkflow $error) {
+            self::assertSame('invalid_cancellation_scope_history', $error->reason);
+            self::assertStringContainsString('selection handle', $error->getMessage());
+            self::assertFalse($entered);
+        }
     }
 
     #[DataProvider('changedCalls')]

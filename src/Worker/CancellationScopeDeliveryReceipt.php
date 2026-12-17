@@ -152,6 +152,14 @@ final class CancellationScopeDeliveryReceipt
             }
 
             $descendants = CancellationScopeDescendantProjection::normalize($prepared['event']['payload']['descendant_members']);
+            if ($delivering) {
+                try {
+                    CancellationScopeWaitFence::assertReceipts($receipt['wait_cancellations'] ?? null, $projections['wait_members'],
+                        $descendants, $history, $receipt['preparation_history_event_id']);
+                } catch (InvalidArgumentException $error) {
+                    throw new WorkflowClaimAborted('Scope delivery wait receipts differ from canonical history.', previous: $error);
+                }
+            }
 
             return new self($context, $boundary, $receipt['preparation_history_event_id'], $deliveryId, $deadline, $activityMembers,
                 $projections['timer_members'], $projections['wait_members'], $projections['child_members'], $descendants, $history);

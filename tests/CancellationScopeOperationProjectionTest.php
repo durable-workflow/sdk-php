@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Tests;
 
+use DurableWorkflow\Tests\Support\ScopeWaitFences;
 use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
 use DurableWorkflow\Worker\CancellationScopeHistory;
 use DurableWorkflow\Worker\CommittedCancellationScopeHistory;
@@ -28,7 +29,7 @@ final class CancellationScopeOperationProjectionTest extends TestCase
         self::assertSame('child-continued-run', $delivered->childMembers[1]['child_workflow_run_id']);
         self::assertSame($original->preparationHistoryEventId, $delivered->preparationHistoryEventId);
         self::assertEquals($original->authorityDeadline, $delivered->authorityDeadline);
-        self::assertSame($history, $delivered->history);
+        self::assertSame(ScopeWaitFences::fence($history)[0], $delivered->history);
         $hasDescendants = in_array($scenario, ['descendants', 'competing'], true);
         self::assertSame($hasDescendants ? ['desc-child', 'desc-grandchild'] : [], array_column($delivered->descendantMembers, 'scope_id'));
         if ($hasDescendants) {
@@ -283,6 +284,9 @@ final class CancellationScopeOperationProjectionTest extends TestCase
     {
         if (!$delivering) {
             array_pop($history); $receipt['delivered'] = false; $receipt['history_event_id'] = $receipt['preparation_history_event_id'];
+        } else {
+            // Native fences each frozen wait before it records the delivery.
+            [$history, $receipt['wait_cancellations']] = ScopeWaitFences::fence($history);
         }
 
         return CancellationScopeDeliveryReceipt::fromCanonicalHistory($receipt, $history, $expected, $delivering);
