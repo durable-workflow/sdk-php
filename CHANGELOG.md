@@ -22,7 +22,7 @@ project follows [Semantic Versioning](https://semver.org/).
   only after its items were read.
 - A bytes, string or map key length past the end of the payload is refused
   before it is read. Apache Avro's string reader looped once per declared
-  byte, so a ten-byte payload declaring a length near `PHP_INT_MAX` kept a
+  byte, so a 20-byte payload declaring a length near `PHP_INT_MAX` kept a
   worker busy indefinitely.
 - A block's declared byte size is checked, as in the Go and Python SDKs: a
   negative size, a size past the end of the payload, or a size that doesn't
