@@ -48,6 +48,45 @@ when sending an empty or numeric-keyed map. Convert objects, resources, dates,
 UUIDs, decimals, enums, and arbitrary-precision integers to explicit supported
 values before starting work.
 
+### Decode limits
+
+Every binary Avro payload the SDK decodes is bounded, so a small hostile frame
+can't expand into millions of allocations or exhaust the stack. The defaults
+are the same in every Durable Workflow SDK:
+
+| Limit | Default | Refusal |
+| --- | --- | --- |
+| Decoded values per payload | 1,048,576 (`AvroPayloadCodec::DEFAULT_MAX_VALUES`) | `avro_value_limit_exceeded` |
+| Array and map nesting | 1,024 levels (`AvroPayloadCodec::MAX_DEPTH`) | `invalid_payload_framing` |
+| Array or map block count | no more than the bytes left in the frame | `avro_block_count_exceeds_input` |
+
+Each value counts once toward the value limit (the top-level value, every
+array item and every map value), and so does each map key. The count belongs
+to one decode call. A block count larger than the remaining input is refused
+before anything is allocated, because every item takes at least one byte.
+Refusals are `CodecException`s whose message starts with the code. A protected
+payload whose opened plaintext is over a limit reports
+`payload_plaintext_invalid`, like any other invalid plaintext.
+
+Set the limits on the codec the client uses. Its workers, their replays,
+external payloads and protected payloads opened through that client all apply
+them. Give an offline `Replayer` the same codec:
+
+```php
+use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Worker\Replayer;
+
+$codec = new AvroPayloadCodec(maxValues: 4_194_304, maxDepth: 64);
+$client = new Client($baseUri, token: $token, codec: $codec);
+$replayer = new Replayer($codec);
+```
+
+`maxValues` must be at least 1. `maxDepth` can only lower the nesting limit,
+from 1,024 to as low as 1: 64 matches the Server's Avro JSON bound. Lowering
+either limit also refuses payloads already recorded in workflow histories, so
+check what your workflows have stored first.
+
 Service-operation arguments use the same codec as workflow payloads. The SDK
 sends the encoded argument blob with its `payload_codec` name to the public
 `/api/service-endpoints/{endpoint}/services/{service}/operations/{operation}/execute`

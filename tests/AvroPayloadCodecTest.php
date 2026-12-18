@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Tests;
 
-use Apache\Avro\Datum\AvroIOBinaryDecoder;
 use Apache\Avro\Datum\AvroIOBinaryEncoder;
 use Apache\Avro\Datum\AvroIODatumWriter;
 use Apache\Avro\Datum\AvroIOSchemaMatchException;
@@ -12,6 +11,7 @@ use Apache\Avro\IO\AvroStringIO;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Codec\ValueDatumDecoder;
 use DurableWorkflow\Codec\ValueDatumReader;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Tests\Support\CodecRegressionFixture;
@@ -437,7 +437,7 @@ final class AvroPayloadCodecTest extends TestCase
         self::assertSame(
             ['value' => ['long' => 7]],
             (new ValueDatumReader($writerSchema, $readerSchema))->read(
-                new AvroIOBinaryDecoder(new AvroStringIO($oldIo->string())),
+                new ValueDatumDecoder(new AvroStringIO($oldIo->string())),
             ),
         );
 
@@ -449,7 +449,7 @@ final class AvroPayloadCodecTest extends TestCase
 
         $this->expectException(AvroIOSchemaMatchException::class);
         (new ValueDatumReader($readerSchema, $writerSchema))->read(
-            new AvroIOBinaryDecoder(new AvroStringIO($newIo->string())),
+            new ValueDatumDecoder(new AvroStringIO($newIo->string())),
         );
     }
 

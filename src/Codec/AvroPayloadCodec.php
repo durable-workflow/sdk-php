@@ -12,15 +12,57 @@ use InvalidArgumentException;
 use Throwable;
 use UnderflowException;
 
-/** Fixed durable_workflow.protocol.Value codec using Avro single-object encoding. */
+/**
+ * Fixed durable_workflow.protocol.Value codec using Avro single-object encoding.
+ *
+ * Decoding is bounded, with the same defaults in every Durable Workflow SDK.
+ * One payload may decode to at most `$maxValues` values (1,048,576 by
+ * default): the top-level value, every array item, every map value and every
+ * map key each count once. A payload over the limit is refused with
+ * `avro_value_limit_exceeded`. Arrays and maps may nest at most `$maxDepth`
+ * levels (1,024 by default, the most allowed); a deeper payload is refused
+ * with `invalid_payload_framing`. An array or map block that declares more
+ * items than the bytes left in the payload is refused with
+ * `avro_block_count_exceeds_input` before anything is allocated. Every
+ * refusal is a CodecException whose message starts with its code.
+ */
 final class AvroPayloadCodec implements PayloadCodec
 {
+    /** The default limit on the values one payload decodes to. */
+    public const DEFAULT_MAX_VALUES = 1_048_576;
+
+    /** The default, and highest, nesting limit for arrays and maps. */
+    public const MAX_DEPTH = 1024;
+
     public const SINGLE_OBJECT_MAGIC = "\xC3\x01";
     public const VALUE_SCHEMA_FINGERPRINT_HEX = 'e2a33dff55802237';
     public const VALUE_SCHEMA_FINGERPRINT = "\xE2\xA3\x3D\xFF\x55\x80\x22\x37";
     public const VALUE_SCHEMA_JSON = '{"type":"record","name":"Value","namespace":"durable_workflow.protocol","fields":[{"name":"value","type":["null",{"type":"record","name":"BooleanValue","fields":[{"name":"boolean","type":"boolean"}]},{"type":"record","name":"LongValue","fields":[{"name":"long","type":"long"}]},{"type":"record","name":"DoubleValue","fields":[{"name":"double","type":"double"}]},{"type":"record","name":"BytesValue","fields":[{"name":"bytes","type":"bytes"}]},{"type":"record","name":"StringValue","fields":[{"name":"string","type":"string"}]},{"type":"record","name":"ArrayValue","fields":[{"name":"items","type":{"type":"array","items":"Value"}}]},{"type":"record","name":"MapValue","fields":[{"name":"entries","type":{"type":"map","values":"Value"}}]}]}]}';
 
     private static ?AvroSchema $valueSchema = null;
+
+    /**
+     * @param int $maxValues The most values one payload may decode to. Raise it
+     *     for payloads with larger arrays or maps.
+     * @param int $maxDepth The deepest nesting of arrays and maps a payload may
+     *     have, from 1 to 1,024. Setting 64 matches the Server's Avro JSON bound.
+     *     Lowering either limit also refuses payloads already recorded in
+     *     workflow histories, so check what your workflows have stored first.
+     */
+    public function __construct(
+        public readonly int $maxValues = self::DEFAULT_MAX_VALUES,
+        public readonly int $maxDepth = self::MAX_DEPTH,
+    ) {
+        if ($maxValues < 1) {
+            throw new InvalidArgumentException('The Avro decode value limit must be at least 1.');
+        }
+        if ($maxDepth < 1 || $maxDepth > self::MAX_DEPTH) {
+            throw new InvalidArgumentException(sprintf(
+                'The Avro decode depth limit must be between 1 and %d.',
+                self::MAX_DEPTH,
+            ));
+        }
+    }
 
     public function name(): string
     {
@@ -69,11 +111,14 @@ final class AvroPayloadCodec implements PayloadCodec
      * codec writes PHP insertion order (later Servers keep the writer's order,
      * server#1794). Replay compares two encodings of the same value through
      * this form, so map order never reads as a change.
+     *
+     * The blob is always the SDK's own encoding of a value it already holds,
+     * so it is read without the decode limits, as before.
      */
     public static function canonicalize(string $blob): string
     {
         try {
-            return self::encodeValueDatum(self::canonicalDatum(self::decodeValueDatum($blob)));
+            return self::encodeValueDatum(self::canonicalDatum(self::decodeValueDatum($blob, PHP_INT_MAX, PHP_INT_MAX)));
         } catch (CodecException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
@@ -110,7 +155,7 @@ final class AvroPayloadCodec implements PayloadCodec
 
     public function decode(string $blob): mixed
     {
-        $datum = self::decodeValueDatum($blob);
+        $datum = self::decodeValueDatum($blob, $this->maxValues, $this->maxDepth);
         try {
             return self::fromDatum($datum);
         } catch (CodecException $exception) {
@@ -126,10 +171,14 @@ final class AvroPayloadCodec implements PayloadCodec
     /**
      * @internal Read one base64 single-object frame as the raw Value datum, in wire order.
      *
-     * @throws CodecException for a frame that is not exactly one plain Value
+     * @throws CodecException for a frame that is not exactly one plain Value,
+     *     or one over the decode limits
      */
-    public static function decodeValueDatum(string $blob): mixed
-    {
+    public static function decodeValueDatum(
+        string $blob,
+        int $maxValues = self::DEFAULT_MAX_VALUES,
+        int $maxDepth = self::MAX_DEPTH,
+    ): mixed {
         $bytes = base64_decode($blob, true);
         if ($bytes !== false && self::looksLikeJsonDocument($bytes)) {
             throw new CodecException(
@@ -151,9 +200,9 @@ final class AvroPayloadCodec implements PayloadCodec
         }
 
         try {
-            return self::withoutApacheDeprecations(static function () use ($bytes): mixed {
+            return self::withoutApacheDeprecations(static function () use ($bytes, $maxValues, $maxDepth): mixed {
                 $payloadIo = new AvroStringIO(substr($bytes, 10));
-                $reader = new ValueDatumReader(self::valueSchema(), self::valueSchema());
+                $reader = new ValueDatumReader(self::valueSchema(), self::valueSchema(), $maxValues, $maxDepth);
                 $datum = $reader->read(new ValueDatumDecoder($payloadIo));
                 if (! $payloadIo->isEof()) {
                     throw new CodecException(

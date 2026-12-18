@@ -134,6 +134,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private readonly ?Authentication $authentication;
     private readonly Transport $transport;
     private readonly PayloadCodec $codec;
+    private readonly ?PayloadProtection $payloadProtection;
     private readonly RuntimePayloadUploads $payloadUploads;
     private FailureReportLimiter $failureReports;
     private bool $boundedWorkerRequests = false;
@@ -236,7 +237,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?float $requestTimeoutSeconds = null,
         ?float $workerRequestTimeoutSeconds = null,
         ?MetricsRecorder $metrics = null,
-        private readonly ?PayloadProtection $payloadProtection = null,
+        ?PayloadProtection $payloadProtection = null,
         public readonly bool $avroJson = false,
     ) {
         foreach (['token' => $token, 'controlToken' => $controlToken, 'workerToken' => $workerToken] as $setting => $value) {
@@ -284,6 +285,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $this->transport = $transport ?? new Psr18Transport(requestTimeoutSeconds: $requestTimeoutSeconds,
             workerRequestTimeoutSeconds: $workerRequestTimeoutSeconds);
         $this->codec = $codec ?? new AvroPayloadCodec();
+        // Protected payloads open within the same decode limits as plain ones.
+        $this->payloadProtection = $codec instanceof AvroPayloadCodec
+            ? $payloadProtection?->withCodec($codec)
+            : $payloadProtection;
         $this->payloadUploads = new RuntimePayloadUploads($this->transport, $this->baseUri);
         $this->failureReports = new FailureReportLimiter(new FailureReportLimits(), $this->transport);
         $this->activityLeaseBinding = new ActivityLeaseBinding();
