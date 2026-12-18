@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.61.1] - 2026-12-18
+
+A sticky worker no longer decides differently from a cold replay after a
+signal is applied (sdk-php#737). Histories that 3.61.0 wrote replay
+unchanged.
+
 ### Fixed
 
 - A sticky worker now observes the same applied signals as a cold replay of
@@ -3055,7 +3061,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.61.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.61.1...HEAD
+[3.61.1]: https://github.com/durable-workflow/sdk-php/compare/3.61.0...3.61.1
 [3.61.0]: https://github.com/durable-workflow/sdk-php/compare/3.60.0...3.61.0
 [3.60.0]: https://github.com/durable-workflow/sdk-php/compare/3.59.0...3.60.0
 [3.59.0]: https://github.com/durable-workflow/sdk-php/compare/3.58.1...3.59.0
