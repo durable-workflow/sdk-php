@@ -6,6 +6,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.61.0] - 2026-12-18
+
+Hardens binary Avro decoding against payloads that expand into millions of
+allocations or spin on a forged length (sdk-php#730), with limits shared by
+every Durable Workflow SDK. Legitimate payloads and recorded histories decode
+unchanged.
+
 ### Security
 
 - The binary Avro decoder limits the values one payload decodes to
@@ -3027,7 +3034,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.60.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.61.0...HEAD
+[3.61.0]: https://github.com/durable-workflow/sdk-php/compare/3.60.0...3.61.0
 [3.60.0]: https://github.com/durable-workflow/sdk-php/compare/3.59.0...3.60.0
 [3.59.0]: https://github.com/durable-workflow/sdk-php/compare/3.58.1...3.59.0
 [3.58.1]: https://github.com/durable-workflow/sdk-php/compare/3.58.0...3.58.1
