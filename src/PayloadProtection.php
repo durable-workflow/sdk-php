@@ -30,11 +30,14 @@ final class PayloadProtection
 
     /**
      * @param array<int|string, mixed> $keys Raw 32-byte keys indexed by their nonsecret IDs.
+     * @param AvroPayloadCodec|null $codec Decodes opened plaintext within its decode
+     *     limits. A Client applies its own payload codec.
      */
     public function __construct(
         #[SensitiveParameter] array $keys,
         private readonly ?string $activeKeyId = null,
         private readonly bool $allowPlaintext = false,
+        ?AvroPayloadCodec $codec = null,
     ) {
         if (! function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt')) {
             throw new PayloadProtectionException('payload_protection_unavailable');
@@ -54,7 +57,17 @@ final class PayloadProtection
         }
 
         $this->keys = $validated;
-        $this->codec = new AvroPayloadCodec();
+        $this->codec = $codec ?? new AvroPayloadCodec();
+    }
+
+    /** @internal The same keys, opening plaintext within the codec's decode limits. */
+    public function withCodec(AvroPayloadCodec $codec): self
+    {
+        if ($codec->maxValues === $this->codec->maxValues && $codec->maxDepth === $this->codec->maxDepth) {
+            return $this;
+        }
+
+        return new self($this->keys, $this->activeKeyId, $this->allowPlaintext, $codec);
     }
 
     public function protect(#[SensitiveParameter] mixed $value, PayloadProtectionContext $context): string

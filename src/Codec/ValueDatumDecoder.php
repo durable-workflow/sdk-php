@@ -5,14 +5,44 @@ declare(strict_types=1);
 namespace DurableWorkflow\Codec;
 
 use Apache\Avro\Datum\AvroIOBinaryDecoder;
+use Apache\Avro\IO\AvroStringIO;
 use UnderflowException;
 use UnexpectedValueException;
 
 /** Enforces the fixed Value policy where Apache Avro PHP decodes permissively. */
 final class ValueDatumDecoder extends AvroIOBinaryDecoder
 {
+    private readonly AvroStringIO $input;
+
+    /** The input's length; the decoder only reads, so it never changes. */
+    private readonly int $end;
+
+    public function __construct(AvroStringIO $io)
+    {
+        parent::__construct($io);
+        $this->input = $io;
+        $this->end = $io->length();
+    }
+
+    /** @internal The offset of the next byte to read. */
+    public function position(): int
+    {
+        return $this->input->tell();
+    }
+
+    /** @internal The count of bytes left to read. */
+    public function remaining(): int
+    {
+        return $this->end - $this->input->tell();
+    }
+
     public function read($length): string
     {
+        // Refuse a length past the input before reading: Apache's string IO
+        // would otherwise loop once per declared byte.
+        if ($length > 1 && $length > $this->remaining()) {
+            throw new UnderflowException('Truncated Avro Value datum.');
+        }
         $bytes = parent::read($length);
         if (strlen($bytes) !== $length) {
             throw new UnderflowException('Truncated Avro Value datum.');

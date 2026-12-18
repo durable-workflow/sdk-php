@@ -6,6 +6,40 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- The binary Avro decoder limits the values one payload decodes to
+  1,048,576 by default, the same in every Durable Workflow SDK (#730). Each
+  value counts once, and so does each map key. A payload over the limit is
+  refused with a `CodecException` whose message starts with the new
+  `avro_value_limit_exceeded` code, before a compact frame of cheap items can
+  expand into millions of PHP arrays.
+- Arrays and maps may nest at most 1,024 levels. A deeper payload is refused
+  as `invalid_payload_framing` instead of recursing without bound.
+- An array or map block whose count is larger than the bytes left in the
+  payload is refused at once with the new `avro_block_count_exceeds_input`
+  code. Such a payload was refused as a truncated `invalid_payload_framing`
+  only after its items were read.
+- A bytes, string or map key length past the end of the payload is refused
+  before it is read. Apache Avro's string reader looped once per declared
+  byte, so a 20-byte payload declaring a length near `PHP_INT_MAX` kept a
+  worker busy indefinitely.
+- A block's declared byte size is checked, as in the Go and Python SDKs: a
+  negative size, a size past the end of the payload, or a size that doesn't
+  match the block's items is refused as `invalid_payload_framing`. The SDK's
+  encoder never writes block sizes.
+
+### Added
+
+- `new AvroPayloadCodec(maxValues: ..., maxDepth: ...)` sets the decode
+  limits. `maxDepth` can only lower the 1,024 default (64 matches the
+  Server's Avro JSON bound). A `Client` built with the codec applies the
+  limits to everything it, its workers and its replays decode, including
+  protected plaintext. `PayloadProtection` takes the codec as an optional
+  fourth argument when used on its own. The defaults keep histories recorded
+  by 3.60.0 replaying unchanged unless a payload holds more than 1,048,576
+  values. See [Decode limits](docs/protocol.md#decode-limits).
+
 ## [3.60.0] - 2026-12-17
 
 Condition waits can join cancellation scopes on Native 3.63.0 and later, and
