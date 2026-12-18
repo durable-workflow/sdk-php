@@ -6,6 +6,27 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A sticky worker now observes the same applied signals as a cold replay of
+  the same history (#737). Server #1878 adds `workflow_sequence` to a worker's
+  `SignalReceived` once the signal is applied, but a sticky history suffix or
+  continuation tail starts after the events the worker caches, so a cached
+  receipt kept its earlier form. A signal consumed by a condition wait with no
+  `SignalApplied` (an undeclared signal) then looked unapplied, and under the
+  applied-only view `signals()` could return a shorter list, or record the
+  `signals-applied-only` marker, where a cold worker would not. The worker now
+  fills in the cached receipt's `workflow_sequence` from the event that
+  applies it: the `SignalApplied` naming the signal, or else the
+  `ConditionWaitSatisfied` whose `workflow_signal_id` is the signal. A present
+  `workflow_sequence` never changes, and full histories replay exactly as the
+  Server sends them.
+- When the run's message cursor advanced after a signal task but no event
+  names the delivered signal (a condition wait that keeps its input order, or
+  one awaiting its resolution clock's confirmation), the worker reads
+  authoritative history instead of replaying a cached receipt that may be
+  out of date.
+
 ## [3.61.0] - 2026-12-18
 
 Hardens binary Avro decoding against payloads that expand into millions of

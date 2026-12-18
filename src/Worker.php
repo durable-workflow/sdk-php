@@ -3868,7 +3868,7 @@ final class Worker
         $workflowId = (string) ($task['workflow_id'] ?? '');
         $runId = (string) ($task['run_id'] ?? '');
         if ($workflowId !== '' && $runId !== '') {
-            $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history);
+            $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history, $task);
         }
 
         return $history;
@@ -6040,7 +6040,7 @@ final class Worker
         if ($history === null) {
             $history = $this->authoritativeWorkflowTaskHistory($task, $leaseOwner, $attempt);
         }
-        $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history);
+        $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history, $task);
 
         return $history;
     }
@@ -6077,6 +6077,11 @@ final class Worker
             }
         }
         $events = $this->historyFromTask(['history_events' => $tracked->events]);
+        if ($prefix !== []) {
+            // The pages after the cached prefix never resend its receipts (Server #1878).
+            $pages = array_slice($events, count($prefix));
+            $events = [...StickyWorkflowCache::withAppliedSignalSequences(array_slice($events, 0, count($prefix)), $pages), ...$pages];
+        }
         if (!StickyWorkflowCache::startsWithWorkflowStart($events)) {
             throw new WorkflowClaimAborted('Tracked workflow history must contain its original start.');
         }
