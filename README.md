@@ -203,7 +203,8 @@ Cancellation scopes turn on by themselves when the Server advertises
 `cancellation_scopes` version 1 (Native 3.58.0 and later): `WorkflowContext::cancellationScope()` groups
 activities, timers and child workflows, and `CancellationScope::cancel()`
 cancels them while the workflow keeps running. On Native 3.63.0 and later,
-condition waits join scopes too. See
+condition waits join scopes too, and on Native 3.67.0 and later activities with
+the `Abandon` policy do. See
 [cancel part of a workflow with a scope](docs/portal/build/workflows-activities.md#cancel-part-of-a-workflow-with-a-scope).
 
 This opt-in requires Unix CLI with `pcntl` and `posix`. Activity callbacks run

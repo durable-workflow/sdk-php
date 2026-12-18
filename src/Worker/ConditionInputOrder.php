@@ -36,7 +36,10 @@ final class ConditionInputOrder
             $type = $event['event_type'] ?? $event['type'] ?? null;
             $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
             $sequence = $event['sequence'] ?? null;
-            if (is_int($sequence) && in_array($type, ['ChildRunCompleted', 'ChildRunFailed', 'ChildRunCancelled', 'ChildRunTerminated'], true)) {
+            // A racing child's close, or since Native 3.67.0 a racing timer's fire (Server #1808),
+            // is only a candidate while a receipt-ordered condition member is open.
+            if (is_int($sequence) && (in_array($type, ['ChildRunCompleted', 'ChildRunFailed', 'ChildRunCancelled', 'ChildRunTerminated'], true)
+                || ($type === 'TimerFired' && !isset($payload['condition_wait_id']) && !isset($payload['signal_wait_id'])))) {
                 $terminals[$sequence] = [$event['id'] ?? $event['event_id'] ?? null, $type];
             }
             if ($type === 'SelectionCandidateReady') {

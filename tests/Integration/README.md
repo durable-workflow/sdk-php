@@ -188,6 +188,30 @@ wait before it is recorded. A case skips without its URL. Set
 export; the `native-cancellation-scope-wait-*` replay fixtures were cut from
 those exports.
 
+`NativeSelectionPairTest` and `NativeScopedAbandonTest` (sdk-php#741) run
+against `ghcr.io/durable-workflow/server@sha256:84fb7f55…` (3.67.0, whose
+`selection_member_pairs` lists child/timer, group/timer and timer/condition,
+and whose `cancellation_scopes` lists `abandon` among the activity policies)
+with `DURABLE_WORKFLOW_SELECTION_PAIRS_URL` and
+`DURABLE_WORKFLOW_SCOPED_ABANDON_URL`. The two receipt-ordered condition cases
+need a 3.67.0 Server started with `DW_ORDERED_CONDITION_WAIT_AUTHORING=1`, named
+by `DURABLE_WORKFLOW_ORDERED_SELECTION_PAIRS_URL`. The refusal cases need a
+Server without the pairs and without scoped `abandon` (3.65.0), named by
+`DURABLE_WORKFLOW_PRE_SELECTION_PAIRS_URL` and
+`DURABLE_WORKFLOW_PRE_SCOPED_ABANDON_URL`. The connected job does not run them
+yet, and a case skips without its URL. The scoped abandon cases release the
+activity through a file named after the task queue, and for `before` the
+workflow worker holds its `deliver` request (`prepare` for `before-try-cancel`)
+until the activity's outcome is in history, so each outcome lands where the
+case says. Set `DURABLE_WORKFLOW_SELECTION_PAIR_EXPORTS` or
+`DURABLE_WORKFLOW_SCOPED_ABANDON_EXPORTS` to a directory to keep each run's
+history export and the workflow worker's claims. The `native-selection-pair-*`
+and `native-cancellation-scope-abandon-activity-*` replay fixtures were cut
+from them, each replaying the history and the task fields of one recorded
+claim. The five pairs that replay on earlier releases too are in
+`tests/fixtures/selection-pairs`, outside the corpus that must prove a replay
+change; `SelectionPairReplayTest` replays them.
+
 The run/scope composition cases use the normal run cancellation API with the
 explicit scalar scope Worker opt-in. They interrupt either a timer or a running
 prepared local callback, requiring physical callback exit and its original scoped

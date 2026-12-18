@@ -459,6 +459,12 @@ whose members are all deferred children. It refuses other child group shapes
 with `development_parallel_group_unqualified`: `select()`, nested or mixed
 groups, groups inside a cancellation scope, and committed-start handles inside
 a barrier. Earlier Native Server releases refuse child members in groups.
+Native Server 3.67.0 adds three `select()` pairs: a child, or an `all()` group
+of children, racing a timer, and a timer racing a condition wait. The Server
+lists every pair it admits in `server_capabilities.selection_member_pairs`, and
+refuses other shapes with `development_selection_shape_unqualified`. A timer
+that loses can be cancelled through its handle's `cancel()`; a child that loses
+keeps running, and its handle returns its result.
 The runnable example uses sequential children and committed start handles; it
 does not demonstrate a deferred group.
 
@@ -613,8 +619,11 @@ $context->activity('order.notify', [$orderId]);
   run's, for example for cleanup.
 - Run cancellation (`requestCancellation()`) still reaches every unshielded
   scope. Scopes belong to one run: a continued run starts with none.
-- Local activities and activities with the `Abandon` policy cannot join a
-  scope. Create them outside the scope.
+- Local activities cannot join a scope. Create them outside the scope.
+- Activities with the `Abandon` policy join a scope on Native 3.67.0 and later.
+  Older Servers refuse one inside a scope with
+  `cancellation_scope_activity_abandon_not_supported` before anything is
+  recorded. See below.
 - Condition waits join a scope on Native 3.63.0 and later. Older Servers refuse
   a condition wait inside a scope with `cancellation_scope_condition_wait_not_supported`
   before anything is recorded. See below.
@@ -661,6 +670,32 @@ try {
   The Server must list `selection_handle` in `delivery_call_kinds`. A `select()`
   that is still waiting when its scope is cancelled is refused with
   `cancellation_scope_execution_not_supported`.
+
+### Abandon activities in a scope
+
+On a Server that lists `abandon` in the `cancellation_scopes` descriptor's
+`activity_cancellation_policies` (Native 3.67.0 and later), an activity with the
+`Abandon` policy can run inside a scope. Like any `Abandon` activity, it needs a
+`schedule_to_close_timeout`:
+
+```php
+$context->cancellationScope(static function () use ($context, $orderId): string {
+    return $context->activity('ledger.export', [$orderId], [
+        'cancellation_policy' => 'abandon',
+        'schedule_to_close_timeout' => 600,
+    ]);
+});
+```
+
+- When the scope is cancelled, the Server leaves the activity running. It is
+  never asked to stop, it runs until it finishes or reaches its
+  `schedule_to_close_timeout`, and its outcome is recorded as usual.
+- If the activity finished before the cancellation reached the workflow, the
+  await returns its result (or throws its failure), and the scope's next call
+  throws the scope's `WorkflowCancelled`. Otherwise the await throws
+  `WorkflowCancelled`, and a later result doesn't change that.
+- If the run completes while the activity still runs, the Server cancels the
+  activity with the run's other open work.
 
 ### Cancel a scope from an update
 
