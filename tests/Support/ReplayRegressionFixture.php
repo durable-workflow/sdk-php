@@ -391,7 +391,18 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
-        if (in_array($workflowType, ['golden.local-activity-exact-retry-type', 'golden.local-activity-argument-mismatch',
+        if ($workflowType === StickySignalSequenceScenario::WORKFLOW_TYPE) {
+            $observed = StickySignalSequenceScenario::run();
+            self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');
+            self::assertMatches($fixture['expected'], $observed['commands'][0] + [
+                'cold_replay_matches' => $observed['commands'] === $observed['cold_commands'],
+                'authoritative_fetches' => $observed['authoritative_fetches'],
+            ], $identity.'.expected');
+
+            return $observed['commands'];
+        }
+
+        if (in_array($workflowType, ['golden.local-activity-exact-retry-type','golden.local-activity-argument-mismatch',
             'golden.local-activity-default-start-to-close'], true)) {
             $commands = self::executeLocalActivityFailure($workflowType);
             self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
