@@ -777,10 +777,9 @@ scheduled after the failure. Nested sagas own separate registration lists: an
 inner saga compensates first; if its failure escapes, the outer saga then
 compensates its own completed work.
 
-For an embedded-style workflow that intentionally completes with a
-`compensated` result, keep the explicit catch and call `compensate($failure)`
-before returning that result. Repeated calls after a successful pass are
-no-ops:
+For a workflow that intentionally completes with a `compensated` result, keep
+the explicit catch and call `compensate($failure)` before returning that
+result. Repeated calls after a successful pass are no-ops:
 
 ```php
 $saga = $context->saga();
