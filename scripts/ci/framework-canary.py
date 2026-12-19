@@ -29,9 +29,13 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPOSER_JSON = Path('composer.json')
+COMPOSER = 'composer.json'
+COMPOSER_JSON = Path(COMPOSER)
 EXAMPLE = Path('examples/laravel-http')
-EXAMPLE_FILES = (EXAMPLE / 'composer.json', EXAMPLE / 'composer.lock')
+EXAMPLE_COMPOSER_JSON = EXAMPLE / COMPOSER
+EXAMPLE_FILES = (EXAMPLE_COMPOSER_JSON, EXAMPLE / 'composer.lock')
+LARAVEL = 'laravel/framework'
+NOT_RUN = 'not run'
 ISSUE_TITLE = 'PHP framework canary: a framework release needs attention'
 ISSUE_LABEL = 'agent:general'
 BRANCH_PREFIX = 'automation/example-laravel-'
@@ -42,7 +46,7 @@ DEV_BRANCH = re.compile(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.x-dev')
 FLOOR = re.compile(r'\^(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?')
 FRAMEWORKS = {
     # composer.json key: (display name, package, console package, next development branch)
-    'laravel': ('Laravel', 'laravel/framework', None, 'dev-master'),
+    'laravel': ('Laravel', LARAVEL, None, 'dev-master'),
     'symfony': ('Symfony', 'symfony/framework-bundle', 'symfony/console', None),
 }
 OUTCOMES = {'success', 'failure', 'cancelled', 'skipped'}
@@ -112,43 +116,56 @@ def supported_ranges() -> dict[str, str]:
 
 
 def example_pin() -> str:
-    composer = json.loads((ROOT / EXAMPLE / 'composer.json').read_text())
-    return plain(composer['require']['laravel/framework'])
+    composer = json.loads((ROOT / EXAMPLE_COMPOSER_JSON).read_text())
+    return plain(composer['require'][LARAVEL])
+
+
+def stable_cell(key: str, floor: tuple[int, int, int], versions: list[str]) -> dict:
+    name, package, console, _ = FRAMEWORKS[key]
+    newest = newest_in_major(versions, floor)
+    if newest is None:
+        raise CanaryError(f'Packagist has no {package} release at or above {".".join(map(str, floor))}')
+    major = f'{floor[0]}.{floor[1]}' if console and floor[1] else str(floor[0])
+    return {
+        'label': f'{name} {major} ({newest})',
+        'framework': key,
+        'major': str(floor[0]),
+        'package': f'{package}:{newest}',
+        'console': f'{console}:^{floor[0]}.{floor[1]}' if console else '',
+        'version': newest,
+        'next': False,
+    }
+
+
+def next_cell(key: str, dev_versions: list[str]) -> dict:
+    name, package, console, next_branch = FRAMEWORKS[key]
+    branch = next_branch or newest_dev_branch(dev_versions)
+    return {
+        'label': f'{name} next ({branch})',
+        'framework': key,
+        'major': '',
+        'package': f'{package}:{branch}',
+        'console': f'{console}:{branch}' if console else '',
+        'version': branch,
+        'next': True,
+    }
+
+
+def unsupported_releases(key: str, supported: list[tuple[int, int, int]], versions: list[str]) -> list[str]:
+    """The newest release of each published major above the supported ranges."""
+    package = FRAMEWORKS[key][1]
+    majors = sorted({numeric(value)[0] for value in versions if STABLE.fullmatch(value)})
+    return [f'{package} {newest_in_major(versions, (major, 0, 0))}'
+            for major in majors if major > supported[-1][0]]
 
 
 def build_matrix(ranges: dict[str, str], stable: dict[str, list[str]], dev: dict[str, list[str]]) -> dict:
     cells, unsupported = [], []
-    for key, (name, package, console, next_branch) in FRAMEWORKS.items():
+    for key in FRAMEWORKS:
         supported = floors(ranges[key])
-        for floor in supported:
-            newest = newest_in_major(stable[key], floor)
-            if newest is None:
-                raise CanaryError(f'Packagist has no {package} release at or above {".".join(map(str, floor))}')
-            major = f'{floor[0]}.{floor[1]}' if console and floor[1] else str(floor[0])
-            cells.append({
-                'label': f'{name} {major} ({newest})',
-                'framework': key,
-                'major': str(floor[0]),
-                'package': f'{package}:{newest}',
-                'console': f'{console}:^{floor[0]}.{floor[1]}' if console else '',
-                'version': newest,
-                'next': False,
-            })
-        newer_majors = sorted({numeric(value)[0] for value in stable[key] if STABLE.fullmatch(value)}
-                              - {floor[0] for floor in supported})
-        for major in (major for major in newer_majors if major > supported[-1][0]):
-            newest = newest_in_major(stable[key], (major, 0, 0))
-            unsupported.append(f'{package} {newest}')
-        branch = next_branch or newest_dev_branch(dev[key])
-        cells.append({
-            'label': f'{name} next ({branch})',
-            'framework': key,
-            'major': '',
-            'package': f'{package}:{branch}',
-            'console': f'{console}:{branch}' if console else '',
-            'version': branch,
-            'next': True,
-        })
+        cells.extend(stable_cell(key, floor, stable[key]) for floor in supported)
+        cells.append(next_cell(key, dev[key]))
+        unsupported.extend(unsupported_releases(key, supported, stable[key]))
     return {'cells': cells, 'unsupported': unsupported}
 
 
@@ -191,7 +208,8 @@ def job_results(repository: str) -> dict[str, str]:
     path = (f"repos/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
             f"/attempts/{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}/jobs?per_page=100")
     pages = gh('api', '--paginate', path, '--jq', '.jobs[] | [.name, (.conclusion // "")] | @tsv')
-    return dict(line.split('\t', 1) for line in pages.splitlines() if '\t' in line)
+    return {name: conclusion for name, _, conclusion in
+            (line.partition('\t') for line in pages.splitlines() if '\t' in line)}
 
 
 def branch_name(version: str) -> str:
@@ -205,7 +223,7 @@ def push_bump_branch(latest: str) -> str:
                             cwd=ROOT, stdout=subprocess.DEVNULL).returncode == 0
     if exists:
         return branch
-    if json.loads((ROOT / EXAMPLE / 'composer.json').read_text())['require']['laravel/framework'] != latest:
+    if json.loads((ROOT / EXAMPLE_COMPOSER_JSON).read_text())['require'][LARAVEL] != latest:
         raise CanaryError(f'the prepared example does not pin laravel/framework {latest}')
     git('add', '--', *map(str, EXAMPLE_FILES))
     git('-c', 'user.name=Richard McDaniel', '-c', 'user.email=1130888+rmcdaniel@users.noreply.github.com',
@@ -217,48 +235,57 @@ def push_bump_branch(latest: str) -> str:
     return branch
 
 
-def issue_body(*, cells: list[dict], results: dict[str, str], unsupported: list[str], example: dict,
-               run_url: str, branch: str | None, compare_url: str | None, state: str) -> str:
+def result_rows(cells: list[dict], results: dict[str, str], example: dict) -> list[str]:
     rows = []
     for cell in cells:
-        result = results.get(cell['label']) or 'not run'
         kind = 'early warning' if cell['next'] else 'supported'
-        rows.append(f"| {cell['label']} | {kind} | `{result}` |")
-    example_result = results.get(EXAMPLE_JOB) or 'not run'
+        rows.append(f"| {cell['label']} | {kind} | `{results.get(cell['label']) or NOT_RUN}` |")
     tested = example['latest'] if example['newer'] else example['pinned']
-    rows.append(f'| {EXAMPLE_JOB} (Laravel {tested}) | example | `{example_result}` |')
+    rows.append(f"| {EXAMPLE_JOB} (Laravel {tested}) | example | `{results.get(EXAMPLE_JOB) or NOT_RUN}` |")
+    return rows
 
+
+def cell_actions(cells: list[dict], results: dict[str, str]) -> list[str]:
     actions = []
-    failed = [cell for cell in cells if results.get(cell['label']) not in {'success', None}]
-    for cell in failed:
+    for cell in cells:
+        if results.get(cell['label']) in {'success', None}:
+            continue
         if cell['next']:
             actions.append(f"The bridge fails against `{cell['package']}`, the next development branch. "
                            'Read the job log and adapt the bridge before that release ships.')
         else:
             actions.append(f"The bridge fails on `{cell['package']}`, a supported release. Read the job log, "
                            'fix the bridge, and release a patch.')
-    for release in unsupported:
-        actions.append(f'`{release}` is published but outside the supported ranges in `composer.json` '
-                       '(`extra.durable-workflow.frameworks`). Qualify it, then widen the range and the CI '
-                       'matrix, and for Laravel the bridge\'s admission gate.')
-    if example['newer']:
-        if branch:
-            verb = 'Open' if example_result == 'success' else 'Fix the example on'
-            actions.append(f"{verb} a pull request from [`{branch}`]({compare_url}). It moves the example's "
-                           f"exact `laravel/framework` pin from {example['pinned']} to {example['latest']} "
-                           'with its lock. Merge once CI passes.')
-        else:
-            actions.append(f"The example pins `laravel/framework` {example['pinned']}; {example['latest']} is "
-                           'published. This run did not prepare a bump branch, so rerun the canary.')
-    elif example_result not in {'success', 'not run'}:
-        actions.append(f"The example fails with its committed lock (Laravel {example['pinned']}). "
-                       'Read the job log and fix it.')
+    return actions
 
+
+def example_actions(example: dict, result: str, branch: str | None, compare_url: str | None) -> list[str]:
+    if not example['newer']:
+        if result in {'success', NOT_RUN}:
+            return []
+        return [f"The example fails with its committed lock (Laravel {example['pinned']}). "
+                'Read the job log and fix it.']
+    if not branch:
+        return [f"The example pins `{LARAVEL}` {example['pinned']}; {example['latest']} is published. "
+                'This run did not prepare a bump branch, so rerun the canary.']
+    verb = 'Open' if result == 'success' else 'Fix the example on'
+    return [f"{verb} a pull request from [`{branch}`]({compare_url}). It moves the example's exact "
+            f"`{LARAVEL}` pin from {example['pinned']} to {example['latest']} with its lock. Merge once CI "
+            'passes.']
+
+
+def issue_body(*, cells: list[dict], results: dict[str, str], unsupported: list[str], example: dict,
+               run_url: str, branch: str | None, compare_url: str | None, state: str) -> str:
+    actions = cell_actions(cells, results)
+    actions += [f'`{release}` is published but outside the supported ranges in `composer.json` '
+                '(`extra.durable-workflow.frameworks`). Qualify it, then widen the range and the CI '
+                'matrix, and for Laravel the bridge\'s admission gate.' for release in unsupported]
+    actions += example_actions(example, results.get(EXAMPLE_JOB) or NOT_RUN, branch, compare_url)
     return (
         'The weekly PHP framework canary installs the newest release of each supported Laravel and Symfony '
         'major, and each framework\'s next development branch, then runs the bridge tests and the Laravel '
         'HTTP example.\n\n'
-        '| Cell | Kind | Result |\n| --- | --- | --- |\n' + '\n'.join(rows) + '\n\n'
+        '| Cell | Kind | Result |\n| --- | --- | --- |\n' + '\n'.join(result_rows(cells, results, example)) + '\n\n'
         '**Next actions:**\n\n' + '\n'.join(f'- {action}' for action in actions) + '\n\n'
         'This issue is complete when every cell passes, the example pins the newest release of its Laravel '
         'major, and no newer framework major is outside the supported ranges. The canary closes it then.\n\n'
@@ -275,6 +302,29 @@ def tracking_issue(repository: str) -> dict | None:
     return matching[0] if matching else None
 
 
+def open_problems(cells: list[dict], results: dict[str, str], unsupported: list[str], example: dict) -> list[str]:
+    """A stable summary of everything that keeps the tracking issue open."""
+    problems = [f"{cell['version']}={results.get(cell['label'], '')}" for cell in cells
+                if results.get(cell['label']) != 'success']
+    problems += [f'unsupported={release.split()[-1]}' for release in unsupported]
+    if example['newer']:
+        problems.append(f"example={example['latest']}")
+    if results.get(EXAMPLE_JOB, '') != 'success':
+        problems.append(f"example-result={results.get(EXAMPLE_JOB, '')}")
+    return sorted(problems)
+
+
+def prepare_branch(repository: str, example: dict, example_result: str) -> tuple[str | None, str | None]:
+    if not example['newer'] or example_result not in {'success', 'failure'}:
+        return None, None
+    try:
+        branch = push_bump_branch(example['latest'])
+    except (subprocess.CalledProcessError, CanaryError) as error:
+        print(f'::warning::could not prepare the bump branch: {error}', file=sys.stderr)
+        return None, None
+    return branch, f"{os.environ['GITHUB_SERVER_URL']}/{repository}/compare/main...{branch}?expand=1"
+
+
 def report(arguments: argparse.Namespace) -> None:
     repository = os.environ['GITHUB_REPOSITORY']
     run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
@@ -287,22 +337,9 @@ def report(arguments: argparse.Namespace) -> None:
         if results.get(label, '') not in OUTCOMES | {''}:
             raise CanaryError(f'unexpected job conclusion {results[label]!r} for {label}')
 
-    branch = compare_url = None
-    example_result = results.get(EXAMPLE_JOB, '')
-    if example['newer'] and example_result in {'success', 'failure'}:
-        try:
-            branch = push_bump_branch(example['latest'])
-            compare_url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/compare/main...{branch}?expand=1"
-        except (subprocess.CalledProcessError, CanaryError) as error:
-            print(f'::warning::could not prepare the bump branch: {error}', file=sys.stderr)
+    branch, compare_url = prepare_branch(repository, example, results.get(EXAMPLE_JOB, ''))
 
-    problems = sorted(
-        [f"{cell['version']}={results.get(cell['label'], '')}" for cell in cells
-         if results.get(cell['label']) != 'success']
-        + [f'unsupported={release.split()[-1]}' for release in unsupported]
-        + ([f"example={example['latest']}"] if example['newer'] else [])
-        + ([f'example-result={example_result}'] if example_result != 'success' else [])
-    )
+    problems = open_problems(cells, results, unsupported, example)
     issue = tracking_issue(repository)
     if not problems:
         if issue:

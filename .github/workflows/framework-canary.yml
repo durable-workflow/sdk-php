@@ -221,8 +221,7 @@ jobs:
           LATEST: ${{ needs.resolve.outputs.example_latest }}
         run: |
           cd "$SDK_PHP_CI_STATE/data/example"
-          composer require "laravel/framework:$LATEST" --no-update --no-interaction
-          composer update laravel/framework --with-all-dependencies \
+          composer require "laravel/framework:$LATEST" --update-with-all-dependencies \
             --no-install --no-scripts --no-plugins --no-interaction
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
@@ -290,8 +289,7 @@ jobs:
           LATEST: ${{ needs.resolve.outputs.example_latest }}
         run: |
           cd "$SDK_PHP_CI_STATE/data/example"
-          composer require "laravel/framework:$LATEST" --no-update --no-interaction
-          composer update laravel/framework --with-all-dependencies \
+          composer require "laravel/framework:$LATEST" --update-with-all-dependencies \
             --no-install --no-scripts --no-plugins --no-interaction
           cp composer.json composer.lock "$GITHUB_WORKSPACE/examples/laravel-http/"
           git -C "$GITHUB_WORKSPACE" diff --stat
