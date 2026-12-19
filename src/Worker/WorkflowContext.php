@@ -242,6 +242,14 @@ final class WorkflowContext
     /** @var array<string, ScopedCancellationContext> */
     private array $deliveredScopeCancellations = [];
 
+    /**
+     * A scope cancellation delivered at an await that returned an Abandon activity's earlier outcome
+     * (durable-workflow/server#1808), raised once at the next call in any scope the delivery reached.
+     *
+     * @var array{cancelled: WorkflowCancelled, scopes: array<string, true>}|null
+     */
+    private ?array $pendingScopeCancellation = null;
+
     /** @var array<string, array<string, string>> Original delivery snapshots, never renewed budgets. */
     private array $deliveredScopeCleanup = [];
 
@@ -317,8 +325,13 @@ final class WorkflowContext
      * Needs a Server that advertises `cancellation_scopes` version 1 and a
      * worker that enables cooperative cancellation. Otherwise the workflow
      * task fails with `cancellation_scope_execution_not_supported` and nothing
-     * is recorded. Signal and condition waits, local activities and activities
-     * with the Abandon policy cannot join a scope.
+     * is recorded. A member kind or cancellation_policy the Server's
+     * `cancellation_scopes` does not list cannot join a scope: condition waits
+     * need Native 3.63.0 and activities with the Abandon policy Native 3.67.0.
+     *
+     * The scope's delivery leaves an Abandon activity running. Awaiting it returns
+     * its outcome when history records that outcome before the delivery, and the
+     * scope's next call raises the cancellation. Otherwise the await raises it.
      *
      * @template T
      * @param callable(CancellationScope): T $body
@@ -331,6 +344,7 @@ final class WorkflowContext
             throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need a Server that '
                 .'advertises cancellation_scopes version 1 and a worker that enables cooperative cancellation.');
         }
+        $this->raisePendingScopeCancellation();
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId])) {
             throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new scope.');
         }
@@ -1084,6 +1098,30 @@ final class WorkflowContext
         return $error;
     }
 
+    /**
+     * @internal A committed scope delivery landed at an await that returns an Abandon activity's
+     * earlier outcome. The next call in any scope the delivery reached raises the cancellation instead.
+     *
+     * @param list<string> $scopeIds
+     */
+    public function raiseScopeCancellationAtNextCall(WorkflowCancelled $cancelled, array $scopeIds): void
+    {
+        if (!isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
+            || array_diff($scopeIds, array_keys($this->deliveredScopeCancellations)) !== []) {
+            throw new LogicException('Only a committed scope delivery can defer its cancellation.');
+        }
+        $this->pendingScopeCancellation = ['cancelled' => $cancelled, 'scopes' => array_fill_keys($scopeIds, true)];
+    }
+
+    private function raisePendingScopeCancellation(): void
+    {
+        $pending = $this->pendingScopeCancellation;
+        if ($pending !== null && isset($pending['scopes'][$this->cancellationScopeId]) && !$this->isCancellationShielded()) {
+            $this->pendingScopeCancellation = null;
+            throw $pending['cancelled'];
+        }
+    }
+
     /** @internal Only a committed delivery marker authorizes this state change. */
     public function deliveredCancellation(string $requestId, CancellationContext|ScopedCancellationContext|null $context = null): WorkflowCancelled
     {
@@ -1415,6 +1453,7 @@ final class WorkflowContext
     private function suspend(WorkflowCommand|ParallelWorkflowCommand $command): mixed
     {
         $this->assertActiveFiber();
+        $this->raisePendingScopeCancellation();
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
             && !($command instanceof WorkflowCommand && $this->isScopeCleanup($command))) {
             throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new command.');
@@ -1429,6 +1468,7 @@ final class WorkflowContext
 
     private function withCancellationScope(WorkflowCommand $command): WorkflowCommand
     {
+        $this->raisePendingScopeCancellation();
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isScopeCleanup($command)) {
             throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new operation.');
         }

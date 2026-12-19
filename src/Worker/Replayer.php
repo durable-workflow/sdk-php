@@ -558,21 +558,33 @@ final class Replayer
                             reason: 'cancellation_scope_boundary_mismatch');
                     }
                     $this->assertCancellationCallMatches($suspended, $delivery, $stepsBySequence, $context);
-                    while (isset($steps[$stepCursor]) && $steps[$stepCursor]['sequence'] < $scopeSequence + $delivery->sequenceSpan) {
-                        if ($steps[$stepCursor]['sequence'] < $scopeSequence) {
-                            throw new NonDeterministicWorkflow('Scope cancellation skipped an earlier authored operation.', $steps[$stepCursor]['sequence'],
-                                reason: 'cancellation_scope_boundary_mismatch');
+                    $outcomeFirst = $this->abandonedOutcomeBeforeDelivery($suspended, $delivery, $stepsBySequence, $history,
+                        $scopeDelivery['event']);
+                    if (!$outcomeFirst) {
+                        while (isset($steps[$stepCursor]) && $steps[$stepCursor]['sequence'] < $scopeSequence + $delivery->sequenceSpan) {
+                            if ($steps[$stepCursor]['sequence'] < $scopeSequence) {
+                                throw new NonDeterministicWorkflow('Scope cancellation skipped an earlier authored operation.', $steps[$stepCursor]['sequence'],
+                                    reason: 'cancellation_scope_boundary_mismatch');
+                            }
+                            ++$stepCursor;
                         }
-                        ++$stepCursor;
+                        $nextSequence = $scopeSequence + $delivery->sequenceSpan;
                     }
-                    $nextSequence = $scopeSequence + $delivery->sequenceSpan;
                     $consumedScopeDeliveries[$scopeSequence] = true;
                     $context->observeCancellationReplayTime($scopeDelivery['event']);
-                    $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $context->deliveredScopeCascade(array_map(
+                    $delivered = $context->deliveredScopeCascade(array_map(
                         static fn (array $state): ScopedCancellationContext => $state['context'], $scopeDelivery['states'],
                     ), array_map(static fn (array $state): array => CancellationScopeTimerCleanup::snapshot(
                         $state['context'], $state['authority_deadline_at'], $scopeDelivery['event'],
-                    ), $scopeDelivery['states'])));
+                    ), $scopeDelivery['states']));
+                    if ($outcomeFirst) {
+                        // Server #1808: the delivery left this Abandon activity running, and history recorded
+                        // its outcome first. The await returns that outcome below; the scope's next call raises
+                        // the cancellation.
+                        $context->raiseScopeCancellationAtNextCall($delivered, array_map('strval', array_keys($scopeDelivery['states'])));
+                        break;
+                    }
+                    $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $delivered);
                     continue 2;
                 }
                 if ($prepareCancellationScopeDelivery && !$context->isCancellationShielded()) {
@@ -1742,6 +1754,50 @@ final class Replayer
         }
     }
 
+    /**
+     * Whether a scope delivery at a single scoped Abandon activity finds that activity's outcome
+     * recorded before CancellationScopeDelivered (durable-workflow/server#1808). Native writes nothing
+     * for such a member, so its await returns the outcome. An outcome recorded after the delivery, or
+     * a group or handle boundary, raises the scope's cancellation as for any other member.
+     *
+     * @param array<int, array<string, mixed>> $stepsBySequence
+     * @param list<array<string, mixed>> $history
+     * @param array<string, mixed> $deliveryEvent
+     */
+    private function abandonedOutcomeBeforeDelivery(
+        mixed $command,
+        CancellationDelivery $boundary,
+        array $stepsBySequence,
+        array $history,
+        array $deliveryEvent,
+    ): bool {
+        if ($boundary->callKind !== 'activity' || !$command instanceof WorkflowCommand || $command->type !== 'schedule_activity'
+            || ($command->attributes['cancellation_policy'] ?? null) !== CancellationPolicy::Abandon->value) {
+            return false;
+        }
+        $step = $stepsBySequence[$boundary->sequence] ?? null;
+        if (($step['shape'] ?? null) !== 'activity' || ($step['resolved'] ?? false) !== true || !is_int($step['resolution_order'] ?? null)) {
+            return false;
+        }
+        $scheduled = null;
+        $deliveredAt = null;
+        foreach ($history as $index => $event) {
+            $type = $event['event_type'] ?? $event['type'] ?? null;
+            if ($type === 'ActivityScheduled' && ($event['payload']['sequence'] ?? null) === $boundary->sequence) {
+                $scheduled = $event['payload'];
+            }
+            if (($event['id'] ?? null) === ($deliveryEvent['id'] ?? false)) {
+                $deliveredAt = $index;
+                break;
+            }
+        }
+        $policy = is_array($scheduled['activity'] ?? null) ? ($scheduled['activity']['cancellation_policy'] ?? null) : null;
+
+        return ($scheduled['cancellation_policy'] ?? $policy) === CancellationPolicy::Abandon->value
+            && ($scheduled['local_activity'] ?? false) !== true
+            && $deliveredAt !== null && $step['resolution_order'] < $deliveredAt;
+    }
+
     /** @param array<int, array<string, mixed>> $stepsBySequence */
     private function assertCancellationCallMatches(
         mixed $command,
@@ -2469,6 +2525,12 @@ final class Replayer
                     $policy = $incoming;
                 }
                 $activityPolicies[$key] = $policy ?? CancellationPolicy::TryCancel->value;
+                if ($type === 'ActivityCancelled' && isset($payload['cancellation_scope'])
+                    && $activityPolicies[$key] === CancellationPolicy::Abandon->value) {
+                    // Native's scope delivery never fences an Abandon activity (Server #1808).
+                    throw new NonDeterministicWorkflow('A cancellation scope fenced an activity with the Abandon cancellation_policy.',
+                        $sequence, reason: 'invalid_cancellation_scope_history');
+                }
             }
 
             if (in_array($type, ['ChildWorkflowScheduled', 'ChildRunStarted', 'ChildRunCompleted', 'ChildRunFailed', 'ChildRunCancelled', 'ChildRunTerminated'], true)) {

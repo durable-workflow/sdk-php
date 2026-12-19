@@ -302,6 +302,16 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === NativeScopedAbandonScenario::WORKFLOW || $workflowType === NativeSelectionPairScenario::WORKFLOW) {
+            $task = ['workflow_type' => $workflowType, ...(is_array($workflow['task'] ?? null) ? $workflow['task'] : [])];
+            $commands = $workflowType === NativeScopedAbandonScenario::WORKFLOW
+                ? NativeScopedAbandonScenario::replay($history, $input, $task)
+                : NativeSelectionPairScenario::replay($history, $input, $task);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.staged-patch-claim-release') {
             return self::executeStagedPatchRelease($fixture, $history);
         }

@@ -16,6 +16,10 @@ namespace DurableWorkflow\Worker;
  * `member_kinds` and add `delivery_call_kinds` (durable-workflow/server#1808).
  * A block without `delivery_call_kinds` delivers at every call kind except
  * `selection_handle`.
+ *
+ * Native 3.67.0 and later list `abandon` in `activity_cancellation_policies`
+ * (durable-workflow/server#1808): the scope's delivery leaves such an activity
+ * running and records nothing for it.
  */
 final class CancellationScopeCapability
 {
@@ -92,6 +96,17 @@ final class CancellationScopeCapability
     {
         return new self(['activity', 'timer', 'child_workflow', 'local_activity', 'signal_wait', 'condition_wait'],
             ['try_cancel', 'wait_cancellation_completed'], ['try_cancel', 'wait_cancellation_completed', 'abandon'],
+            [...self::DEFAULT_DELIVERY_CALL_KINDS, 'selection_handle']);
+    }
+
+    /**
+     * A test or offline replay descriptor equal to the version 1 block of Native 3.67.0 and later:
+     * as {@see self::version1WithWaits()}, and an activity with the Abandon policy joins a scope.
+     */
+    public static function version1WithAbandon(): self
+    {
+        return new self(['activity', 'timer', 'child_workflow', 'local_activity', 'signal_wait', 'condition_wait'],
+            ['try_cancel', 'wait_cancellation_completed', 'abandon'], ['try_cancel', 'wait_cancellation_completed', 'abandon'],
             [...self::DEFAULT_DELIVERY_CALL_KINDS, 'selection_handle']);
     }
 

@@ -6,6 +6,53 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Adopts Native 3.67.0's new selection pairs and scoped `abandon` activities
+(sdk-php#741, Server #1808, #1927). Histories that earlier releases wrote
+replay unchanged.
+
+### Added
+
+- Activities with the `Abandon` policy can join a cancellation scope on a
+  Server whose `cancellation_scopes` lists `abandon` in
+  `activity_cancellation_policies` (Native 3.67.0 and later). The scope's
+  delivery leaves such an activity running to its `schedule_to_close_timeout`.
+  Awaiting it returns its outcome when history records that outcome before
+  `CancellationScopeDelivered`; the scope's next call then throws the scope's
+  `WorkflowCancelled`. Otherwise the await throws `WorkflowCancelled`, and the
+  later outcome changes nothing. Older Servers still refuse the activity with
+  `cancellation_scope_activity_abandon_not_supported` before anything is
+  recorded. Replay refuses a history in which a scope fenced an `Abandon`
+  activity, which Native never records.
+- `CancellationScopeCapability::version1WithAbandon()`, the offline replay
+  descriptor equal to Native 3.67.0's.
+
+### Fixed
+
+- A timer that fires while a receipt-ordered condition races it in a
+  `select()` is a `SelectionCandidateReady` on Native 3.67.0. Replay accepts a
+  candidate that names a `TimerFired`, not only a child's close, so the
+  condition decides over inputs received before the fire: an earlier signal
+  satisfies it, and otherwise it names the fire as the competing resolution.
+  Previously such a history was refused with `condition_input_order_mismatch`.
+
+### Tested
+
+- `select()` races a child or an `all()` group of children against a timer,
+  and a timer against a condition, on Native 3.67.0 with no SDK change: PHP
+  leaves the pair check to the Server, which lists the pairs in
+  `selection_member_pairs` and refuses other shapes. A losing timer is
+  cancelled at its own position, the third for a group of two children.
+- Native 3.67.0 exports join the replay corpus: both outcomes of a timer
+  racing a receipt-ordered condition, and scoped `abandon` activities whose
+  outcome lands before the delivery, after it, or never before the run
+  closes. Exports of the five other pairs, which replay on earlier releases
+  too, are replayed by `SelectionPairReplayTest`. They include an outcome recorded between an update
+  handler's scope request and the delivery, which the Go SDK's replay refused
+  (sdk-go#425). PHP keeps update requests out of the body's recorded steps and
+  replays it.
+- `NativeSelectionPairTest` and `NativeScopedAbandonTest` run each case
+  against Native 3.67.0, and check the refusals on Native 3.65.0.
+
 ## [3.61.1] - 2026-12-18
 
 A sticky worker no longer decides differently from a cold replay after a
