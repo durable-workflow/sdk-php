@@ -6,6 +6,24 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.62.1] - 2026-12-19
+
+The payload codec refuses blobs that are not canonical base64
+([.github issue 824](https://github.com/durable-workflow/.github/issues/824)).
+Histories that 3.62.0 wrote replay unchanged.
+
+### Fixed
+
+- `AvroPayloadCodec::decode()` refuses a payload blob that is not the
+  canonical base64 text of its frame, such as one with a trailing line feed,
+  without `=` padding, or with padding bits set, with
+  `invalid_payload_framing`. `base64_decode($blob, true)` accepts all three,
+  so the codec accepted blobs that the other SDKs refuse (sdk-php#747).
+  Every writer produces canonical text, so only altered blobs change
+  behavior. The tests decode the shared framing vectors in
+  `tests/fixtures/avro-framing/avro-value-framing-v1.json`, and the codec
+  regression corpus gains `avro-value-v1-noncanonical-base64-rejected`.
+
 ## [3.62.0] - 2026-12-19
 
 Activities in a cancellation scope can use `abandon` on Native 3.67.0 and
@@ -3114,7 +3132,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.62.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.62.1...HEAD
+[3.62.1]: https://github.com/durable-workflow/sdk-php/compare/3.62.0...3.62.1
 [3.62.0]: https://github.com/durable-workflow/sdk-php/compare/3.61.1...3.62.0
 [3.61.1]: https://github.com/durable-workflow/sdk-php/compare/3.61.0...3.61.1
 [3.61.0]: https://github.com/durable-workflow/sdk-php/compare/3.60.0...3.61.0
