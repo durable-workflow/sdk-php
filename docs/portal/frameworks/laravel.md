@@ -1,8 +1,8 @@
 ---
 layout: layout.njk
 title: Laravel adoption
-description: Move a Laravel Workflow v1 application to embedded v2 or service mode on the supported Laravel and PHP platform.
-lead: Keep the Laravel application experience. Choose who owns durable state first, then migrate starts and open runs deliberately.
+description: Run Laravel applications in service mode with the PHP SDK's Laravel bridge and a self-hosted Server, and move Workflow v1 or embedded applications to it.
+lead: Keep the Laravel application experience. A self-hosted Server owns durable state, and the Laravel bridge keeps the container, configuration, Artisan, logging, events, and testing.
 previous:
   label: Testing
   url: /build/testing/
@@ -10,12 +10,16 @@ next:
   label: Symfony
   url: /frameworks/symfony/
 ---
-## Choose the ownership model first
+## Service mode with a self-hosted Server
 
-<div class="choice-grid">
-  <div class="choice"><h3>Embedded Laravel</h3><p><code>durable-workflow/workflow</code> stores history in the application database and executes through Laravel queues. Choose it when the Laravel deployment should own durable state, backups, migrations, and workers.</p></div>
-  <div class="choice"><h3>Self-hosted Server</h3><p><code>durable-workflow/sdk</code> connects the same Laravel application structure to a separately operated namespace. The Laravel bridge keeps container resolution, configuration, Artisan, logging, events, and testing.</p></div>
-</div>
+`durable-workflow/sdk` connects a Laravel application to a namespace on a
+self-hosted Server. The Server owns durable history, timers, retries, and task
+delivery. The Laravel bridge keeps container resolution, configuration,
+Artisan, logging, events, and testing, and `php artisan durable-workflow:work`
+runs your workflow and activity classes in your own processes. Start with
+[a first workflow in a new Laravel app](#run-a-first-workflow-in-a-new-laravel-app).
+
+<div class="note"><strong>Coming from embedded Laravel</strong><p>The embedded library, <code>durable-workflow/workflow</code> (Workflow v1 and the embedded 2.x line), runs the engine inside the application database and Laravel queues. It is frozen: it gets security fixes but no new features. Move it to service mode with <a href="#move-an-embedded-application-to-service-mode">the transition paths below</a>, the documentation site's <a href="https://durable-workflow.github.io/docs/laravel-adoption/">Move a Laravel app to service mode</a> guide, and the Server-side <a href="https://durable-workflow.github.io/docs/polyglot/embedded-to-server/">Embedded to Server migration</a> runbook.</p></div>
 
 The service-mode bridge supports Laravel 12.77.0 and 13.46.0, and later
 releases of each major (`^12.77.0|^13.46.0`). The Laravel bridge requires PHP
@@ -26,16 +30,14 @@ the November security fixes:
 - [Signed URL query limits](https://github.com/laravel/framework/security/advisories/GHSA-v5ch-g375-82r6)
 - [Signed URL route parameters](https://github.com/laravel/framework/security/advisories/GHSA-6rv8-qj5v-p8ch)
 
-Embedded-to-service transitions require the installed Workflow package to
-publish the same Laravel and PHP support contract. The bare HTTP SDK continues
-to support PHP 8.1.
+The bare HTTP SDK continues to support PHP 8.1.
 
 SDK 3.10 removes Laravel 10 and 11 from service-mode framework support. Those
 majors are past their upstream end of life and have published advisories with
-no fixed release. Existing SDK 3.9.x and Workflow 2.20.x applications keep their
-existing support contract while they upgrade PHP and Laravel. Upgrade the
-platform before adopting SDK 3.10 or Workflow 2.21. The SDK does not change an
-application's Laravel resolution through a global Composer conflict.
+no fixed release. Existing SDK 3.9.x applications keep their existing support
+contract while they upgrade PHP and Laravel. Upgrade the platform before
+adopting SDK 3.10. The SDK does not change an application's Laravel resolution
+through a global Composer conflict.
 
 Auto-discovery checks the installed framework version and running PHP before
 registering bridge configuration, clients or workers. Unsupported, pre-floor
@@ -43,23 +45,16 @@ and unknown versions refuse with an upgrade diagnostic instead of activating
 the bridge on an unqualified platform.
 
 The supported cells are Laravel 12 on PHP 8.2, 8.3 and 8.4, and Laravel 13 on
-PHP 8.3 and 8.4. Stable v1 retains its own published support authority; removing
-a framework from the v2 destinations does not reinterpret or move v1 history.
-
-Do not install the two packages as interchangeable storage adapters. They have
-different authoritative histories, worker lifecycles, queue boundaries,
-backups, and rollback procedures.
+PHP 8.3 and 8.4.
 
 ### Application call sites stay class-shaped
 
-Changing the state owner does not turn application services into protocol
-bootstrap code. The minimal start remains a class plus ordinary input:
+The bridge does not turn application services into protocol bootstrap code.
+The minimal start remains a class plus ordinary input:
 
-| Mode | Container-resolved application call |
-| --- | --- |
-| Stable v1 embedded | `WorkflowStub::make(GreetingWorkflow::class)->start('Ada')` |
-| v2 embedded | `WorkflowStub::make(GreetingWorkflow::class)->start('Ada')` |
-| v2 service | `$workflows->start(GreetingWorkflow::class, ['Ada'])` |
+```php
+$workflows->start(GreetingWorkflow::class, ['Ada']);
+```
 
 The service form injects `LaravelWorkflowClientInterface` as `$workflows`. It
 derives `laravel.greeting` from the workflow service's attribute and the queue
@@ -116,19 +111,35 @@ once to enable discovery. Start `php artisan durable-workflow:work` and wait for
 The command prints `Hello, Ada!`. A fresh app using `APP_ENV=local` can connect
 to the default loopback runtime without setting a Durable Workflow token.
 
-## Supported transition matrix
+## Move an embedded application to service mode
 
-| Starting point | Destination | State owner after the change | Open-run choices | History rule |
-| --- | --- | --- | --- | --- |
-| Laravel Workflow v1 | v2 embedded | Laravel application | Drain v1, or let v1 and v2 coexist while new starts use v2 | Open v1 history stays on the v1 engine |
-| Laravel Workflow v1 | v2 service mode | Server namespace | Drain v1, or keep v1 running while new starts go to service mode | Moving history requires an explicit migration; installing the SDK does not move it |
-| v2 embedded | v2 service mode | Server namespace | Drain embedded runs, or operate both runtimes with explicit ingress routing | Export is evidence and backup, not an automatic import into Server |
+An application on `durable-workflow/workflow`, either Workflow v1 or the
+embedded 2.x line, moves to service mode in place. It installs
+`durable-workflow/sdk` beside the embedded package, so both runtimes can serve
+their own runs during the transition. The two packages are not interchangeable
+storage adapters: they have different authoritative histories, worker
+lifecycles, queue boundaries, backups, and rollback procedures.
+Embedded-to-service transitions require the installed Workflow package to
+publish the same Laravel and PHP support contract.
+
+| Starting point | State owner after the change | Open-run choices | History rule |
+| --- | --- | --- | --- |
+| Laravel Workflow v1 | Server namespace | Drain v1, or keep v1 running while new starts go to service mode | Moving history requires an explicit migration; installing the SDK does not move it |
+| Embedded 2.x | Server namespace | Drain embedded runs, or operate both runtimes with explicit ingress routing | Export is evidence and backup, not an automatic import into Server |
+
+Existing start calls change from the embedded `WorkflowStub` to the injected
+client:
+
+| Starting point | Container-resolved application call |
+| --- | --- |
+| Workflow v1 or embedded 2.x | `WorkflowStub::make(GreetingWorkflow::class)->start('Ada')` |
+| Service mode | `$workflows->start(GreetingWorkflow::class, ['Ada'])` |
 
 The public [Laravel adoption contract](/laravel-adoption-contract.json) is the
-machine-readable authority for this matrix, supported Laravel/PHP cells,
-continuity surfaces, and qualification destinations. Its embedded transition
-row references the transition manifest shipped by `durable-workflow/workflow`,
-which owns the embedded support policy.
+machine-readable authority for these transitions, the supported Laravel/PHP
+cells, continuity surfaces, and qualification destinations. Stable v1 keeps
+its own published support policy, and the service-mode floors do not move or
+reinterpret v1 history.
 
 ## Plan continuity before changing packages
 
@@ -148,45 +159,10 @@ Take a database backup and capture the list of open workflow IDs before every
 transition. Keep the old worker deployment available until its open-run policy
 has completed.
 
-## Path A: v1 to v2 embedded
+## Path A: Workflow v1 to service mode
 
-This path keeps state ownership in Laravel.
-
-1. Install the v2 channel in the existing application and run its migrations:
-
-   ```bash
-   composer require 'durable-workflow/workflow:^2.21' --with-all-dependencies
-   php artisan migrate --force
-   ```
-
-2. Inventory the v1 executions that still own history:
-
-   ```bash
-   php artisan workflow:v1:list --json
-   ```
-
-3. Choose one policy:
-
-   - Drain: stop new v1 starts and messages, leave v1 workers running until the
-     command reports no open runs, then start v2 traffic.
-   - Coexist: leave open runs on the v1 engine and route only new IDs to v2.
-     Keep the routing record until the final v1 run closes.
-
-4. Author v2 workflow and activity classes under the v2 API, use a stable type
-   mapping, configure a real Laravel queue driver, and start one canary with a
-   new workflow ID. Inspect its result before widening traffic.
-
-5. Recreate memo/search fields and message routing for new v2 runs. A v1
-   serialized payload or signal row is not a v2 history event.
-
-Rollback means stopping new v2 starts and restoring the prior application
-deployment while v1 still owns its original histories. Runs already created by
-v2 remain v2 runs; do not make v1 workers consume them.
-
-## Path B: v1 directly to v2 service mode
-
-This path changes state ownership without first adopting the embedded v2 API.
-The SDK can be installed while v1 remains present and draining.
+This path changes state ownership directly. The SDK can be installed while v1
+remains present and draining.
 
 1. Install the service-mode channel and publish configuration:
 
@@ -250,7 +226,7 @@ stop new service starts, keep service workers available for runs they already
 own, and route only new IDs back to v1. A service run cannot resume from a v1
 history row.
 
-## Path C: v2 embedded to v2 service mode
+## Path B: Embedded 2.x to service mode
 
 The worker code can become Laravel service classes, but the history does not
 move with the class name.
@@ -263,7 +239,7 @@ move with the class name.
      --pretty --output=storage/app/workflow-history/<workflow-id>.json
    ```
 
-2. Install and configure the SDK bridge using Path B. Preserve public workflow
+2. Install and configure the SDK bridge using Path A. Preserve public workflow
    type names where their payload contracts remain compatible, and choose a
    service task queue that the starter and Artisan worker share.
 
@@ -277,10 +253,13 @@ move with the class name.
 The embedded history export is not a Server import command. Moving an
 authoritative open history requires a separately qualified migration procedure;
 it is never implied by `composer remove` or `composer require`.
+The Server-side
+[Embedded to Server migration](https://durable-workflow.github.io/docs/polyglot/embedded-to-server/)
+runbook covers importing eligible embedded 2.x runs into the Server.
 
 Rollback is also per runtime: stop new service starts and send new IDs back to
-embedded v2, while service workers finish or explicitly terminate the runs that
-the service namespace already owns.
+the embedded runtime, while service workers finish or explicitly terminate the
+runs that the service namespace already owns.
 
 <span id="service-mode"></span>
 

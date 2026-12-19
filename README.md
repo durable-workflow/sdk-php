@@ -47,16 +47,19 @@ upgrade order and static credential validation before replacing workers.
 | Starting point | Recommended guide |
 | --- | --- |
 | Plain PHP client or worker | [First workflow](https://php.durable-workflow.com/getting-started/first-workflow/) |
-| Laravel v1 or v2 embedded | [Choose a Laravel ownership model](https://php.durable-workflow.com/frameworks/laravel/) |
 | Laravel service mode | [Laravel service-mode bridge](https://php.durable-workflow.com/frameworks/laravel/#service-mode) |
+| Laravel Workflow v1 or embedded 2.x | [Move to service mode](https://php.durable-workflow.com/frameworks/laravel/#move-an-embedded-application-to-service-mode) |
 | Laravel HTTP hosting | [FPM and optional Octane example](examples/laravel-http/) |
 | Symfony service mode | [Symfony bundle](https://php.durable-workflow.com/frameworks/symfony/) |
 | Runtime authentication | [Authentication guide](https://php.durable-workflow.com/operate/authentication/) |
 
-Laravel applications can keep Durable Workflow embedded or move execution to
+Laravel applications run Durable Workflow in service mode against a
 self-hosted Server. The service-mode bridge supplies container bindings, config,
 `php artisan durable-workflow:work`, diagnostics, a facade, and a test fake. Symfony gets
 the same application-shaped experience through its bundle and Console worker.
+Applications on the embedded `durable-workflow/workflow` library, which is
+frozen, move to service mode with the
+[Laravel adoption guide](https://php.durable-workflow.com/frameworks/laravel/#move-an-embedded-application-to-service-mode).
 
 ## Author a Workflow
 
