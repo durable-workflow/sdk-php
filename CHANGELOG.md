@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.62.0] - 2026-12-19
+
+Activities in a cancellation scope can use `abandon` on Native 3.67.0 and
+later, and a timer can race a receipt-ordered condition (sdk-php#741).
+Histories that 3.61.1 wrote replay unchanged.
+
 Adopts Native 3.67.0's new selection pairs and scoped `abandon` activities
 (sdk-php#741, Server #1808, #1927). Histories that earlier releases wrote
 replay unchanged.
@@ -3108,7 +3114,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.61.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.62.0...HEAD
+[3.62.0]: https://github.com/durable-workflow/sdk-php/compare/3.61.1...3.62.0
 [3.61.1]: https://github.com/durable-workflow/sdk-php/compare/3.61.0...3.61.1
 [3.61.0]: https://github.com/durable-workflow/sdk-php/compare/3.60.0...3.61.0
 [3.60.0]: https://github.com/durable-workflow/sdk-php/compare/3.59.0...3.60.0
