@@ -8,8 +8,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [3.62.1] - 2026-12-19
 
-The payload codec refuses blobs that are not canonical base64, as the Go,
-Python, Rust and TypeScript SDKs do
+The payload codec refuses blobs that are not canonical base64
 ([.github issue 824](https://github.com/durable-workflow/.github/issues/824)).
 Histories that 3.62.0 wrote replay unchanged.
 
