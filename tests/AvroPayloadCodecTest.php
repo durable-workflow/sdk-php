@@ -90,6 +90,29 @@ final class AvroPayloadCodecTest extends TestCase
         }
     }
 
+    public function testSharedFramingVectors(): void
+    {
+        $path = __DIR__ . '/fixtures/avro-framing/avro-value-framing-v1.json';
+        self::assertSame('2680b738cbffc918e764195c5bfc2e96bf90fe75d0a81d7f31c1249e32b60245', hash_file('sha256', $path));
+        $fixture = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+
+        foreach ($fixture['valid'] as $case) {
+            $decoded = $this->codec->decode($case['wire_base64']);
+            self::assertSame($case['wire_base64'], $this->codec->encode($decoded), $case['id']);
+        }
+        $causes = [];
+        foreach ($fixture['invalid'] as $case) {
+            $causes[$case['cause']] = true;
+            try {
+                $this->codec->decode($case['wire_base64']);
+                self::fail("Expected {$case['id']} to fail.");
+            } catch (CodecException $exception) {
+                self::assertStringStartsWith($case['error'] . ':', $exception->getMessage(), $case['id']);
+            }
+        }
+        self::assertSame(['trailing_bytes', 'truncated', 'base64_text'], array_keys($causes));
+    }
+
     public function testSharedTrailingBytesFrameIsRejected(): void
     {
         $fixture = json_decode(
