@@ -1,0 +1,308 @@
+name: PHP framework canary
+
+# Tests the Laravel and Symfony bridges against the newest release of each
+# supported framework major, and against each framework's next development
+# branch as an early warning, then runs the Laravel HTTP example against the
+# newest release of its Laravel major. CI keeps testing the published support
+# floors; this run only reports. `resolve`, `bridges` and `example` run with a
+# read-only token, and `bridges` and `example` run third-party code. `report`
+# runs no package code: it updates the example lock without installing
+# packages or running their scripts, keeps one tracking issue current, and
+# pushes an automation/example-laravel-<version> branch, because Actions in
+# this repository cannot open pull requests.
+on:
+  schedule:
+    - cron: '23 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framework-canary
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve the newest framework releases
+    if: ${{ github.repository == 'durable-workflow/sdk-php' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      unsupported: ${{ steps.resolve.outputs.unsupported }}
+      example_pinned: ${{ steps.resolve.outputs.example_pinned }}
+      example_latest: ${{ steps.resolve.outputs.example_latest }}
+      example_newer: ${{ steps.resolve.outputs.example_newer }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Read the supported ranges and the newest Packagist releases
+        id: resolve
+        run: /usr/bin/python3 -I scripts/ci/framework-canary.py resolve
+
+  bridges:
+    name: ${{ matrix.label }}
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    # The next development branches are an early warning and never fail the run.
+    continue-on-error: ${{ matrix.next }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
+      - name: Select Ubuntu's Python 3.12
+        run: |
+          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+          echo /usr/bin >> "$GITHUB_PATH"
+      - name: Select authenticated dependency trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          clients: pip,python,composer,curl,git
+      - name: Disable APT download retries (CVE-2026-109518)
+        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
+      # Every supported Laravel and Symfony major, and both next branches, run on PHP 8.4.
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.4"
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      - name: Install the SDK into a clean framework consumer
+        env:
+          FRAMEWORK_PACKAGE: ${{ matrix.package }}
+          FRAMEWORK_CONSOLE_PACKAGE: ${{ matrix.console }}
+          NEXT_BRANCH: ${{ matrix.next }}
+        run: |
+          consumer="$(mktemp -d)"
+          printf '%s\n' "$consumer" > "$RUNNER_TEMP/framework-consumer"
+          cd "$consumer"
+          composer init --name=durable-workflow/framework-canary --no-interaction
+          composer config repositories.sdk path "$GITHUB_WORKSPACE"
+          if [ "$NEXT_BRANCH" = true ]; then
+            # Only the framework follows its development branch; the rest stays stable where it can.
+            composer config minimum-stability dev
+            composer config prefer-stable true
+          fi
+          framework_packages=("$FRAMEWORK_PACKAGE")
+          if [ -n "$FRAMEWORK_CONSOLE_PACKAGE" ]; then
+            framework_packages+=("$FRAMEWORK_CONSOLE_PACKAGE")
+          fi
+          composer require durable-workflow/sdk:@dev "${framework_packages[@]}" \
+            --no-interaction --prefer-dist --no-progress --with-all-dependencies
+          composer require --dev phpstan/phpstan:^2.0 'monolog/monolog:^2.9|^3.0' \
+            --no-interaction --prefer-dist --no-progress
+          composer show laravel/framework symfony/framework-bundle symfony/console 2>/dev/null \
+            | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - name: Admit the Laravel development branch to the bridge
+        if: matrix.framework == 'laravel' && matrix.next
+        # The bridge admits only qualified Laravel releases, and Composer reports
+        # a development branch as dev-master. Record the newest supported floor
+        # in this throwaway consumer so the bridge code runs against the branch.
+        run: |
+          consumer="$(cat "$RUNNER_TEMP/framework-consumer")"
+          php -r '
+            $installed = $argv[1]."/vendor/composer/installed.php";
+            $ranges = json_decode(file_get_contents("composer.json"), true)["extra"]["durable-workflow"]["frameworks"]["laravel"];
+            preg_match_all("/\^([0-9]+\.[0-9]+\.[0-9]+)/", $ranges, $floors);
+            $admitted = end($floors[1]);
+            $data = require $installed;
+            $actual = $data["versions"]["laravel/framework"]["pretty_version"];
+            $data["versions"]["laravel/framework"]["version"] = $admitted.".0";
+            $data["versions"]["laravel/framework"]["pretty_version"] = $admitted;
+            file_put_contents($installed, "<?php return ".var_export($data, true).";\n");
+            echo "Admitting laravel/framework $actual as $admitted\n";
+          ' "$consumer"
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      - name: Install the SDK into a fresh Laravel application for cached role isolation
+        if: matrix.framework == 'laravel' && !matrix.next
+        env:
+          FRAMEWORK_PACKAGE: ${{ matrix.package }}
+          FRAMEWORK_MAJOR: ${{ matrix.major }}
+        run: |
+          application="$SDK_PHP_CI_STATE/data/laravel-fresh-config-cache"
+          composer create-project "laravel/laravel:^${FRAMEWORK_MAJOR}.0" "$application" \
+            --no-interaction --prefer-dist --no-progress
+          composer --working-dir="$application" require "$FRAMEWORK_PACKAGE" \
+            --with-all-dependencies --no-interaction --prefer-dist --no-progress
+          composer --working-dir="$application" config repositories.sdk path "$GITHUB_WORKSPACE"
+          composer --working-dir="$application" require durable-workflow/sdk:@dev \
+            --no-interaction --prefer-dist --no-progress
+          php scripts/ci/assert-installed-version.php "$application" laravel/framework "${FRAMEWORK_PACKAGE#laravel/framework:}"
+      - name: Exercise fresh Laravel cached role isolation
+        if: matrix.framework == 'laravel' && !matrix.next
+        run: bash tests/compat/laravel-fresh-config-cache.sh "$SDK_PHP_CI_STATE/data/laravel-fresh-config-cache"
+      - name: Exercise native container, diagnostics, and testing integration
+        env:
+          FRAMEWORK: ${{ matrix.framework }}
+        run: |
+          consumer="$(cat "$RUNNER_TEMP/framework-consumer")"
+          if [ "$FRAMEWORK" = laravel ]; then
+            compat_script=laravel.php
+            DURABLE_WORKFLOW_CLIENT_TOKEN=client-secret \
+              DURABLE_WORKFLOW_WORKER_TOKEN=worker-secret \
+              php "tests/compat/${compat_script}" "$consumer/vendor/autoload.php"
+            php tests/compat/laravel-config-cache.php "$consumer/vendor/autoload.php"
+            bridge_path=src/Bridge/Laravel
+            compatibility_scripts=(
+              "tests/compat/${compat_script}"
+              tests/compat/laravel-config-cache.php
+              tests/compat/laravel-handler-discovery.php
+              tests/compat/laravel-fresh-config-cache.php
+              tests/compat/laravel-fresh-role-launch.php
+            )
+          else
+            compat_script=symfony.php
+            php "tests/compat/${compat_script}" "$consumer/vendor/autoload.php"
+            bridge_path=src/Bridge/Symfony
+            compatibility_scripts=("tests/compat/${compat_script}")
+          fi
+          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/execution-telemetry.php tests/compat/interceptors.php)
+          php tests/compat/static-credentials.php "$consumer/vendor/autoload.php" "$compat_script"
+          php "$consumer/vendor/bin/phpstan" analyse -c phpstan-framework.neon \
+            --autoload-file="$consumer/vendor/autoload.php" \
+            src/Bridge/FrameworkRuntimeException.php \
+            src/Bridge/ServiceConfiguration.php src/Bridge/Event \
+            "$bridge_path" "${compatibility_scripts[@]}"
+
+  example:
+    name: Laravel HTTP example
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
+      - name: Select Ubuntu's Python 3.12
+        run: |
+          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+          echo /usr/bin >> "$GITHUB_PATH"
+      - name: Select authenticated dependency trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          clients: pip,python,composer,curl,git
+      - name: Disable APT download retries (CVE-2026-109518)
+        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
+      # The example's platform and runtime image are PHP 8.3.
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+      - name: Copy the example into the private writable state
+        run: cp -R examples/laravel-http "$SDK_PHP_CI_STATE/data/example"
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      - name: Move the example lock to the newest release of its Laravel major
+        if: needs.resolve.outputs.example_newer == 'true'
+        env:
+          LATEST: ${{ needs.resolve.outputs.example_latest }}
+        run: |
+          cd "$SDK_PHP_CI_STATE/data/example"
+          composer require "laravel/framework:$LATEST" --update-with-all-dependencies \
+            --no-install --no-scripts --no-plugins --no-interaction
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      - name: Install the example
+        run: |
+          cd "$SDK_PHP_CI_STATE/data/example"
+          composer install --no-interaction --prefer-dist --no-progress
+      - name: Load the routes and boot the worker command
+        run: |
+          cd "$SDK_PHP_CI_STATE/data/example"
+          php artisan --version | tee -a "$GITHUB_STEP_SUMMARY"
+          php artisan route:list
+          php artisan durable-workflow:work --help
+          php artisan config:cache
+          php artisan config:clear
+
+  report:
+    name: Update the tracking issue and bump branch
+    needs: [resolve, bridges, example]
+    if: >-
+      ${{
+        always() &&
+        github.repository == 'durable-workflow/sdk-php' &&
+        github.ref == 'refs/heads/main' &&
+        needs.resolve.outputs.matrix != ''
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Check out the fixed APT prerequisite
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/.github
+          ref: 18783be6bef737cc778e4c7282a8797e39daa61a
+          path: .central-apt-source
+          persist-credentials: false
+      - name: Select Ubuntu's Python 3.12
+        run: |
+          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+          echo /usr/bin >> "$GITHUB_PATH"
+      - name: Select authenticated dependency trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          clients: pip,python,composer,curl,git
+      - name: Disable APT download retries (CVE-2026-109518)
+        run: echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries >/dev/null
+      - name: Prepare the reviewed PHP container runtime
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/setup-php-container.sh" prepare --cache-downloads "8.3"
+      - name: Copy the example into the private writable state
+        run: cp -R examples/laravel-http "$SDK_PHP_CI_STATE/data/example"
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      # Lock-only: Composer resolves and writes the lock, but installs no
+      # package and runs no package script or plugin.
+      - name: Prepare the example lock bump
+        if: needs.resolve.outputs.example_newer == 'true'
+        env:
+          LATEST: ${{ needs.resolve.outputs.example_latest }}
+        run: |
+          cd "$SDK_PHP_CI_STATE/data/example"
+          composer require "laravel/framework:$LATEST" --update-with-all-dependencies \
+            --no-install --no-scripts --no-plugins --no-interaction
+          cp composer.json composer.lock "$GITHUB_WORKSPACE/examples/laravel-http/"
+          git -C "$GITHUB_WORKSPACE" diff --stat
+      - name: Report the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: ${{ needs.resolve.outputs.matrix }}
+          UNSUPPORTED: ${{ needs.resolve.outputs.unsupported }}
+          EXAMPLE_PINNED: ${{ needs.resolve.outputs.example_pinned }}
+          EXAMPLE_LATEST: ${{ needs.resolve.outputs.example_latest }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          /usr/bin/python3 -I scripts/ci/framework-canary.py report \
+            --matrix "$MATRIX" --unsupported "$UNSUPPORTED" \
+            --example-pinned "$EXAMPLE_PINNED" --example-latest "$EXAMPLE_LATEST"

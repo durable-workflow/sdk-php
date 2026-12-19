@@ -15,6 +15,13 @@ The reviewed stable floors and neutral Symfony contracts/polyfills are listed in
 transitive production packages. Change that closed support list or dependency
 floor with an owning product decision and compatibility/security tests.
 
+CI tests the Laravel and Symfony bridges at each supported major's floor. The
+weekly [PHP framework canary](.github/workflows/framework-canary.yml) tests
+them at each major's newest release and on each framework's next development
+branch, and runs the Laravel HTTP example at the newest release of its Laravel
+major. It keeps one tracking issue current and pushes a lock-only
+`automation/example-laravel-<version>` branch for the example.
+
 Before publishing a tag, run `RELEASE_TAG=<exact-version> composer check-release-identity`.
 The installed Composer version, `extra.durable-workflow.product-train`, quickstart
 package versions and worker registration must identify that same PHP SDK release.
