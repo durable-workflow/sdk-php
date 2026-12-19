@@ -98,6 +98,12 @@ final class CodecRegressionFixture
         $operation = $fixture['failure_policy']['operation'] ?? null;
         $error = $fixture['failure_policy']['error'] ?? null;
         $identity = is_string($fixture['id'] ?? null) ? $fixture['id'] : $path;
+        if (($fixture['framing']['encoding'] ?? null) === 'utf8-blob-text') {
+            // The wire bytes are the blob text exactly as received, such as a
+            // non-canonical base64 spelling that the corpus can't hold directly.
+            self::assertSame('decode_reject', $operation, $identity);
+            $wire = base64_decode((string) $wire, true);
+        }
 
         if ($operation === 'round_trip') {
             self::assertIsString($wire);

@@ -1871,7 +1871,12 @@ def _verify_new_codec_evidence(
             avro_json = consumer_contract_changed and (
                 "avro_json" in fixture_document or "avro_json_member_order" in fixture_document
             )
-            use_candidate_consumer = task_transport or protected_value or map_reads or avro_json
+            # A blob-text fixture carries the blob text exactly as received, such
+            # as a non-canonical base64 spelling, which only the candidate consumer reads.
+            blob_text = consumer_contract_changed and (
+                fixture_document["framing"].get("encoding") == "utf8-blob-text"
+            )
+            use_candidate_consumer = task_transport or protected_value or map_reads or avro_json or blob_text
             used_task_transport = used_task_transport or task_transport
             used_protected_value = used_protected_value or protected_value
             codec_runner = (

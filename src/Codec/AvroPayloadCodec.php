@@ -185,7 +185,10 @@ final class AvroPayloadCodec implements PayloadCodec
                 'unsupported_payload_codec: raw JSON workflow payloads are not supported by Durable Workflow 2.0; use codec="avro" with the fixed Avro Value schema and single-object framing. JSON remains the HTTP document transport, not a workflow payload codec.',
             );
         }
-        if ($bytes === false || strlen($bytes) < 10 || ! str_starts_with($bytes, self::SINGLE_OBJECT_MAGIC)) {
+        // Strict base64_decode() still skips whitespace, accepts missing padding
+        // and ignores padding bits; a blob is only the canonical text of its bytes.
+        if ($bytes === false || base64_encode($bytes) !== $blob
+            || strlen($bytes) < 10 || ! str_starts_with($bytes, self::SINGLE_OBJECT_MAGIC)) {
             throw new CodecException(
                 'invalid_payload_framing: expected strict base64 Avro single-object bytes beginning c301.',
             );
