@@ -93,6 +93,57 @@ Do not send a workflow to a queue that has no compatible workflow handler. Inspe
 
 An activity option such as `['queue' => 'payments-v2']` selects the queue of a newly scheduled activity execution. The runtime stores that resolved queue. Pending activities, their retries and repaired tasks keep it. Changing a worker's `taskQueue` does not move recorded work, and existing workflow runs keep their own workflow queue. Retain compatible workers on old queues while those dependencies remain. Follow the [recorded-queue transition and diagnostics procedure](https://durable-workflow.com/docs/polyglot/task-matching-dispatch/#recorded-activity-queues).
 
+## Run a series of activities on one worker
+
+A worker session keeps a series of activities on the worker that holds the
+session, for work that leaves state on one host, such as a downloaded model or
+a scratch directory. Give each activity the same `worker_session` option:
+
+```php
+use DurableWorkflow\Worker\WorkerSessionOptions;
+
+$session = (new WorkerSessionOptions(
+    'render-'.$order['id'],
+    requirements: ['gpu:nvidia-l4', 'fs:documents'],
+))->toWire();
+
+$frames = $context->activity('render.frames', [$order['id']], ['worker_session' => $session]);
+$context->activity('render.encode', [$frames], ['worker_session' => $session]);
+```
+
+The Server offers a session's activities only to a worker whose registration
+lists every one of its `requirements`. Name what a worker offers with
+`sessionCapabilities`, and cap how many sessions it holds at once with
+`maxConcurrentWorkerSessions`:
+
+```php
+Worker::create(
+    $client,
+    'render',
+    sessionCapabilities: ['gpu:nvidia-l4', 'fs:documents'],
+    maxConcurrentWorkerSessions: 4,
+)->register(RenderActivities::class)->run();
+```
+
+- **Capability names.** Each is 1 to 255 bytes of UTF-8 without surrounding
+  whitespace. It can't be a protocol capability the worker declares itself,
+  such as `query_tasks`, or start with `activity_`, `avro_json_`,
+  `cancellation_scope`, `prepared_local_`, `sdk_`, `worker_session` or
+  `workflow_`. Repeats are dropped. A name the worker refuses throws
+  `InvalidArgumentException` from the constructor, before registration.
+- **Matching.** A worker may list more capabilities than a session requires.
+  A worker that lacks one never receives the session's activities, and the
+  Server refuses to open the session on it with `409
+  session_requirements_not_met`, naming the `missing_requirements`.
+- **Limit.** `maxConcurrentWorkerSessions` is at least 1. Left at `null`, the
+  registration sends 10, Native's default. A worker at its limit is refused
+  one more session with `409 worker_session_limit_exceeded`.
+
+In Laravel, set `worker.session_capabilities` and
+`worker.max_concurrent_worker_sessions` in `config/durable-workflow.php`. In
+Symfony, set `session_capabilities` and `max_concurrent_worker_sessions` under
+`durable_workflow.worker`.
+
 ## Staged workflow patches
 
 Pass `supportedPatchIds` to the worker when it can replay those patch IDs.

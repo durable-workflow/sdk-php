@@ -49,6 +49,8 @@ final class WorkerFactory
             telemetry: $this->telemetry,
             enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: $this->interceptors,
+            sessionCapabilities: $this->configuration->sessionCapabilities,
+            maxConcurrentWorkerSessions: $this->configuration->maxConcurrentWorkerSessions,
         );
 
         $handlers = [];

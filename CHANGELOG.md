@@ -6,6 +6,29 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `Worker` and `Worker::create()` take `sessionCapabilities`, the names a
+  worker offers worker sessions, such as `gpu:nvidia-l4`, and
+  `maxConcurrentWorkerSessions` (sdk-php#755). Native offers a session's
+  activities only to a worker whose registration lists every one of the
+  session's `requirements`, so a PHP worker could previously hold only
+  sessions without requirements. Each name is 1 to 255 bytes of UTF-8 without
+  surrounding whitespace and can't be a protocol capability name; repeats are
+  dropped. The limit is at least 1, and left unset the registration still
+  sends 10, Native's default. The Laravel and Symfony bridges read
+  `worker.session_capabilities` and `worker.max_concurrent_worker_sessions`.
+  The Go SDK names them `SessionCapabilities` and `MaxConcurrentWorkerSessions`.
+
+### Tested
+
+- `NativeWorkerSessionCapabilityTest` runs against Native 3.70.1: a session
+  activity waits until a worker that lists every requirement polls, a worker
+  missing one is refused the session with `session_requirements_not_met`, and
+  a worker at its limit with `worker_session_limit_exceeded`. The
+  dispatch-only `Connected Native 3.70.1 parity` CI job runs it on the
+  published image.
+
 ## [3.62.1] - 2026-12-19
 
 The payload codec refuses blobs that are not canonical base64

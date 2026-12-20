@@ -113,6 +113,25 @@ final class Worker
     private const PROTECTED_ACTIVITY_FAILURE = 'Protected activity task failed.';
 
     private const DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30;
+    /** Native's max_concurrent_worker_sessions when a registration leaves it out. */
+    private const DEFAULT_MAX_CONCURRENT_WORKER_SESSIONS = 10;
+    /**
+     * Protocol capability names a worker declares itself, which a session capability can't reuse
+     * (sdk-php#755). Prefixes are the same ones the Go SDK reserves.
+     */
+    private const RESERVED_SESSION_CAPABILITIES = [
+        'query_tasks', 'workflow_updates', 'protected_query_tasks_v1', 'protected_update_tasks_v1',
+        'protected_signal_validation_v1', 'durable_history_replay', 'condition_wait_input_order',
+        'condition_wait_resolution_clock', 'lease_registration_token', 'grouped_condition_wait_replay',
+        'graceful_shutdown', 'message_streams', 'memo_upserts', 'typed_search_attributes', 'durable_selection',
+        'local_activities', 'sticky_execution', 'cross_kind_poll_wake', 'sticky_history_suffix',
+        'parallel_group_policies', 'task_delivery_offers', 'cooperative_cancellation',
+        'nexus_cooperative_cancellation', 'timeout_cleanup', 'update_validation_tasks',
+        'continue_as_new_target_build', 'staged_workflow_patches', 'condition_wait_occurrence_deadline',
+    ];
+    private const RESERVED_SESSION_CAPABILITY_PREFIXES = [
+        'prepared_local_', 'cancellation_scope', 'avro_json_', 'worker_session', 'activity_', 'sdk_', 'workflow_',
+    ];
     /** Untyped-outage retries of one outcome without a maintained lease: up to about 15 s of jittered waits. */
     private const UNTYPED_OUTAGE_MAX_ATTEMPTS = 8;
     /** A lasting outage is reported as an error after this long, then at this interval. */
@@ -201,6 +220,8 @@ final class Worker
     private readonly WorkerInterceptorChain $interceptors;
     /** @var list<string> */
     private readonly array $requestedParallelGroupPolicies;
+    /** @var list<string> */
+    private readonly array $sessionCapabilities;
     private ?WorkerTaskObservation $taskObservation = null;
     /** @var array<string, WorkerSessionOptions> */
     private array $activeWorkerSessions = [];
@@ -281,6 +302,7 @@ final class Worker
      * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
+     * @param list<string> $sessionCapabilities Requirement names a worker session may need, such as `gpu:nvidia-l4`.
      */
     public function __construct(
         Client $client,
@@ -338,7 +360,22 @@ final class Worker
         iterable $interceptors = [],
         array $parallelGroupPolicies = [],
         private readonly ?array $supportedPatchIds = null,
+        /**
+         * What this worker offers worker sessions, such as `gpu:nvidia-l4` or `fs:documents`. The Server
+         * gives a session's activities only to a worker whose capabilities cover every one of the session's
+         * requirements. Each is 1 to 255 bytes of UTF-8 without surrounding whitespace, and can't be a
+         * protocol capability name. Repeats are dropped.
+         *
+         * @var list<string>
+         */
+        array $sessionCapabilities = [],
+        /** The most worker sessions this worker holds at once. Null sends Native's default, 10. */
+        private readonly ?int $maxConcurrentWorkerSessions = null,
     ) {
+        $this->sessionCapabilities = self::sessionCapabilities($sessionCapabilities);
+        if ($maxConcurrentWorkerSessions !== null && $maxConcurrentWorkerSessions < 1) {
+            throw new \InvalidArgumentException('The worker session limit must be at least 1.');
+        }
         $this->requestedParallelGroupPolicies = ParallelGroupPolicies::canonical($parallelGroupPolicies);
         if ($enableCancellationScopes && !$enableCooperativeCancellation) {
             throw new \InvalidArgumentException('Cancellation scopes require the cooperative worker opt-in.');
@@ -383,6 +420,35 @@ final class Worker
     }
 
     /**
+     * @param array<array-key, mixed> $capabilities
+     * @return list<string>
+     */
+    private static function sessionCapabilities(array $capabilities): array
+    {
+        $accepted = [];
+        foreach ($capabilities as $capability) {
+            if (!is_string($capability) || $capability === '' || strlen($capability) > 255
+                || preg_match('//u', $capability) !== 1 || trim($capability) !== $capability) {
+                throw new \InvalidArgumentException(
+                    'A worker session capability must be 1 to 255 bytes of UTF-8 without surrounding whitespace.');
+            }
+            $reserved = in_array($capability, self::RESERVED_SESSION_CAPABILITIES, true);
+            foreach (self::RESERVED_SESSION_CAPABILITY_PREFIXES as $prefix) {
+                $reserved = $reserved || str_starts_with($capability, $prefix);
+            }
+            if ($reserved) {
+                throw new \InvalidArgumentException(
+                    "Worker session capability [{$capability}] is a protocol capability name the worker declares itself.");
+            }
+            if (!in_array($capability, $accepted, true)) {
+                $accepted[] = $capability;
+            }
+        }
+
+        return $accepted;
+    }
+
+    /**
      * Construct the preferred class-oriented worker surface.
      *
      * @param (callable(string, array<string, mixed>): void)|null $diagnosticListener
@@ -392,6 +458,8 @@ final class Worker
      *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
      * @param bool|null $enableActivityContinuation See the constructor: null uses v2 only when the Server
      *     negotiates it, true also falls back to v1, false keeps the ordinary activity completion.
+     * @param list<string> $sessionCapabilities What this worker offers worker sessions; see the constructor.
+     * @param int|null $maxConcurrentWorkerSessions The most worker sessions held at once; null sends Native's default, 10.
      */
     public static function create(
         Client $client,
@@ -409,6 +477,8 @@ final class Worker
         array $parallelGroupPolicies = [],
         ?bool $enableActivityContinuation = null,
         ?array $supportedPatchIds = null,
+        array $sessionCapabilities = [],
+        ?int $maxConcurrentWorkerSessions = null,
     ): self {
         return new self(
             $client,
@@ -426,6 +496,8 @@ final class Worker
             parallelGroupPolicies: $parallelGroupPolicies,
             enableActivityContinuation: $enableActivityContinuation,
             supportedPatchIds: $supportedPatchIds,
+            sessionCapabilities: $sessionCapabilities,
+            maxConcurrentWorkerSessions: $maxConcurrentWorkerSessions,
         );
     }
 
@@ -1235,6 +1307,8 @@ final class Worker
                         ...($this->preparedLocalActivityGroupsSupported ? ['prepared_local_activity_groups'] : []),
                         ...($this->preparedLocalActivityCancellationPolicies !== [] ? ['prepared_local_activity_cancellation_policies'] : []),
                         ...($this->updateValidationTasksEnabled ? [self::UPDATE_VALIDATION_TASKS_CAPABILITY] : []),
+                        // sdk-php#755: what this worker offers sessions, matched against their requirements.
+                        ...$this->sessionCapabilities,
                     ],
                     buildId: $this->buildId,
                     workflowCommandContracts: $this->workflowCommandContracts(),
@@ -1287,6 +1361,7 @@ final class Worker
                     ],
                     workflowDefinitionFingerprints: $this->workflowDefinitionFingerprints(),
                     supportedPatchIds: $this->supportedPatchIds,
+                    maxConcurrentWorkerSessions: $this->maxConcurrentWorkerSessions ?? self::DEFAULT_MAX_CONCURRENT_WORKER_SESSIONS,
                 );
                 if ($groupPolicies !== []) {
                     $this->confirmParallelGroupPolicies($registration, $groupPolicies);

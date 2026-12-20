@@ -219,6 +219,24 @@ function laravelAuthenticationRejectsRole(Authentication $authentication, bool $
     return false;
 }
 
+/** sdk-php#755: worker.session_capabilities and the session limit reach the Worker; older SDKs have neither. */
+function sessionCapabilitySettingsSupported(): bool
+{
+    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'sessionCapabilities');
+}
+
+/** @param list<string> $capabilities */
+function assertWorkerSessionSettings(DurableWorkflow\Worker $worker, array $capabilities, ?int $limit, string $bridge): void
+{
+    if (!sessionCapabilitySettingsSupported()) {
+        return;
+    }
+    if ((new ReflectionProperty($worker, 'sessionCapabilities'))->getValue($worker) !== $capabilities
+        || (new ReflectionProperty($worker, 'maxConcurrentWorkerSessions'))->getValue($worker) !== $limit) {
+        throw new RuntimeException($bridge.' worker session settings did not reach the worker.');
+    }
+}
+
 /** server#1435: worker.activity_continuation reaches the Worker; older SDKs have no such setting. */
 function activityContinuationSettingSupported(): bool
 {
@@ -252,7 +270,9 @@ $values = [
     ],
     'poll_timeout_seconds' => 5,
     'worker' => ['sticky_cache' => ['capacity' => 1, 'ttl_seconds' => 37], 'interceptors' => [CompatAuditInterceptor::class]]
-        + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : []),
+        + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : [])
+        + (sessionCapabilitySettingsSupported()
+            ? ['session_capabilities' => ['gpu:nvidia-l4', 'fs:documents'], 'max_concurrent_worker_sessions' => 3] : []),
 ];
 $app = new Application(sys_get_temp_dir().'/durable-workflow-laravel-compat');
 if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_QUEUE')) {
@@ -329,6 +349,7 @@ if (($clientAuthentication->headers(false)['Authorization'] ?? null) !== 'Bearer
 }
 $worker = $factory->make();
 assertWorkerActivityContinuation($worker, false, 'Laravel');
+assertWorkerSessionSettings($worker, ['gpu:nvidia-l4', 'fs:documents'], 3, 'Laravel');
 verifyConfiguredInterceptors($worker, $app->make(CompatAuditSink::class));
 verifyFrameworkExecutionTelemetry(static function (Client $client, ?\DurableWorkflow\Telemetry\ExecutionTelemetry $telemetry) use ($app): \DurableWorkflow\Worker {
     $configuration = new \DurableWorkflow\Bridge\ServiceConfiguration('https://framework.invalid', 'framework-namespace',
@@ -336,6 +357,7 @@ verifyFrameworkExecutionTelemetry(static function (Client $client, ?\DurableWork
 
     $worker = (new WorkerFactory($app, $configuration, $client, new LaravelBridgeLogger(), telemetry: $telemetry))->make();
     assertWorkerActivityContinuation($worker, null, 'Laravel default');
+    assertWorkerSessionSettings($worker, [], null, 'Laravel default');
 
     return $worker;
 }, static function (\Monolog\Logger $logger): void {

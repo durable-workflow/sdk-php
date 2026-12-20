@@ -69,6 +69,11 @@ return [
         // Null uses activity continuation v2 only when the Server negotiates it. True also
         // falls back to v1. False keeps the ordinary activity completion.
         'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION'),
+        // What this worker offers worker sessions, such as 'gpu:nvidia-l4'. A session's
+        // activities go only to a worker that lists every one of its requirements.
+        'session_capabilities' => [],
+        // The most worker sessions the worker holds at once. Null uses the Server's default, 10.
+        'max_concurrent_worker_sessions' => null,
         // Ordered worker interceptors, resolved from the container. The first is outermost.
         'interceptors' => [
             // App\Durable\AuditInterceptor::class,

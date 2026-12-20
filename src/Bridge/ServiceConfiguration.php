@@ -21,6 +21,8 @@ final class ServiceConfiguration
      * @param bool|null $activityContinuation the Worker's enableActivityContinuation; null uses v2 only
      *     when the Server negotiates it, false keeps the ordinary activity completion
      * @param bool $avroJson both role clients' Avro JSON payload opt-in (server#1598); false keeps binary Avro
+     * @param list<string> $sessionCapabilities the Worker's sessionCapabilities: what it offers worker sessions
+     * @param int|null $maxConcurrentWorkerSessions the Worker's session limit; null sends Native's default, 10
      */
     public function __construct(
         public readonly string $endpoint,
@@ -38,6 +40,8 @@ final class ServiceConfiguration
         public readonly array $interceptors = [],
         public readonly ?bool $activityContinuation = null,
         public readonly bool $avroJson = false,
+        public readonly array $sessionCapabilities = [],
+        public readonly ?int $maxConcurrentWorkerSessions = null,
     ) {
         foreach (['token' => $this->token, 'control_token' => $this->controlToken, 'worker_token' => $this->workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, 'credentials.'.$setting);
@@ -77,6 +81,16 @@ final class ServiceConfiguration
             throw new InvalidArgumentException('Durable Workflow worker.activity_continuation must be true, false or null.');
         }
 
+        $sessionCapabilities = $worker['session_capabilities'] ?? [];
+        if (!is_array($sessionCapabilities) || !array_is_list($sessionCapabilities)
+            || array_filter($sessionCapabilities, static fn (mixed $capability): bool => !is_string($capability)) !== []) {
+            throw new InvalidArgumentException('Durable Workflow worker.session_capabilities must be a list of strings.');
+        }
+        $sessionLimit = $worker['max_concurrent_worker_sessions'] ?? null;
+        if ($sessionLimit !== null && (!is_int($sessionLimit) || $sessionLimit < 1)) {
+            throw new InvalidArgumentException('Durable Workflow worker.max_concurrent_worker_sessions must be a positive integer or null.');
+        }
+
         $avroJson = $values['avro_json'] ?? false;
         if (!is_bool($avroJson)) {
             throw new InvalidArgumentException('Durable Workflow avro_json must be true or false.');
@@ -98,6 +112,8 @@ final class ServiceConfiguration
             self::interceptors($interceptors),
             $activityContinuation,
             $avroJson,
+            $sessionCapabilities,
+            $sessionLimit,
         );
     }
 

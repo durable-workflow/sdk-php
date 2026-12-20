@@ -1750,6 +1750,90 @@ jobs:
         if: ${{ always() && steps.scope-servers.outputs.started == 'true' }}
         run: docker rm --force --volumes "$SCOPE_RUNTIME_PREFIX-scopes" "$SCOPE_RUNTIME_PREFIX-pre-scopes" || true
 
+  native-parity-integration:
+    name: Connected Native 3.70.1 parity
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PARITY_RUNTIME: php-native-parity-${{ github.run_id }}-${{ github.run_attempt }}
+      DURABLE_WORKFLOW_AUTH_TOKEN: test-token
+      PARITY_VERSION: '3.70.1'
+      PARITY_IMAGE: ghcr.io/durable-workflow/server@sha256:e1d6ed124c982e038e32a179469e358a3a574de6a02327c7d241fef336671823
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          path: sdk-php
+          persist-credentials: false
+      - name: Select Ubuntu's Python 3.12
+        run: |
+          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+          echo /usr/bin >> "$GITHUB_PATH"
+      - name: Select authenticated dependency trust
+        id: trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          clients: python,composer,curl,git
+      - name: Prepare the pinned connected PHP runtime
+        run: sdk-php/scripts/ci/connected-php-runtime.sh setup
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          working-directory: sdk-php
+      - run: composer install --no-interaction --prefer-dist --no-progress
+        working-directory: sdk-php
+      - name: Start the published Native Server
+        id: parity-server
+        run: |
+          set -euo pipefail
+          [[ "$PARITY_RUNTIME" =~ ^php-native-parity-[0-9]+-[0-9]+$ ]]
+          [[ "$PARITY_IMAGE" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
+          echo "started=true" >> "$GITHUB_OUTPUT"
+          docker pull --quiet "$PARITY_IMAGE" > /dev/null
+          docker run --detach --init --name "$PARITY_RUNTIME" \
+            --cpus 1 --memory 1g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges \
+            --publish 127.0.0.1::8080 \
+            --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
+            "$PARITY_IMAGE" > /dev/null
+          port="$(docker port "$PARITY_RUNTIME" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
+          [[ "$port" =~ ^[0-9]+$ ]]
+          endpoint="http://127.0.0.1:$port"
+          for attempt in {1..60}; do
+            if curl --fail --silent "$endpoint/api/ready" > /dev/null; then break; fi
+            sleep 1
+          done
+          info="$(curl --fail --silent --show-error --header "Authorization: Bearer $DURABLE_WORKFLOW_AUTH_TOKEN" "$endpoint/api/cluster/info")"
+          [[ "$(jq -r .version <<< "$info")" == "$PARITY_VERSION" ]]
+          printf 'DURABLE_WORKFLOW_RUNTIME_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
+          printf 'DURABLE_WORKFLOW_SESSION_CAPABILITIES_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
+      - name: Qualify worker-session requirement capabilities
+        working-directory: sdk-php
+        run: |
+          set -euo pipefail
+          mkdir -p build/connected
+          connected-php-test sessions | tee build/connected/session-capability.log
+          # sdk-php#755: every case runs against the published Server.
+          /usr/bin/python3 -I -S -B - build/connected/session-capability-results.xml <<'PY'
+          import sys, xml.etree.ElementTree as ElementTree
+          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
+          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
+          assert counts == {'tests': 3, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
+          PY
+      - name: Retain parity scenario results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: php-connected-native-parity-${{ github.sha }}
+          path: sdk-php/build/connected/
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Emit bounded published Native diagnostics
+        if: ${{ failure() && steps.parity-server.outputs.started == 'true' }}
+        run: docker logs --tail 100 "$PARITY_RUNTIME" 2>&1 || true
+      - name: Remove the published Native Server
+        if: ${{ always() && steps.parity-server.outputs.started == 'true' }}
+        run: docker rm --force --volumes "$PARITY_RUNTIME" || true
+
   target-branch-qualification:
     name: Target branch qualification
     if: ${{ always() && github.server_url == 'https://github.com' }}
