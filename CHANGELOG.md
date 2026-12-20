@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.63.0] - 2026-12-20
+
+PHP workers declare the requirement capabilities that worker sessions need,
+starts can reserve time for deadline-triggered cleanup, and workflow code reads
+the Server's history budget replay-safely, against Native 3.70.1.
+
 ### Added
 
 - `Worker` and `Worker::create()` take `sessionCapabilities`, the names a
@@ -3182,7 +3188,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.62.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.63.0...HEAD
+[3.63.0]: https://github.com/durable-workflow/sdk-php/compare/3.62.1...3.63.0
 [3.62.1]: https://github.com/durable-workflow/sdk-php/compare/3.62.0...3.62.1
 [3.62.0]: https://github.com/durable-workflow/sdk-php/compare/3.61.1...3.62.0
 [3.61.1]: https://github.com/durable-workflow/sdk-php/compare/3.61.0...3.61.1
