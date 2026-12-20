@@ -60,6 +60,7 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
         ?string $fairnessKey = null,
         ?int $fairnessWeight = null,
         ?string $buildId = null,
+        ?int $timeoutCleanupSeconds = null,
     ): WorkflowHandleInterface {
         $this->starts[] = [
             'workflow_type' => $workflowType,
@@ -68,7 +69,7 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
             'input' => $input,
             'execution_timeout_seconds' => $executionTimeoutSeconds,
             'run_timeout_seconds' => $runTimeoutSeconds,
-        ];
+        ] + ($timeoutCleanupSeconds === null ? [] : ['timeout_cleanup_seconds' => $timeoutCleanupSeconds]);
 
         return new TestWorkflowHandle($this, $workflowId, $workflowType);
     }

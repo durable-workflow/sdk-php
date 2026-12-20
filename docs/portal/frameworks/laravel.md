@@ -594,7 +594,9 @@ application needs a queue override, timeouts, duplicate policy, memo, search
 attributes, priority, fairness, or build ID. The SDK leaves run and execution
 timeouts unset by default, so the runtime applies any namespace limits.
 Set `runTimeoutSeconds: 600` and `executionTimeoutSeconds: 3600` to preserve the
-previous implicit deadlines. `handle(GreetingWorkflow::class,
+previous implicit deadlines. Set `timeoutCleanupSeconds` with one of them to
+reserve cleanup time at the deadline, as described in
+[Reserve cleanup time before a timeout](../build/failures-retries.md#reserve-cleanup-time-before-a-timeout). `handle(GreetingWorkflow::class,
 $workflowId)` returns the existing workflow handle after validating the same
 configured attributed class. The Laravel client interfaces and the
 framework-neutral `WorkflowClientInterface` defer application credentials

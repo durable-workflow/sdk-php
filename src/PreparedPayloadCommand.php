@@ -20,6 +20,7 @@ final class PreparedPayloadCommand
     private const START_FIELDS = [
         'workflow_type', 'task_queue', 'duplicate_policy', 'closed_run_policy', 'execution_timeout_seconds',
         'run_timeout_seconds', 'memo', 'search_attributes', 'business_key', 'priority', 'fairness_key', 'fairness_weight',
+        'timeout_cleanup_seconds',
     ];
 
     /** @param array<string, mixed> $record */

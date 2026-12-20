@@ -302,6 +302,15 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if (in_array($workflowType, [NativeHistoryBudgetScenario::BUDGET, NativeHistoryBudgetScenario::CLEANUP,
+            NativeHistoryBudgetScenario::PARENT], true)) {
+            $task = ['workflow_type' => $workflowType, ...(is_array($workflow['task'] ?? null) ? $workflow['task'] : [])];
+            $commands = NativeHistoryBudgetScenario::replay($workflowType, $history, $input, $task);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === NativeScopedAbandonScenario::WORKFLOW || $workflowType === NativeSelectionPairScenario::WORKFLOW) {
             $task = ['workflow_type' => $workflowType, ...(is_array($workflow['task'] ?? null) ? $workflow['task'] : [])];
             $commands = $workflowType === NativeScopedAbandonScenario::WORKFLOW

@@ -19,6 +19,24 @@ project follows [Semantic Versioning](https://semver.org/).
   sends 10, Native's default. The Laravel and Symfony bridges read
   `worker.session_capabilities` and `worker.max_concurrent_worker_sessions`.
   The Go SDK names them `SessionCapabilities` and `MaxConcurrentWorkerSessions`.
+- `Client::startWorkflow()`, `signalWithStart()` and `prepareSignalWithStart()`
+  take `timeoutCleanupSeconds`, which reserves the last part of the run's
+  execution or run timeout for cleanup (sdk-php#754). It is sent only when set,
+  and the SDK checks the Server's rules first: 1 to 86,400 seconds, shorter
+  than each timeout given. Laravel's `WorkflowStartOptions` and
+  `WorkflowClientFake` carry it.
+- `TimeoutCleanupNotSupported`, a `ServerException`, reports Native's 422
+  `timeout_cleanup_not_supported` with the task queue it names: no live worker
+  on the queue advertises timeout cleanup, and nothing was started.
+- Child workflows take a `timeout_cleanup_seconds` option, in seconds or any
+  duration form, shorter than the child's own timeouts.
+- `WorkflowContext::historyBudget()` returns the Server's history budget for
+  the current workflow task as a `HistoryBudget`: `eventCount`, `sizeBytes`,
+  `fanOut`, `continueAsNewRecommended`, `pressure` and `pressureDimensions`.
+  The first execution records the reading as a side effect and replay returns
+  the recorded value, so a loop that continues as new on the recommendation
+  decides the same way on every replay. A recorded value that is not a budget
+  reading fails replay as nondeterministic.
 
 ### Tested
 
@@ -28,6 +46,15 @@ project follows [Semantic Versioning](https://semver.org/).
   a worker at its limit with `worker_session_limit_exceeded`. The
   dispatch-only `Connected Native 3.70.1 parity` CI job runs it on the
   published image.
+- The `native-history-budget-*` replay fixtures, cut from Native 3.70.1
+  exports, cover a budget loop's continue-as-new decision, an `approaching`
+  reading and the successor's first reading, and
+  `native-child-timeout-cleanup-durations` a child started with
+  `'timeout_cleanup_seconds' => '20 seconds'`. `NativeTimeoutCleanupHistoryBudgetTest`
+  runs against Native 3.70.1: the typed refusal, a run and a child that clean
+  up at the work deadline and close timed out with outcome `completed`, and a
+  budget loop under low thresholds that continues as new where Native
+  recommends and replays to the same decision. The parity CI job runs it too.
 
 ## [3.62.1] - 2026-12-19
 

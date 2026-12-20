@@ -1,0 +1,197 @@
+{
+    "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+    "fixture_schema": "durable-workflow.replay-regression/v1",
+    "id": "native-child-timeout-cleanup-durations",
+    "protocol_version": "1.20",
+    "bindings": [
+        "php"
+    ],
+    "workflow": {
+        "type": "golden.native-child-timeout-cleanup",
+        "input": [
+            "php-child-timeout-cleanup-da94ff1f"
+        ],
+        "task": {
+            "workflow_id": "php-child-timeout-cleanup-da94ff1f",
+            "run_id": "01MAA46FWM82MK6WZESA42BNME",
+            "task_id": "01MAA46FWM82MK6WZESA42BNMJ",
+            "workflow_instance_id": "php-child-timeout-cleanup-da94ff1f",
+            "workflow_run_id": "01MAA46FWM82MK6WZESA42BNME",
+            "workflow_type": "golden.native-child-timeout-cleanup",
+            "namespace": "default",
+            "payload_codec": "avro",
+            "task_queue": "php-child-timeout-cleanup-da94ff1f",
+            "workflow_task_attempt": 1,
+            "condition_wait_resolution_clock_authoring": true,
+            "compatibility": null,
+            "replay_clock": {
+                "schema": "durable-workflow.worker-replay-clock/v1",
+                "workflow_run_id": "01MAA46FWM82MK6WZESA42BNME",
+                "started_at": "2026-12-20T16:22:44.884000Z",
+                "source": "run_started_at"
+            },
+            "workflow_wait_kind": null,
+            "open_wait_id": null,
+            "resume_source_kind": null,
+            "resume_source_id": null,
+            "workflow_update_id": null,
+            "workflow_signal_id": null,
+            "signal_name": null,
+            "signal_wait_id": null,
+            "workflow_command_id": null,
+            "activity_execution_id": null,
+            "activity_attempt_id": null,
+            "activity_type": null,
+            "child_call_id": null,
+            "child_workflow_run_id": null,
+            "workflow_sequence": null,
+            "workflow_event_type": null,
+            "timer_id": null,
+            "condition_wait_id": null,
+            "condition_key": null,
+            "condition_definition_fingerprint": null,
+            "last_history_sequence": 2,
+            "total_history_events": 2,
+            "history_size_bytes": 2918,
+            "history_fan_out": 0,
+            "continue_as_new_recommended": false,
+            "history_budget_pressure": "ok",
+            "history_budget_pressure_dimensions": [],
+            "history_after_sequence": 0,
+            "history_last_sequence": 2,
+            "task_kind": "workflow"
+        },
+        "recorded_by": "durable-workflow/server 3.70.1 (sha256:e1d6ed12\u2026, DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40, DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20) history export with each event's namespace and the PHP worker's claim, sdk-php#754"
+    },
+    "history": [
+        {
+            "id": "01MAA46FWM82MK6WZESA42BNMG",
+            "sequence": 1,
+            "event_type": "StartAccepted",
+            "namespace": "default",
+            "payload": {
+                "workflow_instance_id": "php-child-timeout-cleanup-da94ff1f",
+                "workflow_run_id": "01MAA46FWM82MK6WZESA42BNME",
+                "workflow_type": "golden.native-child-timeout-cleanup",
+                "workflow_class": "golden.native-child-timeout-cleanup",
+                "workflow_command_id": "01MAA46FWM82MK6WZESA42BNMF",
+                "memo": null,
+                "business_key": null,
+                "visibility_labels": null,
+                "search_attributes": null,
+                "outcome": "started_new",
+                "command": {
+                    "id": "01MAA46FWM82MK6WZESA42BNMF",
+                    "sequence": 1,
+                    "type": "start",
+                    "target_scope": "instance",
+                    "resolved_run_id": "01MAA46FWM82MK6WZESA42BNME",
+                    "payload_codec": "avro",
+                    "payload": {
+                        "codec": "avro",
+                        "blob": "wwHioz3/VYAiNwwCCkRwaHAtY2hpbGQtdGltZW91dC1jbGVhbnVwLWRhOTRmZjFmAA=="
+                    },
+                    "source": "control_plane",
+                    "context": {
+                        "principal": {
+                            "type": "auth:token",
+                            "id": "legacy-token",
+                            "label": "Admin"
+                        }
+                    },
+                    "caller_label": "Standalone Server",
+                    "principal_type": "auth:token",
+                    "principal_id": "legacy-token",
+                    "principal_label": "Admin",
+                    "auth_status": "authorized",
+                    "auth_method": "token",
+                    "request_method": "POST",
+                    "request_path": "/api/workflows",
+                    "request_fingerprint": "sha256:37e9e3302f46b123be6f4143221ca8fb76ba24cf9dd03ba306cadd2c745b587b",
+                    "status": "accepted",
+                    "outcome": "started_new",
+                    "accepted_at": "2026-12-20T16:22:44.884000Z",
+                    "applied_at": "2026-12-20T16:22:44.884000Z"
+                }
+            },
+            "recorded_at": "2026-12-20T16:22:44.884000Z",
+            "workflow_task_id": null,
+            "workflow_command_id": "01MAA46FWM82MK6WZESA42BNMF"
+        },
+        {
+            "id": "01MAA46FWM82MK6WZESA42BNMH",
+            "sequence": 2,
+            "event_type": "WorkflowStarted",
+            "namespace": "default",
+            "payload": {
+                "workflow_instance_id": "php-child-timeout-cleanup-da94ff1f",
+                "workflow_run_id": "01MAA46FWM82MK6WZESA42BNME",
+                "workflow_type": "golden.native-child-timeout-cleanup",
+                "workflow_class": "golden.native-child-timeout-cleanup",
+                "workflow_command_id": "01MAA46FWM82MK6WZESA42BNMF",
+                "execution_timeout_seconds": 120,
+                "execution_deadline_at": "2026-12-20T16:24:44.884Z",
+                "workflow_definition_fingerprint": "sha256:463e1fc785cd4de5eaffd7b467df4a0e2b56b4027ffd6f38e7e4903739eafb52",
+                "workflow_definition_fingerprint_source": "worker",
+                "declared_signals": [],
+                "declared_signal_contracts": [],
+                "declared_queries": [],
+                "declared_query_contracts": [],
+                "declared_updates": [],
+                "declared_update_contracts": [],
+                "declared_update_validators": [],
+                "declared_entry_method": "handle",
+                "declared_entry_mode": "canonical",
+                "declared_entry_declaring_class": "external:golden.native-child-timeout-cleanup",
+                "command": {
+                    "id": "01MAA46FWM82MK6WZESA42BNMF",
+                    "sequence": 1,
+                    "type": "start",
+                    "target_scope": "instance",
+                    "resolved_run_id": "01MAA46FWM82MK6WZESA42BNME",
+                    "payload_codec": "avro",
+                    "payload": {
+                        "codec": "avro",
+                        "blob": "wwHioz3/VYAiNwwCCkRwaHAtY2hpbGQtdGltZW91dC1jbGVhbnVwLWRhOTRmZjFmAA=="
+                    },
+                    "source": "control_plane",
+                    "context": {
+                        "principal": {
+                            "type": "auth:token",
+                            "id": "legacy-token",
+                            "label": "Admin"
+                        }
+                    },
+                    "caller_label": "Standalone Server",
+                    "principal_type": "auth:token",
+                    "principal_id": "legacy-token",
+                    "principal_label": "Admin",
+                    "auth_status": "authorized",
+                    "auth_method": "token",
+                    "request_method": "POST",
+                    "request_path": "/api/workflows",
+                    "request_fingerprint": "sha256:37e9e3302f46b123be6f4143221ca8fb76ba24cf9dd03ba306cadd2c745b587b",
+                    "status": "accepted",
+                    "outcome": "started_new",
+                    "accepted_at": "2026-12-20T16:22:44.884000Z",
+                    "applied_at": "2026-12-20T16:22:44.884000Z"
+                }
+            },
+            "recorded_at": "2026-12-20T16:22:44.884000Z",
+            "workflow_task_id": null,
+            "workflow_command_id": "01MAA46FWM82MK6WZESA42BNMF"
+        }
+    ],
+    "expected": {
+        "command_sequence": [
+            {
+                "type": "start_child_workflow",
+                "queue": "php-child-timeout-cleanup-da94ff1f",
+                "execution_timeout_seconds": 30,
+                "timeout_cleanup_seconds": 20,
+                "workflow_type": "golden.native-timeout-cleanup",
+                "arguments": []
+            }
+        ]
+    }
+}

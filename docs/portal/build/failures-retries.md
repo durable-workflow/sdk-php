@@ -150,6 +150,77 @@ Terminal `cancelWorkflow()` and `terminateWorkflow()` still close the run
 immediately. They do not resume workflow cleanup, and an already closed run
 cannot schedule compensation through `finally`.
 
+## Reserve cleanup time before a timeout
+
+A run with an execution or run timeout can reserve the last part of it for
+cleanup. Pass `timeoutCleanupSeconds` when you start it:
+
+```php
+use DurableWorkflow\Exception\TimeoutCleanupNotSupported;
+
+try {
+    $client->startWorkflow('orders.process', $orderId, 'orders',
+        executionTimeoutSeconds: 3600,
+        timeoutCleanupSeconds: 120,
+    );
+} catch (TimeoutCleanupNotSupported $refused) {
+    // No worker on $refused->taskQueue can deliver timeout cleanup. Nothing was started.
+}
+```
+
+The allowance must be 1 to 86,400 seconds and shorter than each timeout you
+set, and the run needs at least one timeout. The SDK checks this before sending
+the request. A namespace maximum can still shorten a timeout, and the Server
+then checks the allowance against the timeout it applies. `signalWithStart()`
+and `prepareSignalWithStart()` take the same argument for the run they start.
+The field is sent only when you set it.
+
+The Server admits the start only while a live worker on the task queue
+advertises timeout cleanup. A PHP worker does when it runs with
+`enableCooperativeCancellation: true`. Otherwise nothing is started and
+`TimeoutCleanupNotSupported`, a `ServerException` with status 422 and reason
+`timeout_cleanup_not_supported`, names the queue.
+
+When the work deadline (the timeout minus the allowance) passes, the workflow
+receives `WorkflowTimeoutCleanupRequested`. It extends `WorkflowCancelled`,
+so existing compensation handlers run, and its context's `isTimeout()` is
+`true`. Put the cleanup in a cancellation shield:
+
+```php
+use DurableWorkflow\Exception\WorkflowTimeoutCleanupRequested;
+
+try {
+    return $context->activity('orders.fulfil', [$orderId]);
+} catch (WorkflowTimeoutCleanupRequested $timeout) {
+    $context->cancellationShield(fn () => $context->activity('orders.release', [$orderId]));
+    throw $timeout;
+}
+```
+
+The run always closes timed out. The `WorkflowTimedOut` event records how the
+cleanup ended:
+
+- `completed`: the workflow returned or let the interruption escape;
+- `failed`: it threw another exception;
+- `expired`: it ran past the hard timeout;
+- `preempted`: it was terminated or cancelled outright.
+
+A child takes its own allowance as the `timeout_cleanup_seconds` option, in
+seconds or any duration form the timeout options accept. It must also be
+shorter than the child's own timeouts. The parent's allowance never carries
+over:
+
+```php
+$context->childWorkflow('orders.ship', [$orderId], [
+    'execution_timeout_seconds' => '30 minutes',
+    'timeout_cleanup_seconds' => '2 minutes',
+]);
+```
+
+If no capable worker serves the child's queue, the Server refuses the parent's
+workflow task completion with `timeout_cleanup_not_supported` and records
+nothing from it.
+
 ## Heartbeat long attempts
 
 ```php

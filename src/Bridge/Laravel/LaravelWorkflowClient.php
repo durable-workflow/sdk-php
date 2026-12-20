@@ -60,6 +60,10 @@ final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface,
             'fairnessWeight' => $options->fairnessWeight,
             'buildId' => $options->buildId,
         ];
+        if ($options->timeoutCleanupSeconds !== null) {
+            self::assertAcceptsTimeoutCleanup($this->client);
+            $start['timeoutCleanupSeconds'] = $options->timeoutCleanupSeconds;
+        }
         if (!$this->client instanceof WorkflowClientWithOptionalTimeouts) {
             $start['executionTimeoutSeconds'] ??= 3600;
             $start['runTimeoutSeconds'] ??= 600;
@@ -68,6 +72,18 @@ final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface,
         }
 
         return $this->client->startWorkflow(...$start);
+    }
+
+    /** @internal A WorkflowClientInterface implementation that predates timeout cleanup cannot take it. */
+    public static function assertAcceptsTimeoutCleanup(object $client): void
+    {
+        foreach ((new \ReflectionMethod($client, 'startWorkflow'))->getParameters() as $parameter) {
+            if ($parameter->getName() === 'timeoutCleanupSeconds') {
+                return;
+            }
+        }
+
+        throw new \InvalidArgumentException('This workflow client cannot set timeout_cleanup_seconds at start.');
     }
 
     /** @param class-string $workflowService */

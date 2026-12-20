@@ -476,6 +476,7 @@ final class Replayer
                 $this->payloadProtection,
                 $this->namespace,
                 $allowScopeAuthoring ? $cancellationScopes : null,
+                HistoryBudget::fromTask($task, $history),
             );
 
             $context->bindReplayObservation($replaying, $this->collectWorkflowLog(...), [

@@ -36,12 +36,17 @@ final class DeferredWorkflowClient implements WorkflowClientWithOptionalTimeouts
         ?string $fairnessKey = null,
         ?int $fairnessWeight = null,
         ?string $buildId = null,
+        ?int $timeoutCleanupSeconds = null,
     ): WorkflowHandleInterface {
         $client = $this->client();
         $start = compact(
             'workflowType', 'workflowId', 'taskQueue', 'input', 'executionTimeoutSeconds', 'runTimeoutSeconds',
             'duplicatePolicy', 'memo', 'searchAttributes', 'priority', 'fairnessKey', 'fairnessWeight', 'buildId',
         );
+        if ($timeoutCleanupSeconds !== null) {
+            LaravelWorkflowClient::assertAcceptsTimeoutCleanup($client);
+            $start['timeoutCleanupSeconds'] = $timeoutCleanupSeconds;
+        }
         if (!$client instanceof WorkflowClientWithOptionalTimeouts) {
             $start['executionTimeoutSeconds'] ??= 3600;
             $start['runTimeoutSeconds'] ??= 600;
