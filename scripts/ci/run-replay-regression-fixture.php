@@ -596,6 +596,9 @@ final class ReplayRegressionConsumer
             'golden.native-scope-wait',
             'golden.native-scope-abandon',
             'golden.native-selection-pair',
+            'golden.native-history-budget',
+            'golden.native-timeout-cleanup',
+            'golden.native-child-timeout-cleanup',
         ], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);

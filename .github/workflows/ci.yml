@@ -1794,6 +1794,7 @@ jobs:
             --cpus 1 --memory 1g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges \
             --publish 127.0.0.1::8080 \
             --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
+            --env DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 --env DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 \
             "$PARITY_IMAGE" > /dev/null
           port="$(docker port "$PARITY_RUNTIME" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
           [[ "$port" =~ ^[0-9]+$ ]]
@@ -1806,6 +1807,7 @@ jobs:
           [[ "$(jq -r .version <<< "$info")" == "$PARITY_VERSION" ]]
           printf 'DURABLE_WORKFLOW_RUNTIME_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
           printf 'DURABLE_WORKFLOW_SESSION_CAPABILITIES_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
+          printf 'DURABLE_WORKFLOW_TIMEOUT_CLEANUP_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
       - name: Qualify worker-session requirement capabilities
         working-directory: sdk-php
         run: |
@@ -1818,6 +1820,19 @@ jobs:
           suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
           counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
           assert counts == {'tests': 3, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
+          PY
+      - name: Qualify timeout cleanup and the history budget
+        working-directory: sdk-php
+        run: |
+          set -euo pipefail
+          mkdir -p build/connected
+          connected-php-test timeout-cleanup | tee build/connected/timeout-cleanup.log
+          # sdk-php#754: the Server runs with low continue-as-new thresholds, and every case runs.
+          /usr/bin/python3 -I -S -B - build/connected/timeout-cleanup-results.xml <<'PY'
+          import sys, xml.etree.ElementTree as ElementTree
+          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
+          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
+          assert counts == {'tests': 4, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
           PY
       - name: Retain parity scenario results
         if: ${{ always() }}

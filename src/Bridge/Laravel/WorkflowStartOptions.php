@@ -23,6 +23,8 @@ final class WorkflowStartOptions
         public readonly ?string $fairnessKey = null,
         public readonly ?int $fairnessWeight = null,
         public readonly ?string $buildId = null,
+        /** Seconds reserved for timeout cleanup; see Client::startWorkflow(). Sent only when set. */
+        public readonly ?int $timeoutCleanupSeconds = null,
     ) {
     }
 }

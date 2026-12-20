@@ -60,6 +60,7 @@ final class WorkflowCommand
         'schedule_to_close_timeout',
         'heartbeat_timeout',
     ];
+    private const MAX_TIMEOUT_CLEANUP_SECONDS = 86_400;
     private const CHILD_WORKFLOW_TIMEOUT_FIELDS = [
         'execution_timeout_seconds',
         'run_timeout_seconds',
@@ -284,11 +285,37 @@ final class WorkflowCommand
                 $options[$field] = WorkflowDuration::normalize($options[$field], "child workflow {$field}", 1);
             }
         }
+        if (array_key_exists('timeout_cleanup_seconds', $options)) {
+            $options['timeout_cleanup_seconds'] = self::childTimeoutCleanup($options);
+        }
 
         return new self('start_child_workflow', 'child_workflow', array_merge($options, $policies, [
             'workflow_type' => $workflowType,
             'arguments_value' => $arguments,
         ]), activityResultKind: $resultKind);
+    }
+
+    /**
+     * The child's own timeout cleanup allowance (sdk-php#754): 1 to 86,400 seconds in any duration
+     * form, shorter than each child timeout the options set. The parent's allowance never carries over.
+     *
+     * @param array<string, mixed> $options timeouts already normalized
+     */
+    private static function childTimeoutCleanup(array $options): int
+    {
+        $allowance = WorkflowDuration::normalize($options['timeout_cleanup_seconds'], 'child workflow timeout_cleanup_seconds', 1);
+        if (!is_int($allowance) || $allowance < 1 || $allowance > self::MAX_TIMEOUT_CLEANUP_SECONDS) {
+            throw new InvalidArgumentException('Child workflow timeout_cleanup_seconds must be a whole number of seconds from 1 to 86400.');
+        }
+        foreach (['execution' => 'execution_timeout_seconds', 'run' => 'run_timeout_seconds'] as $kind => $field) {
+            $timeout = $options[$field] ?? null;
+            if (is_int($timeout) && $allowance >= $timeout) {
+                throw new InvalidArgumentException(
+                    "Child workflow timeout_cleanup_seconds ({$allowance} s) must be shorter than its {$kind} timeout ({$timeout} s).");
+            }
+        }
+
+        return $allowance;
     }
 
     /**

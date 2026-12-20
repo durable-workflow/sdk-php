@@ -304,6 +304,7 @@ final class WorkflowContext
         private readonly ?PayloadProtection $payloadProtection = null,
         private readonly string $payloadNamespace = 'default',
         private readonly ?CancellationScopeCapability $cancellationScopeCapability = null,
+        private readonly ?HistoryBudget $taskHistoryBudget = null,
     ) {
         $this->execution = $execution;
         $this->loadMessageStreamMessages();
@@ -942,6 +943,25 @@ final class WorkflowContext
     public function sideEffect(callable $operation): mixed
     {
         return $this->suspend(WorkflowCommand::sideEffect($operation));
+    }
+
+    /**
+     * The run's history budget, the same on every replay (sdk-php#754).
+     *
+     * The first execution reads the Server's figures for the workflow task it runs in: the event count,
+     * serialized size and fan-out of the run's history when that task began, and the pressure they put
+     * it under. The reading is recorded in history as a side effect, so a replay returns the recorded
+     * value rather than the history's later size, and a loop that continues as new on
+     * `continueAsNewRecommended` or `pressure` decides the same way every time. Each call records one
+     * event and follows sideEffect()'s rules, including leaving replayNow() unavailable until the next
+     * boundary. Native recommends continue-as-new at 10,000 events, 5 MiB or a fan-out of 200 by
+     * default, and warns from 8,000 events, 4 MiB or 160.
+     */
+    public function historyBudget(): HistoryBudget
+    {
+        $budget = $this->taskHistoryBudget ?? HistoryBudget::fromTask([], $this->history);
+
+        return HistoryBudget::fromRecord($this->sideEffect(static fn (): array => $budget->toRecord()));
     }
 
     /**

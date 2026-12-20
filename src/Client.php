@@ -35,6 +35,7 @@ use DurableWorkflow\Exception\WorkflowTerminated;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
 use DurableWorkflow\Exception\WorkflowTimedOut;
+use DurableWorkflow\Exception\TimeoutCleanupNotSupported;
 use DurableWorkflow\Model\ClusterInfo;
 use DurableWorkflow\Model\NamespaceDescription;
 use DurableWorkflow\Model\ScheduleAction;
@@ -113,6 +114,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
 
     /** Default request bound for listAllWorkers(): 5,000 registrations at the native page size. */
     public const LIST_ALL_WORKERS_MAX_PAGES = 50;
+    /** The Server's largest timeout_cleanup_seconds (Native `timeout_cleanup::MAX_ALLOWANCE_SECONDS`). */
+    public const MAX_TIMEOUT_CLEANUP_SECONDS = 86_400;
 
     private const PROTECTED_COMMANDS = [
         'complete_workflow' => ['result', 'workflow_result'],
@@ -736,9 +739,18 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
+     * `$timeoutCleanupSeconds` reserves that many seconds at the end of the run's execution or run
+     * timeout for workflow-authored cleanup (Native 3.30.0 and later). It is sent only when set, must be
+     * 1 to 86,400 and shorter than each timeout, and needs one of them. Native admits it only while a
+     * live worker on the task queue advertises timeout cleanup, which a PHP worker does with
+     * cooperative cancellation enabled; otherwise nothing starts and TimeoutCleanupNotSupported is
+     * thrown. At the work deadline the run receives a cooperative cancellation request whose context
+     * cause is `timeout`, and it always closes timed out.
+     *
      * @param list<mixed> $input
      * @param array<string, mixed>|null $memo
      * @param array<string, mixed>|null $searchAttributes
+     * @throws TimeoutCleanupNotSupported
      */
     public function startWorkflow(
         string $workflowType,
@@ -754,7 +766,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?string $fairnessKey = null,
         ?int $fairnessWeight = null,
         ?string $buildId = null,
+        ?int $timeoutCleanupSeconds = null,
     ): WorkflowHandle {
+        self::assertTimeoutCleanup($timeoutCleanupSeconds, $executionTimeoutSeconds, $runTimeoutSeconds);
         $body = $this->withoutNulls([
             'workflow_id' => $workflowId,
             'workflow_type' => $workflowType,
@@ -769,8 +783,17 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'fairness_key' => $fairnessKey,
             'fairness_weight' => $fairnessWeight,
             'build_id' => $buildId,
+            'timeout_cleanup_seconds' => $timeoutCleanupSeconds,
         ]);
-        $response = $this->control('POST', '/workflows', $this->withObservabilityContext($body));
+        try {
+            $response = $this->control('POST', '/workflows', $this->withObservabilityContext($body));
+        } catch (ServerException $exception) {
+            if ($timeoutCleanupSeconds !== null && TimeoutCleanupNotSupported::matches($exception)) {
+                throw TimeoutCleanupNotSupported::fromServerException($exception, $taskQueue);
+            }
+
+            throw $exception;
+        }
 
         return new WorkflowHandle(
             $this,
@@ -1441,11 +1464,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?int $priority = null,
         ?string $fairnessKey = null,
         ?int $fairnessWeight = null,
+        ?int $timeoutCleanupSeconds = null,
     ): array {
         $body = $this->signalWithStartBody(
             $workflowType, $taskQueue, $signalArguments, $input, $requestId, $duplicatePolicy, $closedRunPolicy,
             $executionTimeoutSeconds, $runTimeoutSeconds, $memo, $searchAttributes, $businessKey, $priority,
-            $fairnessKey, $fairnessWeight,
+            $fairnessKey, $fairnessWeight, $timeoutCleanupSeconds,
         );
         $requestId = $body['request_id'];
         $path = '/workflows/'.$this->segment($workflowId).'/signal-with-start/'.$this->segment($signalName);
@@ -1464,8 +1488,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         string $workflowType, string $taskQueue, array $signalArguments, array $input, ?string $requestId,
         ?string $duplicatePolicy, ?string $closedRunPolicy, ?int $executionTimeoutSeconds, ?int $runTimeoutSeconds,
         ?array $memo, ?array $searchAttributes, ?string $businessKey, ?int $priority, ?string $fairnessKey,
-        ?int $fairnessWeight,
+        ?int $fairnessWeight, ?int $timeoutCleanupSeconds = null,
     ): array {
+        self::assertTimeoutCleanup($timeoutCleanupSeconds, $executionTimeoutSeconds, $runTimeoutSeconds);
         if ($closedRunPolicy !== null && !in_array($closedRunPolicy, ['reject', 'start_new_run'], true)) {
             throw new InvalidArgumentException('The closed run policy must be "reject" or "start_new_run".');
         }
@@ -1488,7 +1513,29 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'priority' => $priority,
             'fairness_key' => $fairnessKey,
             'fairness_weight' => $fairnessWeight,
+            'timeout_cleanup_seconds' => $timeoutCleanupSeconds,
         ]);
+    }
+
+    /**
+     * The Server's timeout_cleanup_seconds field rules, checked before the request: 1 to 86,400 and
+     * shorter than each timeout the caller sets. A namespace maximum can still shorten a timeout, and
+     * the Server checks the allowance against the timeouts it applies.
+     */
+    private static function assertTimeoutCleanup(?int $allowance, ?int $executionTimeout, ?int $runTimeout): void
+    {
+        if ($allowance === null) {
+            return;
+        }
+        if ($allowance < 1 || $allowance > self::MAX_TIMEOUT_CLEANUP_SECONDS) {
+            throw new InvalidArgumentException('Timeout cleanup seconds must be from 1 to 86400.');
+        }
+        foreach (['execution' => $executionTimeout, 'run' => $runTimeout] as $kind => $timeout) {
+            if ($timeout !== null && $allowance >= $timeout) {
+                throw new InvalidArgumentException(
+                    "Timeout cleanup ({$allowance} s) must be shorter than the {$kind} timeout ({$timeout} s).");
+            }
+        }
     }
 
     private function requireSignalWithStart(): void
@@ -1532,6 +1579,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?int $priority = null,
         ?string $fairnessKey = null,
         ?int $fairnessWeight = null,
+        ?int $timeoutCleanupSeconds = null,
     ): PreparedPayloadCommand {
         if ($this->payloadProtection === null) {
             throw new PayloadProtectionException('payload_protection_required');
@@ -1539,7 +1587,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $body = $this->signalWithStartBody(
             $workflowType, $taskQueue, $signalArguments, $input, $requestId, $duplicatePolicy, $closedRunPolicy,
             $executionTimeoutSeconds, $runTimeoutSeconds, $memo, $searchAttributes, $businessKey, $priority,
-            $fairnessKey, $fairnessWeight,
+            $fairnessKey, $fairnessWeight, $timeoutCleanupSeconds,
         );
         $path = $this->workflowOperationPath($workflowId, null, 'signal-with-start').'/'.$this->segment($signalName);
         $record = PreparedPayloadCommand::prepared([

@@ -597,3 +597,38 @@ a requirement is refused the session with `session_requirements_not_met`, a
 worker at `maxConcurrentWorkerSessions` with `worker_session_limit_exceeded`,
 and `listWorkers()` reports the registered capabilities and limit. The
 dispatch-only `Connected Native 3.70.1 parity` CI job runs the same cases.
+
+# Timeout cleanup and the history budget
+
+`NativeTimeoutCleanupHistoryBudgetTest.php` runs forked PHP workers against a
+disposable Native Server, 3.70.1 or later (sdk-php#754). Start the Server with
+low continue-as-new thresholds so the budget loop reaches them in seconds:
+
+```sh
+docker run -d --name dw-native -p 127.0.0.1:8080:8080 \
+  -e DB_CONNECTION=sqlite -e DW_AUTH_DRIVER=token -e DW_AUTH_TOKEN=test-token \
+  -e DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 -e DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 \
+  durableworkflow/server:3.70.1
+export DURABLE_WORKFLOW_TIMEOUT_CLEANUP_URL=http://127.0.0.1:8080
+export DURABLE_WORKFLOW_AUTH_TOKEN=test-token
+vendor/bin/phpunit tests/Integration/NativeTimeoutCleanupHistoryBudgetTest.php
+```
+
+The test covers these cases:
+
+- A start with `timeoutCleanupSeconds` is refused with `TimeoutCleanupNotSupported`,
+  both with no worker on the queue and with only a worker without cooperative
+  cancellation.
+- A run that waits an hour is interrupted at its work deadline. It releases what it
+  holds in a shielded activity and closes timed out, with cleanup outcome
+  `completed`.
+- A child started with `'timeout_cleanup_seconds' => '20 seconds'` records an
+  allowance of 20 and cleans up the same way. Its parent did not opt in.
+- A loop reads `historyBudget()` each second and continues as new at the first
+  recommendation. Replaying the closed run with a task far past every threshold
+  continues at the same iteration.
+
+Set `DURABLE_WORKFLOW_TIMEOUT_CLEANUP_EXPORTS` to a directory to keep each run's
+history export and the workflow worker's claims. The `native-history-budget-*`
+and `native-child-timeout-cleanup-durations` replay fixtures were cut from them.
+The dispatch-only `Connected Native 3.70.1 parity` CI job runs the same cases.

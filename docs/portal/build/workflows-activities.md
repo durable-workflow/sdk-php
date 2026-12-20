@@ -979,6 +979,44 @@ $context->continueAsNew(
 
 Clients can keep using ordinary `WorkflowHandle` methods across the run boundary. Use selected-run methods only when crossing that boundary would be a correctness bug.
 
+### Continue as new when the Server recommends it
+
+`$context->historyBudget()` returns the Server's history budget for the run:
+
+```php
+while (true) {
+    $cursor = $context->activity('reports.page', [$cursor]);
+    if ($context->historyBudget()->continueAsNewRecommended) {
+        $context->continueAsNew([['cursor' => $cursor]]);
+    }
+}
+```
+
+The `HistoryBudget` carries:
+
+| Property | Meaning |
+| --- | --- |
+| `eventCount` | The run's history event count. |
+| `sizeBytes` | The history's serialized size. |
+| `fanOut` | The history's fan-out. |
+| `pressure` | `ok`, `approaching` (past a warning threshold) or `continue_as_new_recommended`. |
+| `pressureDimensions` | The dimensions behind the pressure: `event_count`, `size_bytes` or `fan_out`. |
+| `continueAsNewRecommended` | Whether the Server recommends continuing as new. |
+
+The figures describe the history when the current workflow task began. By
+default, Native recommends continuing as new at 10,000 events, 5 MiB or a fan-out
+of 200, and warns from 8,000 events, 4 MiB or 160.
+
+The reading is replay-safe. The first execution records it in history as a side
+effect, and every replay returns the recorded value. A replay never sees the
+history's later size, so the loop continues as new at the same iteration every
+time.
+
+Each call records one event and follows `sideEffect()`'s rules, so read the budget
+once per iteration rather than in a tight loop. A Server that sends no budget
+leaves `sizeBytes`, `fanOut` and `pressure` null and `continueAsNewRecommended`
+false, and `eventCount` counts the history the worker received.
+
 ### Move the next run to the promoted build
 
 By default, the next run stays on the predecessor's build. When you need a

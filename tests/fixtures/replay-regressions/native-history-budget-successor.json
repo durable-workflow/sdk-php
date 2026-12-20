@@ -1,0 +1,322 @@
+{
+    "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+    "fixture_schema": "durable-workflow.replay-regression/v1",
+    "id": "native-history-budget-successor",
+    "protocol_version": "1.20",
+    "bindings": [
+        "php"
+    ],
+    "workflow": {
+        "type": "golden.native-history-budget",
+        "input": [
+            [
+                {
+                    "event_count": 2,
+                    "pressure": "ok",
+                    "recommended": false,
+                    "dimensions": []
+                },
+                {
+                    "event_count": 5,
+                    "pressure": "ok",
+                    "recommended": false,
+                    "dimensions": []
+                },
+                {
+                    "event_count": 8,
+                    "pressure": "ok",
+                    "recommended": false,
+                    "dimensions": []
+                },
+                {
+                    "event_count": 11,
+                    "pressure": "ok",
+                    "recommended": false,
+                    "dimensions": []
+                },
+                {
+                    "event_count": 14,
+                    "pressure": "ok",
+                    "recommended": false,
+                    "dimensions": []
+                },
+                {
+                    "event_count": 17,
+                    "pressure": "ok",
+                    "recommended": false,
+                    "dimensions": []
+                },
+                {
+                    "event_count": 20,
+                    "pressure": "approaching",
+                    "recommended": false,
+                    "dimensions": [
+                        "event_count"
+                    ]
+                },
+                {
+                    "event_count": 23,
+                    "pressure": "approaching",
+                    "recommended": false,
+                    "dimensions": [
+                        "event_count"
+                    ]
+                },
+                {
+                    "event_count": 26,
+                    "pressure": "approaching",
+                    "recommended": false,
+                    "dimensions": [
+                        "event_count"
+                    ]
+                },
+                {
+                    "event_count": 29,
+                    "pressure": "approaching",
+                    "recommended": false,
+                    "dimensions": [
+                        "event_count"
+                    ]
+                },
+                {
+                    "event_count": 32,
+                    "pressure": "approaching",
+                    "recommended": false,
+                    "dimensions": [
+                        "event_count"
+                    ]
+                },
+                {
+                    "event_count": 35,
+                    "pressure": "approaching",
+                    "recommended": false,
+                    "dimensions": [
+                        "event_count"
+                    ]
+                },
+                {
+                    "event_count": 38,
+                    "pressure": "approaching",
+                    "recommended": false,
+                    "dimensions": [
+                        "event_count"
+                    ]
+                },
+                {
+                    "event_count": 41,
+                    "pressure": "continue_as_new_recommended",
+                    "recommended": true,
+                    "dimensions": [
+                        "event_count"
+                    ]
+                }
+            ]
+        ],
+        "task": {
+            "workflow_id": "php-history-budget-f68f2b6b",
+            "run_id": "01MAA47H5YX9SQN5FYP84QFMJY",
+            "task_id": "01MAA47H61XRBMWZNMV6B1WFWA",
+            "workflow_instance_id": "php-history-budget-f68f2b6b",
+            "workflow_run_id": "01MAA47H5YX9SQN5FYP84QFMJY",
+            "workflow_type": "golden.native-history-budget",
+            "namespace": "default",
+            "payload_codec": "avro",
+            "task_queue": "php-history-budget-f68f2b6b",
+            "workflow_task_attempt": 1,
+            "condition_wait_resolution_clock_authoring": true,
+            "compatibility": null,
+            "replay_clock": {
+                "schema": "durable-workflow.worker-replay-clock/v1",
+                "workflow_run_id": "01MAA47H5YX9SQN5FYP84QFMJY",
+                "started_at": "2026-12-20T16:23:18.974000Z",
+                "source": "run_started_at"
+            },
+            "workflow_wait_kind": null,
+            "open_wait_id": null,
+            "resume_source_kind": null,
+            "resume_source_id": null,
+            "workflow_update_id": null,
+            "workflow_signal_id": null,
+            "signal_name": null,
+            "signal_wait_id": null,
+            "workflow_command_id": null,
+            "activity_execution_id": null,
+            "activity_attempt_id": null,
+            "activity_type": null,
+            "child_call_id": null,
+            "child_workflow_run_id": null,
+            "workflow_sequence": null,
+            "workflow_event_type": null,
+            "timer_id": null,
+            "condition_wait_id": null,
+            "condition_key": null,
+            "condition_definition_fingerprint": null,
+            "last_history_sequence": 1,
+            "total_history_events": 1,
+            "history_size_bytes": 517,
+            "history_fan_out": 0,
+            "continue_as_new_recommended": false,
+            "history_budget_pressure": "ok",
+            "history_budget_pressure_dimensions": [],
+            "history_after_sequence": 0,
+            "history_last_sequence": 1,
+            "task_kind": "workflow"
+        },
+        "recorded_by": "durable-workflow/server 3.70.1 (sha256:e1d6ed12\u2026, DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40, DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20) history export with each event's namespace and the PHP worker's claim, sdk-php#754"
+    },
+    "history": [
+        {
+            "id": "01MAA47H5ZJN0HRWRWT4Q4GYJD",
+            "sequence": 1,
+            "event_type": "WorkflowStarted",
+            "namespace": "default",
+            "payload": {
+                "workflow_class": "golden.native-history-budget",
+                "workflow_type": "golden.native-history-budget",
+                "workflow_instance_id": "php-history-budget-f68f2b6b",
+                "workflow_run_id": "01MAA47H5YX9SQN5FYP84QFMJY",
+                "build_transition": {
+                    "from_compatibility": null,
+                    "to_compatibility": null,
+                    "resolution": "inherited"
+                },
+                "continued_from_run_id": "01MAA470RH16ARBMM62KHE0YD7",
+                "workflow_link_id": "01MAA47H5YX9SQN5FYP84QFMJZ",
+                "child_call_id": null,
+                "parent_workflow_instance_id": null,
+                "parent_workflow_run_id": null,
+                "parent_sequence": null
+            },
+            "recorded_at": "2026-12-20T16:23:18.975000Z",
+            "workflow_task_id": null,
+            "workflow_command_id": null
+        }
+    ],
+    "expected": {
+        "command_sequence": [
+            {
+                "type": "record_side_effect",
+                "result": {
+                    "type": "durable-workflow.history-budget",
+                    "event_count": 1,
+                    "size_bytes": 517,
+                    "fan_out": 0,
+                    "continue_as_new_recommended": false,
+                    "pressure": "ok",
+                    "pressure_dimensions": []
+                }
+            },
+            {
+                "type": "complete_workflow",
+                "result": [
+                    {
+                        "event_count": 2,
+                        "pressure": "ok",
+                        "recommended": false,
+                        "dimensions": []
+                    },
+                    {
+                        "event_count": 5,
+                        "pressure": "ok",
+                        "recommended": false,
+                        "dimensions": []
+                    },
+                    {
+                        "event_count": 8,
+                        "pressure": "ok",
+                        "recommended": false,
+                        "dimensions": []
+                    },
+                    {
+                        "event_count": 11,
+                        "pressure": "ok",
+                        "recommended": false,
+                        "dimensions": []
+                    },
+                    {
+                        "event_count": 14,
+                        "pressure": "ok",
+                        "recommended": false,
+                        "dimensions": []
+                    },
+                    {
+                        "event_count": 17,
+                        "pressure": "ok",
+                        "recommended": false,
+                        "dimensions": []
+                    },
+                    {
+                        "event_count": 20,
+                        "pressure": "approaching",
+                        "recommended": false,
+                        "dimensions": [
+                            "event_count"
+                        ]
+                    },
+                    {
+                        "event_count": 23,
+                        "pressure": "approaching",
+                        "recommended": false,
+                        "dimensions": [
+                            "event_count"
+                        ]
+                    },
+                    {
+                        "event_count": 26,
+                        "pressure": "approaching",
+                        "recommended": false,
+                        "dimensions": [
+                            "event_count"
+                        ]
+                    },
+                    {
+                        "event_count": 29,
+                        "pressure": "approaching",
+                        "recommended": false,
+                        "dimensions": [
+                            "event_count"
+                        ]
+                    },
+                    {
+                        "event_count": 32,
+                        "pressure": "approaching",
+                        "recommended": false,
+                        "dimensions": [
+                            "event_count"
+                        ]
+                    },
+                    {
+                        "event_count": 35,
+                        "pressure": "approaching",
+                        "recommended": false,
+                        "dimensions": [
+                            "event_count"
+                        ]
+                    },
+                    {
+                        "event_count": 38,
+                        "pressure": "approaching",
+                        "recommended": false,
+                        "dimensions": [
+                            "event_count"
+                        ]
+                    },
+                    {
+                        "event_count": 41,
+                        "pressure": "continue_as_new_recommended",
+                        "recommended": true,
+                        "dimensions": [
+                            "event_count"
+                        ]
+                    },
+                    {
+                        "event_count": 1,
+                        "pressure": "ok",
+                        "recommended": false,
+                        "dimensions": []
+                    }
+                ]
+            }
+        ]
+    }
+}

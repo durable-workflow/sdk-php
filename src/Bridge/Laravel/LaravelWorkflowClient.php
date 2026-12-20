@@ -60,14 +60,41 @@ final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface,
             'fairnessWeight' => $options->fairnessWeight,
             'buildId' => $options->buildId,
         ];
-        if (!$this->client instanceof WorkflowClientWithOptionalTimeouts) {
+
+        return self::startOn($this->client, $start, $options->timeoutCleanupSeconds);
+    }
+
+    /**
+     * @internal Start with named arguments. A client without optional timeouts keeps the previous
+     * implicit deadlines, and the timeout cleanup allowance is sent only when set, to a client that
+     * takes it.
+     *
+     * @param array<string, mixed> $start
+     */
+    public static function startOn(WorkflowClientInterface $client, array $start, ?int $timeoutCleanupSeconds): WorkflowHandleInterface
+    {
+        if (!$client instanceof WorkflowClientWithOptionalTimeouts) {
             $start['executionTimeoutSeconds'] ??= 3600;
             $start['runTimeoutSeconds'] ??= 600;
-
-            return $this->client->startWorkflow(...$start);
+        }
+        if ($timeoutCleanupSeconds !== null) {
+            self::assertAcceptsTimeoutCleanup($client);
+            $start['timeoutCleanupSeconds'] = $timeoutCleanupSeconds;
         }
 
-        return $this->client->startWorkflow(...$start);
+        return $client->startWorkflow(...$start);
+    }
+
+    /** @internal A WorkflowClientInterface implementation that predates timeout cleanup cannot take it. */
+    public static function assertAcceptsTimeoutCleanup(object $client): void
+    {
+        foreach ((new \ReflectionMethod($client, 'startWorkflow'))->getParameters() as $parameter) {
+            if ($parameter->getName() === 'timeoutCleanupSeconds') {
+                return;
+            }
+        }
+
+        throw new \InvalidArgumentException('This workflow client cannot set timeout_cleanup_seconds at start.');
     }
 
     /** @param class-string $workflowService */
