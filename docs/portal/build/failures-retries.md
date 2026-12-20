@@ -143,7 +143,7 @@ Use `requestCancellation()` with cooperating workers when cancellation requires
 bounded workflow cleanup. The request preserves one original deadline across
 children, activities, duplicates and worker replacement. Shielded durable
 cleanup replays after worker loss and successful cleanup closes the run as
-`Cancelled`. See the [cooperative cancellation guide](https://durable-workflow.com/docs/2.0/polyglot/cancellation/)
+`Cancelled`. See the [cooperative cancellation guide](https://durable-workflow.com/docs/polyglot/cancellation/)
 for worker opt-in, operation policies and inspection.
 
 Terminal `cancelWorkflow()` and `terminateWorkflow()` still close the run

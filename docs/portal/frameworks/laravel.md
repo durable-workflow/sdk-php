@@ -19,7 +19,7 @@ Artisan, logging, events, and testing, and `php artisan durable-workflow:work`
 runs your workflow and activity classes in your own processes. Start with
 [a first workflow in a new Laravel app](#run-a-first-workflow-in-a-new-laravel-app).
 
-<div class="note"><strong>Coming from embedded Laravel</strong><p>The embedded library, <code>durable-workflow/workflow</code> (Workflow v1 and the embedded 2.x line), runs the engine inside the application database and Laravel queues. It is frozen: it gets security fixes but no new features. Move it to service mode with <a href="#move-an-embedded-application-to-service-mode">the transition paths below</a>, the documentation site's <a href="https://durable-workflow.github.io/docs/laravel-adoption/">Move a Laravel app to service mode</a> guide, and the Server-side <a href="https://durable-workflow.github.io/docs/polyglot/embedded-to-server/">Embedded to Server migration</a> runbook.</p></div>
+<div class="note"><strong>Coming from embedded Laravel</strong><p>The embedded library, <code>durable-workflow/workflow</code> (Workflow v1 and the embedded 2.x line), runs the engine inside the application database and Laravel queues. It is frozen: it gets security fixes but no new features. Move it to service mode with <a href="#move-an-embedded-application-to-service-mode">the transition paths below</a>, the documentation site's <a href="https://durable-workflow.com/docs/laravel-adoption/">Move a Laravel app to service mode</a> guide, and the Server-side <a href="https://durable-workflow.com/docs/polyglot/embedded-to-server/">Embedded to Server migration</a> runbook.</p></div>
 
 The service-mode bridge supports Laravel 12.77.0 and 13.46.0, and later
 releases of each major (`^12.77.0|^13.46.0`). The Laravel bridge requires PHP
@@ -254,7 +254,7 @@ The embedded history export is not a Server import command. Moving an
 authoritative open history requires a separately qualified migration procedure;
 it is never implied by `composer remove` or `composer require`.
 The Server-side
-[Embedded to Server migration](https://durable-workflow.github.io/docs/polyglot/embedded-to-server/)
+[Embedded to Server migration](https://durable-workflow.com/docs/polyglot/embedded-to-server/)
 runbook covers importing eligible embedded 2.x runs into the Server.
 
 Rollback is also per runtime: stop new service starts and send new IDs back to

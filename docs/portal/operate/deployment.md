@@ -19,7 +19,7 @@ Use the Server image qualified by this SDK release:
 docker pull "$DW_SERVER_IMAGE"
 ```
 
-Production Server deployment also needs durable database storage, explicit authentication, bootstrap/migrations, readiness checks, queue-processing roles, TLS at the ingress boundary, backups, and retention policy. Follow the [self-hosted Server guide](https://durable-workflow.com/docs/2.0/polyglot/server/) rather than copying the single-container development topology into production.
+Production Server deployment also needs durable database storage, explicit authentication, bootstrap/migrations, readiness checks, queue-processing roles, TLS at the ingress boundary, backups, and retention policy. Follow the [self-hosted Server guide](https://durable-workflow.com/docs/polyglot/server/) rather than copying the single-container development topology into production.
 
 ## Package the PHP worker
 

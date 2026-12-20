@@ -185,7 +185,7 @@ without regard to map order, so either kind of history replays.
 
 Strict JSON-only mode is not exposed. The SDK always ships a binary codec, so
 SDK workers use the negotiated mode with binary fallback. See
-[Avro JSON workers](https://durable-workflow.com/docs/2.0/polyglot/avro-json-workers/)
+[Avro JSON workers](https://durable-workflow.com/docs/polyglot/avro-json-workers/)
 for the Server switches, strict workers and rollback order. A custom
 `Transport` must encode request floats with round-trip precision, as the default
 transport does, so a double such as `-0.0` or `0.1` keeps its exact value.
