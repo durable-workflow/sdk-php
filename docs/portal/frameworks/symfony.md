@@ -67,6 +67,12 @@ worker replacement fall back to authoritative history and full replay.
 to use version 2 when the Server negotiates it, or set it to `false` to keep the
 ordinary activity completion.
 
+`worker.session_capabilities` lists what the worker offers
+[worker sessions](/build/workers/#run-a-series-of-activities-on-one-worker),
+such as `[gpu:nvidia-l4]`, and `worker.max_concurrent_worker_sessions` caps how
+many it holds at once. Left out, the worker offers no session capabilities and
+sends Native's default of 10.
+
 ## 3. Let attributes autoconfigure handlers
 
 Symfony's normal autoconfigured `src/` import recognizes the SDK attributes. This is the primary path; do not also list the same services under `durable_workflow.handlers`.

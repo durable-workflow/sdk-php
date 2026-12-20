@@ -446,6 +446,12 @@ configuration reads `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION`. Leave it unset to
 use version 2 when the Server negotiates it, or set it to `false` to keep the
 ordinary activity completion.
 
+`worker.session_capabilities` lists what the worker offers
+[worker sessions](/build/workers/#run-a-series-of-activities-on-one-worker),
+such as `['gpu:nvidia-l4']`, and `worker.max_concurrent_worker_sessions` caps
+how many it holds at once. The defaults, `[]` and `null`, offer no session
+capabilities and send Native's default of 10.
+
 Container resolution is unchanged for a concurrent journey. A workflow service can fan out without giving up constructor injection or straight-line Fiber code:
 
 ```php

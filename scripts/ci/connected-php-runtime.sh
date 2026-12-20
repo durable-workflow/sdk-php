@@ -107,6 +107,7 @@ case "$program" in
             cancellation) suite=CooperativeCancellationTest; result=cooperative-results.xml ;;
             memo) suite=PortableMemoRestartTest; result=memo-restart-results.xml ;;
             scope) suite=NativeCancellationScopeTest; result=scope-results.xml ;;
+            sessions) suite=NativeWorkerSessionCapabilityTest; result=session-capability-results.xml ;;
             *) exit 2 ;;
         esac
         network=host
@@ -124,6 +125,13 @@ case "$program" in
             [[ "${DURABLE_WORKFLOW_PRE_SCOPES_URL:?}" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
             [[ "$DURABLE_WORKFLOW_SCOPES_URL" != "$DURABLE_WORKFLOW_PRE_SCOPES_URL" ]]
             variables+=(--env DURABLE_WORKFLOW_SCOPES_URL --env DURABLE_WORKFLOW_PRE_SCOPES_URL)
+            skips=(--fail-on-skipped)
+        fi
+        if [[ "$suite" == NativeWorkerSessionCapabilityTest ]]; then
+            # One published Native Server (3.70.1 or later) on loopback. A
+            # case skipped for a missing endpoint fails the lane.
+            [[ "${DURABLE_WORKFLOW_SESSION_CAPABILITIES_URL:?}" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+            variables+=(--env DURABLE_WORKFLOW_SESSION_CAPABILITIES_URL)
             skips=(--fail-on-skipped)
         fi
         if [[ "${DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION:-}" == 1 ]]; then

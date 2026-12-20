@@ -56,6 +56,15 @@ final class Configuration implements ConfigurationInterface
             ->ifTrue(static fn (mixed $value): bool => $value !== null && !is_bool($value))
             ->thenInvalid('durable_workflow.worker.activity_continuation must be true, false or null.')
             ->end();
+        $worker->children()->arrayNode('session_capabilities')
+            ->info('What this worker offers worker sessions, such as gpu:nvidia-l4. A session\'s activities go only to a worker that lists every requirement.')
+            ->defaultValue([])
+            ->scalarPrototype()
+            ->cannotBeEmpty();
+        $worker->children()->integerNode('max_concurrent_worker_sessions')
+            ->defaultNull()
+            ->min(1)
+            ->info('The most worker sessions the worker holds at once. Null uses the Server\'s default, 10.');
         $worker->children()->arrayNode('interceptors')
             ->info('Ordered worker interceptor service IDs or classes; the first is outermost.')
             ->defaultValue([])

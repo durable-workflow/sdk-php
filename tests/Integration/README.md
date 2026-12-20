@@ -578,3 +578,22 @@ staged and activated. To check replay, start a run with a long sleep on the
 older SDK, stop that worker once `TimerScheduled` is recorded and finish the run
 with the newer one: it must keep the recorded decision. Remove the containers
 and their network afterwards.
+
+# Worker-session requirement capabilities
+
+`NativeWorkerSessionCapabilityTest.php` runs forked PHP workers against a
+disposable Native Server, 3.70.1 or later (sdk-php#755):
+
+```sh
+export DURABLE_WORKFLOW_SESSION_CAPABILITIES_URL=http://127.0.0.1:8080
+export DURABLE_WORKFLOW_AUTH_TOKEN=test-token
+vendor/bin/phpunit tests/Integration/NativeWorkerSessionCapabilityTest.php
+```
+
+A session activity that requires `gpu:nvidia-l4` and `fs:documents` stays
+unclaimed while only a worker without capabilities and a worker with one of
+them poll, then runs on a worker that lists both and one more. A worker missing
+a requirement is refused the session with `session_requirements_not_met`, a
+worker at `maxConcurrentWorkerSessions` with `worker_session_limit_exceeded`,
+and `listWorkers()` reports the registered capabilities and limit. The
+dispatch-only `Connected Native 3.70.1 parity` CI job runs the same cases.

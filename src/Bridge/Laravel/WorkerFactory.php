@@ -77,6 +77,8 @@ final class WorkerFactory
             enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: array_map(fn (string $interceptor): object => $this->container->make($interceptor),
                 $this->configuration->interceptors),
+            sessionCapabilities: $this->configuration->sessionCapabilities,
+            maxConcurrentWorkerSessions: $this->configuration->maxConcurrentWorkerSessions,
         );
 
         $handlers = [];
