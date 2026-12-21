@@ -40,6 +40,17 @@ final class ServerCapabilitiesDigest
         return [$this->digest, $this->capabilities];
     }
 
+    /**
+     * Hold a pair read separately, for later requests.
+     *
+     * @param array<string, mixed> $capabilities
+     */
+    public function hold(string $digest, array $capabilities): void
+    {
+        $this->digest = $digest;
+        $this->capabilities = $capabilities;
+    }
+
     /** Forget the held pair; the next request asks for full capabilities again. */
     public function forget(): void
     {

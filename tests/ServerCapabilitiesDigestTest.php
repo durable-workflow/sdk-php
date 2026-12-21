@@ -180,6 +180,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
 
     public function testAGarbledDigestOnAMutatingAnswerKeepsTheBodyAndReadsCapabilitiesInstead(): void
     {
+        // A Server before Native 3.72.0 publishes only server_capabilities, which stands in.
         $http = $this->http([
             [200, [], json_encode(['outcome' => 'completed', 'recorded' => true, 'next' => 'kept',
                 'server_capabilities' => 'sha256:'.str_repeat('e', 64)], JSON_THROW_ON_ERROR)],
@@ -195,6 +196,71 @@ final class ServerCapabilitiesDigestTest extends TestCase
         self::assertSame('GET', $http->requests[1]->getMethod());
         self::assertSame('/api/cluster/info', $http->requests[1]->getUri()->getPath());
         self::assertSame('Bearer w', $http->requests[1]->getHeaderLine('Authorization'));
+    }
+
+    /** @return array<string, mixed> */
+    private static function clusterInfo(string|null $digest): array
+    {
+        $full = self::CAPABILITIES + ['workflow_task_turns' => ['supported' => true, 'minimum_protocol_version' => '1.24']];
+
+        return ['worker_protocol' => ['version' => '1.24', 'server_capabilities' => $full,
+            'answer_capabilities' => self::CAPABILITIES, 'answer_capabilities_digest' => $digest]];
+    }
+
+    public function testAnUnknownDigestTakesTheAnswerCapabilitiesNotTheFullSet(): void
+    {
+        // Native 3.72.0 and later: cluster info names another digest for its
+        // answer capabilities, so the object stands in and is not held.
+        $http = $this->http([
+            [200, [], json_encode(['outcome' => 'completed', 'next' => 'kept',
+                'workflow_poll' => ['answer' => ['task' => null, 'server_capabilities' => 'sha256:'.str_repeat('e', 64)]],
+                'server_capabilities' => 'sha256:'.str_repeat('e', 64)], JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(self::clusterInfo(self::DIGEST), JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(['server_capabilities' => self::tagged()], JSON_THROW_ON_ERROR)],
+        ]);
+        $transport = new Psr18Transport(client: $http);
+        $worker = ['X-Durable-Workflow-Protocol-Version' => '1.24'];
+        $answer = $transport->send('POST', 'https://runtime.test/api/worker/workflow-tasks/t/complete', $worker, ['commands' => []]);
+
+        self::assertSame('kept', $answer['next']);
+        self::assertSame(self::CAPABILITIES, $answer['server_capabilities']);
+        self::assertSame(self::CAPABILITIES, $answer['workflow_poll']['answer']['server_capabilities']);
+        self::assertSame('/api/cluster/info', $http->requests[1]->getUri()->getPath());
+        $transport->send('POST', 'https://runtime.test/api/worker/heartbeat', $worker, []);
+        self::assertSame('none', $http->requests[2]->getHeaderLine(ServerCapabilitiesDigest::HEADER));
+    }
+
+    public function testAnUnknownDigestThatClusterInfoNamesIsHeld(): void
+    {
+        $http = $this->http([
+            [200, [], json_encode(['outcome' => 'completed', 'server_capabilities' => self::DIGEST], JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(self::clusterInfo(self::DIGEST), JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(['outcome' => 'ok', 'server_capabilities' => self::DIGEST], JSON_THROW_ON_ERROR)],
+        ]);
+        $transport = new Psr18Transport(client: $http);
+        $worker = ['X-Durable-Workflow-Protocol-Version' => '1.24'];
+        $answer = $transport->send('POST', 'https://runtime.test/api/worker/workflow-tasks/t/complete', $worker, ['commands' => []]);
+        self::assertSame(self::CAPABILITIES, $answer['server_capabilities']);
+
+        $heartbeat = $transport->send('POST', 'https://runtime.test/api/worker/heartbeat', $worker, []);
+        self::assertSame(self::DIGEST, $http->requests[2]->getHeaderLine(ServerCapabilitiesDigest::HEADER));
+        self::assertSame(self::CAPABILITIES, $heartbeat['server_capabilities']);
+    }
+
+    public function testAMalformedAnswerCapabilitiesDigestIsNotHeld(): void
+    {
+        $http = $this->http([
+            [200, [], json_encode(['outcome' => 'completed', 'server_capabilities' => self::DIGEST], JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(self::clusterInfo(strtoupper(self::DIGEST)), JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(['server_capabilities' => self::tagged()], JSON_THROW_ON_ERROR)],
+        ]);
+        $transport = new Psr18Transport(client: $http);
+        $worker = ['X-Durable-Workflow-Protocol-Version' => '1.24'];
+        $answer = $transport->send('POST', 'https://runtime.test/api/worker/workflow-tasks/t/complete', $worker, ['commands' => []]);
+        self::assertSame(self::CAPABILITIES, $answer['server_capabilities']);
+
+        $transport->send('POST', 'https://runtime.test/api/worker/heartbeat', $worker, []);
+        self::assertSame('none', $http->requests[2]->getHeaderLine(ServerCapabilitiesDigest::HEADER));
     }
 
     public function testTaskAcceptanceRemainsACommitWhenCapabilitiesNeedARefresh(): void
