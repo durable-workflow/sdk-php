@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.63.1] - 2026-12-21
+
+A PHP worker that receives a capabilities digest it cannot resolve now reads
+the object that digest names from cluster info, instead of the Server's full
+capabilities set.
+
 ### Fixed
 
 - When a worker answer names a capabilities digest the transport cannot
@@ -3202,7 +3208,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.63.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.63.1...HEAD
+[3.63.1]: https://github.com/durable-workflow/sdk-php/compare/3.63.0...3.63.1
 [3.63.0]: https://github.com/durable-workflow/sdk-php/compare/3.62.1...3.63.0
 [3.62.1]: https://github.com/durable-workflow/sdk-php/compare/3.62.0...3.62.1
 [3.62.0]: https://github.com/durable-workflow/sdk-php/compare/3.61.1...3.62.0
