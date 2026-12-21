@@ -151,11 +151,17 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
     }
 
     /**
-     * The Server's current worker capabilities from cluster info, a read-only
-     * call; null when it cannot be read.
+     * The capabilities a digest string names, from cluster info, a read-only
+     * call; null when they cannot be read.
+     *
+     * That is `worker_protocol.answer_capabilities` with its
+     * `answer_capabilities_digest` (Native 3.72.0 and later), or null in
+     * place of a malformed digest. A Server before 3.72.0 publishes only
+     * `worker_protocol.server_capabilities`, the full set, which is used in
+     * its place with no digest.
      *
      * @param array<string, string> $headers
-     * @return array<string, mixed>|null
+     * @return array{0: ?string, 1: array<string, mixed>}|null
      */
     private function fetchCapabilities(string $uri, array $headers): ?array
     {
@@ -169,9 +175,24 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
         } catch (Throwable) {
             return null;
         }
-        $capabilities = is_array($info['worker_protocol'] ?? null) ? ($info['worker_protocol']['server_capabilities'] ?? null) : null;
+        $protocol = $info['worker_protocol'] ?? null;
+        if (!is_array($protocol)) {
+            return null;
+        }
+        $answer = $protocol['answer_capabilities'] ?? null;
+        if (is_array($answer) && ($answer === [] || !array_is_list($answer))) {
+            $digest = $protocol['answer_capabilities_digest'] ?? null;
 
-        return is_array($capabilities) && !array_is_list($capabilities) ? $capabilities : null;
+            /** @var array<string, mixed> $answer */
+            return [is_string($digest) && preg_match('/\Asha256:[0-9a-f]{64}\z/', $digest) === 1 ? $digest : null, $answer];
+        }
+        $capabilities = $protocol['server_capabilities'] ?? null;
+        if (!is_array($capabilities) || array_is_list($capabilities)) {
+            return null;
+        }
+
+        /** @var array<string, mixed> $capabilities */
+        return [null, $capabilities];
     }
 
     /** Inflate a gzip body, refusing to produce more than the decoded-size limit. */
@@ -339,8 +360,13 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
                 // kept as received; only the capabilities are fetched again,
                 // with a read-only cluster-info call.
                 $answer = $unknown->answer;
-                $this->capabilitiesDigest->restore($answer,
-                    [$unknown->digest, $this->fetchCapabilities($uri, $headers) ?? $captured[1] ?? []]);
+                $fetched = $this->fetchCapabilities($uri, $headers);
+                $this->capabilitiesDigest->restore($answer, [$unknown->digest, $fetched[1] ?? $captured[1] ?? []]);
+                if ($fetched !== null && $fetched[0] === $unknown->digest) {
+                    // Cluster info names this digest for the object it read:
+                    // later requests can send it instead of `none`.
+                    $this->capabilitiesDigest->hold($fetched[0], $fetched[1]);
+                }
 
                 return $answer;
             }

@@ -6,6 +6,20 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- When a worker answer names a capabilities digest the transport cannot
+  resolve, the transport now puts `worker_protocol.answer_capabilities` from
+  `GET /api/cluster/info` in its place, the object a digest names (Native
+  3.72.0 and later; sdk-php#761). It used
+  `worker_protocol.server_capabilities`, the full set, which can also hold
+  members a worker only gets by negotiating them, such as workflow task
+  turns. On a Server that does not publish
+  `answer_capabilities`, the transport still uses `server_capabilities`. When
+  `answer_capabilities_digest` equals the digest that could not be resolved,
+  the transport holds that pair, so the next request sends that digest
+  instead of `none`.
+
 ## [3.63.0] - 2026-12-20
 
 PHP workers declare the requirement capabilities that worker sessions need,
