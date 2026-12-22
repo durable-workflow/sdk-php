@@ -4295,7 +4295,8 @@ final class Worker
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
                     throw $error;
                 } catch (Throwable $error) {
-                    throw new WorkflowClaimAborted(ScopeRefusal::message('Scope delivery authority could not be proved on the original claim.', $error), previous: $error);
+                    throw new WorkflowClaimAborted(ScopeRefusal::message('Scope delivery authority could not be proved on the original claim.', $error,
+                        $scopeClaims[$key]['budget'] ?? null), previous: $error);
                 }
                 continue;
             }

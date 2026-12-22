@@ -66,4 +66,12 @@ final class RequestBudget
         // replies that arrive during the last rounded-up fraction of a second.
         return (int) ($this->authorityDeadline === null ? ceil($remaining) : floor($remaining));
     }
+
+    /** Whether only the time for the requests ran out, while the authority they act under still stands. */
+    public function endedBeforeItsAuthority(): bool
+    {
+        $now = hrtime(true) / 1e9;
+
+        return $this->deadline - $now < 1 && ($this->authorityDeadline ?? INF) - $now >= 1;
+    }
 }

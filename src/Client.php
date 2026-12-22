@@ -3469,7 +3469,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         } catch (WorkflowClaimAborted $error) {
             throw $error;
         } catch (\Throwable $error) {
-            throw new WorkflowClaimAborted(ScopeRefusal::message('Scope opening authority could not be proved on the original claim.', $error), previous: $error);
+            throw new WorkflowClaimAborted(ScopeRefusal::message('Scope opening authority could not be proved on the original claim.', $error, $budget), previous: $error);
         }
     }
 
@@ -3570,7 +3570,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             throw new WorkflowClaimAborted(match (true) {
                 $error instanceof ServerException && $error->reason === 'cancellation_scope_delivery_unavailable' =>
                     'cancellation_scope_execution_not_supported: this Server cannot deliver a scope\'s cancellation at this call. Upgrade the Server.',
-                default => ScopeRefusal::message('Scope boundary authority could not be proved on the original claim.', $error),
+                default => ScopeRefusal::message('Scope boundary authority could not be proved on the original claim.', $error, $budget),
             }, previous: $error);
         }
     }
