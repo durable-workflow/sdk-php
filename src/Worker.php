@@ -331,6 +331,8 @@ final class Worker
     private ?CompletionPipeline $completionPipeline = null;
     private bool $pipelineManagedTick = false;
     private bool $workflowExecutedLocalActivity = false;
+    /** The type that got the latest attempt ID, for the error about a result that couldn't be sent. */
+    private ?string $lastLocalActivity = null;
     /** @var (\Closure(): void)|null */
     private ?\Closure $unbindActivityLease = null;
     private ?CancellationRequest $claimCancellation = null;
@@ -2442,6 +2444,10 @@ final class Worker
                     if ($workflowCompletionDeferred && $this->shutdownRequested) {
                         throw new WorkflowClaimDeferred('Shutdown stopped the fenced workflow completion retry.');
                     }
+                    if ($operation === 'workflow_complete' && $this->gaveUpReportAtStop($exception)) {
+                        $this->outcomeNotSent((string) ($this->currentTask['task_id'] ?? ''), $exception,
+                            $this->workflowExecutedLocalActivity ? $this->lastLocalActivity : null);
+                    }
                     throw $exception;
                 }
                 $uncertainActivityCompletion = $uncertainActivityCompletion || $activityBackendUnavailable
@@ -3325,10 +3331,6 @@ final class Worker
                     $completion = $complete($commands, [], []);
                 }
             } catch (ServerException $error) {
-                if ($this->gaveUpReportAtStop($error)) {
-                    $local = array_filter($commands, static fn (array $command): bool => ($command['type'] ?? null) === 'record_local_activity');
-                    $this->outcomeNotSent($taskId, $error, $local === [] ? null : (string) (end($local)['activity_type'] ?? ''));
-                }
                 if ($error->status !== 422 || self::conditionClockRefusal($error) !== null || $this->managedRun) {
                     throw $error;
                 }
@@ -7299,6 +7301,7 @@ final class Worker
         array $arguments,
         int $attemptNumber,
     ): string {
+        $this->lastLocalActivity = $activityType;
         return hash('sha256', implode("\0", [
             (string) ($task['task_id'] ?? ''),
             $activityType,

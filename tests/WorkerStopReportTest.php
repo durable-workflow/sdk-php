@@ -137,12 +137,12 @@ final class WorkerStopReportTest extends TestCase
 
     public function testTheReportOfAFailedActivityIsRepeatedToo(): void
     {
-        $this->worker('activity', self::activityTask(), 3.0, null, static fn (): never => throw new \DomainException('Card refused.'))->run(0);
+        $this->worker('activity', self::activityTask(), 3.0, null, static fn () => throw new \DomainException('Card refused.'))->run(0);
         self::assertGreaterThan(2, count($this->reports));
         self::assertSame(['fail'], array_values(array_unique(array_column($this->reports, 'path'))));
 
         $this->now = 1000.0;
-        $error = $this->failedRun($this->worker('activity', self::activityTask(), 1000.0, 0.0, static fn (): never => throw new \DomainException('Card refused.')));
+        $error = $this->failedRun($this->worker('activity', self::activityTask(), 1000.0, 0.0, static fn () => throw new \DomainException('Card refused.')));
         self::assertSame('orders.charge', $error->activityType);
     }
 
