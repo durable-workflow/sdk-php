@@ -12,6 +12,7 @@ use DurableWorkflow\Model\ExternalSignalOutcome;
 use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ArgumentCheck;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use InvalidArgumentException;
@@ -155,16 +156,17 @@ final class SignalExternalWorkflowTest extends TestCase
         }
     }
 
-    public function testChangedArgumentsAreNondeterministicWithoutNamingTheValues(): void
+    public function testARunningWorkerRefusesChangedArgumentsWithoutNamingTheValues(): void
     {
         $history = $this->recorded($this->delivered());
         $history[0]['payload']['arguments'] = $this->codec->envelope(['Bob', 3]);
 
         try {
-            $this->replay($history);
+            $this->replay($history, ArgumentCheck::off());
             self::fail('Changed arguments must not replay.');
         } catch (NonDeterministicWorkflow $exception) {
             self::assertSame('external_signal_mismatch', $exception->reason);
+            self::assertStringContainsString('changed its arguments at [0].', $exception->getMessage());
             self::assertStringNotContainsString('Bob', $exception->getMessage().$exception->expected.$exception->actual);
         }
     }
@@ -413,7 +415,7 @@ final class SignalExternalWorkflowTest extends TestCase
     /** @param list<array<string, mixed>> $history
      *  @return list<array<string, mixed>>
      */
-    private function replay(array $history): array
+    private function replay(array $history, ?ArgumentCheck $check = null): array
     {
         $workflow = static function (WorkflowContext $context): array {
             $result = $context->signalExternalWorkflow('order-42', 'approve', ['Ada', 3]);
@@ -426,7 +428,7 @@ final class SignalExternalWorkflowTest extends TestCase
             ];
         };
 
-        return (new Replayer($this->codec))->replay($workflow, $history, [], 'php-workers')->commands;
+        return (new Replayer($this->codec))->replay($workflow, $history, [], 'php-workers', argumentCheck: $check)->commands;
     }
 
     /** @return list<array<string, mixed>> */

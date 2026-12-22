@@ -1128,6 +1128,49 @@ the immediate cause first. Each cause exposes `failureType` and `message`.
 An absent list returns an empty array. The outer failure still carries the
 type, detail, and retry decision.
 
+### Changed arguments
+
+A replay compares the arguments of every activity, local activity and signal to
+another workflow with the recorded ones. It fails when they differ, for example
+because a renamed input field is read as empty:
+
+```text
+The arguments of activity "charge" (step 1) differ from the recorded ones (recorded -> now):
+  [0].amount: 4200 -> 0
+```
+
+If you changed them on purpose, name the activity type or the signal:
+
+```php
+(new Replayer(new AvroPayloadCodec()))->replay(
+    [$workflow, 'handle'],
+    $historyEvents,
+    $input,
+    'approvals',
+    acceptChangedArguments: ['charge'],
+);
+```
+
+These are no changes: another order of a map's entries, a field that is null on
+one side and missing on the other, and a whole number that became a float with the
+same value. If a value differs in every replay, the workflow computes something
+that isn't recorded, for example a random number. Use `sideEffect()` for it.
+
+A replay can't compare arguments that it can't read, for example those in
+external storage. `ReplayResult::$argumentsNotCompared` names these steps.
+
+**Running workers** don't compare by default. Pass `changedArguments` to `Worker`:
+
+| Value | What the worker does with changed arguments |
+| --- | --- |
+| `ChangedArguments::Off` | Goes on with the recorded result |
+| `ChangedArguments::Warn` | Logs a warning and goes on |
+| `ChangedArguments::Block` | Fails the workflow task with `activity_identity_mismatch`. The run waits for a worker with matching code |
+
+In Laravel, set `DURABLE_WORKFLOW_CHANGED_ARGUMENTS` to `off`, `warn` or `block`.
+In Symfony it's `worker.changed_arguments`. The worker's messages name the changed
+places, never the values.
+
 ### Locate a replay mismatch
 
 When replay finds a mismatch at a suspended workflow call,

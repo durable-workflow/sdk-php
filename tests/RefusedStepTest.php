@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Worker\ArgumentCheck;
 use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\Replayer;
@@ -103,7 +104,7 @@ final class RefusedStepTest extends TestCase
             $task + ['workflow_type' => 'refused', 'workflow_id' => 'workflow', 'run_id' => 'run', 'cancel_requested' => false],
             $scopes ? static fn (): array => ['outcome' => 'completed', 'result' => 'local', 'attempts' => []] : null,
             allowCancellationScopeAuthoring: $scopes, replayCommittedCancellationScopes: $scopes, prepareCancellationScopeDelivery: $scopes,
-            cancellationScopes: $scopes ? CancellationScopeCapability::version1() : null);
+            cancellationScopes: $scopes ? CancellationScopeCapability::version1() : null, argumentCheck: ArgumentCheck::off());
     }
 
     /** @return list<array<string, mixed>> */

@@ -290,6 +290,7 @@ final class RunClosedSettlementReplayTest extends TestCase
                 [$mode],
                 'php-workers',
                 self::TASK,
+                acceptChangedArguments: [self::GREETING], // The modes share one recorded prefix.
             );
         } catch (\RuntimeException $failure) {
             return [['type' => 'fail_workflow', 'message' => $failure->getMessage()]];

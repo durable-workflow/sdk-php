@@ -115,6 +115,11 @@ final class Replayer
 
     private ?WorkflowPatchReplay $patchReplay = null;
 
+    private ?ArgumentCheck $argumentCheck = null;
+
+    /** @var list<array<string, mixed>> the history that $argumentCheck reads */
+    private array $argumentHistory = [];
+
     /** @var Fiber<mixed, mixed, mixed, mixed>|null */
     private ?Fiber $lastExecution = null;
 
@@ -291,8 +296,13 @@ final class Replayer
     /**
      * Replay an intact, complete revision-1 portable history envelope offline.
      *
+     * It fails with a NonDeterministicWorkflow if the workflow takes other steps than the recorded
+     * ones, or if an activity or a signal to another workflow gets other arguments.
+     *
      * @param callable(WorkflowContext, mixed ...$input): mixed $handler
      * @param list<string>|null $stagedPatchIds Patch IDs supported by the replaying workflow.
+     * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments
+     *     you changed on purpose.
      */
     public function replayPortableHistory(
         callable $handler,
@@ -300,11 +310,12 @@ final class Replayer
         string $taskQueue,
         ?string $signingKey = null,
         ?array $stagedPatchIds = null,
+        array $acceptChangedArguments = [],
     ): ReplayResult {
         $history = PortableReplayHistory::read($json, $this->codec, $signingKey);
 
         return $this->replay($handler, $history['events'], $history['input'], $history['queue'] ?? $taskQueue,
-            $history['task'], stagedPatchIds: $stagedPatchIds);
+            $history['task'], stagedPatchIds: $stagedPatchIds, acceptChangedArguments: $acceptChangedArguments);
     }
 
     /**
@@ -315,6 +326,10 @@ final class Replayer
      * @param list<string> $localActivityCancellationPolicies
      * @param list<string>|null $stagedPatchIds Patch IDs from an acknowledged worker registration.
      * @param ?DateTimeImmutable $now The time that decides whether a request held in a shield can still be delivered.
+     * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments you changed
+     *     on purpose. Without it, a replay fails if an activity or a signal to another workflow gets other
+     *     arguments than the recorded ones.
+     * @param ?ArgumentCheck $argumentCheck What a running worker does instead of failing.
      */
     public function replay(
         callable $handler,
@@ -335,6 +350,8 @@ final class Replayer
         bool $allowNewSideEffects = true,
         ?CancellationScopeCapability $cancellationScopes = null,
         ?DateTimeImmutable $now = null,
+        array $acceptChangedArguments = [],
+        ?ArgumentCheck $argumentCheck = null,
     ): ReplayResult {
         if ($prepareLocalActivityGroups && !$prepareLocalActivities) {
             throw new LogicException('Prepared local groups require prepared local activity admission.');
@@ -356,6 +373,14 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->conditionClockConfirmation = null;
+        $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
+        $this->argumentHistory = $history;
+        if ($argumentCheck === null) {
+            // A replay test has no worker. It reads recorded local activities, and runs none.
+            $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
+                "The history has no result for local activity \"{$activityType}\", and a replay runs no activities.",
+            );
+        }
         $patchReplay = $this->patchReplay = WorkflowPatchReplay::read($history, $task);
         $input = WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
         $this->validateParallelPolicyHistory($history);
@@ -1867,6 +1892,7 @@ final class Replayer
             cancellationScopeOpening: $cancellationScopeOpening,
             selectionChildAwait: $context?->selectionChildAwait(),
             conditionWaitResolutionClockWaitId: $this->conditionClockConfirmation,
+            argumentsNotCompared: $this->argumentCheck?->notCompared() ?? [],
         );
     }
 
@@ -4342,11 +4368,12 @@ final class Replayer
                 );
             }
         }
-        // Canonical map order on both sides: history written as Avro JSON is stored with sorted
-        // map entries, while this codec writes insertion order (server#1598).
-        if (AvroPayloadCodec::canonicalize($this->codec->encode($authored['arguments_value'] ?? [])) !== $recorded['arguments']) {
+        $found = ArgumentComparison::between($recorded['arguments'], $this->codec->encode($authored['arguments_value'] ?? []));
+        if ($this->argumentCheck?->signals === true) {
+            $this->argumentCheck->take('signal', $recorded['signal_name'], $step['sequence'], $found);
+        } elseif ($found->differences !== []) {
             throw new NonDeterministicWorkflow(
-                'A replayed signal to another workflow changed its arguments.',
+                "A replayed signal to another workflow changed its arguments at {$found->paths()}.",
                 $step['sequence'],
                 'the recorded arguments',
                 'different arguments',
@@ -4524,6 +4551,7 @@ final class Replayer
                     'activity_cancellation_policy_changed',
                 );
             }
+            $this->argumentCheck?->activity($command, $step, $this->argumentHistory, $this->codec, $this->payloadProtection, $this->namespace);
         }
         if ($command->historyShape === 'child_workflow') {
             $actualPolicies = array_merge(

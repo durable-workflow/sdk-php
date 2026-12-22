@@ -7,6 +7,7 @@ namespace DurableWorkflow\Bridge;
 use DurableWorkflow\Auth\StaticCredential;
 use DurableWorkflow\Client;
 use DurableWorkflow\Transport\Transport;
+use DurableWorkflow\Worker\ChangedArguments;
 use DurableWorkflow\Worker\StickyWorkflowCache;
 use InvalidArgumentException;
 
@@ -26,6 +27,7 @@ final class ServiceConfiguration
      * @param bool $cooperativeCancellation the Worker's enableCooperativeCancellation; needs Unix CLI with pcntl and posix
      * @param float|null $shutdownTimeoutSeconds the Worker's shutdownTimeoutSeconds; null lets a running activity finish
      * @param float $refusedTokenTimeout the Worker's refusedTokenTimeout: how long it goes on while its token is refused
+     * @param ChangedArguments $changedArguments the Worker's changedArguments: what it does when a replayed activity gets other arguments
      */
     public function __construct(
         public readonly string $endpoint,
@@ -48,6 +50,7 @@ final class ServiceConfiguration
         public readonly bool $cooperativeCancellation = false,
         public readonly ?float $shutdownTimeoutSeconds = null,
         public readonly float $refusedTokenTimeout = 300.0,
+        public readonly ChangedArguments $changedArguments = ChangedArguments::Off,
     ) {
         foreach (['token' => $this->token, 'control_token' => $this->controlToken, 'worker_token' => $this->workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, 'credentials.'.$setting);
@@ -122,6 +125,16 @@ final class ServiceConfiguration
             throw new InvalidArgumentException('Durable Workflow worker.refused_token_timeout must be zero or more seconds.');
         }
 
+        $changedArguments = $worker['changed_arguments'] ?? '';
+        if (!$changedArguments instanceof ChangedArguments) {
+            // An empty environment variable counts as unset.
+            $changedArguments = is_string($changedArguments)
+                ? ($changedArguments === '' ? ChangedArguments::Off : ChangedArguments::tryFrom($changedArguments)) : null;
+        }
+        if ($changedArguments === null) {
+            throw new InvalidArgumentException("Durable Workflow worker.changed_arguments must be 'off', 'warn' or 'block'.");
+        }
+
         $avroJson = $values['avro_json'] ?? false;
         if (!is_bool($avroJson)) {
             throw new InvalidArgumentException('Durable Workflow avro_json must be true or false.');
@@ -148,6 +161,7 @@ final class ServiceConfiguration
             $cooperativeCancellation,
             $shutdownTimeout === null ? null : (float) $shutdownTimeout,
             (float) $refusedTokenTimeout,
+            $changedArguments,
         );
     }
 

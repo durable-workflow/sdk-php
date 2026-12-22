@@ -44,6 +44,8 @@ use DurableWorkflow\Worker\RefusedTokens;
 use DurableWorkflow\Worker\TransientFailure;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
 use DurableWorkflow\Failure\ActivityFailureCauses;
+use DurableWorkflow\Worker\ArgumentCheck;
+use DurableWorkflow\Worker\ArgumentComparison;
 use DurableWorkflow\Worker\CapabilityManifest;
 use DurableWorkflow\Worker\ParallelGroupPolicies;
 use DurableWorkflow\Worker\CancellationHistory;
@@ -54,6 +56,7 @@ use DurableWorkflow\Worker\CancellationScopeChildCompletionPending;
 use DurableWorkflow\Worker\CancellationScopeDeliveryClaim;
 use DurableWorkflow\Worker\TimeoutCleanup;
 use DurableWorkflow\Worker\CarriedPoll;
+use DurableWorkflow\Worker\ChangedArguments;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\CompletionPipeline;
 use DurableWorkflow\Worker\WorkflowPrefetch;
@@ -208,6 +211,8 @@ final class Worker
     /** @var list<array{level: mixed, message: string, context: array<array-key, mixed>}> */
     private array $speculativeWorkflowLogs = [];
     private readonly RefusedTokens $refusedTokens;
+    /** @var array<string, true> the steps with changed arguments that this worker logged */
+    private array $loggedChangedArguments = [];
     private bool $shutdownRequested = false;
 
     /** @var array{tasks: int|null, seconds: int|null, memory_megabytes: int|null} What ends run(); see there. */
@@ -433,6 +438,11 @@ final class Worker
          * worker always stops it.
          */
         private readonly float $refusedTokenTimeout = 300.0,
+        /**
+         * What to do when a replayed activity gets other arguments than the recorded ones, for example
+         * because a renamed input field is now read as empty. A replay test always reports it.
+         */
+        private readonly ChangedArguments $changedArguments = ChangedArguments::Off,
     ) {
         if (!($refusedTokenTimeout >= 0)) {
             throw new \InvalidArgumentException('refusedTokenTimeout must be zero or more seconds.');
@@ -533,6 +543,7 @@ final class Worker
      * @param bool $enableCooperativeCancellation Lets a cancelled workflow clean up; see the constructor.
      * @param float|null $shutdownTimeoutSeconds How long a stopping worker waits for its running activity; see the constructor.
      * @param float $refusedTokenTimeout How many seconds the worker goes on while its token is refused; see the constructor.
+     * @param ChangedArguments $changedArguments What to do when a replayed activity gets other arguments; see the constructor.
      */
     public static function create(
         Client $client,
@@ -555,6 +566,7 @@ final class Worker
         bool $enableCooperativeCancellation = false,
         ?float $shutdownTimeoutSeconds = null,
         float $refusedTokenTimeout = 300.0,
+        ChangedArguments $changedArguments = ChangedArguments::Off,
     ): self {
         return new self(
             $client,
@@ -577,6 +589,7 @@ final class Worker
             enableCooperativeCancellation: $enableCooperativeCancellation,
             shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
             refusedTokenTimeout: $refusedTokenTimeout,
+            changedArguments: $changedArguments,
         );
     }
 
@@ -3648,7 +3661,7 @@ final class Worker
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => (string) ($read['workflow_id'] ?? ''),
                 'run_id' => (string) ($read['run_id'] ?? ''), 'cancel_requested' => false,
-            ], stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false);
+            ], stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false, argumentCheck: $this->argumentCheck($read));
         } catch (Throwable $error) {
             $this->diagnostic('worker.activity_continuation_skipped', [
                 'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'error' => $error::class,
@@ -3769,7 +3782,8 @@ final class Worker
             WorkflowEntryArguments::validate($handler, $input, $workflowType);
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => $workflowId, 'run_id' => $runId, 'cancel_requested' => false,
-            ], stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false);
+            ], stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false,
+                argumentCheck: $this->argumentCheck(['workflow_id' => $workflowId, 'run_id' => $runId]));
         } catch (Throwable $error) {
             $this->diagnostic('worker.activity_continuation_skipped', [
                 'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'version' => 2, 'error' => $error::class,
@@ -4407,6 +4421,32 @@ final class Worker
         return $history;
     }
 
+    /** @param array<string, mixed> $task */
+    private function argumentCheck(array $task): ArgumentCheck
+    {
+        return match ($this->changedArguments) {
+            ChangedArguments::Off => ArgumentCheck::off(),
+            ChangedArguments::Block => ArgumentCheck::block(),
+            ChangedArguments::Warn => ArgumentCheck::warn(
+                function (string $kind, string $name, int $sequence, ArgumentComparison $found) use ($task): void {
+                    $run = (string) ($task['run_id'] ?? '');
+                    if (isset($this->loggedChangedArguments["{$run} {$sequence}"])) {
+                        return; // A run is replayed many times.
+                    }
+                    $this->loggedChangedArguments["{$run} {$sequence}"] = true;
+                    if (count($this->loggedChangedArguments) > 10_000) {
+                        array_shift($this->loggedChangedArguments);
+                    }
+                    $this->logger->warning(sprintf(
+                        'Workflow %s, run %s: the arguments of %s "%s" (step %d) differ from the recorded ones at %s. '
+                        .'The run goes on with the recorded result.',
+                        (string) ($task['workflow_id'] ?? ''), $run, $kind, $name, $sequence, $found->paths(),
+                    ));
+                },
+            ),
+        };
+    }
+
     /** @param callable(WorkflowContext, mixed ...$input): mixed $handler
      *  @param list<array<string, mixed>> $history
      *  @param list<mixed> $input
@@ -4444,7 +4484,8 @@ final class Worker
                     allowScopedPreparedLocalActivities: $this->enableCancellationScopes && $this->enablePreparedLocalActivities,
                     allowContinueAsNewTargetBuild: $this->client->supportsContinueAsNewTargetBuild((string) ($task['lease_owner'] ?? $this->workerId)),
                     stagedPatchIds: $this->supportedPatchIds,
-                    cancellationScopes: $this->cancellationScopeCapability, now: new \DateTimeImmutable());
+                    cancellationScopes: $this->cancellationScopeCapability, now: new \DateTimeImmutable(),
+                    argumentCheck: $this->argumentCheck($task));
             } catch (CooperativeCancellationObserved) {
                 if (($confirmed = $this->replayer->conditionClockConfirmation()) !== null) {
                     return $this->confirmBeforeClaimBoundary($task, new ReplayResult([], conditionWaitResolutionClockWaitId: $confirmed),

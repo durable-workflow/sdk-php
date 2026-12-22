@@ -31,6 +31,8 @@ self::assertSame('order-1001', $fakeInventory->lastIdempotencyKey);
 
 Keep sanitized production histories when they reveal command-order bugs. Bind each fixture to the Apache Avro payload schema and event schema it actually exercises.
 
+A replay also fails when a step's **arguments** differ from the recorded ones, and shows both values. That finds a renamed input field that an open run reads as empty. If you changed the arguments on purpose, name the activity: `acceptChangedArguments: ['charge']`. See [Changed arguments](https://github.com/durable-workflow/sdk-php/blob/main/docs/sdk-reference.md#changed-arguments).
+
 ## Test clients with a fake transport
 
 Inject a `Transport` implementation into `Client` to verify routes, authentication role, namespace, encoded request shape, and typed response handling without opening a socket.

@@ -31,6 +31,8 @@ final class WorkerTestHarness
      * @param list<mixed> $input
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
+     * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments
+     *     may differ from the ones in $history.
      * @phpstan-impure
      */
     public function runWorkflow(
@@ -38,6 +40,7 @@ final class WorkerTestHarness
         array $input = [],
         array $history = [],
         array $task = [],
+        array $acceptChangedArguments = [],
     ): ReplayResult {
         return $this->replayer->replay(
             $this->worker->registeredHandler('workflow', $workflowType),
@@ -45,6 +48,7 @@ final class WorkerTestHarness
             $input,
             $this->worker->taskQueue,
             $task,
+            acceptChangedArguments: $acceptChangedArguments,
         );
     }
 

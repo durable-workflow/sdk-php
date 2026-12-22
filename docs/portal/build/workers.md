@@ -224,6 +224,12 @@ Change the time with `refusedTokenTimeout`, in seconds. In Laravel it's `DURABLE
 
 A worker reads its token when it starts. After you change the token, restart the worker.
 
+### Changed arguments
+
+After a code change, an open run can reach a recorded activity with other arguments. By default, the worker goes on with the recorded result. With `changedArguments: ChangedArguments::Warn`, it logs a warning that names the activity and the changed fields. With `ChangedArguments::Block`, it fails the workflow task, and the run waits for a worker with matching code. In Laravel, set `DURABLE_WORKFLOW_CHANGED_ARGUMENTS`, in Symfony `worker.changed_arguments`.
+
+Find such changes before the deployment with a [replay test](/build/testing/#replay-committed-history).
+
 ### One failing task doesn't stop the worker
 
 Once `run()` has claimed a task, an error in that task fails or skips only that task. The worker logs it and polls again. It stops only when the Server refuses the worker itself: its registration, its protocol version or, for [longer than 5 minutes](#a-refused-token), its token.
