@@ -34,6 +34,10 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
     $response = ['reason' => 'wrong_credential'];
 } elseif ($path === '/api/cluster/info') {
     $response = ['worker_protocol' => ['server_capabilities' => ['activity_lease_renewal' => true]]];
+} elseif ($path === '/api/worker/heartbeat' && ($state['registration_superseded'] ?? false)) {
+    // Another worker took over this worker's workflow tasks.
+    $status = 409;
+    $response = ['reason' => 'worker_registration_superseded', 'worker_id' => 'owner'];
 } elseif ($path === '/api/worker/heartbeat') {
     $response = ['worker_id' => 'owner', 'acknowledged' => true];
 } elseif (str_ends_with($path, '/activity-tasks/poll')

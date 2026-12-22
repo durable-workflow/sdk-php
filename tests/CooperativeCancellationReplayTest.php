@@ -214,6 +214,64 @@ final class CooperativeCancellationReplayTest extends TestCase
         self::assertSame('request-1', $this->codec()->decodeEnvelope($result->commands[0]['result']));
     }
 
+    /** @return iterable<string, array{\Closure(WorkflowContext): mixed, string, int, list<array<string, mixed>>}> */
+    public static function outcomesRecordedBeforeTheDelivery(): iterable
+    {
+        $value = (new AvroPayloadCodec())->envelope('outcome');
+        $done = static fn (int $sequence): array => self::event('ActivityCompleted', ['sequence' => $sequence, 'activity_type' => 'work', 'result' => $value]);
+        yield 'activity' => [static fn (WorkflowContext $context) => $context->activity('work'), 'activity', 1, [$done(1)]];
+        yield 'failed activity' => [static fn (WorkflowContext $context) => $context->activity('work'), 'activity', 1,
+            [self::event('ActivityFailed', ['sequence' => 1, 'activity_type' => 'work', 'message' => 'failed'])]];
+        yield 'timer' => [static fn (WorkflowContext $context) => $context->sleep(10), 'timer', 1,
+            [self::event('TimerScheduled', ['sequence' => 1, 'timer_id' => 'timer', 'delay_seconds' => 10]),
+                self::event('TimerFired', ['sequence' => 1, 'timer_id' => 'timer', 'delay_seconds' => 10])]];
+        yield 'child' => [static fn (WorkflowContext $context) => $context->childWorkflow('child'), 'child', 1,
+            [self::event('ChildRunCompleted', ['sequence' => 1, 'child_workflow_type' => 'child', 'output' => $value])]];
+        foreach (['ConditionWaitSatisfied', 'ConditionWaitTimedOut'] as $type) {
+            $wait = ['sequence' => 1, 'condition_wait_id' => 'wait', 'condition_key' => 'ready', 'timeout_seconds' => 10];
+            yield $type => [static fn (WorkflowContext $context) => $context->waitCondition(static fn (): bool => false, 'ready', 10), 'condition', 1,
+                [self::event('ConditionWaitOpened', $wait), self::event($type, $wait)]];
+        }
+        $member = static function (int $sequence) use ($done): array {
+            $event = $done($sequence);
+            $path = ['parallel_group_id' => 'parallel-activities:1:2', 'parallel_group_kind' => 'activity',
+                'parallel_group_base_sequence' => 1, 'parallel_group_size' => 2, 'parallel_group_index' => $sequence - 1];
+            $event['payload'] += [...$path, 'parallel_group_path' => [$path]];
+
+            return $event;
+        };
+        yield 'group' => [static fn (WorkflowContext $context) => $context->all([$context->deferActivity('work'), $context->deferActivity('work')]),
+            'parallel', 2, [$member(1), $member(2)]];
+    }
+
+    /**
+     * A step can finish just as the cancellation is delivered at it. The workflow saw the cancellation.
+     *
+     * @param \Closure(WorkflowContext): mixed $step
+     * @param list<array<string, mixed>> $outcome
+     */
+    #[DataProvider('outcomesRecordedBeforeTheDelivery')]
+    public function testADeliveryWinsOverAnOutcomeRecordedBeforeIt(\Closure $step, string $kind, int $span, array $outcome): void
+    {
+        $workflow = static function (WorkflowContext $context) use ($step): string {
+            try {
+                $step($context);
+            } catch (WorkflowCancelled $cancelled) {
+                $context->cancellationShield(static fn () => $context->activity('cleanup'));
+
+                return (string) $cancelled->requestId;
+            }
+
+            return 'not cancelled';
+        };
+        $history = [self::request(), ...$outcome, self::delivery(1, $kind, $span)];
+        self::assertSame('cleanup', $this->replay($workflow, $history)->commands[0]['activity_type'] ?? null);
+
+        $history[] = $this->completedActivity($span + 1, 'cleanup', 'cleaned');
+        $result = $this->replay($workflow, $history);
+        self::assertSame('request-1', $this->codec()->decodeEnvelope($result->commands[0]['result']));
+    }
+
     public function testPendingCancellationDoesNotExecuteLocalActivity(): void
     {
         $calls = 0;

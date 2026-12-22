@@ -6,6 +6,21 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- With `enableCooperativeCancellation: true`, a Server outage no longer stops a
+  running activity (sdk-php#773). The Worker asks the Server about once a second
+  whether the activity may continue, and a request without an answer counted as a
+  stop. The activity's work was lost, and without a retry policy the activity
+  failed. It now keeps running while its lease lasts, up to 5 minutes from the
+  last renewal, and its result is reported once the Server is back. The Worker
+  still stops it when the Server refuses it or when its lease is about to end.
+- An activity that outlasts its lease still reports after its Worker's
+  registration was superseded (sdk-php#773), with the option on or off. The
+  Worker stopped renewing the lease, so an activity that ran more than about
+  5 minutes longer was refused. The Worker still ends once the activity has
+  reported.
+
 ## [3.63.2] - 2026-12-22
 
 Runs could get stuck at a `waitCondition()` in two situations. Upgrade every
