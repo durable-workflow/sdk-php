@@ -78,7 +78,9 @@ final class WorkerCommand extends Command
                 ));
             });
             $this->components->info("Starting Durable Workflow worker on task queue {$worker->taskQueue}.");
-            $console = new ConsoleLogger(fn (string $line): mixed => $this->output->getErrorStyle()->writeln(OutputFormatter::escape($line)));
+            $console = new ConsoleLogger(function (string $line): void {
+                $this->output->getErrorStyle()->writeln(OutputFormatter::escape($line));
+            });
             $worker->showMessagesOn(static function (string $event, array $context, string $level) use ($console): void {
                 if ($event !== 'worker.registered') { // shown above, with the credential role
                     $console->log($level, $event, $context);

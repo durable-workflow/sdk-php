@@ -50,15 +50,14 @@ def sections(page):
 
 class Reader:
     def __init__(self, root):
-        self.root, self.directory, self.terminals, self.path = root, root, [], os.environ["PATH"]
+        self.root, self.directory, self.terminals, self.exports = root, root, [], ""
         self.started = time.monotonic()
 
     def say(self, message):
         print(f"[{time.monotonic() - self.started:5.0f} s] {message}", flush=True)
 
     def terminal(self, command, log=None):
-        environment = {**os.environ, "PATH": self.path}
-        return subprocess.Popen(["bash", "-e", "-o", "pipefail", "-c", command], cwd=self.directory, env=environment, text=True,
+        return subprocess.Popen(["bash", "-e", "-o", "pipefail", "-c", self.exports + command], cwd=self.directory, text=True,
                                 stdout=log or subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
 
     def keep_running(self, command, ready):
@@ -66,6 +65,7 @@ class Reader:
         with path.open("w") as log:
             process = self.terminal(command, log)
         self.terminals.append((process, path, command))
+        self.export(command)
         until = time.monotonic() + WAIT
         while ready not in path.read_text():
             if process.poll() is not None or time.monotonic() > until:
@@ -74,9 +74,8 @@ class Reader:
         self.say("ready: " + next(line for line in path.read_text().splitlines() if ready in line).strip())
 
     def run(self, command):
-        # What a block exports or where it goes stays, as in the reader's terminal.
-        process = self.terminal(command + '\npwd > "$OLDPWD_FILE"\nprintf %s "$PATH" > "$PATH_FILE"\n'
-                                .replace("$OLDPWD_FILE", str(self.root / "pwd")).replace("$PATH_FILE", str(self.root / "path")))
+        # Where a block goes and what it exports stays, as in the reader's terminal.
+        process = self.terminal(f"{command}\npwd > {self.root / 'pwd'}\n")
         try:
             output, _ = process.communicate(timeout=WAIT)
         except subprocess.TimeoutExpired:
@@ -85,8 +84,11 @@ class Reader:
         if process.returncode != 0:
             sys.exit(f"Exit code {process.returncode}:\n{command}\n{output}")
         self.directory = pathlib.Path((self.root / "pwd").read_text().strip())
-        self.path = (self.root / "path").read_text()
+        self.export(command)
         return output
+
+    def export(self, command):
+        self.exports += "".join(line + "\n" for line in command.splitlines() if line.startswith("export "))
 
     def save(self, code):
         name = re.search(r"^namespace (App[\\\w]*);.*?^final class (\w+)", code, re.S | re.M)
