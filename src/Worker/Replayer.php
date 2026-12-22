@@ -553,7 +553,7 @@ final class Replayer
                     }
                     if ($group->operations === []) {
                         $passedCondition ??= $this->passedCondition($recordedStep, $suspended->leafDescriptors($nextSequence)[0]['operation']->command);
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $group->failurePolicy === ParallelGroupPolicies::SETTLE
+                        $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $group->failurePolicy === ParallelGroupPolicies::SETTLE
                             ? $group->settledResults([], []) : $group->nestedResults([]));
                         continue;
                     }
@@ -3791,6 +3791,18 @@ final class Replayer
     {
         $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         $clock->consume($step);
+
+        return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
+    }
+
+    /**
+     * A call that recorded nothing keeps the replay clock where it was.
+     *
+     * @param Fiber<mixed, mixed, mixed, mixed> $execution
+     */
+    private function resumeUnrecorded(Fiber $execution, BusinessReplayClock $clock, mixed $value): mixed
+    {
+        $this->patchReplay?->resumeAt(-1);
 
         return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
     }

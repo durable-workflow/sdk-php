@@ -196,6 +196,27 @@ final class HeldConditionReplayTest extends TestCase
         self::assertSame([true, 'request-1'], (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
     }
 
+    public function testAGroupThatRecordsNothingKeepsTheReplayClock(): void
+    {
+        $workflow = static function (WorkflowContext $context): array {
+            $context->sleep(5);
+            $before = $context->replayNow()->format(DATE_ATOM);
+            $context->waitCondition(static fn (): bool => true);
+            $afterWait = $context->replayNow()->format(DATE_ATOM);
+            $context->all([$context->deferCondition(static fn (): bool => true), $context->deferCondition(static fn (): bool => true)]);
+
+            return [$before, $afterWait, $context->replayNow()->format(DATE_ATOM)];
+        };
+        $timer = ['sequence' => 1, 'timer_id' => 't', 'delay_seconds' => 5];
+        $result = $this->replay($workflow, [
+            ['event_type' => 'TimerScheduled', 'recorded_at' => '2026-12-22T00:00:00Z', 'payload' => $timer],
+            ['event_type' => 'TimerFired', 'recorded_at' => '2026-12-22T00:00:05Z', 'payload' => $timer],
+        ]);
+
+        self::assertSame(array_fill(0, 3, '2026-12-22T00:00:05+00:00'),
+            (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
+    }
+
     /** @return iterable<string, array{int}> */
     public static function cancelledGroups(): iterable
     {

@@ -71,7 +71,8 @@ Use `WorkflowContext::waitCondition()` when progress depends on workflow state r
 Choose a distinct stable key for each logical wait, and preserve its predicate
 and timeout across replay. An already true condition, or a false condition with
 `timeout: 0`, returns without opening a new server wait. Those immediate returns
-do not consume a later recorded operation. A recorded wait result or canonical
+do not consume a later recorded operation. A condition that is already true when
+its `all()` group starts also records nothing, and its result is `true`. A recorded wait result or canonical
 cancellation decision still governs the original call.
 
 ```php
