@@ -633,6 +633,30 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.context-conditions') {
+            // sdk-php#795: replay every prefix of the history, as a Worker does one task
+            // after the other, and count the runs that stay in memory afterwards.
+            $codec = new AvroPayloadCodec();
+            $replayer = new \DurableWorkflow\Worker\Replayer($codec);
+            $contexts = [];
+            $handler = static function (WorkflowContext $context) use (&$contexts, $workflowType): array {
+                $contexts[] = \WeakReference::create($context);
+
+                return self::workflow($workflowType)($context);
+            };
+            $commands = [];
+            for ($length = 1; $length <= count($history); ++$length) {
+                $commands = $replayer->replay($handler, array_slice($history, 0, $length), $input, 'regression-corpus',
+                    ['workflow_type' => $workflowType, 'workflow_id' => 'context-workflow', 'run_id' => 'context-run'])->commands;
+            }
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $commands);
+            gc_collect_cycles();
+            $retained = count(array_filter($contexts, static fn (\WeakReference $context): bool => $context->get() !== null));
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands, 'retained_runs' => $retained], $identity.'.expected');
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.activity-continuation-untimed-result') {
             // Server #1078: replay directly so the fixture can assert that the replayer
             // reports a business-time read it could not answer at an untimed result.

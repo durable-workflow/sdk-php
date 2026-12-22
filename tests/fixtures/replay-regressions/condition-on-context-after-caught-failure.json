@@ -32,8 +32,7 @@
       "event_type": "SignalReceived",
       "payload": {
         "signal_name": "approve",
-        "workflow_sequence": 2,
-        "arguments": []
+        "workflow_sequence": 2
       }
     },
     {
@@ -67,6 +66,7 @@
     }
   ],
   "expected": {
+    "retained_runs": 0,
     "command_sequence": [
       {
         "type": "complete_workflow",
