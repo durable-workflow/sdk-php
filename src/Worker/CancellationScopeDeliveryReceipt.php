@@ -30,6 +30,7 @@ final class CancellationScopeDeliveryReceipt
         public readonly array $childMembers,
         public readonly array $descendantMembers,
         public readonly array $history,
+        public readonly string $historyRefreshPageToken,
     ) {
     }
 
@@ -94,7 +95,7 @@ final class CancellationScopeDeliveryReceipt
      */
     public static function fromCanonicalHistory(array $receipt, array $history, array $expected, bool $delivering): self
     {
-        self::assertAcknowledgement($receipt, $expected, $delivering);
+        $token = self::assertAcknowledgement($receipt, $expected, $delivering);
         if (!StickyWorkflowCache::startsWithWorkflowStart($history)) {
             throw new WorkflowClaimAborted('Scope boundary requires complete history from the original workflow start.');
         }
@@ -162,7 +163,7 @@ final class CancellationScopeDeliveryReceipt
             }
 
             return new self($context, $boundary, $receipt['preparation_history_event_id'], $deliveryId, $deadline, $activityMembers,
-                $projections['timer_members'], $projections['wait_members'], $projections['child_members'], $descendants, $history);
+                $projections['timer_members'], $projections['wait_members'], $projections['child_members'], $descendants, $history, $token);
         } catch (WorkflowClaimAborted $error) {
             throw $error;
         } catch (\Throwable $error) {

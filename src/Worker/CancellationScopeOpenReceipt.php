@@ -16,6 +16,7 @@ final class CancellationScopeOpenReceipt
         public readonly bool $shieldParent,
         public readonly bool $duplicate,
         public readonly array $history,
+        public readonly string $historyRefreshPageToken,
     ) {
     }
 
@@ -54,7 +55,7 @@ final class CancellationScopeOpenReceipt
      */
     public static function fromCanonicalHistory(array $receipt, array $history, array $expected): self
     {
-        self::assertAcknowledgement($receipt, $expected);
+        $token = self::assertAcknowledgement($receipt, $expected);
         if (!StickyWorkflowCache::startsWithWorkflowStart($history)) {
             throw new WorkflowClaimAborted('Scope opening requires complete history from the original workflow start.');
         }
@@ -103,7 +104,7 @@ final class CancellationScopeOpenReceipt
         }
         /** @var list<array<string, mixed>> $history */
         return new self($matching['scope_id'], $receipt['history_event_id'], $matching['sequence'],
-            $matching['parent_scope_id'], $matching['shield_parent'], $receipt['duplicate'], $history);
+            $matching['parent_scope_id'], $matching['shield_parent'], $receipt['duplicate'], $history, $token);
     }
 
     private static function isIdentity(mixed $value): bool

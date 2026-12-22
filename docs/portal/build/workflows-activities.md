@@ -637,6 +637,9 @@ $context->activity('order.notify', [$orderId]);
   `cancel()`. The shield holds back only what comes from outside it: the run's
   cancellation and that of a scope around the shield. Workers before 3.65.1 held
   back the inner scope's own cancellation too.
+- After a scope's cancellation arrived, code in that scope can still record a side
+  effect, a version, a memo and search attributes. Run the other cleanup after the
+  scope ended.
 - After the run's cancellation was delivered, the Server opens no new scope.
   Write that cleanup without one, for example with activity timeouts.
 - Run cancellation (`requestCancellation()`) still reaches every unshielded

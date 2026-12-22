@@ -4275,10 +4275,12 @@ final class Worker
                     } elseif ($claim['phase'] === 'selected') {
                         $receipt = $claim['claim']->prepare();
                         $history = $receipt->history;
+                        $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
                         $receipt = $claim['claim']->deliver($intent);
                         $history = $receipt->history;
+                        $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
                     }
                 } catch (CancellationScopeChildCompletionPending $pending) {
@@ -4316,6 +4318,7 @@ final class Worker
                             $opening->sequence, $opening->parentScopeId, $opening->shieldParent,
                         );
                         $history = $receipt->history;
+                        $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $lastScopeOpening = $opening->sequence;
                     }
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
@@ -4353,15 +4356,7 @@ final class Worker
                     // The runner has already joined and acknowledged this attempt.
                     // Retain the hosting claim and replay the canonical scope boundary.
                     $history = $this->refreshWorkflowClaimHistory($task, $error->historyRefreshPageToken);
-                    $canonicalRunRequest = CancellationHistory::fromEvents(
-                        $history, (string) $task['run_id'], $this->claimCancellation
-                    )->request;
-                    if ($canonicalRunRequest !== null) {
-                        // A canonical run request supplies root replay with the
-                        // Server-issued cursor from this same original claim.
-                        $this->claimCancellation = $canonicalRunRequest
-                            ->withHistoryRefreshPageToken($error->historyRefreshPageToken);
-                    }
+                    $this->adoptRunCancellation($task, $history, $error->historyRefreshPageToken);
                 } catch (CooperativeCancellationObserved) {
                     $history = $this->refreshCancellationHistory($task);
                 }
@@ -4392,6 +4387,22 @@ final class Worker
             }
         }
 
+    }
+
+    /**
+     * Keep the run's cancellation that this claim's reloaded history shows. It can be requested while the
+     * claim settles a scope, so the poll didn't name it. The root delivery then uses the cursor that the
+     * Server issued with that answer, for this same claim (sdk-php#820).
+     *
+     * @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
+     */
+    private function adoptRunCancellation(array $task, array $history, string $historyRefreshPageToken): void
+    {
+        $request = CancellationHistory::fromEvents($history, (string) $task['run_id'], $this->claimCancellation)->request;
+        if ($request !== null) {
+            $this->claimCancellation = $request->withHistoryRefreshPageToken($historyRefreshPageToken);
+        }
     }
 
     /**

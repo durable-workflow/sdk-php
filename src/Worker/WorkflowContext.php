@@ -1519,8 +1519,8 @@ final class WorkflowContext
         $this->assertActiveFiber();
         $this->raisePendingScopeCancellation();
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
-            && !($command instanceof WorkflowCommand && $this->isScopeCleanup($command))) {
-            throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new command.');
+            && !($command instanceof WorkflowCommand && ($this->isScopeCleanup($command) || self::belongsToNoScope($command)))) {
+            throw self::refusedInDeliveredScope();
         }
 
         if ($command instanceof WorkflowCommand) {
@@ -1582,6 +1582,23 @@ final class WorkflowContext
                 ? 'cancellation_scope_activity_abandon_not_supported: an activity with the Abandon cancellation_policy cannot join a cancellation scope.'
                 : "cancellation_scope_{$kind}_policy_not_supported: the Server does not run a scoped {$kind} with the {$policy} cancellation_policy.");
         }
+    }
+
+    /** Whether the suspended code writes such a record in a scope whose cancellation it already received. */
+    public function recordsInDeliveredScope(WorkflowCommand $command): bool
+    {
+        return isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && self::belongsToNoScope($command);
+    }
+
+    public static function refusedInDeliveredScope(): WorkflowClaimAborted
+    {
+        return new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new command.');
+    }
+
+    /** A record that the Server keeps for the run, never for a scope, so a cancelled scope doesn't refuse it (sdk-php#819). */
+    private static function belongsToNoScope(WorkflowCommand $command): bool
+    {
+        return in_array($command->type, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes'], true);
     }
 
     private function isScopeCleanup(WorkflowCommand $command): bool

@@ -222,8 +222,6 @@ final class CommittedCancellationScopeReplayTest extends TestCase
                                 'activity' => $workflow->activity('unqualified-cleanup'),
                                 'child' => $workflow->childWorkflow('unqualified-child'),
                                 'scope' => $workflow->cancellationScope(static function () use (&$entered): void { $entered = true; }),
-                                'side effect' => $workflow->sideEffect(static function () use (&$entered): void { $entered = true; }),
-                                'memo' => $workflow->upsertMemo(['unqualified' => 'cleanup']),
                                 'continuation' => $workflow->continueAsNew([]),
                             };
                         });
@@ -238,7 +236,7 @@ final class CommittedCancellationScopeReplayTest extends TestCase
 
     public static function newScopedEffects(): array
     {
-        return array_map(static fn (string $operation): array => [$operation], ['activity', 'child', 'scope', 'side effect', 'memo', 'continuation']);
+        return array_map(static fn (string $operation): array => [$operation], ['activity', 'child', 'scope', 'continuation']);
     }
 
     #[DataProvider('malformedHistory')]

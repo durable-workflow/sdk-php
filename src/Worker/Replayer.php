@@ -1124,6 +1124,12 @@ final class Replayer
                     return $this->result($commands, $context);
                 }
 
+                if ($context->recordsInDeliveredScope($suspended)
+                    && $this->refusedByAnEarlierWorker($suspended, $steps[$stepCursor] ?? null, $completedHistory)) {
+                    $suspended = $this->throwIntoExecution($execution, $businessReplayClock, WorkflowContext::refusedInDeliveredScope());
+                    continue;
+                }
+
                 if ($suspended->type === 'record_version_marker') {
                     $changeId = (string) $suspended->attributes['change_id'];
                     $min = (int) $suspended->attributes['min_supported'];
@@ -1438,6 +1444,22 @@ final class Replayer
         }
 
         return $this->result($commands, $context);
+    }
+
+    /**
+     * Up to 3.65.0, a cancelled scope refused these records. Workflow code that caught the refusal went on, so its
+     * history has another entry in the record's place, or none if the workflow then ended. It gets the refusal again.
+     * A version marker is no such case: without its entry, the call counts as added later and selects the old path.
+     *
+     * @param array<string, mixed>|null $step
+     */
+    private function refusedByAnEarlierWorker(WorkflowCommand $record, ?array $step, bool $completedHistory): bool
+    {
+        if ($record->type === 'record_version_marker') {
+            return false;
+        }
+
+        return $step === null ? $completedHistory : $step['shape'] !== $record->historyShape;
     }
 
     /** @param array<string, mixed>|null $step */
