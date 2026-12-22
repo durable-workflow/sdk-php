@@ -1,0 +1,93 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-local-activity-before-cancellation",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.local-activity-before-cancellation",
+    "input": []
+  },
+  "history": [
+    {
+      "event_type": "StartAccepted",
+      "payload": {}
+    },
+    {
+      "event_type": "WorkflowStarted",
+      "payload": {}
+    },
+    {
+      "event_type": "CooperativeCancellationRequested",
+      "recorded_at": "2026-10-01T00:00:00Z",
+      "payload": {
+        "workflow_run_id": "regression-inline",
+        "workflow_command_id": "request-1",
+        "cleanup_deadline_at": "2026-10-01T00:01:00Z"
+      }
+    },
+    {
+      "event_type": "ActivityScheduled",
+      "payload": {
+        "sequence": 1,
+        "local_activity": true,
+        "activity_type": "golden.first",
+        "activity": {
+          "execution_mode": "local",
+          "local_activity": true,
+          "type": "golden.first",
+          "sequence": 1
+        },
+        "execution_mode": "local"
+      }
+    },
+    {
+      "event_type": "ActivityStarted",
+      "payload": {
+        "sequence": 1,
+        "local_activity": true,
+        "activity_type": "golden.first",
+        "activity": {
+          "execution_mode": "local",
+          "local_activity": true,
+          "type": "golden.first",
+          "sequence": 1
+        },
+        "execution_mode": "local"
+      }
+    },
+    {
+      "event_type": "ActivityCompleted",
+      "payload": {
+        "sequence": 1,
+        "local_activity": true,
+        "activity_type": "golden.first",
+        "activity": {
+          "execution_mode": "local",
+          "local_activity": true,
+          "type": "golden.first",
+          "sequence": 1
+        },
+        "execution_mode": "local"
+      }
+    },
+    {
+      "event_type": "TimerScheduled",
+      "payload": {
+        "sequence": 2,
+        "delay_seconds": 60
+      }
+    }
+  ],
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "deliver_cancellation",
+        "sequence": 2,
+        "call_kind": "timer"
+      }
+    ]
+  }
+}

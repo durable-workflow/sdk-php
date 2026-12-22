@@ -8,6 +8,22 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A run that is cancelled while its workflow is in a cancellation scope no longer
+  loses its cleanup when the code records something before its next wait, for
+  example with `sideEffect()` (#801). The task failed again and again until the
+  cleanup time was over. Without a scope, this always worked. Server 3.74.0 still
+  refuses it when the code first records a version marker, a memo or search
+  attributes, starts a child, signals another workflow or opens a further scope
+  (durable-workflow/server#2056).
+- When the Server refuses to open or cancel a scope, the worker's error now names
+  the Server's reason.
+- A cancelled run cleans up when a local activity had ended just before the
+  cancellation was requested (#805). The worker asked the Server to deliver the
+  cancellation at that local activity, although the workflow already waited for the
+  next step. Each further task then failed, until the cleanup time was over.
+  Workers with `enablePreparedLocalActivities` weren't affected. A run that already
+  received its cancellation in the wrong place isn't repaired. It closes when its
+  cleanup time is over.
 - When the Server refuses an activity's result because that attempt is already
   closed or has a different result, the worker no longer sends a failure report
   that the Server refuses too. `worker.handler_failed` now says what to check
