@@ -323,11 +323,8 @@ final class CommittedCancellationScopeReplayTest extends TestCase
         $fixture = self::fixture();
         if ($case === 'pending request') { $fixture['history'] = array_slice($fixture['history'], 0, 5); }
         elseif ($case === 'pending preparation') { array_pop($fixture['history']); }
-        elseif (in_array($case, ['parallel', 'local_activity', 'signal'], true)) {
-            foreach ([5, 6] as $index) {
-                $fixture['history'][$index]['payload']['call_kind'] = $case;
-                if ($case === 'parallel') { $fixture['history'][$index]['payload']['sequence_span'] = 2; }
-            }
+        elseif (in_array($case, ['local_activity', 'signal'], true)) {
+            foreach ([5, 6] as $index) { $fixture['history'][$index]['payload']['call_kind'] = $case; }
         } else { $fixture['history'][5]['payload'][$case] = [['unqualified' => true]]; }
         $entered = false;
         try {
@@ -346,7 +343,7 @@ final class CommittedCancellationScopeReplayTest extends TestCase
 
     public static function unqualifiedProjections(): array
     {
-        $cases = ['pending request', 'pending preparation', 'parallel', 'local_activity', 'signal', 'activity_members', 'timer_members',
+        $cases = ['pending request', 'pending preparation', 'local_activity', 'signal', 'activity_members', 'timer_members',
             'wait_members', 'child_members', 'descendant_members'];
         return array_combine($cases, array_map(static fn (string $case): array => [$case], $cases));
     }

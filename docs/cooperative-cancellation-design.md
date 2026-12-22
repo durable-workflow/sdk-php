@@ -476,8 +476,10 @@ lineage, preparation/delivery events and narrower authority deadline. Returning
 from the cancelled scope leaves its parent unaffected.
 
 The group profile requires every original member to have been admitted before
-preparation. Partial groups, local or selection groups and direct signal-wait
-groups remain refused before workflow entry. PHP currently reads signals through
+preparation, or none: the cancellation can reach a group that was never
+scheduled. A `select()` that is still open follows the same rules. Partial
+groups, local groups and direct signal-wait groups remain refused before
+workflow entry. PHP currently reads signals through
 conditions rather than authoring `SignalWaitOpened` calls. Committed descendant
 replay uses one ancestor marker for its original frozen unshielded subtree.
 Delivery into the active descendant preserves its own accepted request and
@@ -504,11 +506,11 @@ crossing a shield or borrowing an independent root. An existing preparation
 retains its exact call, event identity and narrower authority ceiling, including
 on replacement replay. Changed or skipped prepared boundaries fail explicitly.
 Only a committed delivery exposes its context and resumes cleanup. The profile
-emits a selection intent rather than dispatching effects. All-groups require
-every original qualified member in the same authored scope. Pending siblings
+emits a selection intent rather than dispatching effects. `all()` and `select()`
+groups require every original qualified member in the same authored scope. Pending siblings
 retain the original group range, while groups completed before the request keep
-their results before cancellation at the next call. Incomplete, selected and
-local group delivery remain refused.
+their results before cancellation at the next call. Incomplete and local group
+delivery remain refused.
 
 ## Managed Worker scope source profile
 

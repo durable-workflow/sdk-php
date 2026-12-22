@@ -1943,17 +1943,19 @@ final class Replayer
     private function assertPendingScopeGroup(ParallelWorkflowCommand $group, CancellationDelivery $boundary,
         array $stepsBySequence, string $scopeId): void
     {
-        if ($group->mode !== 'all') {
-            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: scope selection groups require their own qualified delivery contract.');
-        }
-        foreach ($group->leafDescriptors($boundary->sequence) as $offset => $descriptor) {
+        $recorded = 0;
+        $descriptors = $group->leafDescriptors($boundary->sequence);
+        foreach ($descriptors as $offset => $descriptor) {
             $command = $descriptor['operation']->command;
-            $step = $stepsBySequence[$boundary->sequence + $offset] ?? null;
-            if ($step === null || !in_array($command->type, ['schedule_activity', 'start_timer', 'start_child_workflow', 'open_condition_wait'], true)
-                || ($command->attributes['cancellation_scope_id'] ?? 'root') !== $scopeId
-                || array_filter($descriptor['group_path'], static fn (array $path): bool => ($path['parallel_group_mode'] ?? 'all') !== 'all') !== []) {
-                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: scope all-groups require every original qualified member in one authored scope.');
+            $recorded += isset($stepsBySequence[$boundary->sequence + $offset]) ? 1 : 0;
+            if (!in_array($command->type, ['schedule_activity', 'start_timer', 'start_child_workflow', 'open_condition_wait'], true)
+                || ($command->attributes['cancellation_scope_id'] ?? 'root') !== $scopeId) {
+                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: a scope delivery at a group requires every member to be a supported operation of that scope.');
             }
+        }
+        // The cancellation can also reach a group that was never scheduled (sdk-php#779).
+        if ($recorded !== 0 && $recorded !== count($descriptors)) {
+            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: a scope delivery at a group requires every member it scheduled in history.');
         }
     }
 

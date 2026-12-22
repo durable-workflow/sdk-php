@@ -596,6 +596,7 @@ final class ReplayRegressionConsumer
             'golden.native-scope-wait',
             'golden.native-scope-abandon',
             'golden.reopened-scope-wait',
+            'golden.step-cancellation',
             'golden.native-selection-pair',
             'golden.native-history-budget',
             'golden.native-timeout-cleanup',
