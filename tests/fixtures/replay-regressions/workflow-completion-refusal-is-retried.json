@@ -7,7 +7,7 @@
     "php"
   ],
   "workflow": {
-    "type": "golden.workflow-completion-rejection",
+    "type": "golden.workflow-completion-refusal",
     "input": [],
     "payload_codec": "avro"
   },
