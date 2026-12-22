@@ -233,6 +233,9 @@ final class WorkflowContext
 
     private int $cancellationShieldDepth = 0;
 
+    /** @var array<string, int> Shields that were running when each active scope opened, outermost scope first. */
+    private array $scopeShieldDepths = [];
+
     private string $cancellationScopeId = 'root';
 
     private ?string $deliveredCancellationRequestId = null;
@@ -321,7 +324,9 @@ final class WorkflowContext
      * timers, asks its children to cancel under their cancellation_policy, and
      * the await throws {@see \DurableWorkflow\Exception\WorkflowCancelled}.
      * Catch it outside the scope to continue. Scopes nest. A scope opened with
-     * $shieldParent stays out of its parent's and the run's cancellation.
+     * $shieldParent stays out of its parent's and the run's cancellation. So
+     * does a scope opened inside a {@see cancellationShield()} that began in the
+     * same parent; its own cancel() still reaches it.
      *
      * Needs a Server that advertises `cancellation_scopes` version 1 and a
      * worker that enables cooperative cancellation. Otherwise the workflow
@@ -354,17 +359,21 @@ final class WorkflowContext
         }
         $parent = $this->cancellationScopeId;
         $scopeId = $this->suspend(new WorkflowCommand('open_cancellation_scope', 'cancellation_scope', [
-            'parent_scope_id' => $parent, 'shield_parent' => $shieldParent,
+            'parent_scope_id' => $parent, 'shield_parent' => $shieldParent || $this->isShieldedFrom($parent),
+            // Only the call's own argument must match history: earlier workers recorded it without the shield around it.
+            'authored_shield_parent' => $shieldParent,
         ]));
         if (!is_string($scopeId) || $scopeId === '' || $scopeId === 'root') {
             throw new WorkflowClaimAborted('Scope body requires its original canonical opening identity.');
         }
         $this->cancellationScopeId = $scopeId;
         $this->hasAuthoredCancellationScopes = true;
+        $this->scopeShieldDepths[$scopeId] = $this->cancellationShieldDepth;
         try {
             return $body(new CancellationScope($this, $scopeId, $parent, $shieldParent));
         } finally {
             $this->cancellationScopeId = $parent;
+            unset($this->scopeShieldDepths[$scopeId]);
         }
     }
 
@@ -552,7 +561,7 @@ final class WorkflowContext
         $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
             || ($this->cancellationScopeId === 'root' && $this->deliveredCancellationContext !== null);
         if ($this->hasAuthoredCancellationScopes && (!$this->prepareLocalActivities
-            || ($deliveredScope ? !$this->isCancellationShielded()
+            || ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId)
                 : (!$this->allowScopedPreparedLocalActivities || $this->isCapturing())))) {
             throw new WorkflowClaimAborted('cancellation_scope_local_activity_not_supported: this PHP worker has not qualified selective callback supervision.');
         }
@@ -1038,12 +1047,22 @@ final class WorkflowContext
             $context = $this->cancellationContext();
             throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($context->requestId ?? $this->deliveredCancellationRequestId, $context));
         }
+        $scope = $this->deliveredScopeCancellations[$this->cancellationScopeId] ?? null;
+        if ($scope !== null && !$this->isShieldedFrom($this->cancellationScopeId)) {
+            throw WorkflowCancelled::forContext($scope->requestId, $scope);
+        }
     }
 
     /** The original context becomes visible at its committed authored boundary. */
     public function cancellationContext(): CancellationContext|ScopedCancellationContext|null
     {
-        return $this->deliveredCancellationContext ?? $this->deliveredScopeCancellations[$this->cancellationScopeId] ?? null;
+        $scope = $this->deliveredScopeCancellations[$this->cancellationScopeId] ?? null;
+        if ($scope !== null && $this->scopeShieldDepths[$this->cancellationScopeId] > 0) {
+            // A scope that the run's cleanup opened and cancelled.
+            return $scope;
+        }
+
+        return $this->deliveredCancellationContext ?? $scope;
     }
 
     /** @internal Immediate authored address, retained while its body unwinds. */
@@ -1059,7 +1078,10 @@ final class WorkflowContext
     }
 
     /**
-     * Permit deterministic cleanup without delivering the same request again.
+     * Hold back every cancellation from outside $cleanup until it returns: the
+     * run's, and that of a scope around the shield. A scope that $cleanup opens
+     * can still be cancelled by its own cancel(). Cleanup after a delivery needs
+     * a shield too.
      * Server still owns the original cleanup deadline and task lease.
      *
      * @template TResult
@@ -1077,10 +1099,31 @@ final class WorkflowContext
         }
     }
 
-    /** @internal Replay checks shielding at the authored cancellation boundary. */
+    /** @internal Whether a shield holds back the run's cancellation here. */
     public function isCancellationShielded(): bool
     {
         return $this->cancellationShieldDepth > 0;
+    }
+
+    /** @internal Whether a shield that began inside this active scope holds back the cancellation requested for it. */
+    public function isShieldedFrom(string $scopeId): bool
+    {
+        return $this->cancellationShieldDepth > ($this->scopeShieldDepths[$scopeId] ?? 0);
+    }
+
+    /** @internal The outermost active scope whose own cancellation reaches this call, or null inside its innermost scope's shield. */
+    public function outermostReachableScopeId(): ?string
+    {
+        if ($this->cancellationShieldDepth === 0) {
+            return 'root';
+        }
+        foreach ($this->scopeShieldDepths as $scopeId => $depth) {
+            if ($depth === $this->cancellationShieldDepth) {
+                return (string) $scopeId;
+            }
+        }
+
+        return null;
     }
 
     /** @internal Only a verified committed subtree marker can supply these contexts.
@@ -1136,7 +1179,8 @@ final class WorkflowContext
     private function raisePendingScopeCancellation(): void
     {
         $pending = $this->pendingScopeCancellation;
-        if ($pending !== null && isset($pending['scopes'][$this->cancellationScopeId]) && !$this->isCancellationShielded()) {
+        if ($pending !== null && isset($pending['scopes'][$this->cancellationScopeId])
+            && !$this->isShieldedFrom($this->deliveredScopeCancellations[$this->cancellationScopeId]->rootScopeId)) {
             $this->pendingScopeCancellation = null;
             throw $pending['cancelled'];
         }
@@ -1542,7 +1586,10 @@ final class WorkflowContext
 
     private function isScopeCleanup(WorkflowCommand $command): bool
     {
-        return $this->isCancellationShielded() && ($command->type === 'start_timer'
+        $shielded = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
+            ? $this->isShieldedFrom($this->cancellationScopeId) : $this->isCancellationShielded();
+
+        return $shielded && ($command->type === 'start_timer'
             || ($this->prepareLocalActivities && $command->type === 'record_local_activity'));
     }
 

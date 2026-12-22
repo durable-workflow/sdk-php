@@ -295,6 +295,13 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === NativeShieldedScopeScenario::WORKFLOW) {
+            $commands = NativeShieldedScopeScenario::replay($history, $input, ['workflow_type' => $workflowType, ...$workflow['task']]);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === NativeCancellationScopeWaitScenario::WORKFLOW) {
             $commands = NativeCancellationScopeWaitScenario::replay($history, $input,
                 ['workflow_type' => $workflowType, ...(is_array($workflow['task'] ?? null) ? $workflow['task'] : [])]);

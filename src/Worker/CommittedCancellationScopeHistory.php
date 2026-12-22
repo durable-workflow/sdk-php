@@ -268,14 +268,15 @@ final class CommittedCancellationScopeHistory
     }
 
     /** Select an accepted original ancestor without crossing a shield or borrowing another root.
+     * An ancestor above $outermost isn't considered.
      * @return array{context: ScopedCancellationContext, time: DateTimeImmutable, index: int}|null
      */
-    public function pendingRequestForScope(string $scopeId, CancellationScopeHistory $scopes): ?array
+    public function pendingRequestForScope(string $scopeId, CancellationScopeHistory $scopes, string $outermost = 'root'): ?array
     {
         $addresses = [];
         foreach ($scopes->openings as $opening) { $addresses[$opening['scope_id']] = $opening; }
         $request = $this->pendingRequests[$scopeId] ?? null;
-        while (isset($addresses[$scopeId]) && !$addresses[$scopeId]['shield_parent']) {
+        while ($scopeId !== $outermost && isset($addresses[$scopeId]) && !$addresses[$scopeId]['shield_parent']) {
             $scopeId = $addresses[$scopeId]['parent_scope_id'];
             $ancestor = $this->pendingRequests[$scopeId] ?? null;
             if ($ancestor === null) { continue; }
