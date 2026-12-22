@@ -659,6 +659,20 @@ final class ReplayRegressionConsumer
             return;
         }
 
+        if ($workflowType === 'golden.local-activity-before-cancellation') {
+            // sdk-php#805: the local activity's outcome stands after the request, because the task's completion
+            // recorded it, but the workflow already waits for the timer. The delivery belongs to the timer.
+            $codec = new AvroPayloadCodec();
+            $replay = (new \DurableWorkflow\Worker\Replayer($codec))->replay(self::workflow($workflowType), $history, $input, 'regression-corpus',
+                ['workflow_type' => $workflowType, 'workflow_id' => 'local-workflow', 'run_id' => 'regression-inline'],
+                static fn (): array => throw new RuntimeException('The recorded local activity ran again.'));
+            $commands = $replay->cancellationDelivery === null ? $replay->commands : [[
+                'type' => 'deliver_cancellation', 'sequence' => $replay->cancellationDelivery->sequence, 'call_kind' => $replay->cancellationDelivery->callKind]];
+            self::assertExpected($identity, $fixture, ['command_sequence' => $commands]);
+
+            return;
+        }
+
         if ($workflowType === 'golden.activity-continuation-untimed-result') {
             // Server #1078: replay directly so the fixture can assert that the replayer
             // reports a business-time read it could not answer at an untimed result.
@@ -1328,6 +1342,12 @@ final class ReplayRegressionConsumer
                 $late = $context->waitCondition(static fn (): bool => $context->signals('late') !== [], 'late', 30);
 
                 return ['failed' => $failed, 'approved' => $approved, 'late' => $late];
+            },
+            'golden.local-activity-before-cancellation' => static function (WorkflowContext $context): string {
+                $context->localActivity('golden.first');
+                $context->sleep(60);
+
+                return 'missed';
             },
             'golden.timer' => static function (WorkflowContext $context, mixed $seconds): string {
                 $context->sleep((float) $seconds);

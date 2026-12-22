@@ -93,6 +93,28 @@ final class ConditionWaitResolutionClockWorkerTest extends TestCase
     }
 
     /**
+     * The Server takes no scope checkpoint once the run's cancellation is
+     * requested. The completion records the prefix, so that the next task can
+     * deliver the cancellation. Any other refusal still fails the task.
+     */
+    public function testAPrefixRefusedForARequestedCancellationIsRecordedByTheCompletion(): void
+    {
+        $transport = new ClockWorkerTransport(self::task(), self::history());
+        $transport->refuse['checkpoint'] = [409, 'cancellation_requested'];
+        self::runWorker($transport, self::workflow(scope: true));
+
+        self::assertSame([], $transport->failures);
+        self::assertCount(1, $transport->checkpoints);
+        self::assertCount(1, $transport->completions);
+        self::assertSame(['record_side_effect'], array_column($transport->completions[0]['commands'], 'type'));
+
+        $transport = new ClockWorkerTransport(self::task(), self::history());
+        $transport->refuse['checkpoint'] = [409, 'cancellation_scope_prefix_mismatch'];
+        self::runWorker($transport, self::workflow(scope: true));
+        self::assertSame([], $transport->completions);
+    }
+
+    /**
      * A scope opening right after the confirmed wait, with no commands before
      * it, would commit the wait's continuation without the confirmation. The
      * claim settles the wait with a bare confirmation first, and never opens

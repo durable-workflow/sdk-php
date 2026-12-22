@@ -4199,7 +4199,7 @@ final class Worker
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
                     throw $error;
                 } catch (Throwable $error) {
-                    throw new WorkflowClaimAborted('Scope delivery authority could not be proved on the original claim.', previous: $error);
+                    throw new WorkflowClaimAborted(self::scopeRefusal('Scope delivery authority could not be proved on the original claim.', $error), previous: $error);
                 }
                 continue;
             }
@@ -4228,7 +4228,7 @@ final class Worker
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
                     throw $error;
                 } catch (Throwable $error) {
-                    throw new WorkflowClaimAborted('Scope authoring authority could not be proved on the original claim.', previous: $error);
+                    throw new WorkflowClaimAborted(self::scopeRefusal('Scope authoring authority could not be proved on the original claim.', $error), previous: $error);
                 }
                 continue;
             }
@@ -4339,6 +4339,13 @@ final class Worker
             conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
     }
 
+    /** Adds the Server's reason, so that the log says why the scope couldn't be settled. */
+    private static function scopeRefusal(string $message, Throwable $error): string
+    {
+        return $error instanceof ServerException && $error->reason !== null
+            ? "{$message} The Server answered {$error->reason}." : $message;
+    }
+
     /**
      * Run a retained-claim operation, or complete the task with its commands so
      * far and the confirmation when Core requires completion first (.github#525).
@@ -4356,6 +4363,15 @@ final class Worker
                 'task_id' => $task['task_id'] ?? null, 'reason' => ConditionClockCompletionRequired::REASON,
                 'condition_wait_id' => $replay->conditionWaitResolutionClockWaitId, 'message' => $required->getMessage(),
             ], 'info');
+
+            return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits,
+                conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
+        } catch (ServerException $error) {
+            // The Server takes no scope checkpoint once the run's cancellation is requested. The
+            // ordinary completion records the prefix, and the next task delivers the cancellation.
+            if ($error->status !== 409 || $error->reason !== 'cancellation_requested' || $replay->commands === []) {
+                throw $error;
+            }
 
             return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits,
                 conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);

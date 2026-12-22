@@ -701,6 +701,12 @@ final class Replayer
                         $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $context->deliveredCancellation($delivery->requestId, $cancellation->request->context));
                         continue;
                     }
+                    if ($delivery === null && $boundary?->callKind === 'local_activity' && !$prepareLocalActivities
+                        && ($stepsBySequence[$nextSequence]['resolved'] ?? false) === true) {
+                        // sdk-php#805: this outcome is recorded with the task's completion, so it can stand after the
+                        // request although the workflow already went on. The next open wait gets the cancellation.
+                        $boundary = null;
+                    }
                     if ($delivery === null && $boundary !== null && !$context->isCancellationShielded()
                         && $cancellation->eligible(
                             $boundary->operationSequence ?? $boundary->sequence,
