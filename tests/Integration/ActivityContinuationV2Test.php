@@ -355,12 +355,13 @@ final class ActivityContinuationV2Test extends TestCase
 
     public function testAClosedActivityAttemptIsAnsweredWithoutAnOrdinaryResend(): void
     {
-        $client = new Client($this->url, token: $this->token);
+        $transport = new Psr18Transport();
         $committed = null;
-        $run = $this->driveRun('stale', static function (array $request) use ($client, &$committed): ?array {
-            if ($committed === null && preg_match('~/activity-tasks/([^/]+)/continuation/complete$~', $request['uri'], $match) === 1) {
-                $body = $request['body'];
-                $committed = $client->completeActivityTask($match[1], $body['activity_attempt_id'], $body['lease_owner'], 7);
+        $run = $this->driveRun('stale', static function (array $request) use ($transport, &$committed): ?array {
+            if ($committed === null && str_ends_with($request['uri'], '/continuation/complete')) {
+                // The same lease completes first, so this request carries its registration token too.
+                $body = array_intersect_key($request['body'], array_flip(['activity_attempt_id', 'lease_owner', 'registration_token', 'result']));
+                $committed = $transport->send('POST', str_replace('/continuation/complete', '/complete', $request['uri']), $request['headers'], $body);
             }
 
             return null;
@@ -818,11 +819,10 @@ final class ActivityContinuationV2Test extends TestCase
         $handler = new CurlMultiHandler(['select_timeout' => 0.01]);
         $control = new HttpClient(['handler' => $handler, 'timeout' => 10, 'http_errors' => false]);
         $workerTransport = new Psr18Transport();
-        $client = new Client($this->url, token: $this->token);
         $requestId = 'php-v2-validation-'.bin2hex(random_bytes(4));
         $updateReply = null;
         $run = $this->driveRun('pending-validation', function (array $request) use (
-            $handler, $control, $workerTransport, $client, $requestId, &$updateReply,
+            $handler, $control, $workerTransport, $requestId, &$updateReply,
         ): ?array {
             if (str_ends_with($request['uri'], '/worker/register')) {
                 // A validator-enabled SDK worker intentionally uses its own poll.
@@ -873,9 +873,13 @@ final class ActivityContinuationV2Test extends TestCase
             self::assertSame('adjust', $task['update_name']);
             self::assertSame('pending', $pending->getState());
 
-            return ['after_response' => static function () use ($client, $task, $pending, &$updateReply): void {
-                $rejected = $client->rejectUpdateValidationTask($task['update_validation_task_id'],
-                    $task['lease_owner'], $task['update_validation_attempt'], 'Fixture validator declined.');
+            return ['after_response' => function () use ($workerTransport, $request, $task, $pending, &$updateReply): void {
+                $rejected = $workerTransport->send('POST', rtrim($this->url, '/').'/api/worker/update-validation-tasks/'
+                    .rawurlencode($task['update_validation_task_id']).'/reject', $request['headers'], [
+                        'lease_owner' => $task['lease_owner'], 'update_validation_attempt' => $task['update_validation_attempt'],
+                        'registration_token' => $request['body']['registration_token'] ?? null,
+                        'failure' => ['message' => 'Fixture validator declined.', 'reason' => 'update_validator_rejected'],
+                    ]);
                 self::assertSame('rejected', $rejected['outcome']);
                 $reply = $pending->wait();
                 self::assertSame(422, $reply->getStatusCode());
