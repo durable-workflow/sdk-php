@@ -6,16 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.64.0] - 2026-12-22
+
 ### Changed
 
 - One failing task no longer stops the worker (durable-workflow/.github#881).
-  Once `run()` has claimed a task, an error in that task, a refused command or a
-  refused admission fails or skips only that task, and the worker polls again.
-  It stops only when the Server refuses the worker itself: a 401 or 403, its
-  registration or its protocol version. This also applies to the Laravel and
-  Symfony worker commands. Before, a restarted worker claimed the same task and
-  stopped again, so one bad run could hold up a whole task queue. These cases
-  stopped it:
+  **In every 3.x release up to 3.63.3**, one bad run could end the worker
+  process. The restarted worker claimed the same task and ended again, so the
+  whole task queue was held up. With Laravel and Symfony workers it was the
+  same. These cases stopped it:
   - an activity whose own `Client` call was refused, for example with a 401, 404
     or 409 (only without `enableCooperativeCancellation`);
   - a query handler with such an error, or with a very long error message;
@@ -25,11 +24,26 @@ project follows [Semantic Versioning](https://semver.org/).
   - an activity the Server refused to admit, and other refusals of a single
     task's result;
   - a task whose stored payload was missing or damaged.
+
+  Now such an error fails or skips only its own task, and the worker polls
+  again. **These still stop the worker:**
+  - a 401 or 403 for the worker's own requests;
+  - a refused registration or protocol version;
+  - what PHP can't catch: running out of memory, `exit()` in a handler, a crash
+    or a killed process. The
+    [worker guide](https://php.durable-workflow.com/build/workers/#errors-that-end-the-process)
+    shows how to run the worker under a supervisor.
 - When the Server refuses a workflow's commands with a 422, the worker reports
   the task as failed with the reason `workflow_task_refused`. The Server retries
   it after about 1, 2, 4, 8, 16 and 32 seconds, and then every 60 seconds. Before,
   the worker left the task to its lease, and it came back at a constant interval.
   Once you deploy a fix, the run continues without a repair.
+- The same report helps a run that is cancelled with
+  `enableCooperativeCancellation` while its workflow task is still running. The
+  Server refuses the next step of such a task. The worker only logged that and
+  kept the task until its lease ended, up to 60 seconds. With a cleanup time of
+  30 seconds, the run then closed without any cleanup. Now the task is retried
+  after about a second, and the workflow gets the cancellation.
 - `worker.handler_failed` now names the task, workflow ID, run ID and type, and
   the status and reason of a refusal. Two new log entries do the same:
   `worker.task_abandoned` for a task the worker could neither finish nor fail,
@@ -39,11 +53,6 @@ project follows [Semantic Versioning](https://semver.org/).
 - `tick()` still throws a task's error to its caller. With completion
   pipelining, an outage is now thrown once and no longer on every later
   `tick()`.
-
-Running out of memory, `exit()` in a handler and a killed process still end the
-worker, because PHP can't catch them. The
-[worker guide](https://php.durable-workflow.com/build/workers/#errors-that-end-the-process)
-shows how to run it under a supervisor.
 
 ## [3.63.3] - 2026-12-22
 
@@ -3351,7 +3360,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.63.3...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.64.0...HEAD
+[3.64.0]: https://github.com/durable-workflow/sdk-php/compare/3.63.3...3.64.0
 [3.63.3]: https://github.com/durable-workflow/sdk-php/compare/3.63.2...3.63.3
 [3.63.2]: https://github.com/durable-workflow/sdk-php/compare/3.63.1...3.63.2
 [3.63.1]: https://github.com/durable-workflow/sdk-php/compare/3.63.0...3.63.1
