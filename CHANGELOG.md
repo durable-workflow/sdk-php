@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.63.3] - 2026-12-22
+
 ### Fixed
 
 - With `enableCooperativeCancellation: true`, a Server outage no longer stops a
@@ -3310,7 +3312,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.63.2...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.63.3...HEAD
+[3.63.3]: https://github.com/durable-workflow/sdk-php/compare/3.63.2...3.63.3
 [3.63.2]: https://github.com/durable-workflow/sdk-php/compare/3.63.1...3.63.2
 [3.63.1]: https://github.com/durable-workflow/sdk-php/compare/3.63.0...3.63.1
 [3.63.0]: https://github.com/durable-workflow/sdk-php/compare/3.62.1...3.63.0
