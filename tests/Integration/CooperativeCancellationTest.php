@@ -313,7 +313,7 @@ final class CooperativeCancellationTest extends TestCase
     }
 
     #[DataProvider('runScopeCallbacks')]
-    public function testRunCancellationResumesInheritedScopedCleanupBeforeRootDelivery(bool $killDuringCleanup, bool $localWork, bool $timerCleanup = false, bool $groupWork = false): void
+    public function testRunCancellationResumesInheritedScopedCleanupBeforeRootDelivery(bool $killDuringCleanup, bool $localWork, bool $timerCleanup = false, bool $groupWork = false, bool $killDuringTimer = false): void
     {
         if (getenv('DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION') !== '1') {
             self::markTestSkipped('Run and scope composition requires the exact Native source overlay.');
@@ -347,6 +347,18 @@ final class CooperativeCancellationTest extends TestCase
                 [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true, scopes: true);
                 $this->awaitMessage($messages, 'registered');
             }
+            if ($killDuringTimer) {
+                // Restart the worker while the cleanup waits for its timer.
+                $this->awaitEvent($client, $handle, 'CancellationScopeDelivered');
+                $this->awaitTimerAfter($client, $handle, 'CancellationScopeDelivered');
+                $this->stopWorker($pid, true);
+                $pid = 0;
+                fclose($messages);
+                [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true, scopes: true);
+                $this->awaitMessage($messages, 'registered');
+                self::assertNotContains('TimerFired', array_column($this->history($client, $handle), 'event_type'),
+                    'The new worker must start before the timer fires.');
+            }
             $duplicate = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 300);
             self::assertTrue($duplicate['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
@@ -360,27 +372,29 @@ final class CooperativeCancellationTest extends TestCase
             self::assertSame($root['request_id'], $scoped[0]['payload']['cancellation']['root_context']['root_request_id']);
             self::assertSame($root['cleanup_deadline_at'], $scoped[0]['payload']['authority_deadline_at']);
             if ($timerCleanup) {
+                // A shielded timer belongs to the nearest scope that isn't cancelled, here the run (durable-workflow/.github#916).
                 $timers = array_values(array_filter($history, static fn (array $event): bool =>
-                    $event['event_type'] === 'TimerScheduled' && isset($event['payload']['cancellation_cleanup'])));
+                    $event['event_type'] === 'TimerScheduled' && $event['sequence'] > $scoped[0]['sequence']));
                 self::assertCount(1, $timers);
-                $snapshot = $timers[0]['payload']['cancellation_cleanup'];
-                self::assertSame($scoped[0]['payload']['scope_id'], $snapshot['scope_id']);
-                self::assertSame($snapshot['scope_id'], $snapshot['operation_scope_id']);
-                self::assertSame($scoped[0]['payload']['request_id'], $snapshot['request_id']);
-                self::assertSame($root['request_id'], $snapshot['root_request_id']);
+                self::assertSame(5, $timers[0]['payload']['delay_seconds']);
+                self::assertArrayNotHasKey('cancellation_scope_id', $timers[0]['payload']);
+                self::assertArrayNotHasKey('cancellation_cleanup', $timers[0]['payload']);
                 $receipts = array_map(static fn (string $line): array => json_decode($line, true, flags: JSON_THROW_ON_ERROR),
                     file($this->directory.'/scope-deliveries.jsonl', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES));
                 self::assertCount(1, $receipts);
                 $receipt = $receipts[0]['reply'];
-                self::assertSame($snapshot['scope_id'], $receipt['scope_id']);
-                self::assertSame($snapshot['request_id'], $receipt['request_id']);
-                self::assertSame($receipt['history_event_id'], $snapshot['delivery_history_event_id']);
-                self::assertSame($receipt['preparation_history_event_id'], $snapshot['preparation_history_event_id']);
-                self::assertSame($scoped[0]['payload']['preparation_history_event_id'], $snapshot['preparation_history_event_id']);
-                self::assertSame($root['cleanup_deadline_at'], $snapshot['cleanup_deadline_at']);
-                self::assertSame($root['cleanup_deadline_at'], $snapshot['authority_deadline_at']);
-                self::assertSame(1, $timers[0]['payload']['delay_seconds']);
-                self::assertCount(1, array_filter($history, static fn (array $event): bool => $event['event_type'] === 'TimerFired'));
+                foreach (['scope_id', 'request_id', 'preparation_history_event_id'] as $field) {
+                    self::assertSame($scoped[0]['payload'][$field], $receipt[$field]);
+                }
+                $fired = array_values(array_filter($history, static fn (array $event): bool => $event['event_type'] === 'TimerFired'));
+                self::assertCount(1, $fired);
+                self::assertSame($timers[0]['payload']['timer_id'], $fired[0]['payload']['timer_id']);
+                self::assertGreaterThanOrEqual(5.0, (float) (new \DateTimeImmutable($fired[0]['timestamp']))->format('U.u')
+                    - (float) (new \DateTimeImmutable($timers[0]['timestamp']))->format('U.u'));
+                // Both cleanups, and the delivery of the run's own cancellation, wait for the timer.
+                $later = array_filter($history, static fn (array $event): bool => str_starts_with($event['event_type'], 'Activity')
+                    || in_array($event['event_type'], ['CooperativeCancellationDelivered', 'WorkflowCancelled'], true));
+                self::assertGreaterThan($fired[0]['sequence'], min(array_column($later, 'sequence')));
             }
             if ($groupWork) {
                 self::assertSame('parallel', $scoped[0]['payload']['call_kind']);
@@ -431,6 +445,8 @@ final class CooperativeCancellationTest extends TestCase
             yield 'cleanup-timer-'.($kill ? 'replacement' : 'live') => [$kill, false, true];
             yield 'group-cleanup-timer-'.($kill ? 'replacement' : 'live') => [$kill, false, true, true];
         }
+        yield 'cleanup-timer-waiting-replacement' => [false, false, true, false, true];
+        yield 'group-cleanup-timer-waiting-replacement' => [false, false, true, true, true];
     }
 
     #[DataProvider('booleanProvider')]
@@ -1365,7 +1381,9 @@ final class CooperativeCancellationTest extends TestCase
         $queue = $this->queue('owner-death');
         $client = $this->client();
         [$workflowPid, $workflowMessages] = $this->spawnWorker($queue);
-        [$ownerPid, $ownerMessages] = $this->spawnWorker($queue, userHeartbeat: false, remoteRole: true);
+        // The callback blocks for a minute. A stopping worker waits for it only this long (sdk-php#831).
+        [$ownerPid, $ownerMessages] = $this->spawnWorker($queue, userHeartbeat: false, remoteRole: true,
+            shutdownTimeoutSeconds: 1);
         try {
             $this->awaitMessage($workflowMessages, 'registered');
             $this->awaitMessage($ownerMessages, 'registered');
@@ -1677,7 +1695,7 @@ final class CooperativeCancellationTest extends TestCase
     }
 
     /** @return array{int, resource} */
-    private function spawnWorker(string $queue, bool $loseReply = false, bool $userHeartbeat = true, string $namespace = 'default', bool $remoteRole = false, bool $pauseWorkflowClaim = false, int $remoteBlockSeconds = 60, bool $blockCleanup = false, bool $observeChildWait = false, bool $preparedLocal = false, ?CancellationPolicy $remotePolicy = null, ?CancellationPolicy $localPolicy = null, ?string $receiptFault = null, bool $scopes = false): array
+    private function spawnWorker(string $queue, bool $loseReply = false, bool $userHeartbeat = true, string $namespace = 'default', bool $remoteRole = false, bool $pauseWorkflowClaim = false, int $remoteBlockSeconds = 60, bool $blockCleanup = false, bool $observeChildWait = false, bool $preparedLocal = false, ?CancellationPolicy $remotePolicy = null, ?CancellationPolicy $localPolicy = null, ?string $receiptFault = null, bool $scopes = false, ?float $shutdownTimeoutSeconds = null): array
     {
         $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         if ($sockets === false) {
@@ -1706,7 +1724,7 @@ final class CooperativeCancellationTest extends TestCase
                 $failureReported = false;
                 $worker = new Worker($this->client($transport, $namespace), $queue,
                     workerId: $queue.'-'.getmypid(), enableCooperativeCancellation: true, enablePreparedLocalActivities: $preparedLocal,
-                    enableCancellationScopes: $scopes,
+                    enableCancellationScopes: $scopes, shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
                     diagnosticListener: function (string $event, array $context) use ($notify, &$failureReported, $blockCleanup): void {
                         if (in_array($event, ['worker.claim_aborted', 'worker.claim_deferred',
                             'worker.activity_cancellation_acknowledged', 'worker.activity_cancellation_acknowledgement_failed',
@@ -1805,7 +1823,7 @@ final class CooperativeCancellationTest extends TestCase
                                         } else { $context->sleep(300); }
                                     } catch (WorkflowCancelled $error) {
                                         if (in_array($kind, ['scoped-timer-root', 'scoped-group-root'], true)) {
-                                            $context->cancellationShield(static fn () => $context->sleep(1));
+                                            $context->cancellationShield(static fn () => $context->sleep(5));
                                         }
                                         $context->cancellationShield(static fn () => $context->localActivity('tests.php-scope-cleanup',
                                             [$error->requestId, $context->cancellationContext()?->toArray()],
@@ -2181,6 +2199,19 @@ final class CooperativeCancellationTest extends TestCase
             usleep(100_000);
         } while (microtime(true) < $deadline);
         throw new RuntimeException('Workflow did not record '.$kind.'.');
+    }
+
+    private function awaitTimerAfter(Client $client, WorkflowHandle $handle, string $kind): void
+    {
+        $deadline = microtime(true) + 20;
+        do {
+            $kinds = array_column($this->history($client, $handle), 'event_type');
+            if (in_array('TimerScheduled', array_slice($kinds, (int) array_search($kind, $kinds, true)), true)) {
+                return;
+            }
+            usleep(100_000);
+        } while (microtime(true) < $deadline);
+        throw new RuntimeException('Workflow did not schedule a timer after '.$kind.'.');
     }
 
     /** @param resource $messages
