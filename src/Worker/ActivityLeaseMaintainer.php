@@ -49,7 +49,8 @@ final class ActivityLeaseMaintainer
             $this->client->confirmActivityLeaseRenewalDiscovered();
         }
         $this->authority = new ActivityLeaseAuthority($start['task'], $this->client->namespace,
-            $start['owner'], $start['queue'], $start['server_time'] ?? null, (float) $start['captured_at']);
+            $start['owner'], $start['queue'], $start['server_time'] ?? null, (float) $start['captured_at'],
+            receivedAt: isset($start['received_at']) ? (float) $start['received_at'] : null);
         $this->grantSeconds = $this->authority->remaining();
         $due = $start['presence_due_in'] ?? 0;
         $this->nextPresence = (float) $start['captured_at']

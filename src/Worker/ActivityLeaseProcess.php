@@ -52,6 +52,7 @@ final class ActivityLeaseProcess
         if ($this->parentPid !== getmypid() || $this->active) {
             throw new ActivityLeaseMaintenanceException('Only the original idle Worker can start activity maintenance.');
         }
+        $received = $captured;
         [$authority, $captured, $fresh, $conservative] = ActivityLeaseAuthority::capturePollGrant($task, $client->namespace, $owner, $queue,
             $serverTime, $captured, $presence['poll_started_at'] ?? null);
         $this->identity = $authority->identity();
@@ -93,7 +94,7 @@ final class ActivityLeaseProcess
                 array_flip(['task_id', 'workflow_id', 'run_id', 'activity_execution_id', 'activity_attempt_id',
                     'attempt_number', 'lease_owner', 'task_queue', 'namespace', 'lease_expires_at',
                     'deadlines', 'retry_policy', 'worker_session'])),
-                'server_time' => $serverTime, 'captured_at' => $captured, 'fresh_poll_grant' => $fresh,
+                'server_time' => $serverTime, 'captured_at' => $captured, 'received_at' => $received, 'fresh_poll_grant' => $fresh,
                 'conservative_poll_grant' => $conservative,
                 // Only a Worker whose registration advertised activity_lease_renewal starts this helper.
                 'lease_renewal_discovered' => true,

@@ -29,6 +29,16 @@ project follows [Semantic Versioning](https://semver.org/).
   PHP can't free a Fiber that is reachable from the value it was suspended with
   ([php-src#26320](https://github.com/php/php-src/issues/26320)). The SDK now
   empties that value. Commands and histories are the same as before.
+- An activity gets its full timeout again when the worker's poll had waited before
+  the activity arrived (#798). The worker took that wait off `start_to_close_timeout`,
+  `schedule_to_close_timeout` and `heartbeat_timeout`: up to 5 seconds with the
+  default settings, up to about 9 with a longer poll timeout.
+  - **Who is affected:** activities that need most of their timeout, or that send no
+    heartbeat for most of `heartbeat_timeout`. This started with 3.23.0.
+  - **How to recognize it:** the attempt timed out, although the activity's own log
+    says that it finished in time. The worker reports `worker.claim_aborted` with
+    `activity_execution_budget_expired` or `activity_maintenance_unavailable`.
+  - **Until you upgrade:** make these timeouts 10 seconds longer.
 
 ## [3.64.0] - 2026-12-22
 

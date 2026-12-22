@@ -34,6 +34,33 @@ final class ActivityLeaseAuthorityTest extends TestCase
         $authority->remaining();
     }
 
+    /** The Server starts the timeouts when it hands out the activity, so a poll's wait isn't part of them (sdk-php#798). */
+    #[DataProvider('waitedPolls')]
+    public function testTheTimeAPollWaitedIsNotTakenOffTheActivitysOwnTimeouts(array $deadlines, ?int $heartbeat, float $waited, float $expected): void
+    {
+        $received = hrtime(true) / 1e9;
+        $task = array_replace(self::task(), ['lease_expires_at' => self::stamp(300), 'deadlines' => $deadlines,
+            'retry_policy' => $heartbeat === null ? [] : ['heartbeat_timeout' => $heartbeat]]);
+        [$authority, $captured, , $conservative] = ActivityLeaseAuthority::capturePollGrant(
+            $task, 'tenant', 'owner', 'queue', self::stamp(0), $received, $received - $waited);
+
+        self::assertEqualsWithDelta($expected, $authority->remaining(), 0.5);
+        self::assertTrue($conservative);
+        self::assertSame($received - $waited, $captured, 'The lease still counts from the start of the poll.');
+    }
+
+    /** @return iterable<string, array{array<string, string>, ?int, float, float}> */
+    public static function waitedPolls(): iterable
+    {
+        foreach ([4.2, 15.0, 29.0] as $waited) {
+            yield "start-to-close after {$waited} s" => [['start_to_close' => self::stamp(20)], null, $waited, 20];
+            yield "short start-to-close after {$waited} s" => [['start_to_close' => self::stamp(8)], null, $waited, 8];
+            yield "heartbeat after {$waited} s" => [['start_to_close' => self::stamp(60), 'heartbeat' => self::stamp(8)], 8, $waited, 8];
+            yield "schedule-to-close after {$waited} s" => [['schedule_to_close' => self::stamp(20)], null, $waited, 20];
+            yield "only the lease after {$waited} s" => [[], null, $waited, 300 - $waited];
+        }
+    }
+
     #[DataProvider('identityCorruption')]
     public function testRenewalRefusesEveryChangedOriginalIdentity(string $key, mixed $value): void
     {
