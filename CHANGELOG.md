@@ -32,7 +32,10 @@ project follows [Semantic Versioning](https://semver.org/).
     small signals. The guide has
     [the numbers and what to set](https://php.durable-workflow.com/build/workers/#how-much-memory-a-worker-needs).
     Let long runs continue as new well before 10,000 events. Above that number,
-    Server 3.74.0 refuses every further step (durable-workflow/server#2091).
+    Server 3.74.0 refuses every further step (durable-workflow/server#2091). With
+    `DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=5000` and
+    `DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=4000` on the Server, `historyBudget()`
+    recommends it early enough.
 
   PHP can't free a Fiber that is reachable from the value it was suspended with
   ([php-src#26320](https://github.com/php/php-src/issues/26320)). The SDK now
