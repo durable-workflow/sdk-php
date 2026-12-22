@@ -1,0 +1,56 @@
+name: First install
+
+# Follows the two first-install guides literally, with this SDK instead of the released one.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * *'  # the guides also depend on dw, Laravel and the Server image
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: first-install-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  guide:
+    name: First install (${{ matrix.guide }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - guide: plain
+            page: getting-started/first-workflow
+          - guide: laravel
+            page: frameworks/laravel
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Select authenticated dependency trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          clients: composer,curl,git,npm
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38  # v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm run build:docs
+      - name: Offer this SDK to Composer as its next version
+        run: |
+          export COMPOSER_HOME="$RUNNER_TEMP/composer"
+          echo "COMPOSER_HOME=$COMPOSER_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$COMPOSER_HOME" "$RUNNER_TEMP/sdk"
+          git archive HEAD | tar x -C "$RUNNER_TEMP/sdk"
+          version="$(jq -r '.package.published_version' docs/quickstart-contract.json)"
+          jq -n --arg url "$RUNNER_TEMP/sdk" --arg version "$version" \
+            '{repositories: {sdk: {type: "path", url: $url, options: {symlink: false, versions: {"durable-workflow/sdk": $version}}}}}' \
+            > "$COMPOSER_HOME/config.json"
+      - name: Follow the guide
+        run: python3 -u scripts/ci/run-first-install.py "${{ matrix.guide }}" < "build/site/${{ matrix.page }}/index.html"

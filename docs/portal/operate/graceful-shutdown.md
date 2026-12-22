@@ -21,6 +21,15 @@ $worker->registerActivity('orders.reserve', $activity);
 $worker->run();
 ```
 
+**A signal cuts `sleep()` short.** This is how PHP works: `sleep()` and `usleep()` return early, and the activity goes on as if the time were over. In an activity that has to wait, use `time_sleep_until()` in a loop:
+
+```php
+$until = microtime(true) + 30;
+while (microtime(true) < $until) {
+    @time_sleep_until($until);
+}
+```
+
 Confirm `pcntl` is present in the production CLI image:
 
 ```bash

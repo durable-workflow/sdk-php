@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Bridge\Laravel;
 
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\Transport\FailureMessage;
 
 /** @internal Safe, role-specific guidance for Laravel runtime failures. */
 final class RuntimeDiagnostics
@@ -19,13 +20,7 @@ final class RuntimeDiagnostics
     /** Exclude URL credentials, query data and fragments from diagnostics. */
     public static function displayUrl(string $endpoint): string
     {
-        $parts = parse_url($endpoint);
-        if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
-            return '(unavailable)';
-        }
-        $port = isset($parts['port']) ? ':'.$parts['port'] : '';
-
-        return $parts['scheme'].'://'.$parts['host'].$port.($parts['path'] ?? '');
+        return FailureMessage::displayUrl($endpoint);
     }
 
     public static function message(ServiceConfiguration $configuration, string $role, int $status): ?string

@@ -10,6 +10,10 @@ next:
   label: PHP SDK home
   url: /
 ---
+## Where the messages are
+
+A plain PHP worker prints warnings and errors on standard error, if you don't pass it a `logger` or a `diagnosticListener`. In Laravel and Symfony, `durable-workflow:work` and `durable-workflow:worker` print them too, and they are in the application's log. Every worker prints one line when it's ready, and nothing for a task that worked.
+
 ## Triage by symptom
 
 | Symptom | Check first | Likely correction |
@@ -20,7 +24,8 @@ next:
 | Workflow remains pending | Worker visibility and registered workflow type | Start a compatible worker on the exact task queue. |
 | Activity remains scheduled | Registered activity type and capacity | Deploy the handler or split an overloaded queue. |
 | `request_timeout` with status zero | Ordinary control HTTP deadline | Inspect the original operation outcome; a lost response does not authorize repeating a mutation. Configure the [HTTP request deadline](/getting-started/client-setup/#bound-ordinary-http-requests) for the application. |
-| Result wait times out | Describe the workflow and inspect history | Distinguish client wait timeout from workflow terminal timeout. |
+| `WorkflowStillRunning` | The reason in its message | Start a worker, or correct the name of the task queue, workflow or activity. |
+| `The workflow ID … is already in use` | Whether a run with this ID exists | Choose a new ID, or pass `duplicatePolicy: 'use-existing'` to join an open run. |
 | `NonDeterministicWorkflow` | Deployed build and committed command sequence | Restore replay-compatible code or route old histories correctly. |
 | `worker.handler_failed` or `worker.task_abandoned` in the log | The workflow ID, run ID and error in the same entry | Only that task failed, and the worker keeps running. See [what happens next](/build/workers/#one-failing-task-doesnt-stop-the-worker). |
 | Worker process ends without `worker.stopped` | Memory limit, `exit()` in a handler, system log | PHP can't catch it. Run the worker [under a supervisor](/build/workers/#errors-that-end-the-process). |

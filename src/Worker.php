@@ -333,6 +333,8 @@ final class Worker
     private ?CancellationScopeCapability $cancellationScopeCapability = null;
     /** @var (\Closure(string, array<string, mixed>): void)|null */
     private readonly ?\Closure $diagnosticListener;
+    /** @var (\Closure(string, array<string, mixed>, string): void)|null */
+    private ?\Closure $console = null;
 
     /**
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
@@ -434,7 +436,7 @@ final class Worker
         if ($enableCooperativeCancellation && !CooperativeActivityExecutor::available()) {
             throw new \InvalidArgumentException('Cooperative workers require Unix CLI with pcntl and posix.');
         }
-        $this->logger = $logger ?? new NullLogger();
+        $this->logger = $logger ?? ($diagnosticListener === null ? ConsoleLogger::fallback() : new NullLogger());
         $this->diagnosticListener = $diagnosticListener === null
             ? null
             : \Closure::fromCallable($diagnosticListener);
@@ -761,6 +763,16 @@ final class Worker
         return $this;
     }
 
+    /**
+     * @internal A framework command shows the worker's messages next to the application's log.
+     *
+     * @param \Closure(string, array<string, mixed>, string): void $console
+     */
+    public function showMessagesOn(\Closure $console): void
+    {
+        $this->console = $console;
+    }
+
     /** Request that run() stop polling and perform its managed cleanup on exit. */
     public function requestShutdown(): void
     {
@@ -980,6 +992,10 @@ final class Worker
             'worker_id' => $this->workerId,
             'task_queue' => $this->taskQueue,
             'heartbeat_interval_seconds' => $this->heartbeatIntervalSeconds,
+            'server' => $this->client->displayUrl(),
+            'namespace' => $this->client->namespace,
+            'workflow_types' => array_keys($this->workflows),
+            'activity_types' => array_keys($this->activities),
         ]);
 
         if ($this->completionPipeliningAvailable()) {
@@ -7724,8 +7740,15 @@ final class Worker
                 $this->shutdownForced = $this->shutdownForced || ($this->shutdownRequestedAt !== null && $now - $this->shutdownRequestedAt >= 1);
                 $this->shutdownRequestedAt ??= $now;
                 $this->shutdownByRequest = true;
+                $announced = $this->shutdownRequested;
                 $this->shutdownRequested = true;
                 $this->completionPipeline?->requestStop();
+                if (!$announced) {
+                    // Another logger may be in the middle of a write here, so it hears of the stop only at its end.
+                    $context = ['worker_id' => $this->workerId];
+                    $this->console !== null ? ($this->console)('worker.shutdown_requested', $context, 'info')
+                        : ($this->logger instanceof ConsoleLogger ? $this->logger->info('worker.shutdown_requested', $context) : null);
+                }
             });
         }
     }
@@ -8193,6 +8216,9 @@ final class Worker
             $this->taskObservation?->outcome($outcome);
         }
         $this->logger->log($level, $event, $context);
+        if ($this->console !== null) {
+            ($this->console)($event, $context, $level);
+        }
         if ($this->diagnosticListener !== null) {
             ($this->diagnosticListener)($event, $context);
         }

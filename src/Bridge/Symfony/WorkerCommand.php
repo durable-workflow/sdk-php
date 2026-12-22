@@ -7,10 +7,12 @@ namespace DurableWorkflow\Bridge\Symfony;
 use DurableWorkflow\Bridge\FrameworkRuntimeException;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Bridge\WorkerRunLimits;
+use DurableWorkflow\ConsoleLogger;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Throwable;
 
@@ -47,6 +49,13 @@ final class WorkerCommand extends Command
                 OutputFormatter::escape(implode(', ', $contracts['workflows'])),
                 OutputFormatter::escape(implode(', ', $contracts['activities'])),
             ));
+            $errors = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
+            $console = new ConsoleLogger(static function (string $line) use ($errors): void {
+                $errors->writeln(OutputFormatter::escape($line));
+            });
+            $worker->showMessagesOn(static function (string $event, array $context, string $level) use ($console): void {
+                $console->log($level, $event, $context);
+            });
             $worker->run($this->pollTimeout($input->getOption('poll-timeout')), ...$limits);
 
             return self::SUCCESS;

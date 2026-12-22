@@ -21,6 +21,7 @@ next:
 | `WorkflowEntryArgumentsMismatch` | Recorded start input cannot bind to the entry method, before its body runs. The workflow task is refused and the run remains recoverable. | Restore a compatible entry method, inspect the task and use run-scoped repair. |
 | `WorkflowFailed` | The execution closed as failed. | Surface the recorded failure to the caller. |
 | `WorkflowTimedOut` | A Server deadline closed the run. | Start a new workflow only if business policy permits. |
+| `WorkflowStillRunning` | The client stopped waiting for the result. The run goes on. It extends `WorkflowTimedOut`. | Read the reason in its message, for example a missing worker. Call `result()` again to wait longer. |
 | `WorkflowCancelled` | The run closed as Cancelled, after terminal cancellation or successful cooperative cleanup. | Inspect the cancellation lifecycle and cleanup outcome. |
 | `WorkflowTerminated` | Termination closed the run immediately. | Do not expect workflow-code cleanup after termination. |
 
@@ -242,6 +243,8 @@ reconciliation.
 ```php
 try {
     $result = $handle->result(timeoutSeconds: 60);
+} catch (WorkflowStillRunning $waiting) {
+    checkAgainLater($handle->workflowId);
 } catch (WorkflowTimedOut $failure) {
     reportDeadline($failure);
 } catch (WorkflowFailed $failure) {
@@ -249,7 +252,7 @@ try {
 }
 ```
 
-A client-side wait timeout is not proof that the workflow failed; describe the handle or wait again. A workflow terminal timeout is durable Server state.
+`WorkflowStillRunning` comes from the client, whose own waiting time is over: the workflow hasn't failed. `WorkflowTimedOut` comes from the Server, which closed the run. Catch `WorkflowStillRunning` first, because it extends `WorkflowTimedOut`.
 
 ## Treat nondeterminism as a deployment incident
 

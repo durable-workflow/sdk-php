@@ -546,9 +546,21 @@ Run one process per container or a bounded number under systemd, Supervisor, Kub
 
 <div class="warning"><strong>Do not daemonize in a web request</strong><p>Workers need a real process lifecycle. Start them through your platform's process supervisor, not a controller, queue callback, or request shutdown hook.</p></div>
 
+### When you need a second worker process
+
+A worker process does one task at a time. While it runs a long activity, every other task on its queue waits: other workflows, signals, updates and queries. Start another process with the same command as soon as an activity takes longer than others may wait:
+
+```bash
+php worker.php
+```
+
+Under Supervisor, set `numprocs`, for example to 4. Under Kubernetes, raise `replicas`. With `enableCooperativeCancellation: true`, run at least two processes: one of them has to be free to tell a waiting workflow about its cancellation.
+
+If the long activities would fill every process, give them a task queue and workers of their own.
+
 ### Errors that end the process
 
-Some errors end a PHP process, and no code can catch them: running out of memory, `exit()` or `die()` in a handler, a crash in an extension, or the system killing the process. The worker can't report the task it held. The Server notices when the task's lease or timeout ends, and gives the task to a worker again.
+Some errors end a PHP process, and no code can catch them: running out of memory, `exit()` or `die()` in a handler, a crash in an extension, or the system killing the process. The worker can't report the task it held. The Server notices when the task's lease or timeout ends. It then gives a workflow task to a worker again, and an activity if its retry policy has attempts left. Without a retry policy, the activity fails.
 
 So run every worker under a supervisor that always starts it again. With systemd:
 
@@ -664,5 +676,7 @@ Construct the worker with `stopOnStaleRegistration: true` to stop instead and
 let your supervisor restart it.
 
 ## Observe worker health
+
+On the command line, a worker prints one line when it's ready, with the Server, the namespace, the task queue and the registered types. After that it prints warnings, errors and one line for each task that failed, on standard error. It prints nothing for a task that worked. Pass your own `logger` to replace this output, or a `Psr\Log\NullLogger` to turn it off.
 
 Use Server visibility to verify registration freshness, build compatibility, and queue depth. Treat “the process exists” and “the worker is admitted and polling” as different health checks.
