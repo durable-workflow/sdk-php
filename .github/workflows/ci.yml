@@ -1464,8 +1464,8 @@ jobs:
       DURABLE_WORKFLOW_COOPERATIVE_QUALIFICATION: '1'
       DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION: '1'
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      NATIVE_VERSION: '3.61.0'
-      NATIVE_IMAGE: ghcr.io/durable-workflow/server@sha256:d69a0c6436dfe56e074d9cc214ab2492cd19792145b0a4c09261da6f0e58f37e
+      NATIVE_VERSION: '3.74.0'
+      NATIVE_IMAGE: ghcr.io/durable-workflow/server@sha256:ab0ee33d50f426e328b998ba6d1dd33452319bb39a587b95fe8c7087d571742b
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -1656,8 +1656,8 @@ jobs:
     env:
       SCOPE_RUNTIME_PREFIX: php-native-scope-${{ github.run_id }}-${{ github.run_attempt }}
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      SCOPES_VERSION: '3.61.0'
-      SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:d69a0c6436dfe56e074d9cc214ab2492cd19792145b0a4c09261da6f0e58f37e
+      SCOPES_VERSION: '3.74.0'
+      SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:ab0ee33d50f426e328b998ba6d1dd33452319bb39a587b95fe8c7087d571742b
       PRE_SCOPES_VERSION: '3.57.0'
       PRE_SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:50e353f1dc3b243867200b2573fffe047c2b567655e2dc2e57d8ab94175fd3ac
     steps:
@@ -1762,15 +1762,15 @@ jobs:
         run: docker rm --force --volumes "$SCOPE_RUNTIME_PREFIX-scopes" "$SCOPE_RUNTIME_PREFIX-pre-scopes" || true
 
   native-parity-integration:
-    name: Connected Native 3.70.1 parity
+    name: Connected Native 3.74.0 parity
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       PARITY_RUNTIME: php-native-parity-${{ github.run_id }}-${{ github.run_attempt }}
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      PARITY_VERSION: '3.70.1'
-      PARITY_IMAGE: ghcr.io/durable-workflow/server@sha256:e1d6ed124c982e038e32a179469e358a3a574de6a02327c7d241fef336671823
+      PARITY_VERSION: '3.74.0'
+      PARITY_IMAGE: ghcr.io/durable-workflow/server@sha256:ab0ee33d50f426e328b998ba6d1dd33452319bb39a587b95fe8c7087d571742b
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:

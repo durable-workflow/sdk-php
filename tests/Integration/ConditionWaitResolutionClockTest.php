@@ -140,7 +140,7 @@ final class ConditionWaitResolutionClockTest extends TestCase
         $deadline = microtime(true) + 45;
         while ($task === null && microtime(true) < $deadline) {
             // Registering again keeps this protocol-level worker fresh between polls.
-            $this->client->registerWorker($worker, $queue, ['tests.condition-clock.signal'], [],
+            $registration = $this->client->registerWorker($worker, $queue, ['tests.condition-clock.signal'], [],
                 [ConditionWaitResolutionClock::CAPABILITY, 'durable_history_replay'], buildId: self::BUILD,
                 workflowDefinitionFingerprints: ['tests.condition-clock.signal' => WorkflowDefinitionFingerprint::forHandler(
                     'tests.condition-clock.signal', HandlerDefinition::shared(self::signalWorkflow()))]);
@@ -171,7 +171,7 @@ final class ConditionWaitResolutionClockTest extends TestCase
         // A bare confirmation (server#1424 rule 1). A Native without rule 6 refuses it
         // with the validation shape the SDK falls back from (rule 10), recording nothing.
         [$status, $reply] = $this->rawCompletion($taskId, ['lease_owner' => $owner, 'workflow_task_attempt' => $attempt,
-            'commands' => [], ConditionWaitResolutionClock::WAIT_FIELD => $waitId]);
+            'registration_token' => $registration['registration_token'] ?? null, 'commands' => [], ConditionWaitResolutionClock::WAIT_FIELD => $waitId]);
         if ($status === 422) {
             self::assertSame('validation_failed', $reply['reason'] ?? null, json_encode($reply));
             self::assertArrayHasKey('commands', $reply['errors'] ?? []);
