@@ -63,18 +63,25 @@ when it intentionally overrides the Laravel defaults.
 
 ## Run a first workflow in a new Laravel app
 
-Create a Laravel app, install the SDK, and start the development runtime. The
-Artisan worker needs PHP's `pcntl` extension.
+You need PHP 8.2 or newer with the `pcntl` extension and Laravel's own extensions, and Composer. On Windows, use WSL 2.
+
+Create a Laravel app and install the SDK:
 
 ```bash
-laravel new durable-greeting
+composer create-project laravel/laravel durable-greeting
 cd durable-greeting
 {{ release.composerCommand }}
+```
+
+Install `dw`, the Durable Workflow command line tool, and start a development Server with it. Leave it running:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+curl -fsSL https://durable-workflow.com/install.sh | sh
 dw server:start-dev
 ```
 
-Leave `dw` running. In another terminal, save this class as
-`app/Workflows/GreetingWorkflow.php`.
+Save the workflow as `app/Workflows/GreetingWorkflow.php`. It decides what happens, step by step:
 
 ```php
 <?php
@@ -89,13 +96,37 @@ final class GreetingWorkflow
     #[Workflow('laravel.greeting')]
     public function run(WorkflowContext $context, string $name): string
     {
+        return $context->activity('laravel.greet', [$name], [
+            'start_to_close_timeout' => 10, // seconds for one attempt
+            'retry_policy' => ['max_attempts' => 3],
+        ]);
+    }
+}
+```
+
+Save the activity as `app/Activities/GreetingActivity.php`. An activity does the real work, such as sending a mail or calling another service:
+
+```php
+<?php
+
+namespace App\Activities;
+
+use DurableWorkflow\Attribute\Activity;
+use DurableWorkflow\Worker\ActivityContext;
+
+final class GreetingActivity
+{
+    #[Activity('laravel.greet')]
+    public function greet(ActivityContext $context, string $name): string
+    {
         return "Hello, {$name}!";
     }
 }
 ```
 
-Add a command to `routes/console.php` to start the workflow with Laravel's client
-and read the persisted result.
+Give every activity both options: `start_to_close_timeout` says how long one attempt may take, and `retry_policy` how often it's tried. Without them, an activity whose worker is killed fails after 5 minutes and isn't tried again.
+
+Add this command to the end of `routes/console.php`. It starts the workflow and waits for the result:
 
 ```php
 Artisan::command('app:greet {name}', function (): void {
@@ -105,11 +136,27 @@ Artisan::command('app:greet {name}', function (): void {
 });
 ```
 
-On SDK 3.46.0, run `php artisan vendor:publish --tag=durable-workflow-config`
-once to enable discovery. Start `php artisan durable-workflow:work` and wait for
-`Registered and polling`. In another terminal, run `php artisan app:greet Ada`.
-The command prints `Hello, Ada!`. A fresh app using `APP_ENV=local` can connect
-to the default loopback runtime without setting a Durable Workflow token.
+Start the worker in a second terminal, in the app's directory. It finds the classes in `app/Workflows` and `app/Activities` by itself:
+
+```bash
+php artisan durable-workflow:work
+```
+
+It prints `Registered and polling` when it's ready, and after that only problems, not every task. Start the workflow in a third terminal:
+
+```bash
+php artisan app:greet Ada
+```
+
+It prints `Hello, Ada!`. An app with `APP_ENV=local` connects to this development Server without a token.
+
+- **Restart the worker after you change a workflow or an activity.** It keeps the old code until then.
+- **You need this worker next to `queue:work`.** Workflows and activities don't use Laravel's queues, and `queue:work` doesn't run them.
+- **To see your runs in a browser,** start the Server [with Docker](/getting-started/first-workflow/#2-start-the-server) instead of `dw server:start-dev`. Waterline is then at `http://localhost:8080/waterline/`, with the token `dev-token`.
+
+### When you need a second worker process
+
+A worker process does one task at a time. While it runs a long activity, no other workflow, signal or update on its task queue goes on. Start a second one as soon as an activity takes longer than others may wait: run `php artisan durable-workflow:work` in another terminal too. In production, let Supervisor run several, for example with `numprocs=4`. See [Supervise the process](/build/workers/#supervise-the-process).
 
 ## Move an embedded application to service mode
 
@@ -347,69 +394,103 @@ still requires the cache. During local development, run
 `php artisan durable-workflow:clear` and restart any long-running PHP processes
 if an existing cache hides a newly added handler.
 
-Both handler classes are resolved from Laravel's container. Constructor
-injection is ordinary application code. Workflow and activity bodies use the
-straight-line v2 authoring model.
+Laravel's container creates both kinds of classes, so constructor injection works
+as usual. This example goes on with the app from
+[the first workflow](#run-a-first-workflow-in-a-new-laravel-app). Its workflow waits for an
+approval, for up to five minutes. Save it as
+`app/Workflows/ApprovedGreetingWorkflow.php`:
 
 ```php
-// app/Workflows/GreetingWorkflow.php
+<?php
+
 namespace App\Workflows;
 
-use App\GreetingPrefix;
 use DurableWorkflow\Attribute\Signal;
 use DurableWorkflow\Attribute\Workflow;
 use DurableWorkflow\Worker\WorkflowContext;
 
-final class GreetingWorkflow
+final class ApprovedGreetingWorkflow
 {
-    public function __construct(private GreetingPrefix $prefix) {}
-
-    #[Workflow('laravel.greeting')]
+    #[Workflow('laravel.approved-greeting')]
     public function run(WorkflowContext $context, string $name): string
     {
-        if ($this->prefix->value === '') {
-            throw new \LogicException('Greeting configuration is required.');
-        }
-
         $approved = $context->waitCondition(
             static fn (): bool => $context->signals('approve-greeting') !== [],
             key: 'greeting-approved',
             timeout: '5 minutes',
         );
-        if (!$approved) {
-            return 'Greeting approval timed out.';
+        if (! $approved) {
+            return 'Nobody approved the greeting in time.';
         }
 
-        return $context->activity('laravel.greet', [$name]);
+        return $context->activity('laravel.greet-formally', [$name], [
+            'start_to_close_timeout' => 10,
+            'retry_policy' => ['max_attempts' => 3],
+        ]);
     }
 
     #[Signal('approve-greeting')]
     public function approveGreeting(): void
     {
-        // The declaration is admitted by the worker; run() reads committed signal history.
+        // This only declares the signal. run() reads the signals that arrived.
     }
 }
 ```
+
+Save the activity as `app/Activities/FormalGreetingActivity.php`. Laravel injects its
+configuration:
 
 ```php
-// app/Activities/GreetingActivity.php
+<?php
+
 namespace App\Activities;
 
-use App\GreetingPrefix;
 use DurableWorkflow\Attribute\Activity;
 use DurableWorkflow\Worker\ActivityContext;
+use Illuminate\Contracts\Config\Repository;
 
-final class GreetingActivity
+final class FormalGreetingActivity
 {
-    public function __construct(private GreetingPrefix $prefix) {}
+    public function __construct(private Repository $config) {}
 
-    #[Activity('laravel.greet')]
+    #[Activity('laravel.greet-formally')]
     public function greet(ActivityContext $context, string $name): string
     {
-        return "{$this->prefix->value}, {$name}";
+        return "Dear {$name}, welcome to {$this->config->get('app.name')}.";
     }
 }
 ```
+
+Add two commands to the end of `routes/console.php`. The first one starts the workflow and
+doesn't wait for it. The second one sends the signal and prints the result:
+
+```php
+Artisan::command('app:request-greeting {id} {name}', function (): void {
+    app(\DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface::class)->start(
+        \App\Workflows\ApprovedGreetingWorkflow::class,
+        [$this->argument('name')],
+        workflowId: $this->argument('id'),
+    );
+    $this->line('Waiting for approval.');
+});
+
+Artisan::command('app:approve-greeting {id}', function (): void {
+    $handle = app(\DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface::class)
+        ->handle(\App\Workflows\ApprovedGreetingWorkflow::class, $this->argument('id'));
+    $handle->signal('approve-greeting');
+    $this->line($handle->result(15));
+});
+```
+
+Restart the worker, then run both commands:
+
+```bash
+php artisan app:request-greeting greeting-1 Ada
+php artisan app:approve-greeting greeting-1
+```
+
+The second command prints `Dear Ada, welcome to Laravel.` Each workflow ID works once, so
+use `greeting-2` for the next try.
 
 ### Choose an explicit list of classes
 
@@ -544,7 +625,7 @@ $fake->assertWorkflowStarted(
 );
 ```
 
-Use `WorkerTestHarness` with the container-built worker when a test needs to
+Use [`DurableWorkflow\Testing\WorkerTestHarness`](/build/testing/) with the container-built worker when a test needs to
 drive committed forward-failure and compensation history. Use the client fake
 for application-level starts, handles, and result assertions.
 
@@ -571,6 +652,11 @@ configured service class's `#[Workflow]` method and uses the configured task
 queue. Controllers, commands, listeners, and queued jobs stay class-shaped:
 
 ```php
+<?php
+// app/Actions/StartGreeting.php
+
+namespace App\Actions;
+
 use App\Workflows\GreetingWorkflow;
 use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClientInterface;
 
@@ -609,7 +695,7 @@ handle types:
 $handle = $this->workflows->start(GreetingWorkflow::class, [$name]);
 ```
 
-Pass `WorkflowStartOptions` when an
+Pass `DurableWorkflow\Bridge\Laravel\WorkflowStartOptions` when an
 application needs a queue override, timeouts, duplicate policy, memo, search
 attributes, priority, fairness, or build ID. The SDK leaves run and execution
 timeouts unset by default, so the runtime applies any namespace limits.
@@ -624,12 +710,9 @@ until the first client operation, so Laravel can discover services during
 worker-only Artisan bootstrap. Direct `Client` injection validates the
 application credential as soon as Laravel resolves it.
 
-Expose that injected action through an ordinary application command:
+Expose that injected action through a command in `routes/console.php`:
 
 ```php
-// routes/console.php
-use Illuminate\Support\Facades\Artisan;
-
 Artisan::command('app:start-greeting {id} {name}', function (): void {
     $this->line(app(\App\Actions\StartGreeting::class)(
         $this->argument('id'),

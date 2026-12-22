@@ -35,6 +35,7 @@ use DurableWorkflow\Exception\WorkflowFailed;
 use DurableWorkflow\Exception\WorkflowTerminated;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
+use DurableWorkflow\Exception\WorkflowStillRunning;
 use DurableWorkflow\Exception\WorkflowTimedOut;
 use DurableWorkflow\Exception\TimeoutCleanupNotSupported;
 use DurableWorkflow\Model\ClusterInfo;
@@ -47,6 +48,7 @@ use DurableWorkflow\Model\SearchAttributeCollection;
 use DurableWorkflow\Model\SearchAttributeDefinition;
 use DurableWorkflow\Model\ServiceOperationDescription;
 use DurableWorkflow\Model\ServiceOperationOptions;
+use DurableWorkflow\Model\WaitReason;
 use DurableWorkflow\Model\WorkflowExecution;
 use DurableWorkflow\Model\WorkflowPage;
 use DurableWorkflow\Model\WorkflowVersionUsagePage;
@@ -63,6 +65,7 @@ use DurableWorkflow\Metrics\MetricsRoutes;
 use DurableWorkflow\Metrics\NoopMetricsRecorder;
 use DurableWorkflow\Failure\ActivityFailureCauses;
 use DurableWorkflow\Exception\ActivityFailureCause;
+use DurableWorkflow\Transport\FailureMessage;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Transport\RawJsonTransport;
 use DurableWorkflow\Worker\PortableReplayHistory;
@@ -103,6 +106,7 @@ use DurableWorkflow\Worker\SdkBehaviorFlags;
 use DurableWorkflow\Transport\PollTransport;
 use DurableWorkflow\Exception\PaginationException;
 use InvalidArgumentException;
+use Psr\Log\LoggerInterface;
 
 /** Synchronous control-plane and worker-plane client for the standalone server. */
 final class Client implements WorkflowClientWithOptionalTimeouts
@@ -136,6 +140,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private const TASK_COMPLETION_SUFFIX = '/complete';
 
     private readonly string $baseUri;
+    private readonly LoggerInterface $logger;
     private readonly ?Authentication $authentication;
     private readonly Transport $transport;
     private readonly PayloadCodec $codec;
@@ -244,7 +249,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?MetricsRecorder $metrics = null,
         ?PayloadProtection $payloadProtection = null,
         public readonly bool $avroJson = false,
+        ?LoggerInterface $logger = null,
     ) {
+        $this->logger = $logger ?? ConsoleLogger::fallback();
         foreach (['token' => $token, 'controlToken' => $controlToken, 'workerToken' => $workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, $setting);
         }
@@ -2037,6 +2044,14 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         );
     }
 
+    /**
+     * Wait for a run's result.
+     *
+     * After 5 and after 30 seconds, and shortly before the timeout, the client asks the Server whether a worker can
+     * take the run's next task. If none can, it logs a warning, and the timeout error says why the run waits.
+     *
+     * @throws WorkflowStillRunning when the run is still open after `$timeoutSeconds`
+     */
     public function workflowResult(
         string $workflowId,
         ?string $selectedRunId = null,
@@ -2044,7 +2059,13 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         float $pollIntervalSeconds = 0.5,
         bool $followCurrentRun = true,
     ): mixed {
-        $deadline = microtime(true) + $timeoutSeconds;
+        $started = microtime(true);
+        $deadline = $started + $timeoutSeconds;
+        $lastQuestion = $deadline - ($timeoutSeconds < 5 ? $timeoutSeconds / 5 : 1);
+        $questions = array_filter([$started + 5, $started + 30], static fn (float $at): bool => $at < $lastQuestion);
+        $questions = $timeoutSeconds > 0 ? [...$questions, $lastQuestion] : [];
+        $delay = 0.05;
+        $waitReason = null;
         do {
             $runId = $followCurrentRun ? null : $selectedRunId;
             $path = '/workflows/'.$this->segment($workflowId);
@@ -2068,10 +2089,40 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 return $this->terminalResult($workflowId, $runId, $status, $execution);
             }
             if (microtime(true) >= $deadline) {
-                throw new WorkflowTimedOut("Workflow {$workflowId} was not terminal after {$timeoutSeconds} seconds.");
+                throw new WorkflowStillRunning("Workflow {$workflowId} was not terminal after {$timeoutSeconds} seconds"
+                    .($waitReason === null ? '.' : ": {$waitReason}"));
             }
-            usleep(max(1, (int) ($pollIntervalSeconds * 1_000_000)));
+            if ($questions !== [] && microtime(true) >= $questions[0]) {
+                $asked = array_shift($questions);
+                $waitReason = $this->waitReason($execution->raw);
+                if ($waitReason !== null && $asked !== $lastQuestion) {
+                    $this->logger->warning("workflow \"{$workflowId}\" waits: {$waitReason}");
+                }
+                continue;
+            }
+            $now = microtime(true);
+            $pause = min($delay, $pollIntervalSeconds, ($questions[0] ?? $deadline) - $now, $deadline - $now);
+            usleep(max(1, (int) ($pause * 1_000_000)));
+            $delay = min($delay * 1.5, max($pollIntervalSeconds, 0.05));
         } while (true);
+    }
+
+    /**
+     * A hint only: whatever goes wrong here must not disturb the wait.
+     *
+     * @param array<string, mixed> $run
+     */
+    private function waitReason(array $run): ?string
+    {
+        if (!is_string($run['task_queue'] ?? null)) {
+            return null;
+        }
+        try {
+            return WaitReason::describe($run, $this->request('GET', '/task-queues/'.$this->segment($run['task_queue']), false,
+                budget: $this->transport instanceof BoundedTransport && $this->transport->supportsBoundedRequests() ? new RequestBudget(5) : null));
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     public function startServiceOperation(
@@ -4715,6 +4766,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $copy;
     }
 
+    /** @internal The Server's address without credentials. */
+    public function displayUrl(): string
+    {
+        return FailureMessage::displayUrl($this->baseUri);
+    }
+
     /** @internal @param \Closure(int): ?string $message */
     public function withTransportFailureMessage(\Closure $message): self
     {
@@ -4733,9 +4790,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     {
         $startedAt = hrtime(true);
         try {
-            if ($worker && $this->boundedWorkerRequests) {
+            if ($worker ? $this->boundedWorkerRequests : $budget !== null) {
                 if (!$this->transport instanceof BoundedTransport || !$this->transport->supportsBoundedRequests()) {
-                    throw new InvalidArgumentException('The cooperative worker transport no longer supports bounded requests.');
+                    throw new InvalidArgumentException('The transport doesn\'t support bounded requests.');
                 }
 
                 return $this->transport->sendBounded($method, $this->baseUri.'/api'.$path, $headers, $body, $budget->remainingSeconds());
@@ -4996,7 +5053,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $reason = is_array($details) && isset($details['reason'])
                 && ($responseValidator === null || is_string($details['reason'])) ? (string) $details['reason'] : null;
             $status = $exception->status ?? 0;
-            $message = ($this->transportFailureMessage)?->__invoke($status) ?? $exception->getMessage();
+            $message = ($this->transportFailureMessage)?->__invoke($status) ?? FailureMessage::explain(
+                $exception->getMessage(), $status, $reason, $exception->transientConnectionFailure,
+                $this->baseUri, $this->namespace, $worker, $path, $sourceBody ?? null);
             if ($operation === 'query') {
                 throw new QueryFailed($message, $status, $reason, $details, $exception);
             }

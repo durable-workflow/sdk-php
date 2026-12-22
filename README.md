@@ -28,6 +28,10 @@ injection, commands, logging, and tests.
 composer require durable-workflow/sdk
 ```
 
+To run your first workflow, follow the
+[first workflow guide](https://php.durable-workflow.com/getting-started/first-workflow/).
+It starts a Server with Docker and takes a few minutes.
+
 The SDK requires PHP 8.1 or newer. It uses the official `apache/avro` package
 for portable payloads and accepts any PSR-18 HTTP client.
 
@@ -78,7 +82,10 @@ final class GreetingWorkflow
     #[Workflow('example.greeting')]
     public function run(WorkflowContext $context, string $name): array
     {
-        $greeting = $context->activity('example.greet', [$name]);
+        $greeting = $context->activity('example.greet', [$name], [
+            'start_to_close_timeout' => 10, // seconds for one attempt
+            'retry_policy' => ['max_attempts' => 3],
+        ]);
 
         return ['greeting' => $greeting];
     }
@@ -195,7 +202,7 @@ Custom HTTP clients or dynamic authentication require
 [`withActivityLeaseBootstrap()`](docs/sdk-reference.md#activity-runtime-lease-maintenance)
 so the independent process recreates their actual TLS and authentication settings.
 
-## Cooperative cancellation release candidate
+## Cooperative cancellation
 
 Cooperative requests let workflow code perform bounded, replayable cleanup.
 Use a Server that advertises protocol 1.20 and the required capabilities, set

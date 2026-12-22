@@ -110,7 +110,10 @@ final class FulfillOrderWorkflow
             return ['status' => 'timed_out'];
         }
 
-        return $context->activity('orders.reserve', [$orderId]);
+        return $context->activity('orders.reserve', [$orderId], [
+            'start_to_close_timeout' => 30, // seconds for one attempt
+            'retry_policy' => ['max_attempts' => 3],
+        ]);
     }
 
     #[Signal('orders.release')]

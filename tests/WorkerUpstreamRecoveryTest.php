@@ -32,7 +32,10 @@ final class WorkerUpstreamRecoveryTest extends TestCase
             self::assertSame($status, $exception->status);
             self::assertSame($transient, $exception->isTransientUpstreamFailure());
             self::assertFalse($exception->isTransientConnectionFailure());
-            self::assertSame("Server returned HTTP {$status}.", $exception->getMessage());
+            self::assertSame($status === 401
+                ? 'The Durable Workflow Server at https://server.example refused the token of this worker request (HTTP 401). '
+                    .'Check the workerToken or token argument of the Client.'
+                : "Server returned HTTP {$status}.", $exception->getMessage());
             self::assertNull($exception->details);
         }
     }

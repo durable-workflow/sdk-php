@@ -1,0 +1,569 @@
+{
+ "schema": "durable-workflow.conformance.patched/v1",
+ "about": "What `patched` and `deprecate_patch` do. `history` is what the worker gets with the task. `workflow` lists the workflow's steps: the timer right after a `patched` step belongs to the new code and runs only when that step returns true. `decisions` are the results of the `patched` calls in one execution of the workflow code, and `commands` is what the worker then sends.",
+ "cases": [
+  {
+   "name": "a new run takes the new code and records the marker",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    }
+   ],
+   "workflow": [
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 5
+    },
+    {
+     "timer": 1
+    }
+   ],
+   "decisions": [
+    true
+   ],
+   "commands": [
+    {
+     "type": "record_version_marker",
+     "change_id": "pause",
+     "version": 1,
+     "min_supported": -1,
+     "max_supported": 1
+    },
+    {
+     "type": "start_timer",
+     "delay_seconds": 5
+    }
+   ]
+  },
+  {
+   "name": "a run that passed the place before the change keeps the old code",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "TimerScheduled",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 1,
+      "timer_id": "timer-1",
+      "delay_seconds": 1,
+      "fire_at": "2026-12-22T12:00:01Z"
+     }
+    },
+    {
+     "type": "TimerFired",
+     "recorded_at": "2026-12-22T12:00:01Z",
+     "payload": {
+      "sequence": 1,
+      "timer_id": "timer-1",
+      "delay_seconds": 1,
+      "fire_at": "2026-12-22T12:00:01Z"
+     }
+    }
+   ],
+   "workflow": [
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 5
+    },
+    {
+     "timer": 1
+    },
+    {
+     "timer": 2
+    }
+   ],
+   "decisions": [
+    false
+   ],
+   "commands": [
+    {
+     "type": "start_timer",
+     "delay_seconds": 2
+    }
+   ]
+  },
+  {
+   "name": "a run that reaches the place after the change takes the new code",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "TimerScheduled",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 1,
+      "timer_id": "timer-1",
+      "delay_seconds": 1,
+      "fire_at": "2026-12-22T12:00:01Z"
+     }
+    },
+    {
+     "type": "TimerFired",
+     "recorded_at": "2026-12-22T12:00:01Z",
+     "payload": {
+      "sequence": 1,
+      "timer_id": "timer-1",
+      "delay_seconds": 1,
+      "fire_at": "2026-12-22T12:00:01Z"
+     }
+    }
+   ],
+   "workflow": [
+    {
+     "timer": 1
+    },
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 5
+    }
+   ],
+   "decisions": [
+    true
+   ],
+   "commands": [
+    {
+     "type": "record_version_marker",
+     "change_id": "pause",
+     "version": 1,
+     "min_supported": -1,
+     "max_supported": 1
+    },
+    {
+     "type": "start_timer",
+     "delay_seconds": 5
+    }
+   ]
+  },
+  {
+   "name": "a recorded marker decides on replay",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "VersionMarkerRecorded",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 1,
+      "change_id": "pause",
+      "version": 1,
+      "min_supported": -1,
+      "max_supported": 1
+     }
+    },
+    {
+     "type": "TimerScheduled",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 2,
+      "timer_id": "timer-2",
+      "delay_seconds": 5,
+      "fire_at": "2026-12-22T12:00:05Z"
+     }
+    },
+    {
+     "type": "TimerFired",
+     "recorded_at": "2026-12-22T12:00:05Z",
+     "payload": {
+      "sequence": 2,
+      "timer_id": "timer-2",
+      "delay_seconds": 5,
+      "fire_at": "2026-12-22T12:00:05Z"
+     }
+    }
+   ],
+   "workflow": [
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 5
+    },
+    {
+     "timer": 1
+    }
+   ],
+   "decisions": [
+    true
+   ],
+   "commands": [
+    {
+     "type": "start_timer",
+     "delay_seconds": 1
+    }
+   ]
+  },
+  {
+   "name": "a recorded marker of the old code decides on replay",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "VersionMarkerRecorded",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 1,
+      "change_id": "pause",
+      "version": -1,
+      "min_supported": -1,
+      "max_supported": 1
+     }
+    }
+   ],
+   "workflow": [
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 5
+    },
+    {
+     "timer": 1
+    }
+   ],
+   "decisions": [
+    false
+   ],
+   "commands": [
+    {
+     "type": "start_timer",
+     "delay_seconds": 1
+    }
+   ]
+  },
+  {
+   "name": "a second call with the same ID repeats the decision without a second marker",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    }
+   ],
+   "workflow": [
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 5
+    },
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 3
+    }
+   ],
+   "decisions": [
+    true
+   ],
+   "commands": [
+    {
+     "type": "record_version_marker",
+     "change_id": "pause",
+     "version": 1,
+     "min_supported": -1,
+     "max_supported": 1
+    },
+    {
+     "type": "start_timer",
+     "delay_seconds": 5
+    }
+   ]
+  },
+  {
+   "name": "the first decision holds after more history",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "VersionMarkerRecorded",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 1,
+      "change_id": "pause",
+      "version": 1,
+      "min_supported": -1,
+      "max_supported": 1
+     }
+    },
+    {
+     "type": "TimerScheduled",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 2,
+      "timer_id": "timer-2",
+      "delay_seconds": 5,
+      "fire_at": "2026-12-22T12:00:05Z"
+     }
+    },
+    {
+     "type": "TimerFired",
+     "recorded_at": "2026-12-22T12:00:05Z",
+     "payload": {
+      "sequence": 2,
+      "timer_id": "timer-2",
+      "delay_seconds": 5,
+      "fire_at": "2026-12-22T12:00:05Z"
+     }
+    }
+   ],
+   "workflow": [
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 5
+    },
+    {
+     "patched": "pause"
+    },
+    {
+     "timer": 3
+    }
+   ],
+   "decisions": [
+    true,
+    true
+   ],
+   "commands": [
+    {
+     "type": "start_timer",
+     "delay_seconds": 3
+    }
+   ]
+  },
+  {
+   "name": "two changes decide independently",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "VersionMarkerRecorded",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 1,
+      "change_id": "first",
+      "version": 1,
+      "min_supported": -1,
+      "max_supported": 1
+     }
+    },
+    {
+     "type": "TimerScheduled",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 2,
+      "timer_id": "timer-2",
+      "delay_seconds": 5,
+      "fire_at": "2026-12-22T12:00:05Z"
+     }
+    },
+    {
+     "type": "TimerFired",
+     "recorded_at": "2026-12-22T12:00:05Z",
+     "payload": {
+      "sequence": 2,
+      "timer_id": "timer-2",
+      "delay_seconds": 5,
+      "fire_at": "2026-12-22T12:00:05Z"
+     }
+    }
+   ],
+   "workflow": [
+    {
+     "patched": "first"
+    },
+    {
+     "timer": 5
+    },
+    {
+     "patched": "second"
+    },
+    {
+     "timer": 3
+    }
+   ],
+   "decisions": [
+    true,
+    true
+   ],
+   "commands": [
+    {
+     "type": "record_version_marker",
+     "change_id": "second",
+     "version": 1,
+     "min_supported": -1,
+     "max_supported": 1
+    },
+    {
+     "type": "start_timer",
+     "delay_seconds": 3
+    }
+   ]
+  },
+  {
+   "name": "a deprecated patch still records its marker in a new run",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    }
+   ],
+   "workflow": [
+    {
+     "deprecate_patch": "pause"
+    },
+    {
+     "timer": 5
+    }
+   ],
+   "decisions": [],
+   "commands": [
+    {
+     "type": "record_version_marker",
+     "change_id": "pause",
+     "version": 1,
+     "min_supported": -1,
+     "max_supported": 1
+    },
+    {
+     "type": "start_timer",
+     "delay_seconds": 5
+    }
+   ]
+  },
+  {
+   "name": "a deprecated patch reads the marker that the patch recorded",
+   "history": [
+    {
+     "type": "StartAccepted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "WorkflowStarted",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {}
+    },
+    {
+     "type": "VersionMarkerRecorded",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 1,
+      "change_id": "pause",
+      "version": 1,
+      "min_supported": -1,
+      "max_supported": 1
+     }
+    },
+    {
+     "type": "TimerScheduled",
+     "recorded_at": "2026-12-22T12:00:00Z",
+     "payload": {
+      "sequence": 2,
+      "timer_id": "timer-2",
+      "delay_seconds": 5,
+      "fire_at": "2026-12-22T12:00:05Z"
+     }
+    },
+    {
+     "type": "TimerFired",
+     "recorded_at": "2026-12-22T12:00:05Z",
+     "payload": {
+      "sequence": 2,
+      "timer_id": "timer-2",
+      "delay_seconds": 5,
+      "fire_at": "2026-12-22T12:00:05Z"
+     }
+    }
+   ],
+   "workflow": [
+    {
+     "deprecate_patch": "pause"
+    },
+    {
+     "timer": 5
+    }
+   ],
+   "decisions": [],
+   "commands": [
+    {
+     "type": "complete_workflow"
+    }
+   ]
+  }
+ ]
+}

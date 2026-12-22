@@ -8,10 +8,12 @@ use DurableWorkflow\Bridge\Event\WorkerDiagnosticEvent;
 use DurableWorkflow\Bridge\FrameworkRuntimeException;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Bridge\WorkerRunLimits;
+use DurableWorkflow\ConsoleLogger;
 use DurableWorkflow\Exception\ServerException;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Throwable;
 
 /** Runs a supervised service-mode worker from Artisan. */
@@ -76,6 +78,12 @@ final class WorkerCommand extends Command
                 ));
             });
             $this->components->info("Starting Durable Workflow worker on task queue {$worker->taskQueue}.");
+            $console = new ConsoleLogger(fn (string $line): mixed => $this->output->getErrorStyle()->writeln(OutputFormatter::escape($line)));
+            $worker->showMessagesOn(static function (string $event, array $context, string $level) use ($console): void {
+                if ($event !== 'worker.registered') { // shown above, with the credential role
+                    $console->log($level, $event, $context);
+                }
+            });
             $worker->run($timeout, ...$limits);
 
             return self::SUCCESS;

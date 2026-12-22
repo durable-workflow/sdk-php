@@ -13,10 +13,14 @@ use DurableWorkflow\Worker\WorkflowContext;
 
 final class GreeterWorkflow
 {
+    /** @return array{greeting: string} */
     #[Workflow('quickstart.php.greeter')]
     public function run(WorkflowContext $context, string $name): array
     {
-        $greeting = $context->activity('quickstart.php.greet', [$name]);
+        $greeting = $context->activity('quickstart.php.greet', [$name], [
+            'start_to_close_timeout' => 10, // seconds for one attempt
+            'retry_policy' => ['max_attempts' => 3],
+        ]);
 
         return ['greeting' => $greeting];
     }
