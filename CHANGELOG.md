@@ -17,8 +17,28 @@ project follows [Semantic Versioning](https://semver.org/).
   [examples for systemd, Supervisor and Kubernetes](https://php.durable-workflow.com/build/workers/#let-a-worker-stop-by-itself).
   Measured on Server 3.74.0 with 40 runs whose activities leak memory, at a
   `memory_limit` of 128 MB: with a limit of 80 MB, 8 processes ended with exit code
-  0, and no task was repeated. Without a limit, 4 processes crashed, and 4 runs had
-  to wait for their leases to end.
+  0, and no task was repeated. Without a limit, 4 processes crashed in the middle
+  of a task, and those 4 runs were still open after 50 seconds.
+- The Laravel and Symfony workers have a setting for cooperative cancellation:
+  `worker.cooperative_cancellation`, in Laravel also
+  `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION`. Without it, a cancelled run on
+  these workers closed without its cleanup. The default stays off. Run at least
+  two worker processes with it (#768). If your application has its own copy of
+  `config/durable-workflow.php`, add the key there.
+- With it, each activity runs in a child process. The bridges give that process
+  its own database connections, and in Laravel its own Redis connections. The new event
+  `DurableWorkflow\Bridge\Event\ActivityProcessStarted` lets you replace other
+  connections there.
+- `Worker::create()` accepts `enableCooperativeCancellation`, as the constructor
+  already did.
+
+### Fixed
+
+- With cooperative cancellation, `exit()` or a fatal error in an activity runs the
+  handler's shutdown functions, and never the destructors of objects that the
+  child process shares with the worker.
+- A cancelled workflow that cleans up and throws `WorkflowCancelled` again is logged
+  as `info`, no longer as `error`. The entry is still `worker.handler_failed`.
 
 ## [3.64.2] - 2026-12-22
 

@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Bridge\FrameworkRuntimeException;
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\Bridge\Symfony\InheritedConnections;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Tests\Support\FakeTransport;
@@ -61,6 +62,66 @@ final class FrameworkBridgeTest extends TestCase
         self::assertNull(ServiceConfiguration::fromArray($values + ['worker' => ['activity_continuation' => null]])->activityContinuation);
         self::assertFalse(ServiceConfiguration::fromArray($values + ['worker' => ['activity_continuation' => false]])->activityContinuation);
         self::assertTrue(ServiceConfiguration::fromArray($values + ['worker' => ['activity_continuation' => true]])->activityContinuation);
+    }
+
+    /** sdk-php#768 */
+    public function testCooperativeCancellationIsOffUntilItIsTurnedOn(): void
+    {
+        $values = ['endpoint' => 'https://server.example', 'task_queue' => 'php-workers'];
+        self::assertFalse(ServiceConfiguration::fromArray($values)->cooperativeCancellation);
+        self::assertTrue(ServiceConfiguration::fromArray($values + ['worker' => ['cooperative_cancellation' => true]])->cooperativeCancellation);
+    }
+
+    public function testAnActivityProcessSetsDoctrinesInheritedConnectionsAside(): void
+    {
+        $connection = static fn (bool $connected, array $params): object => new class($connected, $params) {
+            public int $closed = 0;
+            public ?object $native;
+
+            /** @param array<string, mixed> $params */
+            public function __construct(private readonly bool $connected, private readonly array $params)
+            {
+                $this->native = new \stdClass();
+            }
+
+            public function isConnected(): bool
+            {
+                return $this->connected;
+            }
+
+            /** @return array<string, mixed> */
+            public function getParams(): array
+            {
+                return $this->params;
+            }
+
+            public function getNativeConnection(): object
+            {
+                return $this->native ?? throw new \LogicException('Must not connect.');
+            }
+
+            public function close(): void
+            {
+                ++$this->closed;
+                $this->native = null;
+            }
+        };
+        [$open, $unused, $memory] = [$connection(true, []), $connection(false, []), $connection(true, ['memory' => true])];
+        $handle = \WeakReference::create($open->native);
+        InheritedConnections::replace(new class([$open, $unused, $memory]) {
+            /** @param list<object> $connections */
+            public function __construct(private readonly array $connections)
+            {
+            }
+
+            /** @return list<object> */
+            public function getConnections(): array
+            {
+                return $this->connections;
+            }
+        });
+        self::assertSame([1, 0, 0], [$open->closed, $unused->closed, $memory->closed]);
+        self::assertNotNull($handle->get(), 'Destroying the handle would close the connection for the worker too.');
     }
 
     public function testRoleSpecificClientsCannotSendTheOppositeScopedCredential(): void
@@ -256,6 +317,11 @@ final class FrameworkBridgeTest extends TestCase
                 'worker' => ['activity_continuation' => $value],
             ], 'worker.activity_continuation must be true, false or null'];
         }
+        foreach (['true', 1, []] as $index => $value) {
+            yield "non-boolean cooperative cancellation {$index}" => [[
+                'worker' => ['cooperative_cancellation' => $value],
+            ], 'worker.cooperative_cancellation must be true or false'];
+        }
         yield 'invalid handlers' => [['handlers' => ['']], 'Each Durable Workflow handler'];
         yield 'duplicate handlers' => [[
             'handlers' => [BridgeFixtureHandler::class, BridgeFixtureHandler::class],
@@ -338,6 +404,7 @@ final class FrameworkBridgeTest extends TestCase
         self::assertStringContainsString("env('DURABLE_WORKFLOW_RUNTIME_NAMESPACE'", $configuration);
         self::assertStringContainsString("env('DURABLE_WORKFLOW_TASK_QUEUE'", $configuration);
         self::assertStringContainsString("'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION')", $configuration);
+        self::assertStringContainsString("'cooperative_cancellation' => env('DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION', false)", $configuration);
         self::assertStringNotContainsString('DURABLE_WORKFLOW_ENDPOINT', $configuration);
         self::assertStringNotContainsString("'credentials' =>", $configuration);
     }

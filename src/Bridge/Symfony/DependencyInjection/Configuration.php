@@ -49,6 +49,8 @@ final class Configuration implements ConfigurationInterface
         $cacheChildren = $stickyCache->children();
         $cacheChildren->integerNode('capacity')->defaultValue(100)->min(1);
         $cacheChildren->integerNode('ttl_seconds')->defaultValue(300)->min(1)->max(3600);
+        $worker->children()->booleanNode('cooperative_cancellation')->defaultFalse()
+            ->info('Lets a cancelled workflow run its cleanup, and turns on cancellation scopes. Activities then run in a child process. Needs pcntl and posix.');
         $worker->children()->scalarNode('activity_continuation')
             ->defaultNull()
             ->info('Null uses activity continuation v2 only when the Server negotiates it. False keeps the ordinary activity completion.')

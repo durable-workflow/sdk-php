@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Bridge\Laravel;
 
+use DurableWorkflow\Bridge\Event\ActivityProcessStarted;
 use DurableWorkflow\Bridge\Event\WorkerDiagnosticEvent;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Client;
@@ -74,12 +75,18 @@ final class WorkerFactory
             stickyCacheCapacity: $this->configuration->stickyCacheCapacity,
             stickyCacheTtlSeconds: $this->configuration->stickyCacheTtlSeconds,
             telemetry: $this->telemetry,
+            enableCooperativeCancellation: $this->configuration->cooperativeCancellation,
             enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: array_map(fn (string $interceptor): object => $this->container->make($interceptor),
                 $this->configuration->interceptors),
             sessionCapabilities: $this->configuration->sessionCapabilities,
             maxConcurrentWorkerSessions: $this->configuration->maxConcurrentWorkerSessions,
         );
+
+        $worker->onActivityProcess(function (): void {
+            (new InheritedConnections($this->container))->replace();
+            $this->events?->dispatch(new ActivityProcessStarted());
+        });
 
         $handlers = [];
         foreach ($registered as $handler) {

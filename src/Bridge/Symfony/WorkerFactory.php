@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Bridge\Symfony;
 
+use DurableWorkflow\Bridge\Event\ActivityProcessStarted;
 use DurableWorkflow\Bridge\Event\WorkerDiagnosticEvent;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Client;
@@ -22,6 +23,7 @@ final class WorkerFactory
     /**
      * @param ServiceProviderInterface<object>|iterable<object> $handlers
      * @param iterable<WorkerInterceptor> $interceptors ordered; the first is outermost
+     * @param object|null $doctrine Doctrine's connection registry, when the application has one
      */
     public function __construct(
         private readonly ServiceConfiguration $configuration,
@@ -31,6 +33,7 @@ final class WorkerFactory
         private readonly ?EventDispatcherInterface $events = null,
         private readonly ?ExecutionTelemetry $telemetry = null,
         private readonly iterable $interceptors = [],
+        private readonly ?object $doctrine = null,
     ) {
     }
 
@@ -47,11 +50,19 @@ final class WorkerFactory
             stickyCacheCapacity: $this->configuration->stickyCacheCapacity,
             stickyCacheTtlSeconds: $this->configuration->stickyCacheTtlSeconds,
             telemetry: $this->telemetry,
+            enableCooperativeCancellation: $this->configuration->cooperativeCancellation,
             enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: $this->interceptors,
             sessionCapabilities: $this->configuration->sessionCapabilities,
             maxConcurrentWorkerSessions: $this->configuration->maxConcurrentWorkerSessions,
         );
+
+        $worker->onActivityProcess(function (): void {
+            if ($this->doctrine !== null) {
+                InheritedConnections::replace($this->doctrine);
+            }
+            $this->events?->dispatch(new ActivityProcessStarted());
+        });
 
         $handlers = [];
         if ($this->handlers instanceof ServiceProviderInterface) {

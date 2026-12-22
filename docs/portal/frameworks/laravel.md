@@ -448,6 +448,13 @@ These values survive `php artisan config:cache`. Expiry, eviction and worker
 replacement fetch authoritative history and replay it; a cache hit also replays
 the workflow. This cache does not retain live workflow execution or results.
 
+`worker.cooperative_cancellation` lets a cancelled workflow run its cleanup. The
+published configuration reads `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION`; the
+default is `false`. Run at least two worker processes with it. Each activity then
+runs in a child process with its own database and Redis connections. Read
+[Let a cancelled workflow clean up](/build/workers/#let-a-cancelled-workflow-clean-up)
+before you turn it on.
+
 `worker.activity_continuation` selects
 [activity continuations](/build/workers/#activity-continuations). The published
 configuration reads `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION`. Leave it unset to
