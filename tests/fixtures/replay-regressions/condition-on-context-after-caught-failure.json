@@ -1,0 +1,81 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-condition-on-context-after-caught-failure",
+  "protocol_version": "1.17",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.context-conditions",
+    "input": []
+  },
+  "history": [
+    {
+      "event_type": "ActivityFailed",
+      "payload": {
+        "sequence": 1,
+        "activity_type": "golden.first",
+        "message": "broken"
+      }
+    },
+    {
+      "event_type": "ConditionWaitOpened",
+      "payload": {
+        "sequence": 2,
+        "condition_wait_id": "condition:2",
+        "condition_wait_occurrence_id": "php:condition-wait:0",
+        "condition_key": "approve"
+      }
+    },
+    {
+      "event_type": "SignalReceived",
+      "payload": {
+        "signal_name": "approve",
+        "workflow_sequence": 2
+      }
+    },
+    {
+      "event_type": "ConditionWaitSatisfied",
+      "payload": {
+        "sequence": 2,
+        "condition_wait_id": "condition:2",
+        "condition_wait_occurrence_id": "php:condition-wait:0",
+        "condition_key": "approve"
+      }
+    },
+    {
+      "event_type": "ConditionWaitOpened",
+      "payload": {
+        "sequence": 3,
+        "condition_wait_id": "condition:3",
+        "condition_wait_occurrence_id": "php:condition-wait:1",
+        "condition_key": "late",
+        "timeout_seconds": 30
+      }
+    },
+    {
+      "event_type": "ConditionWaitTimedOut",
+      "payload": {
+        "sequence": 3,
+        "condition_wait_id": "condition:3",
+        "condition_wait_occurrence_id": "php:condition-wait:1",
+        "condition_key": "late",
+        "timeout_seconds": 30
+      }
+    }
+  ],
+  "expected": {
+    "retained_runs": 0,
+    "command_sequence": [
+      {
+        "type": "complete_workflow",
+        "result": {
+          "failed": true,
+          "approved": true,
+          "late": false
+        }
+      }
+    ]
+  }
+}

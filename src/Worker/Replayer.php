@@ -502,7 +502,7 @@ final class Replayer
         $versionDecisions = [];
         $this->lastExecution = $execution;
         try {
-            $suspended = $this->lastSuspended = $businessReplayClock->invoke($execution->start(...));
+            $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke($execution->start(...)));
         } catch (Throwable $failure) {
             throw self::historyPayloadFault($context) ?? $failure;
         }
@@ -3810,7 +3810,7 @@ final class Replayer
         $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         $clock->consume($step);
 
-        return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
+        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
     }
 
     /**
@@ -3822,7 +3822,7 @@ final class Replayer
     {
         $this->patchReplay?->resumeAt(-1);
 
-        return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
+        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
     }
 
     /**
@@ -3849,7 +3849,7 @@ final class Replayer
             $clock->consumeConditionResolution($step, $clock->recordedConditionResolution($step));
         }
 
-        return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
+        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
     }
 
     /**
@@ -3861,7 +3861,7 @@ final class Replayer
         $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         $clock->consume($step);
 
-        return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->throw($failure));
+        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->throw($failure)));
     }
 
     /** @param Fiber<mixed, mixed, mixed, mixed> $execution
@@ -3874,7 +3874,7 @@ final class Replayer
         }
         $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...));
 
-        return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->resume($value));
+        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
     }
 
     /** @param Fiber<mixed, mixed, mixed, mixed> $execution
@@ -3890,7 +3890,7 @@ final class Replayer
         }
         $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...), $order);
 
-        return $this->lastSuspended = $clock->invoke(static fn (): mixed => $execution->throw($failure));
+        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->throw($failure)));
     }
 
     /** @param array<string, mixed> $body

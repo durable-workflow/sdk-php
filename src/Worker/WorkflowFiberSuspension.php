@@ -15,7 +15,7 @@ final class WorkflowFiberSuspension
     public static function suspend(mixed $command): mixed
     {
         try {
-            return Fiber::suspend($command);
+            return Fiber::suspend(new SuspendedCommand($command));
         } catch (FiberError $error) {
             // PHP unwinds finally during disposal but exposes no closing-state
             // query. Only the native error from this call identifies teardown.
@@ -29,6 +29,12 @@ final class WorkflowFiberSuspension
 
             throw new WorkflowFiberDiscarded(previous: $error);
         }
+    }
+
+    /** What the workflow suspended with, from the return value of start(), resume() or throw(). */
+    public static function command(mixed $suspended): mixed
+    {
+        return $suspended instanceof SuspendedCommand ? $suspended->take() : $suspended;
     }
 
     /**

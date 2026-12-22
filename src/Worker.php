@@ -87,6 +87,7 @@ use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowClaimDeferred;
 use DurableWorkflow\Worker\WorkflowClaimRevoked;
 use DurableWorkflow\Worker\WorkflowContext;
+use DurableWorkflow\Worker\WorkflowFiberSuspension;
 use DurableWorkflow\Worker\WorkflowPollGrant;
 use DurableWorkflow\Worker\WorkflowEntryArguments;
 use DurableWorkflow\Worker\StickyWorkflowCache;
@@ -5855,7 +5856,7 @@ final class Worker
         array $arguments,
     ): mixed {
         $fiber = new \Fiber(static fn (): mixed => $validator($context, ...$arguments));
-        $suspended = $fiber->start();
+        $suspended = WorkflowFiberSuspension::command($fiber->start());
         if (!$fiber->isTerminated()) {
             throw new UpdateValidatorCommandRefused($workflowType, $updateName, get_debug_type($suspended));
         }
