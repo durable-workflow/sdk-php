@@ -1697,6 +1697,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * result of a completed update (including null), throws UpdateStillPending while the update
      * is still accepted, and throws UpdateFailed for a failed or rejected update, or for
      * 404 `update_not_found` (no retained update has that id, for example after pruning).
+     * While the Server is away, it goes on asking until the wait time is over, or for
+     * 5 minutes without one.
      * Needs a Server that advertises `update_outcome_reads` (native 3.6.0 and later).
      *
      * @throws UpdateStillPending
@@ -1751,23 +1753,27 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if (trim($updateId) === '') {
             throw new InvalidArgumentException('An update outcome read needs the update id.');
         }
+        $deadline = $waitTimeoutSeconds === null ? INF : microtime(true) + $waitTimeoutSeconds;
+        $waits = $waitFor === 'completed';
+        $subject = "update \"{$updateId}\" of workflow \"{$workflowId}\"";
         if ($this->updateOutcomeReadsSupported !== true) {
-            $this->updateOutcomeReadsSupported = ($this->clusterInfo()->capabilities['update_outcome_reads'] ?? null) === true;
+            $this->updateOutcomeReadsSupported = (($waits ? $this->outliveOutage($subject, $deadline, $this->clusterInfo(...)) : $this->clusterInfo())->capabilities['update_outcome_reads'] ?? null) === true;
         }
         if (!$this->updateOutcomeReadsSupported) {
             throw new \LogicException('This Server does not advertise update_outcome_reads, so an update outcome '
                 .'cannot be read by id. Call updateWorkflow() again with the same requestId instead.');
         }
         $path = '/workflows/'.$this->segment($workflowId).'/updates/'.$this->segment($updateId);
-        $query = $this->withoutNulls([
-            'wait_for' => $waitFor === 'completed' ? 'completed' : null,
-            'wait_timeout_seconds' => $waitTimeoutSeconds,
-        ]);
-        if ($query !== []) {
-            $path .= '?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986);
-        }
+        $read = function () use ($path, $waits, $waitTimeoutSeconds, $deadline): array {
+            $query = $this->withoutNulls([
+                'wait_for' => $waits ? 'completed' : null,
+                'wait_timeout_seconds' => $waitTimeoutSeconds === null ? null
+                    : max(min(1, $waitTimeoutSeconds), min($waitTimeoutSeconds, (int) ceil($deadline - microtime(true)))),
+            ]);
 
-        $receipt = $this->control('GET', $path, null, 'update');
+            return $this->control('GET', $query === [] ? $path : $path.'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986), null, 'update');
+        };
+        $receipt = $waits ? $this->outliveOutage($subject, $deadline, $read) : $read();
         $this->validateProtectedResult($receipt);
 
         return $receipt;
@@ -2078,7 +2084,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             }
             // Waiting for terminal status needs no input or output bytes.
             $execution = WorkflowExecution::fromArray(
-                $this->outliveOutage($workflowId, $deadline,
+                $this->outliveOutage("workflow \"{$workflowId}\"", $deadline,
                     fn (): array => $this->request('GET', $path, false, payloadPaths: static fn (array $response): array => [])),
                 $workflowId,
                 $runId,
@@ -2091,7 +2097,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     throw new WorkflowFailed("Workflow {$workflowId} reached a terminal state without a run ID.");
                 }
 
-                return $this->outliveOutage($workflowId, $deadline,
+                return $this->outliveOutage("workflow \"{$workflowId}\"", $deadline,
                     fn (): mixed => $this->terminalResult($workflowId, $runId, $status, $execution));
             }
             if (microtime(true) >= $deadline) {
@@ -2120,7 +2126,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @param \Closure(): T $read
      * @return T
      */
-    private function outliveOutage(string $workflowId, float $deadline, \Closure $read): mixed
+    private function outliveOutage(string $subject, float $deadline, \Closure $read): mixed
     {
         $since = microtime(true);
         // A wait without an end gives up when the Server has been away for five minutes.
@@ -2135,11 +2141,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 $now = microtime(true);
                 if ($now >= $deadline) {
                     throw $attempt === 1 ? $error : new ServerException(sprintf(
-                        'The Durable Workflow Server was away for %s while the client waited for workflow "%s". The workflow may still be running. Last error: %s',
-                        $now - $since < 1.5 ? 'a second' : round($now - $since).' seconds', $workflowId, $error->getMessage()), $error->status, $error->reason, $error->details, $error);
+                        'The Durable Workflow Server was away for %s while the client waited for %s. The workflow may still be running. Last error: %s',
+                        $now - $since < 1.5 ? 'a second' : round($now - $since).' seconds', $subject, $error->getMessage()), $error->status, $error->reason, $error->details, $error);
                 }
                 if ($attempt === 1) {
-                    $this->logger->warning("can't read workflow \"{$workflowId}\", trying again until the wait is over: {$error->getMessage()}");
+                    $this->logger->warning("can't read {$subject}, trying again until the wait is over: {$error->getMessage()}");
                 }
                 $pause = TransientFailure::delay($attempt, TransientFailure::retryAfterSeconds($error, $now));
                 usleep(max(1, (int) (min($pause, $deadline - $now) * 1_000_000)));
