@@ -509,6 +509,8 @@ final class Replayer
         $cancellationConsumed = false;
         $consumedScopeDeliveries = [];
         $consumedConditionTail = null;
+        /** @var ?array{step: array<string, mixed>, command: WorkflowCommand} $passedCondition */
+        $passedCondition = null;
 
         try {
             while (!$execution->isTerminated()) {
@@ -525,12 +527,40 @@ final class Replayer
                     }
                     $consumedConditionTail = null;
                 }
-                $conditionResult = $suspended instanceof WorkflowCommand && !isset($cancelledConditionSequences[$nextSequence])
-                    ? $this->unrecordedConditionResult($suspended, $steps[$stepCursor] ?? null) : null;
+                $recordedStep = $steps[$stepCursor] ?? null;
+                if ($passedCondition !== null && $passedCondition['step']['sequence'] !== ($recordedStep['sequence'] ?? null)) {
+                    $passedCondition = null;
+                }
+                // A cancelled condition boundary belongs to this call unless the wait recorded there is a later call's.
+                $conditionResult = $suspended instanceof WorkflowCommand
+                    && (!isset($cancelledConditionSequences[$nextSequence])
+                        || ($recordedStep !== null && $recordedStep['sequence'] === $nextSequence
+                            && $recordedStep['shape'] === 'condition_wait' && !$this->recordsConditionCall($recordedStep, $suspended)))
+                    ? $this->unrecordedConditionResult($suspended, $recordedStep) : null;
                 if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
                     return $encodingFailure;
                 }
+                if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'all') {
+                    // A cancellation due here is delivered to the complete group, as its span records.
+                    $cancelled = !$context->isCancellationShielded() && ($recordedStep['sequence'] ?? null) !== $nextSequence
+                        && ((!$cancellationConsumed && $cancellation->request !== null)
+                            || (isset($scopeDeliveries[$nextSequence]) && !isset($consumedScopeDeliveries[$nextSequence]))
+                            || $committedScopes?->pendingRequestForScope($context->currentCancellationScopeId(), $scopes) !== null);
+                    $group = $cancelled ? $suspended
+                        : $this->withoutUnrecordedConditions($suspended, $steps, $stepCursor, $nextSequence, $strictSequences);
+                    if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
+                        return $encodingFailure;
+                    }
+                    if ($group->operations === []) {
+                        $passedCondition ??= $this->passedCondition($recordedStep, $suspended->leafDescriptors($nextSequence)[0]['operation']->command);
+                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $group->failurePolicy === ParallelGroupPolicies::SETTLE
+                            ? $group->settledResults([], []) : $group->nestedResults([]));
+                        continue;
+                    }
+                    $suspended = $group;
+                }
                 if ($conditionResult !== null) {
+                    $passedCondition ??= $this->passedCondition($recordedStep, $suspended);
                     $suspended = $this->resumeCondition($execution, $businessReplayClock, $conditionResult);
                     continue;
                 }
@@ -1047,6 +1077,7 @@ final class Replayer
                 }
                 if ($suspended->type === 'continue_as_new') {
                     $this->assertCancellationConsumed($cancellation, $cancellationConsumed);
+                    $this->assertPassedConditionClaimed($steps[$stepCursor] ?? null, $passedCondition);
                     $this->assertNoRemainingSteps($steps, $stepCursor, 'continue_as_new');
                     if ($recordedContinueAsNew !== null) {
                         $authored = $suspended->attributes['target_build'] ?? ContinueAsNewTargetBuild::Inherited->value;
@@ -1367,6 +1398,7 @@ final class Replayer
                 }
             }
         }
+        $this->assertPassedConditionClaimed($steps[$stepCursor] ?? null, $passedCondition);
         $this->assertNoRemainingSteps($steps, $stepCursor, 'complete_workflow');
         if ($recordedContinueAsNew !== null) {
             throw new NonDeterministicWorkflow('Workflow replay finished without its recorded continue-as-new.',
@@ -1392,8 +1424,7 @@ final class Replayer
     private function unrecordedConditionResult(WorkflowCommand $command, ?array $step): ?bool
     {
         if ($command->type !== 'open_condition_wait'
-            || ($step !== null && $step['shape'] === 'condition_wait'
-                && $step['condition_key'] === $this->stringValue($command->attributes['condition_key'] ?? null))) {
+            || ($step !== null && $step['shape'] === 'condition_wait' && $this->recordsConditionCall($step, $command))) {
             return null;
         }
 
@@ -1405,6 +1436,175 @@ final class Replayer
         }
 
         return ($command->attributes['timeout_seconds'] ?? null) === 0 ? false : null;
+    }
+
+    /**
+     * Whether a recorded condition wait is this authored call's own. Two calls
+     * can share a key, or have none, so an earlier call that was satisfied at
+     * once, and so recorded nothing, must not claim the wait a later call
+     * recorded (#771). The occurrence id names the call. Waits recorded before
+     * 3.9.3 have no id; there a different predicate fingerprint shows another
+     * call. A wait that shows neither stays this call's, and the compatibility
+     * check decides.
+     *
+     * @param array<string, mixed> $step
+     */
+    private function recordsConditionCall(array $step, WorkflowCommand $command): bool
+    {
+        if ($step['condition_key'] !== $this->stringValue($command->attributes['condition_key'] ?? null)) {
+            return false;
+        }
+        $recorded = $this->stepOccurrence($step);
+        $current = $this->stringValue($command->attributes['condition_wait_occurrence_id'] ?? null);
+        if ($recorded !== null) {
+            // Ordinals only grow, so a lower recorded one can't be a later call's.
+            return $current === null
+                || sscanf($recorded, 'php:condition-wait:%d', $recordedOrdinal) !== 1
+                || sscanf($current, 'php:condition-wait:%d', $currentOrdinal) !== 1
+                || $recordedOrdinal <= $currentOrdinal;
+        }
+        $fingerprint = $step['condition_definition_fingerprint'];
+
+        return $fingerprint === null || $command->conditionDefinitionMatches($fingerprint);
+    }
+
+    /**
+     * A group member whose condition holds when the group starts records
+     * nothing, like a sequential wait that holds. Left open, it would keep the
+     * group waiting for an input or its own timeout (#771).
+     *
+     * A group recorded by an earlier release has every member, and replays as it
+     * was recorded. For a recorded group with fewer members, the history names
+     * the members left out: a wait that was open may hold by now.
+     *
+     * @param list<array<string, mixed>> $steps
+     */
+    private function withoutUnrecordedConditions(
+        ParallelWorkflowCommand $group,
+        array $steps,
+        int $stepCursor,
+        int $nextSequence,
+        bool $strictSequences,
+    ): ParallelWorkflowCommand {
+        $first = $steps[$stepCursor] ?? null;
+        $base = !$strictSequences && $first !== null ? $first['sequence'] : $nextSequence;
+        $descriptors = $group->leafDescriptors($base);
+        $conditions = array_filter($descriptors,
+            static fn (array $leaf): bool => $leaf['operation']->command->type === 'open_condition_wait');
+        if ($conditions === [] || $this->recordsGroup($descriptors, $steps, $stepCursor)) {
+            return $group;
+        }
+
+        $held = null;
+        if ($first !== null) {
+            $held = $this->conditionsMissingFromGroup($descriptors, $steps, $stepCursor);
+            if ($held === null && count($conditions) !== count($descriptors)) {
+                return $group;
+            }
+        }
+        $omitted = [];
+        foreach ($held ?? $conditions as $offset => $leaf) {
+            if ($leaf['operation']->command->conditionSatisfied()) {
+                $omitted[$offset] = true;
+            } elseif ($first !== null) {
+                return $group;
+            }
+        }
+        if ($omitted === []) {
+            return $group;
+        }
+        $remaining = $group->withoutHeldConditions($omitted);
+
+        return $remaining->operations !== [] && $first !== null
+            && !$this->recordsGroup($remaining->leafDescriptors($base), $steps, $stepCursor) ? $group : $remaining;
+    }
+
+    /**
+     * Whether the next recorded steps are this group's members.
+     *
+     * @param list<array<string, mixed>> $descriptors
+     * @param list<array<string, mixed>> $steps
+     */
+    private function recordsGroup(array $descriptors, array $steps, int $stepCursor): bool
+    {
+        if (!isset($steps[$stepCursor])) {
+            return false;
+        }
+        foreach ($descriptors as $offset => $leaf) {
+            $step = $steps[$stepCursor + $offset] ?? null;
+            if ($step === null) {
+                break;
+            }
+            if (!$this->recordsGroupLeaf($step, $leaf['operation']->command)
+                || $step['parallel_path'] !== $leaf['group_path']) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** @param array<string, mixed> $step */
+    private function recordsGroupLeaf(array $step, WorkflowCommand $command): bool
+    {
+        return $step['shape'] === $command->historyShape
+            && ($command->type !== 'open_condition_wait' || $this->recordsConditionCall($step, $command));
+    }
+
+    /**
+     * The condition members a smaller recorded group leaves out, or null when
+     * the next recorded steps aren't this group's other members.
+     *
+     * @param list<array<string, mixed>> $descriptors
+     * @param list<array<string, mixed>> $steps
+     * @return ?array<int, array<string, mixed>>
+     */
+    private function conditionsMissingFromGroup(array $descriptors, array $steps, int $stepCursor): ?array
+    {
+        $size = $steps[$stepCursor]['parallel_path'][0]['parallel_group_size'] ?? null;
+        if (!is_int($size) || $size >= count($descriptors)) {
+            return null;
+        }
+        $missing = [];
+        $matched = 0;
+        foreach ($descriptors as $offset => $leaf) {
+            $command = $leaf['operation']->command;
+            $step = $matched < $size ? ($steps[$stepCursor + $matched] ?? null) : null;
+            if ($step !== null && $this->recordsGroupLeaf($step, $command)) {
+                ++$matched;
+            } elseif ($command->type === 'open_condition_wait') {
+                $missing[$offset] = $leaf;
+            } else {
+                return null;
+            }
+        }
+
+        return $matched === $size && $missing !== [] ? $missing : null;
+    }
+
+    /**
+     * @param ?array<string, mixed> $step
+     * @return ?array{step: array<string, mixed>, command: WorkflowCommand}
+     */
+    private function passedCondition(?array $step, WorkflowCommand $command): ?array
+    {
+        return $step !== null && $step['shape'] === 'condition_wait'
+            && $step['condition_key'] === $this->stringValue($command->attributes['condition_key'] ?? null)
+                ? ['step' => $step, 'command' => $command] : null;
+    }
+
+    /**
+     * A satisfied call passed over a recorded wait with its key, and no later
+     * call claimed that wait. Report how the wait differs from the call.
+     *
+     * @param ?array<string, mixed> $step
+     * @param ?array{step: array<string, mixed>, command: WorkflowCommand} $passed
+     */
+    private function assertPassedConditionClaimed(?array $step, ?array $passed): void
+    {
+        if ($step !== null && $passed !== null && $step['sequence'] === $passed['step']['sequence']) {
+            $this->assertConditionWaitCompatible($passed['step'], $passed['command']);
+        }
     }
 
     /** @param list<array<string, mixed>> $history */

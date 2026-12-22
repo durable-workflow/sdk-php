@@ -6,6 +6,42 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A `waitCondition()` that already holds, or that has a zero timeout, records
+  nothing. When a later wait with the same key, or also without a key, was then
+  recorded, replay took that wait for the first call's and failed with
+  `Condition wait occurrence changed` or `Condition wait predicate fingerprint
+  changed`, and the run stayed open (sdk-php#771). Replay now compares the
+  wait's occurrence ID as well as its key, and for waits recorded before 3.9.3,
+  which have no ID, its predicate fingerprint. A wait before an `all()` group of
+  waits is fixed too.
+- A wait inside `all()` that already holds when the group starts now resolves to
+  `true` and records nothing (sdk-php#771). It was recorded as open, and nothing
+  checked it again until a message arrived or its own timeout ended, so the
+  group kept waiting or the wait returned `false`. This happened with any keys.
+- Histories recorded by earlier releases replay as they were recorded. Where a
+  grouped wait that already held has timed out, it stays `false`, and the run
+  continues from there.
+
+What to do about open runs, after upgrading every worker on the task queue:
+
+- **A run whose workflow task failed with one of the two messages above** needs a
+  repair: `POST /api/workflows/{id}/repair`. A new signal also continues it.
+- **A run waiting on an `all()` group whose other members have finished** has an
+  open wait that already held. It isn't blocked, so a repair answers
+  `repair_not_needed`. It continues at the next signal that its workflow
+  declares.
+- **The same run when its workflow declares no signals** can't be continued, and
+  a redrive is refused. Terminate it and start the work again with a new
+  workflow ID.
+- **A run with a `ConditionWaitTimedOut` event for a grouped wait whose condition
+  held when the group started** went on with `false`. It isn't stuck. Check
+  whether its result is still right.
+
+A run started on this release can't replay on an earlier one once it has recorded
+a group without a wait that already held.
+
 ### Changed
 
 - The Laravel adoption contract (`docs/laravel-adoption-contract.json`) moves to
