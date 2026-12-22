@@ -1,30 +1,23 @@
 ---
 layout: layout.njk
 layoutType: home
-title: PHP workflows that keep going
+title: Durable workflows in PHP
 description: Build, test, deploy, and operate durable PHP workflows with first-party paths for plain PHP, Laravel, Symfony, and self-hosted Server.
 ---
 <section class="hero">
   <div class="hero-grid">
     <div>
-      <div class="release-kicker">{{ release.sdkChannelLabel }}</div>
-      <h1>Work that keeps going. <em>Even when PHP stops.</em></h1>
-      <p class="hero-copy">Run durable PHP workflows and activities against the standalone Durable Workflow Server, in plain PHP or inside a Laravel application.</p>
+      <div class="release-kicker">{{ release.sdkChannelLabel }} · PHP {{ release.phpVersion }} or newer</div>
+      <h1>Durable workflows in PHP.</h1>
+      <p class="hero-copy">Write a process with many steps as ordinary PHP. After a crash, a deploy or a three-day wait, it carries on where it stopped.</p>
       <div class="hero-actions">
-        <a class="button primary" href="/getting-started/first-workflow/">First workflow <span aria-hidden="true">→</span></a>
-        <a class="button secondary" href="/frameworks/laravel/">Laravel integration</a>
+        <a class="button primary" href="/getting-started/first-workflow/">Run your first workflow <span aria-hidden="true">→</span></a>
+        <a class="button secondary" href="/api/">API reference</a>
       </div>
     </div>
-    <div>
-      <div class="code-stage hero-terminal" aria-label="Quickstart commands">
-        <div class="code-stage__bar"><span>first-workflow</span><button class="copy-button" type="button">Copy</button></div>
-        <pre><code>{{ release.composerCommand }}
-env -u DURABLE_WORKFLOW_CLIENT_TOKEN \
-  php worker.php &amp;
-env -u DURABLE_WORKFLOW_WORKER_TOKEN \
-  php client.php</code></pre>
-      </div>
-      <p class="terminal-note">After <a href="/getting-started/first-workflow/">configuring the runtime and saving the example files</a>.</p>
+    <div class="hero-example">
+      {% homepageExample "order.php" %}
+      <div class="code-stage"><div class="code-stage__bar"><span>Install</span><button class="copy-button" type="button">Copy</button></div><pre><code>{{ release.composerCommand }}</code></pre></div>
     </div>
   </div>
 </section>
