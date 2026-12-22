@@ -227,19 +227,17 @@ remains present and draining.
 2. Put attributed service-mode classes in `app/Workflows` and
    `app/Activities`, then qualify them with the Laravel fake shown below.
 
-3. Provision a Server namespace. Set its runtime URI, namespace, and
-   task queue, then cache configuration and the discovered handlers:
+3. Provision a Server namespace. Set its runtime URI, namespace, task queue and
+   token, then cache configuration and the discovered handlers. The token doesn't
+   go into the cache:
 
    ```bash
    export DURABLE_WORKFLOW_SERVER_URL='https://runtime.example'
    export DURABLE_WORKFLOW_NAMESPACE='orders'
    export DURABLE_WORKFLOW_TASK_QUEUE='orders-service'
+   export DURABLE_WORKFLOW_AUTH_TOKEN='the-token-of-your-server'
 
-   env -u DURABLE_WORKFLOW_AUTH_TOKEN \
-     -u DURABLE_WORKFLOW_TOKEN \
-     -u DURABLE_WORKFLOW_CLIENT_TOKEN \
-     -u DURABLE_WORKFLOW_WORKER_TOKEN \
-     php artisan optimize
+   php artisan optimize
    ```
 
 4. Confirm the worker's PHP has `ext-pcntl`. The Artisan worker refuses to
@@ -257,18 +255,19 @@ remains present and draining.
    the extension is loaded but the check fails, remove the `pcntl_*` functions
    from `disable_functions` for the worker's PHP configuration.
 
-5. Start the worker with only its worker credential. Start one canary through
-   the injected application client with only its client credential:
+5. Start the worker:
 
    ```bash
-   env -u DURABLE_WORKFLOW_CLIENT_TOKEN \
-     DURABLE_WORKFLOW_WORKER_TOKEN="$WORKER_SECRET" \
-     php artisan durable-workflow:work
-
-   env -u DURABLE_WORKFLOW_WORKER_TOKEN \
-     DURABLE_WORKFLOW_CLIENT_TOKEN="$CLIENT_SECRET" \
-     php artisan app:start-greeting greeting-canary Ada
+   php artisan durable-workflow:work
    ```
+
+   Start one workflow as a test, in a second terminal with the same settings:
+
+   ```bash
+   php artisan app:start-greeting greeting-canary Ada
+   ```
+
+   For production, use [separate tokens](#separate-tokens-in-production).
 
 6. Drain v1 or maintain an explicit ID-to-runtime routing table. Switch starts,
    signals, queries, and updates together; then inspect the service-mode result.
@@ -845,11 +844,15 @@ worker. The recipe records its runtime/tool images and qualification outcomes.
 
 HTTP workers submit and inspect workflows. Run `durable-workflow:work` in its
 own process with `ext-pcntl` loaded; Server owns durable state, timers
-and task leases. The HTTP processes do not need `ext-pcntl`. Keep
-each process's endpoint, namespace and credential authority fixed, and pass
-client and worker credentials only to their respective roles outside cached
-configuration. The CLI worker's history cache retains history and still replays
-workflow instructions.
+and task leases. The HTTP processes do not need `ext-pcntl`. The CLI worker's
+history cache retains history and still replays workflow instructions.
+
+### Separate tokens in production
+
+Give the web application only `DURABLE_WORKFLOW_CLIENT_TOKEN` and the worker process only
+`DURABLE_WORKFLOW_WORKER_TOKEN`, each in the environment of its own process, for example in the
+unit file or the container's secrets. Each token can then do only what its process needs. Read
+[Authentication](/operate/authentication/#separate-client-and-worker-credentials).
 
 ## Qualification boundary
 

@@ -45,7 +45,7 @@ durable_workflow:
     worker_token: '%env(default::DURABLE_WORKFLOW_WORKER_TOKEN)%'
 ```
 
-Use a bare self-hosted Server origin. Inject the control token only into application processes and the worker token only into the Console worker. A local Server can instead use one `credentials.token` value sourced from `DURABLE_WORKFLOW_AUTH_TOKEN`. These are the canonical names every first-party SDK reads; the Bundle uses whatever values this configuration passes it.
+Use a bare self-hosted Server origin. For a Server with one token, set only `credentials.token: '%env(DURABLE_WORKFLOW_AUTH_TOKEN)%'` instead of the two. These are the canonical names every first-party SDK reads; the Bundle uses whatever values this configuration passes it.
 
 Set optional `durable_workflow.request_timeout_seconds: 5.0` for the application
 control client. Omitting it uses the SDK's 60-second total HTTP request deadline.
@@ -165,9 +165,7 @@ Deploy the bridge branch first, then raise the maximum in a later worker build. 
 php bin/console debug:container DurableWorkflow\\WorkflowClientInterface
 php bin/console debug:container --tag=durable_workflow.handler
 
-env -u DURABLE_WORKFLOW_CLIENT_TOKEN \
-  DURABLE_WORKFLOW_WORKER_TOKEN="$WORKER_SECRET" \
-  php bin/console durable-workflow:worker
+php bin/console durable-workflow:worker
 ```
 
 <div class="outcome"><strong>Framework checkpoint</strong><p>The container lists attributed handler services, and the command reports the configured task queue before it polls. The command requires <code>ext-pcntl</code> so signals always enter the managed shutdown path.</p></div>
@@ -185,6 +183,8 @@ killasgroup=true
 stopsignal=TERM
 stopwaitsecs=45
 ```
+
+**Separate tokens in production.** Give the web application only `DURABLE_WORKFLOW_CLIENT_TOKEN` and the worker process only `DURABLE_WORKFLOW_WORKER_TOKEN`, each in the environment of its own process. Each token can then do only what its process needs. Read [Authentication](/operate/authentication/#separate-client-and-worker-credentials).
 
 With `autorestart=true`, the worker can also [stop by itself](/build/workers/#let-a-worker-stop-by-itself) after a number of tasks (`--max-tasks`), after a time (`--max-time`) or at a memory limit (`--memory`).
 
