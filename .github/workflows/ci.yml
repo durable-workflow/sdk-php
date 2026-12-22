@@ -1474,9 +1474,35 @@ jobs:
   # 1.20, cooperative_cancellation and activity_cancellation_acknowledgement,
   # so every scenario runs, including those that needed the old source
   # overlay.
+  # The connected lanes run on a pull request only when it can change what they test.
+  connected-changes:
+    name: Select the connected lanes
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      affected: ${{ steps.changes.outputs.affected }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Look for changes to the worker, scopes, shields or shutdown
+        id: changes
+        run: |
+          set -euo pipefail
+          # The checkout is the merge commit. Its first parent is the target branch.
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          affected=false
+          if grep -E '^(src/(Worker|Transport|Exception|Model)/|src/(Worker|Client|WorkflowHandle)\.php$|composer\.json$|tests/Integration/|scripts/ci/connected-|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+            affected=true
+          fi
+          echo "affected=$affected" | tee -a "$GITHUB_OUTPUT"
+
   cooperative-integration:
     name: Connected cooperative cancellation
-    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) }}
+    needs: connected-changes
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1670,7 +1696,8 @@ jobs:
   # from the historical Server stack, through the same hardened PHP runner.
   native-scope-integration:
     name: Connected Native scope cancellation
-    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) }}
+    needs: connected-changes
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1783,7 +1810,8 @@ jobs:
 
   native-parity-integration:
     name: Connected Native 3.74.0 parity
-    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) }}
+    needs: connected-changes
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1920,6 +1948,7 @@ jobs:
       - docs
       - package-smoke
       - example-lock-audit
+      - connected-changes
       - cooperative-integration
       - native-scope-integration
       - native-parity-integration
@@ -1960,8 +1989,13 @@ jobs:
           test "$DOCS_RESULT" = success
           test "$PACKAGE_RESULT" = success
           test "$EXAMPLE_LOCK_AUDIT_RESULT" = success
+      - name: Require the selection of the connected lanes
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          CONNECTED_CHANGES_RESULT: ${{ needs.connected-changes.result }}
+        run: test "$CONNECTED_CHANGES_RESULT" = success
       - name: Require requested connected qualification
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true' }}
         env:
           CONNECTED_RESULT: ${{ needs.cooperative-integration.result }}
           SCOPE_RESULT: ${{ needs.native-scope-integration.result }}
