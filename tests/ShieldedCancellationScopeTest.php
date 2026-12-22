@@ -74,6 +74,19 @@ final class ShieldedCancellationScopeTest extends TestCase
         self::assertSame([], $late->commands);
     }
 
+    public function testAShieldInsideAScopeStillHoldsTheScopesOwnCancellationBack(): void
+    {
+        ['history' => $history, 'workflow' => $recorded] = json_decode((string) file_get_contents(
+            __DIR__.'/fixtures/shielded-scopes/scope-of-a-held-shield.json'), true, flags: JSON_THROW_ON_ERROR);
+        $workflow = static fn (WorkflowContext $context): string => NativeShieldedScopeScenario::workflow($context, 'held');
+
+        // The step in the shield is still running, so nothing is delivered yet.
+        $waiting = $this->replay($workflow, array_slice($history, 0, 7), $recorded['task']);
+        self::assertNull($waiting->cancellationScopeDelivery);
+        self::assertSame([], $waiting->commands);
+        self::assertSame(['complete_workflow'], array_column($this->replay($workflow, $history, $recorded['task'])->commands, 'type'));
+    }
+
     public function testARunThatAnEarlierWorkerCancelledStillReplays(): void
     {
         // The earlier worker requested the scope's cancellation too, and never delivered it.
