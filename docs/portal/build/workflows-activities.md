@@ -633,6 +633,12 @@ $context->activity('order.notify', [$orderId]);
   `worker.handler_failed` with "Scope delivery authority could not be proved on
   the original claim" for every attempt. End such a run with
   `terminateWorkflow()`; its remaining cleanup doesn't run.
+- A scope that is opened inside a shield can still be cancelled with its own
+  `cancel()`. The shield holds back only what comes from outside it: the run's
+  cancellation and that of a scope around the shield. Workers before 3.65.1 held
+  back the inner scope's own cancellation too.
+- After the run's cancellation was delivered, the Server opens no new scope.
+  Write that cleanup without one, for example with activity timeouts.
 - Run cancellation (`requestCancellation()`) still reaches every unshielded
   scope. Scopes belong to one run: a continued run starts with none.
 - Local activities cannot join a scope. Create them outside the scope.
