@@ -12,6 +12,7 @@ use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\CancellationContext;
+use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use LogicException;
@@ -192,6 +193,34 @@ final class CancellationScopeWorkerTest extends TestCase
         self::assertSame('the run was cancelled', (new AvroPayloadCodec())->decodeEnvelope($transport->completions[0]['commands'][0]['result']));
     }
 
+    /** sdk-php#823: the Server accepts a scope's request only in a completion, and creates a task only for a scope's first one. */
+    #[DataProvider('requestsBeforeAnOpening')]
+    public function test_a_scope_request_before_another_opening_ends_the_task(int $count, array $completed, array $failures): void
+    {
+        $transport = new ScopeWorkerTransport(self::fixture(), $count);
+        $transport->capabilities = ['cancellation_scopes' => CancellationScopeExecutionTest::DESCRIPTOR];
+        $worker = self::worker($transport);
+        $worker->registerWorkflow('scoped', static fn (WorkflowContext $context): mixed => $context->cancellationScope(
+            static fn (): mixed => $context->cancellationScope(static fn (CancellationScope $scope): mixed => $context->cancellationShield(
+                static function () use ($context, $scope): void {
+                    $context->sideEffect(static fn (): string => 'before');
+                    $scope->cancel('stop');
+                    $context->cancellationScope(static fn (): mixed => $context->sleep(60));
+                }))));
+        $worker->run(0);
+
+        self::assertSame($completed, array_map(static fn (array $body): array => array_column($body['commands'], 'type'), $transport->completions));
+        self::assertSame($failures, array_map(static fn (array $body): string => strtok($body['failure']['message'], ',') ?: '', $transport->failures));
+        self::assertSame([], array_intersect(array_column($transport->requests, 'phase'), ['checkpoint', 'open']));
+    }
+
+    public static function requestsBeforeAnOpening(): iterable
+    {
+        yield 'first request' => [4, [['record_side_effect', 'request_scope_cancellation']], []];
+        yield 'repeated request' => [5, [], ['PHP workflow task execution failed: cancellation_scope_repeated_request: the workflow cancelled '
+            .'a scope again and then opened a scope or started a local activity in the same workflow task. Remove the second cancel()']];
+    }
+
     public function test_scope_opt_in_requires_explicit_cooperative_worker_authority(): void
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -262,6 +291,8 @@ final class ScopeWorkerTransport implements BoundedTransport
     public array $failures = [];
     public ?string $loseReply = null;
     public ?string $fault = null;
+    /** @var array<string, mixed> What the Server advertises when the worker registers. */
+    public array $capabilities = [];
     /** Whether the run's cancellation is requested while the scope's is being delivered. */
     public bool $cancelsRun = false;
     public int $historyCount = 0;
@@ -290,7 +321,9 @@ final class ScopeWorkerTransport implements BoundedTransport
         if (str_ends_with($uri, '/cluster/info')) {
             return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
-        if ($phase === 'register') { return ['registered' => true]; }
+        if ($phase === 'register') {
+            return ['registered' => true, ...($this->capabilities === [] ? [] : ['server_capabilities' => $this->capabilities])];
+        }
         if (str_contains($uri, '/worker/registrations/')) {
             return ['worker_id' => 'replacement-owner', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
         }

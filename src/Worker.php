@@ -4266,7 +4266,7 @@ final class Worker
                         if ($claim['checkpointed']) {
                             throw new WorkflowClaimAborted('Scope prefix did not advance past its original canonical checkpoint.');
                         }
-                        $history = $this->completionInsteadOf($task, $replay, fn (): array => $this->checkpointPreparedLocalPrefix($task, $replay->commands, $intent->boundary->sequence,
+                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix($task, $replay->commands, $intent->boundary->sequence,
                             scopePrefix: true, budget: $claim['budget'], conditionClockConfirmation: $replay->conditionWaitResolutionClockWaitId));
                         if ($history instanceof ReplayResult) {
                             return $history;
@@ -4305,7 +4305,7 @@ final class Worker
                 }
                 try {
                     if ($replay->commands !== []) {
-                        $history = $this->completionInsteadOf($task, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
+                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
                             $task, $replay->commands, $opening->sequence, scopePrefix: true,
                             conditionClockConfirmation: $replay->conditionWaitResolutionClockWaitId));
                         if ($history instanceof ReplayResult) {
@@ -4330,7 +4330,7 @@ final class Worker
             }
             if ($replay->preparedLocalActivityGroup !== null) {
                 try {
-                    $history = $this->completionInsteadOf($task, $replay,
+                    $history = $this->completionInsteadOf($task, $history, $replay,
                         fn (): array => $this->executePreparedLocalActivityGroup($task, $history, $replay));
                     if ($history instanceof ReplayResult) {
                         return $history;
@@ -4343,7 +4343,7 @@ final class Worker
             }
             if ($replay->preparedLocalActivity !== null) {
                 try {
-                    $history = $this->completionInsteadOf($task, $replay,
+                    $history = $this->completionInsteadOf($task, $history, $replay,
                         fn (): array => $this->executePreparedLocalActivity($task, $history, $replay));
                     if ($history instanceof ReplayResult) {
                         return $history;
@@ -4455,11 +4455,30 @@ final class Worker
      * far and the confirmation when Core requires completion first (.github#525).
      *
      * @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
      * @param callable(): list<array<string, mixed>> $operation
      * @return list<array<string, mixed>>|ReplayResult
      */
-    private function completionInsteadOf(array $task, ReplayResult $replay, callable $operation): array|ReplayResult
+    private function completionInsteadOf(array $task, array $history, ReplayResult $replay, callable $operation): array|ReplayResult
     {
+        $requested = array_column(array_filter($replay->commands,
+            static fn (array $command): bool => $command['type'] === 'request_scope_cancellation'), 'scope_id');
+        if ($requested !== []) {
+            // Only a completion can carry a scope's request. The Server then creates the task that delivers it (sdk-php#823).
+            foreach ($history as $event) {
+                if (($event['event_type'] ?? $event['type'] ?? null) === 'CancellationScopeRequested') {
+                    $requested = array_diff($requested, [$event['payload']['scope_id'] ?? null]);
+                }
+            }
+            if ($requested === []) {
+                // It creates none for a scope that already has a request, and the run would wait forever.
+                throw new WorkflowClaimAborted('cancellation_scope_repeated_request: the workflow cancelled a scope again and then opened a scope '
+                    .'or started a local activity in the same workflow task. Remove the second cancel(), or run an activity after it.');
+            }
+
+            return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits,
+                conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
+        }
         try {
             return $operation();
         } catch (ConditionClockCompletionRequired $required) {

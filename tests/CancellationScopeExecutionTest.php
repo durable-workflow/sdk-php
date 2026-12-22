@@ -19,7 +19,7 @@ use PHPUnit\Framework\TestCase;
 /** Native cancellation scope execution, server cancellation_scopes v1 (sdk-php#702). */
 final class CancellationScopeExecutionTest extends TestCase
 {
-    private const DESCRIPTOR = [
+    public const DESCRIPTOR = [
         'supported' => true, 'version' => 1, 'minimum_protocol_version' => '1.20',
         'worker_capability' => 'cooperative_cancellation', 'request_command' => 'request_scope_cancellation',
         'routes' => ['open', 'checkpoint', 'prepare', 'deliver'],
