@@ -6,6 +6,7 @@ on:
     branches: [main]
   schedule:
     # The connected lanes alone, against the pinned Server (sdk-php#786).
+    # connected-lanes-report.yml keeps an issue open while they fail.
     - cron: '41 8 * * *'
   workflow_dispatch:
     inputs:
@@ -1950,29 +1951,3 @@ jobs:
           test "$CONNECTED_RESULT" = success
           test "$SCOPE_RESULT" = success
           test "$PARITY_RESULT" = success
-
-  connected-report:
-    name: Report the nightly connected lanes
-    if: ${{ always() && github.event_name == 'schedule' && github.repository == 'durable-workflow/sdk-php' }}
-    needs:
-      - cooperative-integration
-      - native-scope-integration
-      - native-parity-integration
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
-        with:
-          persist-credentials: false
-      - name: Open, update or close the tracking issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULTS: >-
-            cooperative cancellation=${{ needs.cooperative-integration.result }},
-            scope cancellation=${{ needs.native-scope-integration.result }},
-            parity=${{ needs.native-parity-integration.result }}
-        run: bash scripts/ci/report-connected-lanes.sh
