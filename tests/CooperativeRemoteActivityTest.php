@@ -88,7 +88,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $entered = $this->directory.'/entered';
         $late = $this->directory.'/late';
         $pids = [];
-        $worker = $this->worker($transport, $pids);
+        $worker = $this->worker($transport, $pids, $reason === 'shutdown' ? 0.0 : null);
         $transport->onAcknowledgment = static function () use (&$pids): void {
             self::assertCount(2, $pids);
             foreach ($pids as $pid) { self::assertFalse(posix_kill($pid, 0), 'Receipt cannot precede actual process stop.'); }
@@ -126,6 +126,71 @@ final class CooperativeRemoteActivityTest extends TestCase
             self::assertGreaterThanOrEqual(1, $request['timeout']);
             self::assertLessThanOrEqual(5, $request['timeout']);
         }
+    }
+
+    /** @return iterable<string, array{list<float>, bool, ?float, bool}> when signals arrive, whether every process gets them, the time limit, whether the activity finishes */
+    public static function stopSignals(): iterable
+    {
+        yield 'one signal' => [[0.0], false, null, true];
+        yield 'one signal to every process, as from systemd' => [[0.0], true, null, true];
+        yield 'one signal, delivered twice' => [[0.0, 0.2], true, null, true];
+        yield 'a second signal' => [[0.0, 1.2], false, null, false];
+        yield 'a time limit' => [[0.0], false, 1.0, false];
+        yield 'a time limit that is long enough' => [[0.0], false, 30.0, true];
+    }
+
+    /**
+     * A worker that is asked to stop finishes its running activity (sdk-php#831).
+     *
+     * @param list<float> $signals
+     */
+    #[DataProvider('stopSignals')]
+    public function testAStoppingWorkerFinishesItsActivity(array $signals, bool $everyProcess, ?float $limit, bool $finishes): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $entered = $this->directory.'/entered';
+        $pids = [];
+        $worker = $this->worker($transport, $pids, $limit);
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered, $finishes): string {
+            file_put_contents($entered, 'entered');
+            for ($end = microtime(true) + ($finishes ? 2.5 : 20); microtime(true) < $end;) { usleep(20_000); }
+            return 'finished';
+        });
+        // The signals come from outside, while the worker waits for its activity.
+        $sender = pcntl_fork();
+        if ($sender === 0) {
+            $owner = posix_getppid();
+            for ($end = microtime(true) + 15; !is_file($entered) && microtime(true) < $end;) { usleep(10_000); }
+            $started = microtime(true);
+            foreach ($signals as $at) {
+                usleep((int) max(1, ($started + $at - microtime(true)) * 1e6));
+                $targets = [$owner];
+                foreach ($everyProcess ? (glob('/proc/[0-9]*/stat') ?: []) : [] as $file) {
+                    if (preg_match('/^(\d+) \(.*\) \S (\d+)/s', (string) @file_get_contents($file), $process) === 1
+                        && in_array((int) $process[2], $targets, true) && (int) $process[1] !== getmypid()) {
+                        $targets[] = (int) $process[1];
+                    }
+                }
+                foreach ($targets as $target) { posix_kill($target, SIGTERM); }
+            }
+            posix_kill(getmypid(), SIGKILL);
+        }
+        try {
+            $started = microtime(true);
+            $worker->run(0);
+        } finally {
+            pcntl_waitpid($sender, $status);
+            pcntl_signal(SIGTERM, SIG_DFL);
+            pcntl_signal(SIGINT, SIG_DFL);
+        }
+
+        self::assertFileExists($entered);
+        self::assertCount($finishes ? 1 : 0, $transport->completions);
+        self::assertSame([], $transport->failures);
+        self::assertSame($finishes ? [] : ['Worker shutdown abandoned its remote activity claim.'], $transport->aborts);
+        self::assertLessThan(10, microtime(true) - $started);
+        self::assertCount(1, array_filter($transport->requests, static fn (array $request): bool => str_ends_with($request['uri'], '/activity-tasks/poll')));
+        foreach ($pids as $pid) { self::assertFalse(posix_kill($pid, 0)); }
     }
 
     /** A status request without an answer doesn't stop the callback (sdk-php#773). */
@@ -624,10 +689,10 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertSame([], $transport->failures);
     }
 
-    private function worker(RemoteOwnerTransport $transport, array &$pids): Worker
+    private function worker(RemoteOwnerTransport $transport, array &$pids, ?float $shutdownTimeout = null): Worker
     {
         return new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true,
+            'queue', workerId: 'owner', enableCooperativeCancellation: true, shutdownTimeoutSeconds: $shutdownTimeout,
             diagnosticListener: static function (string $event, array $context) use (&$pids, $transport): void {
                 $transport->events[] = $event;
                 $transport->diagnostics[] = ['event' => $event, 'context' => $context];
@@ -746,6 +811,7 @@ final class RemoteOwnerTransport implements BoundedTransport
         }
         if (str_ends_with($uri, '/complete')) { $this->completions[] = $body; $this->refuse('completed'); return ['recorded' => true]; }
         if (str_ends_with($uri, '/fail')) { $this->failures[] = $body; $this->refuse('failed'); return ['recorded' => true]; }
+        if ($method === 'DELETE' && str_ends_with($uri, '/worker/registrations/owner')) { return ['worker_id' => 'owner', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0]; }
         throw new RuntimeException('Unexpected remote worker request: '.$uri);
     }
 }

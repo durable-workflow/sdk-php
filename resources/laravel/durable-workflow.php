@@ -69,6 +69,9 @@ return [
         // Lets a cancelled workflow run its cleanup, and turns on cancellation scopes. Each activity
         // then runs in a child process. Needs the pcntl and posix extensions.
         'cooperative_cancellation' => env('DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION', false),
+        // With cooperative cancellation: how many seconds a stopping worker lets its running activity
+        // go on. Then the activity ends and its retry policy applies. Null waits until it ends.
+        'shutdown_timeout_seconds' => env('DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT'),
         // Null uses activity continuation v2 only when the Server negotiates it. True also
         // falls back to v1. False keeps the ordinary activity completion.
         'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION'),
