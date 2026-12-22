@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Worker;
 
+use DateTimeImmutable;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
@@ -310,6 +311,7 @@ final class Replayer
      * @param array<string, mixed> $task
      * @param list<string> $localActivityCancellationPolicies
      * @param list<string>|null $stagedPatchIds Patch IDs from an acknowledged worker registration.
+     * @param ?DateTimeImmutable $now The time that decides whether a request held in a shield can still be delivered.
      */
     public function replay(
         callable $handler,
@@ -329,6 +331,7 @@ final class Replayer
         ?array $stagedPatchIds = null,
         bool $allowNewSideEffects = true,
         ?CancellationScopeCapability $cancellationScopes = null,
+        ?DateTimeImmutable $now = null,
     ): ReplayResult {
         if ($prepareLocalActivityGroups && !$prepareLocalActivities) {
             throw new LogicException('Prepared local groups require prepared local activity admission.');
@@ -389,7 +392,7 @@ final class Replayer
         // sdk-php#434: the applied-only signal marker is transparent to the
         // authored command sequence; only its position selects the view.
         // A wait its scope's fence cancelled raises the scope's cancellation wherever it is awaited.
-        $scopedWaitClock = static function () use (&$context): \DateTimeImmutable {
+        $scopedWaitClock = static function () use (&$context): DateTimeImmutable {
             /** @var WorkflowContext|null $workflow */
             $workflow = $context;
             if (!$workflow instanceof WorkflowContext) {
@@ -542,10 +545,10 @@ final class Replayer
                 }
                 if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'all') {
                     // A cancellation due here is delivered to the complete group, as its span records.
-                    $cancelled = !$context->isCancellationShielded() && ($recordedStep['sequence'] ?? null) !== $nextSequence
-                        && ((!$cancellationConsumed && $cancellation->request !== null)
+                    $cancelled = ($recordedStep['sequence'] ?? null) !== $nextSequence
+                        && ((!$cancellationConsumed && $cancellation->request !== null && !$context->isCancellationShielded())
                             || (isset($scopeDeliveries[$nextSequence]) && !isset($consumedScopeDeliveries[$nextSequence]))
-                            || $committedScopes?->pendingRequestForScope($context->currentCancellationScopeId(), $scopes) !== null);
+                            || $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor, $nextSequence, $now) !== null);
                     $group = $cancelled ? $suspended
                         : $this->withoutUnrecordedConditions($suspended, $steps, $stepCursor, $nextSequence, $strictSequences);
                     if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
@@ -584,7 +587,7 @@ final class Replayer
                     $boundary = $this->cancellationBoundary($suspended, $nextSequence, $stepsBySequence, $delivery->requestId, $delivery);
                     $activeScope = $context->currentCancellationScopeId();
                     if ($boundary != $delivery || !isset($scopeDelivery['states'][$activeScope])
-                        || $context->isCancellationShielded()) {
+                        || $context->isShieldedFrom($scopeDelivery['states'][$activeScope]['context']->rootScopeId)) {
                         throw new NonDeterministicWorkflow('Committed scope cancellation changed its authored call, membership or shielding.', $scopeSequence,
                             reason: 'cancellation_scope_boundary_mismatch');
                     }
@@ -618,8 +621,9 @@ final class Replayer
                     $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $delivered);
                     continue 2;
                 }
-                if ($prepareCancellationScopeDelivery && !$context->isCancellationShielded()) {
-                    $pending = $committedScopes->pendingRequestForScope($context->currentCancellationScopeId(), $scopes);
+                if ($prepareCancellationScopeDelivery) {
+                    $pending = $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor,
+                        $nextSequence + ($suspended instanceof ParallelWorkflowCommand ? count($suspended->leafDescriptors($nextSequence)) : ($suspended instanceof WorkflowCommand ? 1 : 0)), $now);
                     // A request this workflow authored is delivered only at an await after its own
                     // sequence: the calls before it had already run when it was requested.
                     if ($pending !== null && ($authoredScopeRequests[$pending['context']->requestId] ?? 0) >= $nextSequence) {
@@ -665,7 +669,7 @@ final class Replayer
                             return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
                                 cancellationScopeDelivery: new CancellationScopeDeliveryIntent($request, $boundary,
                                     $preparation['event']['id'] ?? null,
-                                    $preparation === null ? null : new \DateTimeImmutable($preparation['event']['payload']['authority_deadline_at'])),
+                                    $preparation === null ? null : new DateTimeImmutable($preparation['event']['payload']['authority_deadline_at'])),
                                 conditionWaitResolutionClockWaitId: $this->conditionClockConfirmation);
                         }
                     }
@@ -851,6 +855,11 @@ final class Replayer
                                 }
                                 if ($command->conditionSatisfied()) {
                                     $results[$offset] = true;
+                                    continue;
+                                }
+
+                                if ($cancellation->request !== null && $this->conditionStaysOpen($step, $task)) {
+                                    $pending = true;
                                     continue;
                                 }
 
@@ -1072,7 +1081,7 @@ final class Replayer
                     }
                     if ($step['shape'] !== 'cancellation_scope' || $step['sequence'] !== $nextSequence
                         || ($step['scope_parent'] ?? null) !== $suspended->attributes['parent_scope_id']
-                        || ($step['scope_shield'] ?? null) !== $suspended->attributes['shield_parent']) {
+                        || !in_array($step['scope_shield'] ?? null, [$suspended->attributes['shield_parent'], $suspended->attributes['authored_shield_parent']], true)) {
                         throw new NonDeterministicWorkflow('Authored scope opening, parent or shielding changed.', $nextSequence,
                             reason: 'cancellation_scope_opening_changed');
                     }
@@ -1268,6 +1277,9 @@ final class Replayer
                             continue;
                         }
 
+                        if ($cancellation->request !== null && $this->conditionStaysOpen($step, $task)) {
+                            return $this->result($commands, $context);
+                        }
                         if (($encodingFailure = $this->appendWorkflowCommand(
                             $commands,
                             $this->conditionReopen($suspended, $step, $history, $task),
@@ -1615,6 +1627,44 @@ final class Replayer
         }
     }
 
+    /**
+     * The accepted scope request due at this call. A shield holds back the requests from outside it, but not
+     * one for a scope opened inside it.
+     *
+     * Workers before 3.65.1 held that one back too and went on (sdk-php#814). A run that already recorded
+     * a step after this call keeps its outcome, and a later call gets the cancellation. If the scope's cleanup
+     * time is over, the Server takes no delivery any more (server#2054), so the run goes on as with those workers.
+     *
+     * @param list<array<string, mixed>> $steps
+     * @return array{context: ScopedCancellationContext, time: DateTimeImmutable, index: int}|null
+     */
+    private function pendingScopeRequest(
+        WorkflowContext $context,
+        ?CommittedCancellationScopeHistory $committedScopes,
+        CancellationScopeHistory $scopes,
+        array $steps,
+        int $stepCursor,
+        int $followingSequence,
+        ?DateTimeImmutable $now,
+    ): ?array {
+        $outermost = $context->outermostReachableScopeId();
+        if ($committedScopes === null || $outermost === null) {
+            return null;
+        }
+        $pending = $committedScopes->pendingRequestForScope($context->currentCancellationScopeId(), $scopes, $outermost);
+        if ($pending === null || !$context->isCancellationShielded()) {
+            return $pending;
+        }
+        if ($context->isShieldedFrom($pending['context']->rootScopeId)
+            || (count($steps) > $stepCursor && $steps[count($steps) - 1]['sequence'] >= $followingSequence)) {
+            return null;
+        }
+        $expired = $now !== null && $pending['context']->deadline() <= $now
+            && !isset($committedScopes->preparations[$pending['context']->scopeId]);
+
+        return $expired ? null : $pending;
+    }
+
     /** @param list<array<string, mixed>> $history */
     private function preparedLocalCall(
         WorkflowCommand $command,
@@ -1627,7 +1677,7 @@ final class Replayer
     ): PreparedLocalActivityCall {
         $command = self::withRecordedLocalTimeouts($command, $sequence, $history);
         if ($context->cancellationContext() instanceof ScopedCancellationContext) {
-            if (!$context->isCancellationShielded()) {
+            if (!$context->isShieldedFrom($context->currentCancellationScopeId())) {
                 throw new NonDeterministicWorkflow('Prepared scoped cleanup requires a shield after canonical delivery.', $sequence,
                     reason: 'local_activity_cleanup_authority_missing');
             }
@@ -1821,7 +1871,7 @@ final class Replayer
      * @param array<string, mixed> $task
      * @param list<array<string, mixed>> $history
      */
-    private function liveConditionResolution(array $step, array $task, array $history): \DateTimeImmutable|false|null
+    private function liveConditionResolution(array $step, array $task, array $history): DateTimeImmutable|false|null
     {
         $waitId = $this->stringValue($step['condition_wait_id'] ?? null);
         if ($waitId === null || ($step['resolution_clock_policy'] ?? false) !== true || !ConditionWaitResolutionClock::authoring($task)) {
@@ -2419,6 +2469,19 @@ final class Replayer
     }
 
     /**
+     * Whether a recorded wait stays open when a task ends without a command for it (sdk-php#815). Once the
+     * run's cancellation is requested, the Server refuses `open_condition_wait`. It ends an open wait only
+     * for a signal's task, and with the resolution clock policy not even then unless the task confirms it.
+     *
+     * @param array<string, mixed> $step
+     * @param array<string, mixed> $task
+     */
+    private function conditionStaysOpen(array $step, array $task): bool
+    {
+        return ($step['resolution_clock_policy'] ?? false) === true || ($task['resume_source_kind'] ?? null) !== 'workflow_signal';
+    }
+
+    /**
      * The command that reopens a recorded condition wait, bounded by the wait's
      * original deadline as embedded await($condition, $timeout) is. The Server
      * satisfies an open wait on any signal and starts a new timer from each
@@ -2476,7 +2539,7 @@ final class Replayer
         $command = $command->withRecordedConditionDefinition($step['condition_definition_fingerprint']);
         $timeout = $step['timeout_seconds'] ?? null;
         $openedAt = $step['opened_at'] ?? null;
-        if (!is_int($timeout) || !$openedAt instanceof \DateTimeImmutable) {
+        if (!is_int($timeout) || !$openedAt instanceof DateTimeImmutable) {
             return $command;
         }
         $now = null;
@@ -2496,7 +2559,7 @@ final class Replayer
     }
 
     /** @param mixed $event */
-    private function eventTime(mixed $event): ?\DateTimeImmutable
+    private function eventTime(mixed $event): ?DateTimeImmutable
     {
         $value = is_array($event) ? ($event['timestamp'] ?? $event['recorded_at'] ?? null) : null;
         // RFC 3339 with an explicit offset only: "now" or a zoneless time would
@@ -2506,7 +2569,7 @@ final class Replayer
             return null;
         }
         try {
-            return new \DateTimeImmutable($value);
+            return new DateTimeImmutable($value);
         } catch (\Exception) {
             return null;
         }
@@ -2632,7 +2695,7 @@ final class Replayer
      *     scope_shield?: bool,
      *     external_signal?: array{workflow_id: string, run_id: ?string, signal_name: string, arguments: string}
      * }>
-     * @param (Closure(): \DateTimeImmutable)|null $scopedWaitClock
+     * @param (Closure(): DateTimeImmutable)|null $scopedWaitClock
      */
     private function recordedSteps(array $history, bool $preserveConditionReopens, CancellationScopeHistory $scopes,
         ?Closure $scopedWaitClock = null): array
@@ -3321,7 +3384,7 @@ final class Replayer
      * {@see WorkflowCancelled} the delivery raises, with the scope's context.
      *
      * @param array<string, mixed> $payload
-     * @param (Closure(): \DateTimeImmutable)|null $clock
+     * @param (Closure(): DateTimeImmutable)|null $clock
      */
     private function scopedWaitCancellation(array $payload, int $sequence, ?Closure $clock): WorkflowCancelled
     {

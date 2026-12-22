@@ -4217,7 +4217,7 @@ final class Worker
                     allowScopedPreparedLocalActivities: $this->enableCancellationScopes && $this->enablePreparedLocalActivities,
                     allowContinueAsNewTargetBuild: $this->client->supportsContinueAsNewTargetBuild((string) ($task['lease_owner'] ?? $this->workerId)),
                     stagedPatchIds: $this->supportedPatchIds,
-                    cancellationScopes: $this->cancellationScopeCapability);
+                    cancellationScopes: $this->cancellationScopeCapability, now: new \DateTimeImmutable());
             } catch (CooperativeCancellationObserved) {
                 if (($confirmed = $this->replayer->conditionClockConfirmation()) !== null) {
                     return $this->confirmBeforeClaimBoundary($task, new ReplayResult([], conditionWaitResolutionClockWaitId: $confirmed),

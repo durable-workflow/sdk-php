@@ -295,6 +295,13 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === NativeShieldedScopeScenario::WORKFLOW) {
+            $commands = NativeShieldedScopeScenario::replay($history, $input, ['workflow_type' => $workflowType, ...$workflow['task']]);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === NativeCancellationScopeWaitScenario::WORKFLOW) {
             $commands = NativeCancellationScopeWaitScenario::replay($history, $input,
                 ['workflow_type' => $workflowType, ...(is_array($workflow['task'] ?? null) ? $workflow['task'] : [])]);
@@ -666,6 +673,17 @@ final class ReplayRegressionFixture
                 static fn (): array => throw new RuntimeException('The recorded local activity ran again.'));
             $commands = $replay->cancellationDelivery === null ? $replay->commands : [[
                 'type' => 'deliver_cancellation', 'sequence' => $replay->cancellationDelivery->sequence, 'call_kind' => $replay->cancellationDelivery->callKind]];
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $identity.'.expected');
+
+            return $commands;
+        }
+
+        if ($workflowType === 'golden.shielded-condition-wait') {
+            // sdk-php#815: the cancellation woke the workflow, and the wait in its shield is still open. The
+            // Server refuses to open it again once the run's cancellation is requested.
+            $commands = (new \DurableWorkflow\Worker\Replayer(new AvroPayloadCodec()))->replay(self::workflow($workflowType), $history, $input,
+                'regression-corpus', ['workflow_type' => $workflowType, 'workflow_id' => 'shield-workflow', 'run_id' => 'regression-inline',
+                    'resume_source_kind' => 'cancellation_request'])->commands;
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $identity.'.expected');
 
             return $commands;
@@ -1503,6 +1521,11 @@ final class ReplayRegressionFixture
                 $context->sleep(60);
 
                 return 'missed';
+            },
+            'golden.shielded-condition-wait' => static function (WorkflowContext $context): string {
+                $context->cancellationShield(static fn (): bool => $context->waitCondition(static fn (): bool => false, 'approved'));
+
+                return 'approved';
             },
             'golden.timer' => static function (WorkflowContext $context, mixed $seconds): string {
                 $context->sleep((float) $seconds);

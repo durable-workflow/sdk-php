@@ -596,6 +596,7 @@ final class ReplayRegressionConsumer
             'golden.native-scope-update',
             'golden.native-scope-wait',
             'golden.native-scope-abandon',
+            'golden.native-shielded-scope',
             'golden.reopened-scope-wait',
             'golden.step-cancellation',
             'golden.native-selection-pair',
@@ -668,6 +669,17 @@ final class ReplayRegressionConsumer
                 static fn (): array => throw new RuntimeException('The recorded local activity ran again.'));
             $commands = $replay->cancellationDelivery === null ? $replay->commands : [[
                 'type' => 'deliver_cancellation', 'sequence' => $replay->cancellationDelivery->sequence, 'call_kind' => $replay->cancellationDelivery->callKind]];
+            self::assertExpected($identity, $fixture, ['command_sequence' => $commands]);
+
+            return;
+        }
+
+        if ($workflowType === 'golden.shielded-condition-wait') {
+            // sdk-php#815: the cancellation woke the workflow, and the wait in its shield is still open. The
+            // Server refuses to open it again once the run's cancellation is requested.
+            $commands = (new \DurableWorkflow\Worker\Replayer(new AvroPayloadCodec()))->replay(self::workflow($workflowType), $history, $input,
+                'regression-corpus', ['workflow_type' => $workflowType, 'workflow_id' => 'shield-workflow', 'run_id' => 'regression-inline',
+                    'resume_source_kind' => 'cancellation_request'])->commands;
             self::assertExpected($identity, $fixture, ['command_sequence' => $commands]);
 
             return;
@@ -1348,6 +1360,11 @@ final class ReplayRegressionConsumer
                 $context->sleep(60);
 
                 return 'missed';
+            },
+            'golden.shielded-condition-wait' => static function (WorkflowContext $context): string {
+                $context->cancellationShield(static fn (): bool => $context->waitCondition(static fn (): bool => false, 'approved'));
+
+                return 'approved';
             },
             'golden.timer' => static function (WorkflowContext $context, mixed $seconds): string {
                 $context->sleep((float) $seconds);
