@@ -173,6 +173,8 @@ stopsignal=TERM
 stopwaitsecs=45
 ```
 
+With `autorestart=true`, the worker can also [stop by itself](/build/workers/#let-a-worker-stop-by-itself) after a number of tasks (`--max-tasks`), after a time (`--max-time`) or at a memory limit (`--memory`).
+
 Use Messenger for ingress that calls `WorkflowClientInterface`; do not put the worker's polling loop inside a Messenger message. PSR logs and `WorkerDiagnosticEvent` expose lifecycle, retry, handler failure, and shutdown diagnostics.
 
 ## Test through the Symfony helper

@@ -6,6 +6,7 @@ namespace DurableWorkflow\Bridge\Symfony;
 
 use DurableWorkflow\Bridge\FrameworkRuntimeException;
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\Bridge\WorkerRunLimits;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
@@ -27,6 +28,9 @@ final class WorkerCommand extends Command
             ->setDescription('Run the Durable Workflow service-mode worker')
             ->addOption('queue', null, InputOption::VALUE_REQUIRED, 'Override the configured task queue')
             ->addOption('poll-timeout', null, InputOption::VALUE_REQUIRED, 'Long-poll timeout in seconds (0-60)');
+        foreach (WorkerRunLimits::OPTIONS as $name => $description) {
+            $this->addOption($name, null, InputOption::VALUE_REQUIRED, $description);
+        }
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -34,6 +38,7 @@ final class WorkerCommand extends Command
         try {
             ServiceConfiguration::assertWorkerExtensions();
             $queue = $input->getOption('queue');
+            $limits = WorkerRunLimits::fromOptions($input->getOption(...));
             $worker = $this->workers->make(is_string($queue) && $queue !== '' ? $queue : null);
             $contracts = $worker->contracts();
             $output->writeln(sprintf(
@@ -42,7 +47,7 @@ final class WorkerCommand extends Command
                 OutputFormatter::escape(implode(', ', $contracts['workflows'])),
                 OutputFormatter::escape(implode(', ', $contracts['activities'])),
             ));
-            $worker->run($this->pollTimeout($input->getOption('poll-timeout')));
+            $worker->run($this->pollTimeout($input->getOption('poll-timeout')), ...$limits);
 
             return self::SUCCESS;
         } catch (FrameworkRuntimeException $exception) {

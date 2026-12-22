@@ -293,7 +293,9 @@ new handlers.
 Set `DURABLE_WORKFLOW_POLL_TIMEOUT_SECONDS` to an integer from 0 through 60
 to change the default five-second poll, or pass `--poll-timeout` for one
 invocation. Set `DURABLE_WORKFLOW_WORKER_ID` for a stable worker identity, or
-override it with `--worker-id`. The `durable-workflow:worker` alias is
+override it with `--worker-id`. `--max-tasks`, `--max-time` and `--memory` let
+the worker [stop by itself](/build/workers/#let-a-worker-stop-by-itself), like
+the options of `queue:work`. The `durable-workflow:worker` alias is
 deprecated and remains available in this major version.
 
 For a separate runtime, set `DURABLE_WORKFLOW_SERVER_URL` and use
