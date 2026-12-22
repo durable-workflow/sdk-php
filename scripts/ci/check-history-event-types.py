@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Compare the SDK's list of history event types with the Server's (durable-workflow/.github#896).
 
-check-history-event-types.py <history-event-payloads.schema.json>
+CI checks the Server's published schemas out into .server-protocol first.
 """
 import json
 import pathlib
 import sys
 
-FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "tests/fixtures/history-event-types.json"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "tests/fixtures/history-event-types.json"
+SCHEMA = ROOT / ".server-protocol/resources/platform-protocol-specs/history-event-payloads.schema.json"
 
 
-def main(schema: str) -> int:
-    server = json.loads(pathlib.Path(schema).read_text())["$defs"]["historyEventType"]["enum"]
+def main() -> int:
+    server = json.loads(SCHEMA.read_text())["$defs"]["historyEventType"]["enum"]
     ours = json.loads(FIXTURE.read_text())
     listed = ours["read"] + ours["skipped"]
     missing = sorted(set(server) - set(listed))
@@ -30,4 +32,4 @@ def main(schema: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main())

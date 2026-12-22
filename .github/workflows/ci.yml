@@ -128,9 +128,7 @@ jobs:
           sparse-checkout: resources/platform-protocol-specs
           persist-credentials: false
       - name: Require a decision for every event type the Server records
-        run: >-
-          python3 -I -S -B scripts/ci/check-history-event-types.py
-          .server-protocol/resources/platform-protocol-specs/history-event-payloads.schema.json
+        run: python3 -I -S -B scripts/ci/check-history-event-types.py
       - name: Prove corpus policy coverage cannot be weakened
         run: python scripts/ci/test-regression-corpus-policy.py
       - name: Verify PHP container launcher boundaries
