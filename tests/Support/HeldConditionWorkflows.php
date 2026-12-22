@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Support;
 
 use Closure;
+use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\ParallelOutcome;
 use DurableWorkflow\Worker\WorkflowContext;
 
@@ -156,6 +158,134 @@ final class HeldConditionWorkflows
                 return $results;
             },
         ];
+    }
+
+    /**
+     * Workflows that are cancelled at the call after a wait that holds. Each returns the call that
+     * received the cancellation, and an activity that ran afterwards.
+     *
+     * @return array<string, Closure(WorkflowContext): mixed>
+     */
+    public static function cancelled(): array
+    {
+        $run = self::cancelledRun(...);
+        $scope = static fn (Closure $body): Closure => self::cancelledScope(
+            static function (WorkflowContext $context, string &$reached, CancellationScope $scope) use ($body): void {
+                $scope->cancel(cleanupTimeoutSeconds: 900);
+                $body($context, $reached);
+            });
+        $calls = static fn (?string $first, ?string $second): Closure => static function (WorkflowContext $context, string &$reached) use ($first, $second): void {
+            $reached = 'held';
+            $context->waitCondition(self::holds(), $first);
+            $reached = 'next';
+            $context->waitCondition(self::never(), $second);
+        };
+        $timer = static function (WorkflowContext $context, string &$reached): void {
+            $reached = 'held';
+            $context->waitCondition(self::holds());
+            $reached = 'next';
+            $context->sleep(600);
+        };
+
+        return [
+            'cancel-run-own-keys' => $run($calls('first', 'second')),
+            'cancel-run-same-key' => $run($calls('ready', 'ready')),
+            'cancel-run-no-key' => $run($calls(null, null)),
+            'cancel-run-timer' => $run($timer),
+            'cancel-scope-own-keys' => $scope($calls('first', 'second')),
+            'cancel-scope-same-key' => $scope($calls('ready', 'ready')),
+            'cancel-scope-no-key' => $scope($calls(null, null)),
+            'cancel-scope-timer' => $scope($timer),
+        ];
+    }
+
+    /**
+     * Workflows whose wait gets a `go` signal that leaves it false, in a run with a cancellation
+     * scope. The `cancel-` ones are then cancelled: by the workflow, by an update handler, or as a run.
+     *
+     * @return array<string, Closure(WorkflowContext): mixed>
+     */
+    public static function reopened(): array
+    {
+        $signals = static fn (WorkflowContext $context, int $count): Closure => static fn (): bool => count($context->signals('go')) >= $count;
+        $wait = static fn (?string $key, ?int $timeout): Closure => static function (WorkflowContext $context, string &$reached) use ($signals, $key, $timeout): void {
+            $reached = 'wait';
+            $context->waitCondition($signals($context, 2), $key, $timeout);
+            $reached = 'done';
+        };
+        $never = static function (WorkflowContext $context, string &$reached): void {
+            $reached = 'wait';
+            $context->waitCondition(self::never(), 'ready');
+        };
+        $work = static fn (WorkflowContext $context): mixed => $context->cancellationScope(
+            static fn (): mixed => $context->activity('echo', ['work']));
+
+        return [
+            'key' => self::cancelledScope($wait('ready', null)),
+            'no-key' => self::cancelledScope($wait(null, null)),
+            'timeout' => self::cancelledScope($wait('ready', 600)),
+            'two-waits' => self::cancelledScope(static function (WorkflowContext $context, string &$reached) use ($signals): void {
+                $reached = 'first';
+                $context->waitCondition($signals($context, 1), 'ready');
+                $reached = 'second';
+                $context->waitCondition($signals($context, 2), 'ready');
+                $reached = 'done';
+            }),
+            'before-scope' => static function (WorkflowContext $context) use ($signals, $work): array {
+                return [$context->waitCondition($signals($context, 2), 'ready'), $work($context)];
+            },
+            'after-scope' => static function (WorkflowContext $context) use ($signals, $work): array {
+                return [$work($context), $context->waitCondition($signals($context, 2), 'ready')];
+            },
+            'cancel-next-wait' => self::cancelledScope(static function (WorkflowContext $context, string &$reached, CancellationScope $scope) use ($signals): void {
+                $reached = 'first';
+                $context->waitCondition($signals($context, 2), 'ready');
+                $scope->cancel(cleanupTimeoutSeconds: 900);
+                $reached = 'second';
+                $context->waitCondition(self::never(), 'ready');
+            }),
+            'cancel-next-timer' => self::cancelledScope(static function (WorkflowContext $context, string &$reached, CancellationScope $scope) use ($signals): void {
+                $reached = 'first';
+                $context->waitCondition($signals($context, 2));
+                $scope->cancel(cleanupTimeoutSeconds: 900);
+                $reached = 'second';
+                $context->sleep(600);
+            }),
+            'cancel-update' => self::cancelledScope($never),
+            'cancel-run' => self::cancelledRun($never),
+        ];
+    }
+
+    /** @param Closure(WorkflowContext, string): void $body */
+    private static function cancelledRun(Closure $body): Closure
+    {
+        return static function (WorkflowContext $context) use ($body): array {
+            $reached = 'start';
+            try {
+                $body($context, $reached);
+            } catch (WorkflowCancelled) {
+                $reached .= ' cancelled';
+            }
+
+            return [$reached, $context->cancellationShield(static fn () => $context->activity('echo', ['cleanup']))];
+        };
+    }
+
+    /** @param Closure(WorkflowContext, string, CancellationScope): void $body */
+    private static function cancelledScope(Closure $body): Closure
+    {
+        return static function (WorkflowContext $context) use ($body): array {
+            $reached = 'start';
+            try {
+                $context->cancellationScope(static function (CancellationScope $scope) use ($context, $body, &$reached): void {
+                    $body($context, $reached, $scope);
+                });
+            } catch (WorkflowCancelled) {
+                $reached .= ' cancelled';
+            }
+
+            return [$reached, $context->activity('echo', ['after'])];
+        };
     }
 
     private static function holds(): Closure

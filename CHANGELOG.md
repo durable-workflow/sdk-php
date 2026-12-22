@@ -20,6 +20,11 @@ project follows [Semantic Versioning](https://semver.org/).
   `true` and records nothing (sdk-php#771). It was recorded as open, and nothing
   checked it again until a message arrived or its own timeout ended, so the
   group kept waiting or the wait returned `false`. This happened with any keys.
+- A wait inside a cancellation scope no longer gets stuck when a signal arrives
+  that leaves its condition false (sdk-php#776). Replay took the opening that
+  the signal had closed for the wait's result, and the workflow task failed with
+  `Authored operation cancellation scope changed`. The scope couldn't be
+  cancelled in that state either. Affected since 3.60.0.
 - Histories recorded by earlier releases replay as they were recorded. Where a
   grouped wait that already held has timed out, it stays `false`, and the run
   continues from there.
@@ -28,6 +33,12 @@ What to do about open runs, after upgrading every worker on the task queue:
 
 - **A run whose workflow task failed with one of the two messages above** needs a
   repair: `POST /api/workflows/{id}/repair`. A new signal also continues it.
+- **A run whose workflow task failed with `Authored operation cancellation scope
+  changed`** continues by itself after the upgrade.
+- **A run with a cancellation requested before the upgrade** may not be able to
+  run its cleanup any more. A scope can't be cancelled after its cleanup time (30
+  seconds by default), so terminate that run. A run cancelled as a whole ends
+  when its cleanup time does.
 - **A run waiting on an `all()` group whose other members have finished** has an
   open wait that already held. It isn't blocked, so a repair answers
   `repair_not_needed`. It continues at the next signal that its workflow
