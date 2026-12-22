@@ -88,7 +88,9 @@ class Reader:
         return output
 
     def export(self, command):
-        self.exports += "".join(line + "\n" for line in command.splitlines() if line.startswith("export "))
+        """Keep complete one-line exports for the next blocks. Lines of a file that the block writes aren't exports."""
+        if "<<" not in command:
+            self.exports += "".join(re.findall(r'^export \w+="[^"(]*"\n', command, re.M))
 
     def save(self, code):
         name = re.search(r"^namespace (App[\\\w]*);.*?^final class (\w+)", code, re.S | re.M)
