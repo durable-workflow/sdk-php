@@ -1009,6 +1009,19 @@ The figures describe the history when the current workflow task began. By
 default, Native recommends continuing as new at 10,000 events, 5 MiB or a fan-out
 of 200, and warns from 8,000 events, 4 MiB or 160.
 
+Don't wait for the recommendation alone. On Server 3.74.0, a run with more than
+10,000 events can't take another step, and the Server recommends continuing as new
+only at that number. Compare the event count with a lower limit of your own:
+
+```php
+$budget = $context->historyBudget();
+if ($budget->continueAsNewRecommended || $budget->eventCount >= 2_500) {
+    $context->continueAsNew([['cursor' => $cursor]]);
+}
+```
+
+A longer history also needs more memory. [How much memory a worker needs](/build/workers/#how-much-memory-a-worker-needs) has the numbers.
+
 The reading is replay-safe. The first execution records it in history as a side
 effect, and every replay returns the recorded value. A replay never sees the
 history's later size, so the loop continues as new at the same iteration every
