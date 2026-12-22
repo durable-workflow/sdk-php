@@ -15,6 +15,12 @@ class ParallelWorkflowCommand
     /** @var list<int|string> */
     public readonly array $keys;
 
+    /** The group as authored, when members that already held were left out of this one. */
+    private ?self $authored = null;
+
+    /** @var list<int> Each remaining leaf's offset in the authored group. */
+    private array $authoredOffsets = [];
+
     /** @param iterable<mixed, mixed> $operations */
     public function __construct(
         iterable $operations,
@@ -96,6 +102,45 @@ class ParallelWorkflowCommand
         return $count;
     }
 
+    /**
+     * The same group without the given condition leaves, which held when the
+     * group started and so have nothing to record. Its results still have every
+     * authored member, with true for each one left out.
+     *
+     * @internal
+     * @param array<int, true> $offsets
+     */
+    public function withoutHeldConditions(array $offsets): self
+    {
+        $cursor = 0;
+        $remaining = $this->withoutLeaves($offsets, $cursor);
+        $remaining->authored = $this;
+        $remaining->authoredOffsets = array_values(array_filter(
+            range(0, $cursor - 1),
+            static fn (int $offset): bool => !isset($offsets[$offset]),
+        ));
+
+        return $remaining;
+    }
+
+    /** @param array<int, true> $offsets */
+    private function withoutLeaves(array $offsets, int &$cursor): self
+    {
+        $operations = [];
+        foreach ($this->operations as $operation) {
+            if ($operation instanceof self) {
+                $nested = $operation->withoutLeaves($offsets, $cursor);
+                if ($nested->operations !== []) {
+                    $operations[] = $nested;
+                }
+            } elseif (!isset($offsets[$cursor++])) {
+                $operations[] = $operation;
+            }
+        }
+
+        return new self($operations, $this->mode, $this->failurePolicy);
+    }
+
     /** @internal */
     public function containsOnlyChildWorkflows(): bool
     {
@@ -127,6 +172,9 @@ class ParallelWorkflowCommand
      */
     public function nestedResults(array $flatResults): array
     {
+        if ($this->authored !== null) {
+            return $this->authored->nestedResults($this->authoredResults($flatResults, true));
+        }
         $offset = 0;
 
         return $this->consumeResults($flatResults, $offset);
@@ -143,8 +191,25 @@ class ParallelWorkflowCommand
             $outcomes[$offset] = new ParallelOutcome(null, $failure);
         }
         ksort($outcomes);
+        $outcomes = array_values($outcomes);
+        if ($this->authored !== null) {
+            return $this->authored->nestedResults($this->authoredResults($outcomes, new ParallelOutcome(true)));
+        }
 
-        return $this->nestedResults(array_values($outcomes));
+        return $this->nestedResults($outcomes);
+    }
+
+    /** @param list<mixed> $flatResults
+     *  @return list<mixed>
+     */
+    private function authoredResults(array $flatResults, mixed $held): array
+    {
+        $results = array_fill(0, $this->authored?->leafCount() ?? 0, $held);
+        foreach ($this->authoredOffsets as $index => $offset) {
+            $results[$offset] = $flatResults[$index] ?? null;
+        }
+
+        return $results;
     }
 
     /** @param list<mixed> $flatResults

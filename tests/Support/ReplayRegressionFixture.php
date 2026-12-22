@@ -1419,6 +1419,16 @@ final class ReplayRegressionFixture
 
                 return ['first' => $first, 'satisfied' => $satisfied, 'second' => $second];
             },
+            'golden.held-conditions' => static function (WorkflowContext $context): array {
+                $held = $context->waitCondition(static fn (): bool => true);
+                $expired = $context->waitCondition(static fn (): bool => false, timeout: 30);
+                $group = $context->all([
+                    $context->deferCondition(static fn (): bool => true, timeout: 30),
+                    $context->deferActivity('golden.first'),
+                ]);
+
+                return ['held' => $held, 'expired' => $expired, 'group' => $group];
+            },
             'golden.timer' => static function (WorkflowContext $context, mixed $seconds): string {
                 $context->sleep((float) $seconds);
 

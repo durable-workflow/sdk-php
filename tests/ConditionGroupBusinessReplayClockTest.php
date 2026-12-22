@@ -19,6 +19,9 @@ final class ConditionGroupBusinessReplayClockTest extends TestCase
     private const FIRST = '2026-11-06T00:00:00.123400+00:00';
     private const SECOND = '2026-11-06T00:00:00.123499+00:00';
 
+    /** Whether the conditions hold: not while the group is recorded, or they would record nothing (#771). */
+    private static bool $holds = true;
+
     #[DataProvider('conditionOutcomes')]
     public function testPersistedConditionGroupPreservesResultsAndExactAuthoredTie(string $terminal, bool $backed): void
     {
@@ -64,7 +67,7 @@ final class ConditionGroupBusinessReplayClockTest extends TestCase
     {
         $handler = static function (WorkflowContext $context): array {
             $values = $context->all([static fn (): array => $context->all([
-                $context->deferCondition(static fn (): bool => true, 'clock-condition', 5), $context->deferTimer(2),
+                $context->deferCondition(static fn (): bool => self::$holds, 'clock-condition', 5), $context->deferTimer(2),
             ]), $context->deferTimer(2)]);
 
             return [$values, self::read($context)];
@@ -114,7 +117,7 @@ final class ConditionGroupBusinessReplayClockTest extends TestCase
         $retained = null;
         $handler = static function (WorkflowContext $context) use (&$retained): ?string {
             $retained = $context;
-            $context->all([$context->deferCondition(static fn (): bool => true, 'clock-condition', 5), $context->deferTimer(2)]);
+            $context->all([$context->deferCondition(static fn (): bool => self::$holds, 'clock-condition', 5), $context->deferTimer(2)]);
 
             return self::read($context);
         };
@@ -126,8 +129,8 @@ final class ConditionGroupBusinessReplayClockTest extends TestCase
     private static function handler(bool $conditionsOnly = false): callable
     {
         return static function (WorkflowContext $context) use ($conditionsOnly): array {
-            $values = $context->all([$context->deferCondition(static fn (): bool => true, 'clock-condition', 5),
-                $conditionsOnly ? $context->deferCondition(static fn (): bool => true, 'clock-condition', 5) : $context->deferTimer(2)]);
+            $values = $context->all([$context->deferCondition(static fn (): bool => self::$holds, 'clock-condition', 5),
+                $conditionsOnly ? $context->deferCondition(static fn (): bool => self::$holds, 'clock-condition', 5) : $context->deferTimer(2)]);
 
             return [$values, self::read($context)];
         };
@@ -145,7 +148,12 @@ final class ConditionGroupBusinessReplayClockTest extends TestCase
     private static function history(callable $handler, string $terminal = 'ConditionWaitSatisfied', bool $backed = false,
         array $times = [self::FIRST, self::SECOND]): array
     {
-        $commands = (new Replayer(new AvroPayloadCodec()))->replay($handler, [], [], 'php-workers')->commands;
+        self::$holds = false;
+        try {
+            $commands = (new Replayer(new AvroPayloadCodec()))->replay($handler, [], [], 'php-workers')->commands;
+        } finally {
+            self::$holds = true;
+        }
         $history = [];
         foreach ($commands as $offset => $command) {
             $sequence = $offset + 1;

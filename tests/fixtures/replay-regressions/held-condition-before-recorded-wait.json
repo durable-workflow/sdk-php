@@ -1,0 +1,73 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-held-condition-before-recorded-wait",
+  "protocol_version": "1.17",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.held-conditions",
+    "input": []
+  },
+  "history": [
+    {
+      "event_type": "ConditionWaitOpened",
+      "payload": {
+        "sequence": 1,
+        "condition_wait_id": "condition:1",
+        "condition_wait_occurrence_id": "php:condition-wait:1",
+        "timeout_seconds": 30
+      }
+    },
+    {
+      "event_type": "ConditionWaitTimedOut",
+      "payload": {
+        "sequence": 1,
+        "condition_wait_id": "condition:1",
+        "condition_wait_occurrence_id": "php:condition-wait:1",
+        "timeout_seconds": 30
+      }
+    },
+    {
+      "event_type": "ActivityCompleted",
+      "payload": {
+        "sequence": 2,
+        "activity_type": "golden.first",
+        "result": {
+          "codec": "avro",
+          "blob": "wwHioz3/VYAiNwQW"
+        },
+        "parallel_group_id": "parallel-activities:2:1",
+        "parallel_group_kind": "activity",
+        "parallel_group_base_sequence": 2,
+        "parallel_group_size": 1,
+        "parallel_group_index": 0,
+        "parallel_group_path": [
+          {
+            "parallel_group_id": "parallel-activities:2:1",
+            "parallel_group_kind": "activity",
+            "parallel_group_base_sequence": 2,
+            "parallel_group_size": 1,
+            "parallel_group_index": 0
+          }
+        ]
+      }
+    }
+  ],
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "complete_workflow",
+        "result": {
+          "held": true,
+          "expired": false,
+          "group": [
+            true,
+            11
+          ]
+        }
+      }
+    ]
+  }
+}
