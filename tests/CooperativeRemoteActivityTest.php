@@ -41,6 +41,46 @@ final class CooperativeRemoteActivityTest extends TestCase
         return [['cancel'], ['lease'], ['backend'], ['mismatch'], ['shutdown']];
     }
 
+    /** @return iterable<string, array{bool, string, string}> */
+    public static function endedActivities(): iterable
+    {
+        foreach (['plain worker' => false, 'cooperative worker' => true] as $name => $cooperative) {
+            foreach (['returns', 'throws'] as $end) {
+                foreach (['cancelled', 'expired'] as $attempt) {
+                    yield "{$name}, {$end}, {$attempt}" => [$cooperative, $end, $attempt];
+                }
+            }
+        }
+        yield 'plain worker, heartbeat, cancelled' => [false, 'heartbeat', 'cancelled'];
+    }
+
+    /** sdk-php#804: with wait_cancellation_completed, the Server waits for this before it wakes the workflow. */
+    #[DataProvider('endedActivities')]
+    public function testAnActivityThatEndedAfterItsCancellationIsConfirmedAsStopped(bool $cooperative, string $end, string $attempt): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $transport->closedAttempt = $attempt;
+        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'), 'queue',
+            workerId: 'owner', enableCooperativeCancellation: $cooperative,
+            diagnosticListener: static function (string $event) use ($transport): void { $transport->events[] = $event; });
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($end, $transport): string {
+            if ($end === 'heartbeat') {
+                $transport->status['can_continue'] = false;
+                $transport->status['cancel_requested'] = true;
+                $context->heartbeat();
+            }
+
+            return $end === 'returns' ? 'done' : throw new RuntimeException('it fails');
+        });
+        self::assertTrue($worker->tick(0));
+
+        self::assertCount($end === 'returns' ? 1 : 0, $transport->completions);
+        self::assertCount($end === 'returns' ? 0 : 1, $transport->failures);
+        // Any other worker has told the Server with its refused outcome.
+        self::assertSame($cooperative && $attempt === 'cancelled' ? ['local-request'] : [], array_column($transport->acknowledgments, 'request_id'));
+        self::assertNotContains('worker.activity_cancellation_acknowledgement_failed', $transport->events);
+    }
+
     #[DataProvider('stopProvider')]
     public function testBlockedRemoteCallbackStopsWithoutProgressOrLatePublication(string $reason): void
     {
@@ -625,7 +665,22 @@ final class RemoteOwnerTransport implements BoundedTransport
     /** Answer worker heartbeats as the Server does after another worker took over this worker's tasks. */
     public bool $supersededHeartbeats = false;
     public int $supersededAnswers = 0;
+    /** Refuse the activity's outcome as Server 3.74.0 does after the attempt was "cancelled" or "expired". */
+    public ?string $closedAttempt = null;
     private bool $polled = false;
+
+    private function refuse(string $outcome): void
+    {
+        if ($this->closedAttempt === null) { return; }
+        $this->status['can_continue'] = false;
+        $this->status['cancel_requested'] = $this->closedAttempt === 'cancelled';
+        $this->status['reason'] = $this->closedAttempt === 'cancelled' ? 'activity_cancelled' : 'lease_expired';
+        $this->status['cancellation_acknowledgement'] = $this->closedAttempt === 'cancelled' ? self::receipt() : null;
+        $refusal = ['outcome' => $outcome, 'recorded' => false, 'reason' => 'stale_attempt', 'task_id' => 'task',
+            'activity_attempt_id' => 'attempt'] + ($outcome === 'failed' ? [] : ['lease_owner' => 'owner',
+                'attempt_status' => $this->closedAttempt, 'activity_status' => $this->closedAttempt === 'cancelled' ? 'cancelled' : 'pending', 'task_status' => 'cancelled']);
+        throw TransportException::fromResponse(409, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR));
+    }
 
     public function supportsBoundedRequests(): bool { return true; }
 
@@ -689,8 +744,8 @@ final class RemoteOwnerTransport implements BoundedTransport
                 'reason' => $this->acknowledgmentFailure === 'refused' ? 'stale' : null,
                 'history_event_id' => $this->acknowledgmentFailure === 'unproved' ? null : 'stop-history', 'heartbeat_recorded' => false];
         }
-        if (str_ends_with($uri, '/complete')) { $this->completions[] = $body; return ['recorded' => true]; }
-        if (str_ends_with($uri, '/fail')) { $this->failures[] = $body; return ['recorded' => true]; }
+        if (str_ends_with($uri, '/complete')) { $this->completions[] = $body; $this->refuse('completed'); return ['recorded' => true]; }
+        if (str_ends_with($uri, '/fail')) { $this->failures[] = $body; $this->refuse('failed'); return ['recorded' => true]; }
         throw new RuntimeException('Unexpected remote worker request: '.$uri);
     }
 }

@@ -145,8 +145,11 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
     if (!$live) {
         $status = 409;
     }
+} elseif (str_ends_with($path, '/status') && isset($state['cancel_requested'])) {
+    $response = $state['identity'] + ['lease_owner' => 'owner', 'can_continue' => false, 'heartbeat_recorded' => false,
+        'cancel_requested' => $state['cancel_requested'], 'reason' => 'activity_cancelled'];
 } elseif (str_ends_with($path, '/complete') || str_ends_with($path, '/fail')) {
-    $live = $now < $state['expiry'] && ($state['business_at'] === null || $now < $state['business_at'])
+    $live = !isset($state['cancel_requested']) && $now < $state['expiry'] && ($state['business_at'] === null || $now < $state['business_at'])
         && (!($state['provisional'] ?? false) || ($state['admitted'] ?? false));
     if ($live) {
         $state['outcomes'][] = $body;

@@ -222,6 +222,13 @@ timeouts accept the [duration forms](#durations) above. Unknown option
 or retry-policy field names fail locally with `InvalidArgumentException`.
 See [failures and retries](/build/failures-retries/) for the retry policy fields.
 
+`cancellation_policy` says what a cancellation does with a running activity.
+With `try_cancel`, the default, the workflow doesn't wait for the activity to
+stop. With `wait_cancellation_completed`, it waits. With `abandon`, the activity
+keeps running. Run activities with `wait_cancellation_completed` on workers with
+`enableCooperativeCancellation: true`, because on Server 3.74.0 a cancelled run
+otherwise waits for them until its cleanup time is over.
+
 The sequence, type, and details of context operations are durable. Changing them while old histories are still running can raise `NonDeterministicWorkflow`. Deploy replay-compatible code or drain incompatible histories before removing an old branch.
 
 ## Keep invocation state local

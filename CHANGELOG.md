@@ -24,6 +24,16 @@ project follows [Semantic Versioning](https://semver.org/).
   Workers with `enablePreparedLocalActivities` weren't affected. A run that already
   received its cancellation in the wrong place isn't repaired. It closes when its
   cleanup time is over.
+- A cancelled workflow no longer waits needlessly for an activity with
+  `'cancellation_policy' => 'wait_cancellation_completed'` that has already ended
+  (#804). The Server delivers the cancellation only after it knows that the
+  activity's code has stopped.
+  - A worker with `enableCooperativeCancellation` now also confirms the stop of an
+    activity that ends in the same second as the cancellation.
+  - A worker without it now reports the end of a cancelled activity also after it
+    lost the lease. Server 3.74.0 takes that as proof when a cancellation scope was
+    cancelled, but not yet when the whole run was (durable-workflow/server#2095).
+    For that, run such activities on a worker with `enableCooperativeCancellation`.
 - When the Server refuses an activity's result because that attempt is already
   closed or has a different result, the worker no longer sends a failure report
   that the Server refuses too. `worker.handler_failed` now says what to check
