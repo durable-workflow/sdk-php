@@ -8,13 +8,34 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The worker no longer keeps the history of a waiting run in memory for good
+  (#795). **This could stop production workers**, and it was already so in 3.35.0.
+  Earlier releases weren't checked.
+  - **Who is affected:** workflows with a `waitCondition()` or `deferCondition()`
+    whose condition uses the workflow context, for example
+    `fn () => $context->signals('approve') !== []`. That includes conditions in
+    `all()`, `select()` and cancellation scopes. Activities, timers, children and
+    conditions that don't use the context were never affected.
+  - **How to recognize it:** the worker process ends with
+    `Allowed memory size of ... bytes exhausted`, or its memory grows with every
+    workflow task and never goes down.
+  - **What happened to the runs:** the Server gave the task to a worker again
+    after its lease ended. No run was lost, but each one waited for that.
+  - **Measured on Server 3.74.0:** one run with 300 small updates took the worker
+    to 1.3 GB. Now its peak is 27 MB. After 150 short runs the worker still grew.
+    Now it stays level.
+  - If you can't upgrade yet, restart your workers regularly.
+
+  PHP can't free a Fiber that is reachable from the value it was suspended with
+  ([php-src#26320](https://github.com/php/php-src/issues/26320)). The SDK now
+  empties that value. Commands and histories are the same as before.
 - An activity gets its full timeout again when the worker's poll had waited before
   the activity arrived (#798). The worker took that wait off `start_to_close_timeout`,
   `schedule_to_close_timeout` and `heartbeat_timeout`: up to 5 seconds with the
   default settings, up to about 9 with a longer poll timeout.
   - **Who is affected:** activities that need most of their timeout, or that send no
     heartbeat for most of `heartbeat_timeout`. This started with 3.23.0.
-  - **How to recognise it:** the attempt timed out, although the activity's own log
+  - **How to recognize it:** the attempt timed out, although the activity's own log
     says that it finished in time. The worker reports `worker.claim_aborted` with
     `activity_execution_budget_expired` or `activity_maintenance_unavailable`.
   - **Until you upgrade:** make these timeouts 10 seconds longer.
