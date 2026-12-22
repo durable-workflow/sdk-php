@@ -6,6 +6,51 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.66.0] - 2026-12-22
+
+**A better first install.** A worker now says when it's ready and which tasks failed, the
+client says why a workflow waits, and one worker process no longer waits up to ten seconds
+between two steps.
+
+### Added
+
+- **Messages on the console.** In plain PHP, Laravel and Symfony, a worker prints one line when
+  it's ready, with the Server, the task queue and the registered types. It prints one
+  line for each failed task, with the error, file and line, and nothing for a task that
+  worked. A plain PHP worker with its own `logger` or `diagnosticListener` prints nothing, as
+  before. Pass a `Psr\Log\NullLogger` to turn the messages off.
+- **Why a workflow waits.** While `result()` waits, the client says after 5 and 30 seconds
+  what's missing, for example `no worker on the task queue "orders" runs the workflow type
+  "greter" yet; its workers run "greeter"`. The same text is in the error when the client stops
+  waiting (durable-workflow/.github#921).
+- `WorkflowStillRunning` is thrown when the client stops waiting while the workflow goes on.
+  It extends `WorkflowTimedOut`, so existing code goes on working.
+- `Client` takes a `logger` for these messages.
+
+### Changed
+
+- The errors for an unreachable Server, a refused token and a workflow ID that's already used
+  say what to do. Their class, status and reason are the same as before. If your code
+  compares the message text, use the status or the reason instead.
+- An idle worker sends about 35 requests per minute instead of 23, heartbeats included.
+- `result()` goes on waiting while the Server is away, for example during a restart. It logs one
+  warning and asks again until your timeout is over. Before, one read without an answer ended
+  the wait, although the workflow went on. If the Server is still away at the end, the error says
+  for how long. `updateOutcome()` waits for an update in the same way (durable-workflow/.github#928).
+- `result()` looks for the result after 50 milliseconds the first time, and then less often,
+  up to the interval you set.
+- The first workflow and Laravel guides are new. CI follows them literally.
+
+### Fixed
+
+- With one worker process, two activities at once took over 5 seconds, and an update could fail
+  after 10 seconds although the worker was idle. The worker waited for one kind of task
+  while another one was ready (durable-workflow/server#2087). Now the two activities take 0.1
+  seconds, and the update 0.2 seconds.
+- After a lost answer, a worker could log an error although the run went on correctly: it sent its
+  workflow completion again, and the Server had already given the task to another worker. That's
+  now an `info` event, `worker.claim_aborted`, without a failure report.
+
 ## [3.65.2] - 2026-12-22
 
 **Before you upgrade: finish or terminate open runs that use cancellation scopes.** Steps
@@ -3669,7 +3714,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.65.2...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.66.0...HEAD
+[3.66.0]: https://github.com/durable-workflow/sdk-php/compare/3.65.2...3.66.0
 [3.65.2]: https://github.com/durable-workflow/sdk-php/compare/3.65.1...3.65.2
 [3.65.1]: https://github.com/durable-workflow/sdk-php/compare/3.65.0...3.65.1
 [3.65.0]: https://github.com/durable-workflow/sdk-php/compare/3.64.2...3.65.0
