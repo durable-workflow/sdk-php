@@ -11,7 +11,7 @@ declare(strict_types=1);
 // php.durable-workflow.com and durable-workflow.com. CI runs this file and
 // restarts the worker during the wait (scripts/ci/run-first-install.py).
 
-require __DIR__.'/vendor/autoload.php';
+require_once __DIR__.'/vendor/autoload.php';
 
 use DurableWorkflow\Attribute\Activity;
 use DurableWorkflow\Attribute\Workflow;
