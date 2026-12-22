@@ -6,6 +6,48 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.65.2] - 2026-12-22
+
+**Before you upgrade: finish or terminate open runs that use cancellation scopes.** Steps
+after a scope's cancellation follow new rules, and an open run may not replay with them.
+Runs without scopes aren't affected.
+
+**Upgrade if you use sagas, cancellation scopes or `enableCooperativeCancellation: true`.**
+Two faults could start a compensation although nothing had failed, or stop one halfway:
+
+- A stopping worker ended its running activity at once, for example on every deployment (#831).
+- A worker that couldn't do a step gave the workflow an error (#828).
+
+**Still not possible: local activities and cancellation scopes in the same workflow** (#829).
+Use a normal activity instead.
+
+### Added
+
+- `shutdownTimeoutSeconds` on the worker limits how long a stopping worker waits for its
+  running activity. In Laravel it's `worker.shutdown_timeout_seconds` or
+  `DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT`, in Symfony `worker.shutdown_timeout_seconds`.
+  Without it, the worker waits until the activity ends (#831).
+
+### Changed
+
+- With cooperative cancellation, a worker that is asked to stop takes no new work and
+  finishes its running activity, as it always did without the setting. A
+  cancellation, a second signal or the time limit still ends the activity. After the
+  last two, its retry policy applies. This also covers systemd and Ctrl+C, which send
+  the signal to every process of the worker (#831).
+
+### Fixed
+
+- A step that the worker can't do is no longer an error in the workflow. The task fails with
+  a clear message, and another worker or a corrected one can go on (#828).
+- A run no longer gets stuck when a workflow goes on in a cancelled scope
+  (durable-workflow/.github#916). A step without a shield ends with the scope's
+  cancellation. A shielded step, for example a saga's compensation, belongs to the
+  nearest enclosing scope that isn't cancelled, or to the run. A loop that ignores the
+  cancellation fails its task after 1,000 steps with `cancelled_scope_step_limit`.
+- A pause in a shielded cleanup can be longer than the rest of the scope's cleanup time. The
+  run got stuck there.
+
 ## [3.65.1] - 2026-12-22
 
 **Upgrade if a workflow calls `localActivity()`, `cancellationScope()` or
@@ -3627,7 +3669,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.65.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.65.2...HEAD
+[3.65.2]: https://github.com/durable-workflow/sdk-php/compare/3.65.1...3.65.2
 [3.65.1]: https://github.com/durable-workflow/sdk-php/compare/3.65.0...3.65.1
 [3.65.0]: https://github.com/durable-workflow/sdk-php/compare/3.64.2...3.65.0
 [3.64.2]: https://github.com/durable-workflow/sdk-php/compare/3.64.1...3.64.2

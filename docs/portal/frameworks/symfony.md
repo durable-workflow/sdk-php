@@ -68,6 +68,10 @@ activity then runs in a child process with its own Doctrine connections. Read
 [Let a cancelled workflow clean up](/build/workers/#let-a-cancelled-workflow-clean-up)
 before you turn it on.
 
+`worker.shutdown_timeout_seconds` works together with it: the number of seconds that a
+stopping worker waits for its running activity. Leave it unset to wait until the activity
+ends. Read [Graceful shutdown](/operate/graceful-shutdown/).
+
 `worker.activity_continuation` selects
 [activity continuations](/build/workers/#activity-continuations). Leave it unset
 to use version 2 when the Server negotiates it, or set it to `false` to keep the
