@@ -934,7 +934,7 @@ final class WorkerPollTest extends TestCase
             self::assertLessThanOrEqual(10, $heartbeatAt - $workerHeartbeatTimes[$index]);
         }
         self::assertNotEmpty($pollTimeouts);
-        self::assertSame([3], array_values(array_unique($pollTimeouts)));
+        self::assertSame([3, 0], array_values(array_unique($pollTimeouts)), 'Only the workflow poll waits.');
     }
 
     public function testManagedLongPollLeavesTimeToHeartbeatBeforeTheNegotiatedCadence(): void
