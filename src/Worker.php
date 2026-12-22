@@ -83,6 +83,7 @@ use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ConditionInputOrder;
 use DurableWorkflow\Worker\ConditionClockCompletionRequired;
 use DurableWorkflow\Worker\ConditionWaitResolutionClock;
+use DurableWorkflow\Worker\ScopeRefusal;
 use DurableWorkflow\Worker\ScopedActivityCancellationObserved;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowClaimDeferred;
@@ -4294,7 +4295,7 @@ final class Worker
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
                     throw $error;
                 } catch (Throwable $error) {
-                    throw new WorkflowClaimAborted(self::scopeRefusal('Scope delivery authority could not be proved on the original claim.', $error), previous: $error);
+                    throw new WorkflowClaimAborted(ScopeRefusal::message('Scope delivery authority could not be proved on the original claim.', $error), previous: $error);
                 }
                 continue;
             }
@@ -4324,7 +4325,7 @@ final class Worker
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
                     throw $error;
                 } catch (Throwable $error) {
-                    throw new WorkflowClaimAborted(self::scopeRefusal('Scope authoring authority could not be proved on the original claim.', $error), previous: $error);
+                    throw new WorkflowClaimAborted(ScopeRefusal::message('Scope authoring authority could not be proved on the original claim.', $error), previous: $error);
                 }
                 continue;
             }
@@ -4441,13 +4442,6 @@ final class Worker
 
         return new ReplayResult([], $replay->messageStreamCursors, $replay->messageStreamWaits,
             conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
-    }
-
-    /** Adds the Server's reason, so that the log says why the scope couldn't be settled. */
-    private static function scopeRefusal(string $message, Throwable $error): string
-    {
-        return $error instanceof ServerException && $error->reason !== null
-            ? "{$message} The Server answered {$error->reason}." : $message;
     }
 
     /**

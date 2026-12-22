@@ -193,6 +193,28 @@ final class CancellationScopeWorkerTest extends TestCase
         self::assertSame('the run was cancelled', (new AvroPayloadCodec())->decodeEnvelope($transport->completions[0]['commands'][0]['result']));
     }
 
+    /** sdk-php#821 */
+    public function test_a_server_that_does_not_answer_is_named_and_the_next_attempt_continues(): void
+    {
+        $transport = new ScopeWorkerTransport(self::fixture());
+        $transport->fault = 'no answer';
+        $seen = [];
+        $worker = self::worker($transport);
+        $worker->registerWorkflow('scoped', self::handler($seen, $transport));
+        self::assertTrue($worker->tick(0));
+
+        self::assertSame([], $seen);
+        self::assertStringEndsWith("The Server didn't answer in time, or it wasn't available. The next attempt of this task continues.",
+            $transport->failures[0]['failure']['message']);
+
+        $transport->fault = null;
+        $next = self::worker($transport);
+        $next->registerWorkflow('scoped', self::handler($seen, $transport));
+        self::assertTrue($next->tick(0));
+        self::assertCount(1, $seen);
+        self::assertCount(1, $transport->completions);
+    }
+
     /** sdk-php#823: the Server accepts a scope's request only in a completion, and creates a task only for a scope's first one. */
     #[DataProvider('requestsBeforeAnOpening')]
     public function test_a_scope_request_before_another_opening_ends_the_task(int $count, array $completed, array $failures): void
@@ -378,6 +400,9 @@ final class ScopeWorkerTransport implements BoundedTransport
 
             return ['delivered' => true, 'task_id' => 'replacement-task',
                 ...array_intersect_key($body, array_flip(['request_id', 'sequence', 'call_kind', 'sequence_span']))];
+        }
+        if ($phase === 'prepare' && $this->fault === 'no answer') {
+            throw new TransportException('The request timed out.', transientConnectionFailure: true);
         }
         if ($this->cancelsRun && $phase === 'deliver') {
             $this->requestRunCancellation();
