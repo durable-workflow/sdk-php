@@ -72,14 +72,15 @@ final class ConsoleLogger extends AbstractLogger
     private function isRepeated(string $event, array $context): bool
     {
         $exception = $context['exception'] ?? null;
-        if (!in_array($event, ['worker.retrying', 'worker.transient_failure', 'worker.outage_persisting'], true) || !$exception instanceof Throwable) {
+        $failure = $exception instanceof Throwable ? $exception->getMessage() : $context['message'] ?? null;
+        if (!in_array($event, ['worker.retrying', 'worker.transient_failure', 'worker.outage_persisting', 'worker.token_refused'], true) || !is_string($failure)) {
             return false;
         }
         $now = microtime(true);
-        if ($this->lastFailure === $exception->getMessage() && $now - $this->lastFailureAt < 10) {
+        if ($this->lastFailure === $failure && $now - $this->lastFailureAt < 10) {
             return true;
         }
-        $this->lastFailure = $exception->getMessage();
+        $this->lastFailure = $failure;
         $this->lastFailureAt = $now;
 
         return false;
@@ -103,6 +104,8 @@ final class ConsoleLogger extends AbstractLogger
                 return 'Stopping. The worker finishes its current request or task first.';
             case 'worker.stopped':
                 return 'Worker stopped.';
+            case 'worker.token_refused':
+                return self::text($context['message'] ?? 'The Server refused the worker\'s token.');
             case 'worker.limit_reached':
                 return 'The worker reached its limit '.self::text($context['limit'] ?? '').' and stops.';
             case 'worker.retrying':

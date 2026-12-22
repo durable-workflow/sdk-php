@@ -39,6 +39,7 @@ use DurableWorkflow\Worker\ActivityLeaseAuthority;
 use DurableWorkflow\Worker\ActivityLeaseMaintenanceException;
 use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\TaskFaults;
+use DurableWorkflow\Worker\RefusedTokens;
 use DurableWorkflow\Worker\TransientFailure;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
 use DurableWorkflow\Failure\ActivityFailureCauses;
@@ -199,6 +200,7 @@ final class Worker
     private bool $updateValidationTasksEnabled = false;
     /** @var list<array{level: mixed, message: string, context: array<array-key, mixed>}> */
     private array $speculativeWorkflowLogs = [];
+    private readonly RefusedTokens $refusedTokens;
     private bool $shutdownRequested = false;
 
     /** @var array{tasks: int|null, seconds: int|null, memory_megabytes: int|null} What ends run(); see there. */
@@ -415,7 +417,17 @@ final class Worker
          * to stop. Then it ends the activity, and the retry policy applies. Null waits until the activity ends.
          */
         private readonly ?float $shutdownTimeoutSeconds = null,
+        /**
+         * How many seconds run() goes on while the Server refuses one kind of request with 401 or 403.
+         * Then it stops with an error. Zero stops at the first refusal. The first request of a starting
+         * worker always stops it.
+         */
+        private readonly float $refusedTokenTimeout = 300.0,
     ) {
+        if (!($refusedTokenTimeout >= 0)) {
+            throw new \InvalidArgumentException('refusedTokenTimeout must be zero or more seconds.');
+        }
+        $this->refusedTokens = new RefusedTokens($refusedTokenTimeout);
         $this->sessionCapabilities = self::sessionCapabilities($sessionCapabilities);
         if ($shutdownTimeoutSeconds !== null && !($shutdownTimeoutSeconds >= 0)) {
             throw new \InvalidArgumentException('shutdownTimeoutSeconds must be zero or more seconds, or null.');
@@ -865,6 +877,7 @@ final class Worker
             $this->establishRegistration($registration);
             $transientAttempt = 0;
             $this->managedRun = true;
+            $this->client->observeWorkerAnswers(fn (string $method, string $path, int $status) => $this->refusedTokens->answered($method, $path, $status, $this->now()));
             $this->otherKindsSkipped = true; // The first tick looks at every kind.
             while (!$this->shutdownRequested || $this->staleRegistrationObserved) {
                 try {
@@ -880,8 +893,14 @@ final class Worker
                         $this->stopAtRunLimit(); // an idle worker reaches its time limit here
                     }
                 } catch (Throwable $exception) {
+                    $tokenRefused = $this->refusedTokens->refusal($exception) !== null;
+                    $expired = $tokenRefused ? $this->refusedTokens->expired($this->now(), $exception) : null;
+                    $exception = $expired ?? $exception;
                     if ($this->recoversFromStaleRegistration($exception)) {
                         $this->staleRegistrationObserved = true;
+                    } elseif ($tokenRefused && $expired === null) {
+                        $this->waitForTransientRetry($this->goOnAfterRefusedToken($exception));
+                        $this->replaceRefusedPipeline();
                     } elseif (($refusal = self::conditionClockRefusal($exception)) !== null) {
                         // A resolution-clock refusal concerns one run, never this Worker (.github#525).
                         $this->diagnostic('worker.condition_wait_resolution_clock_refused', ['worker_id' => $this->workerId,
@@ -925,6 +944,7 @@ final class Worker
             $this->completionPipeline?->finish();
             $this->completionPipeline = null;
             $this->managedRun = false;
+            $this->client->observeWorkerAnswers(null);
             $this->replayer->useParallelGroupPolicies([]);
             $this->stopActivityLease();
             $this->activityLeaseHelper?->stop();
@@ -998,10 +1018,53 @@ final class Worker
             'activity_types' => array_keys($this->activities),
         ]);
 
+        $this->startCompletionPipeline();
+    }
+
+    private function startCompletionPipeline(): void
+    {
         if ($this->completionPipeliningAvailable()) {
             $this->completionPipeline = new CompletionPipeline($this->pipelineTick(...), $this->capturePipelineState(...),
                 $this->resetPipelineState(...), $this->resumePipelineFiber(...), $this->client->disarmWorkflowCompletion(...));
         }
+    }
+
+    /**
+     * Logs a refused token (401 or 403) of a running worker.
+     *
+     * @return float seconds to wait before the next request
+     * @throws ServerException once this kind of request was refused for the whole refusedTokenTimeout
+     */
+    private function goOnAfterRefusedToken(Throwable $exception): float
+    {
+        $refused = $this->refusedTokens->last();
+        $final = $this->refusedTokens->expired($this->now(), $exception);
+        if ($final !== null) {
+            throw $final;
+        }
+        $delay = TransientFailure::delay($refused['count']);
+        $this->diagnostic('worker.token_refused', ['worker_id' => $this->workerId, 'task_queue' => $this->taskQueue,
+            'request' => $refused['kind'], 'status' => $refused['status'], 'attempt' => $refused['count'], 'delay_seconds' => $delay,
+            'message' => sprintf("The Server refused the %s of this worker (HTTP %d). The worker tries again, and stops after %s. Check the worker's token and its role.",
+                $refused['kind'], $refused['status'], $this->refusedTokens->limit())], 'error');
+
+        return $delay;
+    }
+
+    /** A pipeline stops for good at a refused token. Tasks that it held are delivered again when their leases end. */
+    private function replaceRefusedPipeline(): void
+    {
+        if ($this->completionPipeline?->authorityLost() !== true) {
+            return;
+        }
+        $this->completionPipeline->finish();
+        $this->completionPipeline = null;
+        $this->carriedWorkflowPoll = null;
+        $this->carriedActivityPoll = null;
+        $this->continuationActivityPoll = null;
+        $this->queryPollDeferredForCarriedWorkflow = false;
+        $this->shutdownRequested = $this->shutdownByRequest;
+        $this->startCompletionPipeline();
     }
 
     /**
@@ -1503,6 +1566,10 @@ final class Worker
                 // reply is safe.
                 $untypedOutage = !$this->isTransientRegistrationFailure($exception)
                     && TransientFailure::is($exception, acknowledgement: true);
+                if ($this->managedRun && $this->refusedTokens->refusal($exception) !== null) {
+                    $this->waitForTransientRetry($this->goOnAfterRefusedToken($exception));
+                    continue;
+                }
                 if (!$untypedOutage && !$this->isTransientRegistrationFailure($exception)) {
                     throw $exception;
                 }
@@ -2418,6 +2485,10 @@ final class Worker
 
                 return $result;
             } catch (ServerException|TransportException $exception) {
+                if ($this->managedRun && !$this->shutdownRequested && $this->refusedTokens->refusal($exception) !== null) {
+                    $this->waitForTransientRetry($this->goOnAfterRefusedToken($exception));
+                    continue;
+                }
                 if (!TransientFailure::isReadOutage($exception) || $this->shutdownRequested) {
                     throw $exception;
                 }
@@ -7673,6 +7744,11 @@ final class Worker
                 'activity_available' => $this->carriedActivityPoll === null ? 1 : 0,
             ], $budget);
         } catch (ServerException $exception) {
+            if ($this->managedRun && $this->refusedTokens->refusal($exception) !== null) {
+                $this->heartbeatRetryAt = $this->now() + $this->goOnAfterRefusedToken($exception);
+
+                return;
+            }
             $untypedOutage = !$exception->isTransientConnectionFailure()
                 && !$exception->isTransientUpstreamFailure()
                 && !$this->isTransientDatabaseFailure($exception, 'heartbeat_worker')

@@ -52,6 +52,7 @@ final class WorkerFactory
             telemetry: $this->telemetry,
             enableCooperativeCancellation: $this->configuration->cooperativeCancellation,
             shutdownTimeoutSeconds: $this->configuration->shutdownTimeoutSeconds,
+            refusedTokenTimeout: $this->configuration->refusedTokenTimeout,
             enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: $this->interceptors,
             sessionCapabilities: $this->configuration->sessionCapabilities,

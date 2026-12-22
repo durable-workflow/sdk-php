@@ -72,6 +72,9 @@ return [
         // With cooperative cancellation: how many seconds a stopping worker lets its running activity
         // go on. Then the activity ends and its retry policy applies. Null waits until it ends.
         'shutdown_timeout_seconds' => env('DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT'),
+        // How many seconds a running worker goes on while the Server refuses its token (401 or 403).
+        // Then it stops with an error. Zero stops at the first refusal.
+        'refused_token_timeout' => env('DURABLE_WORKFLOW_REFUSED_TOKEN_TIMEOUT', 300),
         // Null uses activity continuation v2 only when the Server negotiates it. True also
         // falls back to v1. False keeps the ordinary activity completion.
         'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION'),

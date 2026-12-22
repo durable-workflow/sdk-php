@@ -168,6 +168,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @var \ArrayObject<string, string>
      */
     private readonly \ArrayObject $leaseRegistrationTokens;
+
+    /** @var (\Closure(string, string, int): void)|null */
+    private ?\Closure $workerAnswers = null;
     /**
      * Registration tokens by worker ID of registrations that acknowledged
      * provisional activity delivery (`activity_delivery_release_v1`).
@@ -4909,15 +4912,34 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     $this->avroJsonState->argumentTokens());
             }
         }
-        if ($this->metricsRequest !== null || !$this->metricsObserver->enabled()) {
-            return $this->performRequest($method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId,
-                $this->metricsRequest, $responseValidator, $preparedPayloads, $workerProtocolOverride);
-        }
+        try {
+            if ($this->metricsRequest !== null || !$this->metricsObserver->enabled()) {
+                $answer = $this->performRequest($method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId,
+                    $this->metricsRequest, $responseValidator, $preparedPayloads, $workerProtocolOverride);
+            } else {
+                $answer = $this->observeRequest($method, $path, $worker,
+                    fn (ClientRequestObservation $observation): array => $this->performRequest(
+                        $method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId, $observation,
+                        $responseValidator, $preparedPayloads, $workerProtocolOverride));
+            }
+        } catch (ServerException $error) {
+            $worker && $this->workerAnswers !== null && ($this->workerAnswers)($method, $path, $error->status);
 
-        return $this->observeRequest($method, $path, $worker,
-            fn (ClientRequestObservation $observation): array => $this->performRequest(
-                $method, $path, $worker, $body, $operation, $budget, $payloadPaths, $requestId, $observation,
-                $responseValidator, $preparedPayloads, $workerProtocolOverride));
+            throw $error;
+        }
+        $worker && $this->workerAnswers !== null && ($this->workerAnswers)($method, $path, 200);
+
+        return $answer;
+    }
+
+    /**
+     * @internal A running Worker hears the HTTP status of each worker request that was answered.
+     *
+     * @param (\Closure(string, string, int): void)|null $observer
+     */
+    public function observeWorkerAnswers(?\Closure $observer): void
+    {
+        $this->workerAnswers = $observer;
     }
 
     /**

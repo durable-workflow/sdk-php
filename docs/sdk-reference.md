@@ -1294,7 +1294,12 @@ does), the worker drops the task without a failure. `worker.handler_failed`,
 `worker.task_unfinished` and `worker.task_abandoned` name the workflow ID, run
 ID, task and error. `tick()` throws these errors to its caller.
 
-These still stop the worker: a 401 or 403, a refused registration and a refused
+A 401 or 403 stops the worker at its start. A running worker logs
+`worker.token_refused`, tries again with a growing delay, and stops when one kind of
+request was refused for `refusedTokenTimeout` seconds (300 by default; 0 stops at the
+first refusal).
+
+These still stop the worker: a refused registration and a refused
 protocol version, for a task as for a poll; and on a poll also an explicit
 `retryable: false`, other 4xx refusals, 501 and other 5xx statuses, and
 typed refusals that fail their own protocol checks (such as `backend_lock_pressure`

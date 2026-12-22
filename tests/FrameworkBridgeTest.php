@@ -82,6 +82,17 @@ final class FrameworkBridgeTest extends TestCase
         }
     }
 
+    /** .github#911 */
+    public function testAWorkerGoesOnForFiveMinutesWithARefusedTokenUnlessSetOtherwise(): void
+    {
+        $values = ['endpoint' => 'https://server.example', 'task_queue' => 'php-workers'];
+        self::assertSame(300.0, ServiceConfiguration::fromArray($values)->refusedTokenTimeout);
+        self::assertSame(300.0, ServiceConfiguration::fromArray($values + ['worker' => ['refused_token_timeout' => '']])->refusedTokenTimeout);
+        foreach ([0, 30, 2.5, '30'] as $seconds) {
+            self::assertSame((float) $seconds, ServiceConfiguration::fromArray($values + ['worker' => ['refused_token_timeout' => $seconds]])->refusedTokenTimeout);
+        }
+    }
+
     public function testAnActivityProcessSetsDoctrinesInheritedConnectionsAside(): void
     {
         $connection = static fn (bool $connected, array $params): object => new class($connected, $params) {
@@ -337,6 +348,11 @@ final class FrameworkBridgeTest extends TestCase
                 'worker' => ['shutdown_timeout_seconds' => $value],
             ], 'worker.shutdown_timeout_seconds must be zero or more seconds, or null'];
         }
+        foreach ([-1, 'soon', true, []] as $index => $value) {
+            yield "invalid refused token timeout {$index}" => [[
+                'worker' => ['refused_token_timeout' => $value],
+            ], 'worker.refused_token_timeout must be zero or more seconds'];
+        }
         yield 'invalid handlers' => [['handlers' => ['']], 'Each Durable Workflow handler'];
         yield 'duplicate handlers' => [[
             'handlers' => [BridgeFixtureHandler::class, BridgeFixtureHandler::class],
@@ -419,6 +435,7 @@ final class FrameworkBridgeTest extends TestCase
         self::assertStringContainsString("env('DURABLE_WORKFLOW_RUNTIME_NAMESPACE'", $configuration);
         self::assertStringContainsString("env('DURABLE_WORKFLOW_TASK_QUEUE'", $configuration);
         self::assertStringContainsString("'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION')", $configuration);
+        self::assertStringContainsString("'refused_token_timeout' => env('DURABLE_WORKFLOW_REFUSED_TOKEN_TIMEOUT', 300)", $configuration);
         self::assertStringContainsString("'shutdown_timeout_seconds' => env('DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT')", $configuration);
         self::assertStringContainsString("'cooperative_cancellation' => env('DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION', false)", $configuration);
         self::assertStringNotContainsString('DURABLE_WORKFLOW_ENDPOINT', $configuration);
