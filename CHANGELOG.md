@@ -6,52 +6,57 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.63.2] - 2026-12-22
+
+Runs could get stuck at a `waitCondition()` in two situations. Upgrade every
+worker whose workflows can be in either one:
+
+- **A wait inside `cancellationScope()` gets a signal that leaves its condition
+  false.** The run gets stuck at its next workflow task, also when nothing is
+  cancelled. Affected: 3.60.0 to 3.63.1.
+- **A condition is already true at the moment it is waited for**, or its timeout
+  is zero, and one of these applies:
+  - A later `waitCondition()` with the same key, or also without a key, has to
+    wait. Once the run or its scope is cancelled, this happens with different
+    keys too. Affected: 2.5.2 to 3.63.1.
+  - The wait is inside `all()`, with any key. Such a wait could also return
+    `false`.
+
+**How to recognize an open run, and what to do**
+
+Upgrade every worker on the task queue first. The error messages below point to
+this bug only if the workflow code hasn't changed.
+
+| What you see | What to do |
+| --- | --- |
+| The workflow task fails with `Authored operation cancellation scope changed` | Nothing more. The upgrade frees the run, within about a minute. |
+| The workflow task fails with `Condition wait occurrence changed`, `Condition wait predicate fingerprint changed` or `Condition wait key changed` | Repair the run with `POST /api/workflows/{id}/repair`. A new signal also continues it. The upgrade alone doesn't. |
+| Either of these errors, and the scope was cancelled longer ago than its cleanup time (30 seconds by default) | Terminate the run. Server 3.74.0 and earlier refuse such a late cancellation for good ([server issue 2054](https://github.com/durable-workflow/server/issues/2054)). |
+| One of the `Condition wait` errors, and the whole run was cancelled | Nothing. A repair is refused, and the run ends as `cancelled` when its cleanup time is over, without its cleanup. A signal doesn't help on Server 3.74.0 and earlier ([server issue 2053](https://github.com/durable-workflow/server/issues/2053)). |
+| The run waits on an `all()` group. History has a `ConditionWaitOpened` for a condition that already held, and every other member has finished | Send a signal that the workflow declares. A repair answers `repair_not_needed`, because the Server doesn't see the run as blocked. |
+| The same, but the workflow declares no signals | The run can't be continued, and a redrive is refused. Terminate it and start the work again with a new workflow ID. |
+| History has a `ConditionWaitTimedOut` for a wait inside `all()` whose condition already held when the group started | The run isn't stuck. It went on with `false`, and keeps that value. Check whether its result is still right. |
+
+Once a run has recorded a group on this release, it may not replay on an earlier
+one, so don't move workers back.
+
 ### Fixed
 
-- A `waitCondition()` that already holds, or that has a zero timeout, records
-  nothing. When a later wait with the same key, or also without a key, was then
-  recorded, replay took that wait for the first call's and failed with
-  `Condition wait occurrence changed` or `Condition wait predicate fingerprint
-  changed`, and the run stayed open (sdk-php#771). Replay now compares the
-  wait's occurrence ID as well as its key, and for waits recorded before 3.9.3,
-  which have no ID, its predicate fingerprint. A wait before an `all()` group of
-  waits is fixed too.
-- A wait inside `all()` that already holds when the group starts now resolves to
-  `true` and records nothing (sdk-php#771). It was recorded as open, and nothing
-  checked it again until a message arrived or its own timeout ended, so the
-  group kept waiting or the wait returned `false`. This happened with any keys.
 - A wait inside a cancellation scope no longer gets stuck when a signal arrives
   that leaves its condition false (sdk-php#776). Replay took the opening that
   the signal had closed for the wait's result, and the workflow task failed with
   `Authored operation cancellation scope changed`. The scope couldn't be
   cancelled in that state either. Affected since 3.60.0.
-- Histories recorded by earlier releases replay as they were recorded. Where a
-  grouped wait that already held has timed out, it stays `false`, and the run
-  continues from there.
-
-What to do about open runs, after upgrading every worker on the task queue:
-
-- **A run whose workflow task failed with one of the two messages above** needs a
-  repair: `POST /api/workflows/{id}/repair`. A new signal also continues it.
-- **A run whose workflow task failed with `Authored operation cancellation scope
-  changed`** continues by itself after the upgrade.
-- **A run with a cancellation requested before the upgrade** may not be able to
-  run its cleanup any more. A scope can't be cancelled after its cleanup time (30
-  seconds by default), so terminate that run. A run cancelled as a whole ends
-  when its cleanup time does.
-- **A run waiting on an `all()` group whose other members have finished** has an
-  open wait that already held. It isn't blocked, so a repair answers
-  `repair_not_needed`. It continues at the next signal that its workflow
-  declares.
-- **The same run when its workflow declares no signals** can't be continued, and
-  a redrive is refused. Terminate it and start the work again with a new
-  workflow ID.
-- **A run with a `ConditionWaitTimedOut` event for a grouped wait whose condition
-  held when the group started** went on with `false`. It isn't stuck. Check
-  whether its result is still right.
-
-A run started on this release can't replay on an earlier one once it has recorded
-a group without a wait that already held.
+- Replay no longer takes a later call's recorded wait for that of an earlier
+  `waitCondition()` that recorded nothing (sdk-php#771). It compares the wait's
+  occurrence ID as well as its key, and for waits recorded before 3.9.3, which
+  have no ID, the predicate fingerprint. In those older histories, two waits
+  whose predicates are on the same source line still can't be told apart.
+- A wait inside `all()` whose condition already holds when the group starts
+  resolves to `true` at once and records nothing (sdk-php#771). It was recorded
+  as open, and nothing checked it again until a message arrived or its own
+  timeout ended. `select()` still opens such a wait (sdk-php#772).
+- Histories recorded by earlier releases replay as they were recorded.
 
 ### Changed
 
@@ -3271,7 +3276,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.63.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.63.2...HEAD
+[3.63.2]: https://github.com/durable-workflow/sdk-php/compare/3.63.1...3.63.2
 [3.63.1]: https://github.com/durable-workflow/sdk-php/compare/3.63.0...3.63.1
 [3.63.0]: https://github.com/durable-workflow/sdk-php/compare/3.62.1...3.63.0
 [3.62.1]: https://github.com/durable-workflow/sdk-php/compare/3.62.0...3.62.1
