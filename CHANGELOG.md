@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.64.1] - 2026-12-22
+
 ### Fixed
 
 - The worker no longer keeps the history of a waiting run in memory for good
@@ -24,7 +26,16 @@ project follows [Semantic Versioning](https://semver.org/).
   - **Measured on Server 3.74.0:** one run with 300 small updates took the worker
     to 1.3 GB. Now its peak is 27 MB. After 150 short runs the worker still grew.
     Now it stays level.
-  - If you can't upgrade yet, restart your workers regularly.
+  - **Until you upgrade:** restart your workers regularly. The worker has no option
+    to stop by itself after a number of tasks or at a memory limit (#796).
+  - A worker still needs memory for the whole history of a run: 86 MB for 5,000
+    small signals. The guide has
+    [the numbers and what to set](https://php.durable-workflow.com/build/workers/#how-much-memory-a-worker-needs).
+    Let long runs continue as new well before 10,000 events. Above that number,
+    Server 3.74.0 refuses every further step (durable-workflow/server#2091). With
+    `DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=5000` and
+    `DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=4000` on the Server, `historyBudget()`
+    recommends it early enough.
 
   PHP can't free a Fiber that is reachable from the value it was suspended with
   ([php-src#26320](https://github.com/php/php-src/issues/26320)). The SDK now
@@ -3405,7 +3416,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.64.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.64.1...HEAD
+[3.64.1]: https://github.com/durable-workflow/sdk-php/compare/3.64.0...3.64.1
 [3.64.0]: https://github.com/durable-workflow/sdk-php/compare/3.63.3...3.64.0
 [3.63.3]: https://github.com/durable-workflow/sdk-php/compare/3.63.2...3.63.3
 [3.63.2]: https://github.com/durable-workflow/sdk-php/compare/3.63.1...3.63.2

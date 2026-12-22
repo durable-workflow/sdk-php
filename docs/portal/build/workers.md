@@ -517,6 +517,30 @@ How often the process ends depends on where the error is:
 
 The worker can't log which run it held. Compare the time of the exit with the last workflow or activity start in the Server's history, or log the workflow ID at the start of heavy handlers.
 
+### How much memory a worker needs
+
+A worker loads the whole history of a run to continue it, so the longest history decides how much memory the process needs. Measured with SDK 3.64.1 on Server 3.74.0, for a run that received signals of a few bytes:
+
+| Events in the run's history | Highest memory use |
+| --- | --- |
+| 1,000 | 27 MB |
+| 2,500 | 49 MB |
+| 5,000 | 86 MB |
+| 6,400 | 103 MB |
+
+Payloads count on top, with several times their own size: 2,500 events with 1,000 bytes each needed 64 MB instead of 49. Your application's own memory comes on top as well.
+
+The worker also keeps the histories of up to 100 recent runs for 5 minutes, so that it doesn't have to load them again. That took about 6 KB per event: 50 MB for 20 open runs with 400 events each. If you have many long runs, lower `stickyCacheCapacity`. In the Laravel and Symfony configuration it's `worker.sticky_cache.capacity`.
+
+What to set:
+
+- **`memory_limit`:** PHP's default of 128 MB fits runs of up to about 2,500 events. Use 256 MB for longer runs, and 512 MB if they carry large payloads or if one worker serves many of them.
+- **Shorter histories:** let a run continue as new long before 10,000 events. On Server 3.74.0, a run with more than 10,000 events can't take another step: it can only complete or continue as new. The Server recommends continuing as new at the same number, which can be too late. [Continue as new when the Server recommends it](/build/workflows-activities/#continue-as-new-when-the-server-recommends-it) shows how to make the recommendation come earlier.
+
+If one history needs more than the limit, every worker that picks up the run ends with `Allowed memory size of ... bytes exhausted`. The Server gives the task to a worker again after its lease ends, and that worker ends too. Raise `memory_limit` to let the run continue.
+
+The worker has no option to stop by itself at a memory limit or after a number of tasks. Restart it through your supervisor if your handlers leak memory.
+
 ### Recover from a stale registration
 
 If the worker process stalls longer than the Server's registration-freshness
