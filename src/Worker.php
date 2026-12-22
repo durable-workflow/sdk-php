@@ -169,6 +169,8 @@ final class Worker
     private const MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT = 1000;
     private const MAX_TRANSIENT_RETRY_DELAY_SECONDS = 5.0;
     private const TRANSIENT_RETRY_SLEEP_SLICE_SECONDS = 0.1;
+    /** The Server's cleanup time after a cancellation, unless the caller set another one. */
+    private const DEFAULT_CLEANUP_SECONDS = 600;
     private const MAX_STALE_REGISTRATION_BACKOFF_SECONDS = 60.0;
     private const REREGISTRATION_METRIC = 'durable_workflow_worker_reregistrations';
     /** Server #1181: the registration capabilities a v2 continuation may require; this Worker always registers both. */
@@ -5479,13 +5481,12 @@ final class Worker
     private function acknowledgeStoppedRemoteActivity(string $taskId, string $attemptId, string $leaseOwner, bool $onlyIfCancelled = false): void
     {
         try {
-            // Discovery and every retry share one bounded report budget. This
-            // observation grants no callback or workflow execution authority.
+            // This observation grants no callback or workflow execution authority. Until it's
+            // answered, the end of the cleanup time isn't known: assume the Server's default.
             $client = $this->client->supportsBoundedWorkerRequests() ? $this->client->withBoundedWorkerRequests() : $this->client;
-            $reportDeadline = hrtime(true) / 1e9 + 5;
-            $budget = new RequestBudget(5, $reportDeadline);
             $status = $this->retryStoppedRemoteActivityReceiptRequest(
-                fn (): array => $client->activityTaskStatus($taskId, $attemptId, $leaseOwner, $budget), $budget,
+                static fn (RequestBudget $budget): array => $client->activityTaskStatus($taskId, $attemptId, $leaseOwner, $budget),
+                hrtime(true) / 1e9 + self::DEFAULT_CLEANUP_SECONDS, $taskId,
             );
             $receipt = $status['cancellation_acknowledgement'] ?? null;
             if (($status['task_id'] ?? null) !== $taskId
@@ -5522,14 +5523,11 @@ final class Worker
             if ($parseErrors !== false && ($parseErrors['warning_count'] !== 0 || $parseErrors['error_count'] !== 0)) {
                 throw new WorkflowClaimAborted('Remote stop receipt has an invalid original cleanup deadline.');
             }
-            $reportDeadline = min($reportDeadline,
-                hrtime(true) / 1e9 + (float) $cleanupDeadline->format('U.u') - microtime(true));
-            $budget = new RequestBudget(5, $reportDeadline);
             // Never refresh the captured identity or deadline after an uncertain
             // response. Native's duplicate receipt retains the first history ID.
             $reply = $this->retryStoppedRemoteActivityReceiptRequest(
-                fn (): array => $client->acknowledgeActivityCancellation($taskId, $attemptId, $leaseOwner, $receipt['request_id'], $budget),
-                $budget,
+                static fn (RequestBudget $budget): array => $client->acknowledgeActivityCancellation($taskId, $attemptId, $leaseOwner, $receipt['request_id'], $budget),
+                hrtime(true) / 1e9 + (float) $cleanupDeadline->format('U.u') - microtime(true), $taskId,
             );
             if (($reply['task_id'] ?? null) !== $taskId
                 || ($reply['activity_attempt_id'] ?? null) !== $attemptId
@@ -5560,22 +5558,42 @@ final class Worker
         }
     }
 
-    /** @param \Closure(): array<string, mixed> $request
+    /**
+     * Without this report, a run in a scope with wait_cancellation_completed waits until its cleanup
+     * time is over. So the request is repeated for that long, and sent at least once
+     * (durable-workflow/.github#924).
+     *
+     * @param \Closure(RequestBudget): array<string, mixed> $request
+     * @param float $until end of the cleanup time, monotonic seconds
      * @return array<string, mixed>
      */
-    private function retryStoppedRemoteActivityReceiptRequest(\Closure $request, RequestBudget $budget): array
+    private function retryStoppedRemoteActivityReceiptRequest(\Closure $request, float $until, string $taskId): array
     {
+        $began = hrtime(true) / 1e9;
         for ($attempt = 0; ; ++$attempt) {
-            $budget->remainingSeconds();
             try {
-                return $request();
+                return $request(new RequestBudget(5));
             } catch (ServerException $error) {
-                // A protocol refusal or malformed proof is final. Only known
-                // transient transport failures can retry the same stop report.
-                if ($attempt >= 2 || (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure())) {
+                // A protocol refusal or malformed proof is final.
+                if (!$error->isTransientConnectionFailure()
+                    && (($error->status < 500 && $error->status !== 429) || ($error->details['retryable'] ?? null) === false)) {
                     throw $error;
                 }
-                usleep(100_000 * ($attempt + 1));
+                $end = $this->shutdownRequested ? min($until, max($began, $this->shutdownRequestedAt ?? $began) + 5) : $until;
+                $delay = min(5.0, 0.25 * 2 ** min($attempt, 5));
+                if (hrtime(true) / 1e9 + $delay >= $end) {
+                    throw $error;
+                }
+                if ($attempt === 0) {
+                    $this->diagnostic('worker.activity_cancellation_acknowledgement_retrying', [
+                        'task_id' => $taskId, 'message' => $error->getMessage(),
+                    ], 'warning');
+                }
+                if ($this->shutdownRequested) {
+                    usleep((int) ($delay * 1_000_000));
+                } else {
+                    $this->waitForTransientRetry($delay);
+                }
             }
         }
     }
