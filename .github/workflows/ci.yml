@@ -118,6 +118,17 @@ jobs:
             arguments+=(--base-ref "$CORPUS_BASE_REF")
           fi
           python scripts/ci/validate-regression-corpus.py "${arguments[@]}"
+      - name: Check out the Server's list of history event types
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          repository: durable-workflow/server
+          # Not pinned: a type the Server adds has to fail here.
+          ref: main
+          path: .server-protocol
+          sparse-checkout: resources/platform-protocol-specs
+          persist-credentials: false
+      - name: Require a decision for every event type the Server records
+        run: python3 -I -S -B scripts/ci/check-history-event-types.py
       - name: Prove corpus policy coverage cannot be weakened
         run: python scripts/ci/test-regression-corpus-policy.py
       - name: Verify PHP container launcher boundaries
