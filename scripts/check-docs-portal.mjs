@@ -8,11 +8,15 @@ import {assertPrimaryGuideNavigation} from './check-docs-portal-navigation.mjs';
 import {fragmentLinks} from './check-docs-portal-links.mjs';
 
 const projectDirectory = path.resolve(process.env.DOCS_SOURCE_DIRECTORY || path.join(import.meta.dirname, '..'));
-const siteDirectory = path.resolve(process.argv[2] ?? path.join(projectDirectory, 'build/site'));
+if (process.argv[2] && process.argv[2] !== 'build/site') {
+  throw new Error('The portal check accepts only the build/site output.');
+}
+const siteDirectory = path.resolve('build/site');
 const composer = JSON.parse(fs.readFileSync(path.join(projectDirectory, 'composer.json'), 'utf8'));
 const navigation = JSON.parse(fs.readFileSync(path.join(projectDirectory, 'docs/portal/_data/navigation.json'), 'utf8'));
 const quickstartContract = JSON.parse(fs.readFileSync(path.join(projectDirectory, 'docs/quickstart-contract.json'), 'utf8'));
-const quickstartSchema = JSON.parse(fs.readFileSync(path.join(projectDirectory, 'docs/quickstart-contract.schema.v2.json'), 'utf8'));
+const quickstartSchemaFile = path.basename(new URL(quickstartContract.$schema).pathname);
+const quickstartSchema = JSON.parse(fs.readFileSync(path.join(projectDirectory, 'docs', quickstartSchemaFile), 'utf8'));
 const laravelAdoptionContract = JSON.parse(
   fs.readFileSync(path.join(projectDirectory, 'docs/laravel-adoption-contract.json'), 'utf8'),
 );
@@ -185,7 +189,7 @@ const laravel = fs.readFileSync(path.join(siteDirectory, 'frameworks/laravel/ind
 const symfony = fs.readFileSync(path.join(siteDirectory, 'frameworks/symfony/index.html'), 'utf8');
 const deployment = fs.readFileSync(path.join(siteDirectory, 'operate/deployment/index.html'), 'utf8');
 const deployedQuickstartContract = JSON.parse(fs.readFileSync(path.join(siteDirectory, 'quickstart-contract.json'), 'utf8'));
-const deployedQuickstartSchema = JSON.parse(fs.readFileSync(path.join(siteDirectory, 'quickstart-contract.schema.v2.json'), 'utf8'));
+const deployedQuickstartSchema = JSON.parse(fs.readFileSync(path.join(siteDirectory, quickstartSchemaFile), 'utf8'));
 const deployedLaravelAdoptionContract = JSON.parse(
   fs.readFileSync(path.join(siteDirectory, 'laravel-adoption-contract.json'), 'utf8'),
 );
@@ -226,7 +230,7 @@ assert(
     || home.includes('<a class="button primary" href="/frameworks/laravel/">'),
   'Home must keep a primary entry to the first workflow or Laravel guide.',
 );
-assert.equal(quickstartContract.schema_version, 2, 'Quickstart contract must use consumer-resolvable schema version 2.');
+assert([2, 3].includes(quickstartContract.schema_version), 'Quickstart contract must use a known schema version.');
 assert.equal(quickstartContract.$schema, quickstartSchema.$id, 'Quickstart contract must identify its deployed schema.');
 assert.equal(quickstartContract.package.name, composer.name, 'Quickstart package must match Composer metadata.');
 assert.equal(quickstartContract.package.published_version, sdkVersion, 'Quickstart version must match Composer metadata.');
@@ -236,10 +240,10 @@ assert.equal(
   'https://php.durable-workflow.com/frameworks/laravel/',
   'Embedded Laravel adopters must enter through the ownership-first guide.',
 );
-assert.equal(
+assert.match(
   quickstartContract.runtime_targets.server.image,
-  `durableworkflow/server:${release['supported-server-versions']}`,
-  'Quickstart Server image must match Composer compatibility metadata.',
+  /^durableworkflow\/server:[1-9]\d*\.\d+\.\d+$/,
+  'Quickstart Server image must name an exact release.',
 );
 assert.equal(quickstartContract.reference_resolution.version, 1, 'Quickstart references must use declared resolution semantics.');
 const provenance = quickstartContract.qualification_provenance;

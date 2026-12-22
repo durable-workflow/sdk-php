@@ -64,4 +64,4 @@ Runtime readiness, worker admission, and process liveness are different signals:
 
 On termination, stop accepting tasks, allow the active synchronous task to settle, then let the process exit. See [graceful shutdown](/operate/graceful-shutdown/).
 
-<div class="note"><strong>Compatibility floor</strong><p>This portal follows the <code>{{ release.sdkChannel }}</code> SDK and <code>{{ release.serverChannel }}</code> Server lines with worker protocol <code>{{ release.workerProtocolVersion }}</code>. Confirm the live runtime's discovery response during deployment.</p></div>
+<div class="note"><strong>Tested versions</strong><p>This portal follows the <code>{{ release.sdkChannel }}</code> SDK line and was tested with Server <code>{{ release.serverVersion }}</code> and worker protocol <code>{{ release.workerProtocolVersion }}</code>. Confirm the live runtime's discovery response during deployment.</p></div>

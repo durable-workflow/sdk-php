@@ -24,12 +24,12 @@ const qualificationBase = quickstart.reference_resolution?.bases?.[
 if (qualificationBase?.kind !== 'composer_package' || qualificationBase.package_pointer !== '/package') {
   throw new Error('Quickstart qualification must resolve the release-owned Composer package metadata.');
 }
-const serverVersion = release['supported-server-versions'];
-if (quickstart.runtime_targets?.server?.image !== `durableworkflow/server:${serverVersion}`) {
-  throw new Error('Quickstart Server image must match the release-owned compatibility metadata.');
+const serverVersion = /^durableworkflow\/server:(\d+\.\d+\.\d+)$/.exec(quickstart.runtime_targets?.server?.image ?? '')?.[1];
+if (serverVersion === undefined) {
+  throw new Error('Quickstart Server image must name an exact release.');
 }
 const serverSeries = serverVersion.split('.').slice(0, 2).join('.');
-const serverChannel = `${serverSeries}${serverVersion.includes('-') ? ' prerelease' : ''}`;
+const serverChannel = serverSeries;
 
 const serverImageCommand = `export DW_SERVER_IMAGE="$(
   curl -fsSL https://php.durable-workflow.com/quickstart-contract.json \\

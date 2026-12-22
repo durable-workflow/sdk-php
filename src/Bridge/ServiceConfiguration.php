@@ -199,7 +199,7 @@ final class ServiceConfiguration
     {
         if ($this->endpoint === '') {
             throw new InvalidArgumentException(
-                'Durable Workflow endpoint is required. Set it to the self-hosted Server origin or the complete Cloud runtime base URI.',
+                'Durable Workflow endpoint is required. Set it to the base URL of the Server.',
             );
         }
         if (trim($this->endpoint) !== $this->endpoint) {
@@ -211,12 +211,12 @@ final class ServiceConfiguration
             || !isset($parts['host'])
         ) {
             throw new InvalidArgumentException(
-                'Durable Workflow endpoint must be an absolute http:// or https:// Server or Cloud runtime URI.',
+                'Durable Workflow endpoint must be an absolute http:// or https:// Server URL.',
             );
         }
         if (str_ends_with(rtrim((string) ($parts['path'] ?? ''), '/'), '/api')) {
             throw new InvalidArgumentException(
-                'Durable Workflow endpoint must omit the SDK-owned /api suffix; use the Server or Cloud runtime base URI.',
+                'Durable Workflow endpoint must omit the SDK-owned /api suffix; use the base URL of the Server.',
             );
         }
         foreach (['namespace' => $this->namespace, 'task queue' => $this->taskQueue] as $name => $value) {

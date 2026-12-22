@@ -40,6 +40,16 @@ project follows [Semantic Versioning](https://semver.org/).
 - `Worker::create()` accepts `enableCooperativeCancellation`, as the constructor
   already did.
 
+### Changed
+
+- The first-workflow guide starts the current Server, 3.74.0, instead of 2.5.0, and
+  needs one step less (#767). The machine-readable quickstart contract has version 3:
+  it names this image and no longer has the `cloud` target. Its version 2 schema
+  stays online for packages that name it.
+- Error messages, configuration comments and package keywords no longer mention
+  Durable Workflow Cloud. Exception classes and reasons are the same, and a base URL
+  with a path still works.
+
 ### Fixed
 
 - With cooperative cancellation, `exit()` or a fatal error in an activity runs the

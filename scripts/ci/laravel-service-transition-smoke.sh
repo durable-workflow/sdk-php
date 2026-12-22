@@ -399,8 +399,8 @@ if [ "$source_mode" = embedded_v1 ]; then
     }
   '
 else
-  # The installed embedded authority and the SDK's published service authority
-  # must agree on the exact Laravel and PHP constraints and on every cell.
+  # The SDK must support every Laravel and PHP version that the installed
+  # embedded authority names. It may support newer Laravel majors.
   php "$sdk_path/scripts/ci/check-laravel-transition-authority.php" \
     vendor/durable-workflow/sdk/docs/laravel-adoption-contract.json \
     vendor/durable-workflow/workflow

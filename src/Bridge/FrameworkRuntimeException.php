@@ -27,7 +27,7 @@ final class FrameworkRuntimeException extends RuntimeException
             || str_contains(strtolower((string) $exception->reason), 'protocol')
             || str_contains(strtolower((string) $exception->reason), 'contract')
         ) {
-            $message = 'The Durable Workflow worker contract is incompatible with the runtime. Verify the SDK and Server or Cloud compatibility versions before retrying.';
+            $message = 'The Durable Workflow worker contract is incompatible with the runtime. Verify the SDK and Server versions before retrying.';
         } elseif ($exception->status === 0) {
             $message = 'The Durable Workflow runtime is unreachable. Verify the endpoint, DNS, TLS, and network access from this worker host.';
         } else {

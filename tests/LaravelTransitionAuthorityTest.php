@@ -114,15 +114,40 @@ final class LaravelTransitionAuthorityTest extends TestCase
             $this->contract()['modes']['embedded_v2']['channel']);
     }
 
+    public function testTheSdkCanAddANewerLaravelMajorByItself(): void
+    {
+        [$status, $errors] = $this->check($this->write(self::withLaravel($this->contract(), '14', '14.2.0')));
+        self::assertSame('', $errors);
+        self::assertSame(0, $status);
+    }
+
+    /** @param array<string, mixed> $contract */
+    private function write(array $contract): string
+    {
+        $path = $this->directory.'/contract.json';
+        file_put_contents($path, json_encode($contract, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+
+        return $path;
+    }
+
+    /**
+     * @param array<string, mixed> $contract
+     * @return array<string, mixed>
+     */
+    private static function withLaravel(array $contract, string $major, string $floor): array
+    {
+        $contract['framework']['constraint'] .= '|^'.$floor;
+        $contract['framework']['qualification_matrix'][] = ['laravel' => $major, 'php' => '8.4',
+            'package' => 'laravel/framework:^'.$floor, 'exercised_package' => 'laravel/framework:'.$floor, 'bootstrap' => 'fresh_supported_install'];
+
+        return $contract;
+    }
+
     /** @param callable(array<string, mixed>): array<string, mixed> $change */
     #[DataProvider('counterfactuals')]
     public function testDriftedServiceAuthorityFailsTheTransitionCheck(callable $change, string $expected): void
     {
-        $contract = $change($this->contract());
-        $path = $this->directory.'/contract.json';
-        file_put_contents($path, json_encode($contract, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
-
-        [$status, $errors] = $this->check($path);
+        [$status, $errors] = $this->check($this->write($change($this->contract())));
 
         self::assertSame(1, $status);
         self::assertStringContainsString($expected, $errors);
@@ -177,6 +202,25 @@ final class LaravelTransitionAuthorityTest extends TestCase
 
             return $contract;
         }, 'Embedded and service modes publish different Laravel/PHP support cells.'];
+        yield 'older Laravel major added' => [static fn (array $contract): array => self::withLaravel($contract, '11', '11.60.0'),
+            'Embedded and service modes publish different Laravel constraints.'];
+        yield 'newer major replaces an embedded one' => [static function (array $contract): array {
+            $contract['framework']['constraint'] = '^12.77.0';
+
+            return self::withLaravel($contract, '14', '14.2.0');
+        }, 'Embedded and service modes publish different Laravel constraints.'];
+        yield 'embedded major loses a cell while a newer one is added' => [static function (array $contract): array {
+            unset($contract['framework']['qualification_matrix'][0]);
+            $contract['framework']['qualification_matrix'] = array_values($contract['framework']['qualification_matrix']);
+
+            return self::withLaravel($contract, '14', '14.2.0');
+        }, 'Embedded and service modes publish different Laravel/PHP support cells.'];
+        yield 'newer major without its floor' => [static function (array $contract): array {
+            $contract = self::withLaravel($contract, '14', '14.2.0');
+            $contract['framework']['constraint'] = '^12.77.0|^13.46.0|^14.0';
+
+            return $contract;
+        }, 'The service Laravel constraint must name an exact patched floor for each major: ^14.0'];
         yield 'other embedded authority' => [static function (array $contract): array {
             $contract['embedded_v2_support_authority']['version'] = 2;
 

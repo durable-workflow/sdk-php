@@ -1,6 +1,6 @@
 {
-  "$schema": "https://php.durable-workflow.com/quickstart-contract.schema.v2.json",
-  "schema_version": 2,
+  "$schema": "https://php.durable-workflow.com/quickstart-contract.schema.v3.json",
+  "schema_version": 3,
   "package": {
     "name": "durable-workflow/sdk",
     "published_version": "3.64.2",
@@ -13,13 +13,7 @@
       "namespace_input": "default",
       "input_kind": "server_origin",
       "example_request": "http://localhost:8080/api/workflows",
-      "image": "durableworkflow/server:2.5.0"
-    },
-    "cloud": {
-      "client_input": "https://cloud.example/api/runtime/v1/namespaces/<runtime-id>",
-      "namespace_input": "<provisioned-namespace>",
-      "input_kind": "complete_namespace_runtime_uri",
-      "example_request": "https://cloud.example/api/runtime/v1/namespaces/<runtime-id>/api/workflows"
+      "image": "durableworkflow/server:3.74.0"
     }
   },
   "environment": {
