@@ -61,8 +61,19 @@ final class TestWorkflowHandle implements CancellableWorkflowHandle
         return $this->client->result($this->workflowId);
     }
 
+    /** Record cancel(), which closes a real run at once, without its cleanup. See requestCancellation(). */
     public function cancel(?string $reason = null): void
     {
         $this->client->cancel($this->workflowId, $reason);
+    }
+
+    /**
+     * Record a cancellation that lets the workflow clean up first.
+     *
+     * @return array<string, mixed>
+     */
+    public function requestCancellation(?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
+    {
+        return $this->client->requestCancellation($this->workflowId, $reason, $cleanupTimeoutSeconds, $this->selectedRunId);
     }
 }

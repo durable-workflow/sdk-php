@@ -11,6 +11,7 @@ use DurableWorkflow\Model\WorkflowStreamItem;
 use DurableWorkflow\Model\WorkflowStreamPage;
 use DurableWorkflow\WorkflowClientWithOptionalTimeouts;
 use DurableWorkflow\WorkflowHandleInterface;
+use InvalidArgumentException;
 use LogicException;
 
 /** Records workflow client interactions and supplies configured test results. */
@@ -26,8 +27,10 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
     private array $queries = [];
     /** @var list<array{workflow_id: string, name: string, arguments: list<mixed>}> */
     private array $updates = [];
-    /** @var list<array{workflow_id: string, reason: string|null}> */
+    /** @var list<array{workflow_id: string, reason: string|null, cleanup: bool}> */
     private array $cancellations = [];
+    /** @var array<string, array<string, string>> the first request by run */
+    private array $cancellationRequests = [];
     /** @var list<string> */
     private array $results = [];
     /** @var array<string, mixed> */
@@ -328,7 +331,37 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
 
     public function cancel(string $workflowId, ?string $reason = null): void
     {
-        $this->cancellations[] = ['workflow_id' => $workflowId, 'reason' => $reason];
+        $this->cancellations[] = ['workflow_id' => $workflowId, 'reason' => $reason, 'cleanup' => false];
+    }
+
+    /**
+     * Record a cancellation that lets the workflow clean up first. The answer has the form of the Server's:
+     * a repeated request keeps the identity and deadline of the first.
+     *
+     * @return array<string, mixed>
+     */
+    public function requestCancellation(
+        string $workflowId,
+        ?string $reason = null,
+        ?int $cleanupTimeoutSeconds = null,
+        ?string $runId = null,
+    ): array {
+        if ($cleanupTimeoutSeconds !== null && ($cleanupTimeoutSeconds < 1 || $cleanupTimeoutSeconds > 3600)) {
+            throw new InvalidArgumentException('Cleanup timeout must be between 1 and 3600 seconds.');
+        }
+        $this->cancellations[] = ['workflow_id' => $workflowId, 'reason' => $reason, 'cleanup' => true];
+        $runId ??= "{$workflowId}-run";
+        $duplicate = isset($this->cancellationRequests[$runId]);
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $this->cancellationRequests[$runId] ??= [
+            'request_id' => "{$runId}-cancellation",
+            'requested_at' => $now->format('Y-m-d\TH:i:s.u\Z'),
+            'cleanup_deadline_at' => $now->modify('+'.($cleanupTimeoutSeconds ?? 600).' seconds')->format('Y-m-d\TH:i:s.u\Z'),
+            'history_refresh_page_token' => "{$runId}-history",
+        ];
+
+        return ['accepted' => true, 'duplicate' => $duplicate, 'workflow_id' => $workflowId, 'run_id' => $runId,
+            'cancellation_request' => $this->cancellationRequests[$runId]];
     }
 
     /** @param list<mixed>|null $input */
@@ -408,11 +441,15 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
         }
     }
 
-    public function assertCancellationRequested(string $workflowId, ?string $reason = null): void
+    /**
+     * @param bool|null $withCleanup true for requestCancellation(), false for cancel(), null for either
+     */
+    public function assertCancellationRequested(string $workflowId, ?string $reason = null, ?bool $withCleanup = null): void
     {
         foreach ($this->cancellations as $cancellation) {
             if ($cancellation['workflow_id'] === $workflowId
-                && ($reason === null || $cancellation['reason'] === $reason)) {
+                && ($reason === null || $cancellation['reason'] === $reason)
+                && ($withCleanup === null || $cancellation['cleanup'] === $withCleanup)) {
                 return;
             }
         }

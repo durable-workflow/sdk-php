@@ -143,6 +143,28 @@ final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface,
         $handle->cancel($reason);
     }
 
+    /**
+     * Cancel a run and let its workflow clean up first. Needs workers with cooperative cancellation;
+     * without them the run closes when the cleanup time is over.
+     *
+     * @return array<string, mixed>
+     */
+    public function requestCancellation(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
+    {
+        $handle = $this->workflow($workflowId);
+        if (!self::requestsCancellation($handle)) {
+            throw new LogicException('The configured Laravel workflow client does not provide handles that can request a cancellation.');
+        }
+
+        return $handle->requestCancellation($reason, $cleanupTimeoutSeconds);
+    }
+
+    /** The interface only documents the method, so an application's own handle may lack it. */
+    private static function requestsCancellation(object $handle): bool
+    {
+        return method_exists($handle, 'requestCancellation');
+    }
+
     public function signalUrl(
         string $workflowId,
         string $runId,

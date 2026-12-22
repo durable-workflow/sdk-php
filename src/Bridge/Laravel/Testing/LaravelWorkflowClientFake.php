@@ -99,6 +99,17 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
         $this->workflows->cancel($workflowId, $reason);
     }
 
+    /**
+     * Cancel a run and let its workflow clean up first. Needs workers with cooperative cancellation;
+     * without them the run closes when the cleanup time is over.
+     *
+     * @return array<string, mixed>
+     */
+    public function requestCancellation(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
+    {
+        return $this->workflows->requestCancellation($workflowId, $reason, $cleanupTimeoutSeconds);
+    }
+
     public function signalUrl(
         string $workflowId,
         string $runId,
@@ -204,9 +215,12 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
         $this->client->assertResultRequested($workflowId);
     }
 
-    public function assertCancellationRequested(string $workflowId, ?string $reason = null): void
+    /**
+     * @param bool|null $withCleanup true for requestCancellation(), false for cancel(), null for either
+     */
+    public function assertCancellationRequested(string $workflowId, ?string $reason = null, ?bool $withCleanup = null): void
     {
-        $this->client->assertCancellationRequested($workflowId, $reason);
+        $this->client->assertCancellationRequested($workflowId, $reason, $withCleanup);
     }
 
     public function assertWorkflowStartTimeouts(string $workflowId, ?int $executionTimeoutSeconds, ?int $runTimeoutSeconds): void

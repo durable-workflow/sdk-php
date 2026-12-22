@@ -247,13 +247,19 @@ By default, a PHP worker can't process a cancellation request. The run then wait
 | Laravel | `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION=true`, or `worker.cooperative_cancellation` in `config/durable-workflow.php` |
 | Symfony | `durable_workflow.worker.cooperative_cancellation: true` |
 
-Then ask for the cancellation with `requestCancellation()` on the workflow handle, or with `$client->requestWorkflowCancellation($workflowId)`:
+Then ask for the cancellation with `requestCancellation()`:
 
 ```php
-$client->workflowHandle($workflowId)->requestCancellation('Customer cancelled', cleanupTimeoutSeconds: 120);
+$handle->requestCancellation('Customer cancelled', cleanupTimeoutSeconds: 120);
+
+// By workflow ID, with the plain client:
+$client->requestWorkflowCancellation($workflowId, 'Customer cancelled');
+
+// By workflow ID, with the Laravel facade or client:
+DurableWorkflow::requestCancellation($workflowId, 'Customer cancelled');
 ```
 
-`cancel()` on the handle, `cancelWorkflow()` on the client and `cancel()` on Laravel's `LaravelWorkflowOperationsInterface` close the run at once, without its cleanup. In Laravel and Symfony, inject `DurableWorkflow\Client` to request a cancellation.
+**`cancel()` is different:** it closes the run at once, without its cleanup. So does `cancelWorkflow()` on the client.
 
 It needs the `pcntl` and `posix` extensions, so it doesn't work on Windows. It also turns on [cancellation scopes](/build/workflows-activities/).
 

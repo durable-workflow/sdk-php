@@ -9,11 +9,16 @@ use DurableWorkflow\Bridge\Laravel\LaravelWorkflowClient;
 use DurableWorkflow\Bridge\Laravel\Testing\LaravelWorkflowClientFake;
 use DurableWorkflow\Bridge\Laravel\WorkflowStartOptions;
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\CancellableWorkflowHandle;
 use DurableWorkflow\Client;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Testing\AssertionFailed;
 use DurableWorkflow\Testing\WorkflowClientFake;
+use DurableWorkflow\Worker\CancellationRequest;
+use DurableWorkflow\WorkflowClientInterface;
+use DurableWorkflow\WorkflowHandleInterface;
 use InvalidArgumentException;
+use LogicException;
 use PHPUnit\Framework\TestCase;
 
 final class LaravelWorkflowClientTest extends TestCase
@@ -101,6 +106,60 @@ final class LaravelWorkflowClientTest extends TestCase
         self::assertSame('POST', $transport->requests[0]['method']);
         self::assertStringEndsWith('/workflows/invoice%201/cancel', $transport->requests[0]['uri']);
         self::assertSame(['reason' => 'invoice reopened'], $transport->requests[0]['body']);
+    }
+
+    public function testTheLaravelClientRequestsACancellationWithCleanup(): void
+    {
+        $answer = (new WorkflowClientFake())->requestCancellation('invoice 1', runId: 'run-1');
+        $transport = new FakeTransport([['worker_protocol' => ['version' => '1.20',
+            'server_capabilities' => ['cooperative_cancellation' => true]]], $answer]);
+        $client = new LaravelWorkflowClient(new Client('http://localhost:8080', transport: $transport), $this->configuration([]));
+
+        self::assertSame($answer, $client->requestCancellation('invoice 1', 'invoice reopened', 90));
+        self::assertStringEndsWith('/workflows/invoice%201/request-cancellation', $transport->requests[1]['uri']);
+        self::assertSame(['reason' => 'invoice reopened', 'cleanup_timeout_seconds' => 90], $transport->requests[1]['body']);
+    }
+
+    public function testAnOwnHandleWithoutTheMethodStillLoadsAndIsNamedInTheError(): void
+    {
+        $runtime = $this->createStub(WorkflowClientInterface::class);
+        $runtime->method('workflowHandle')->willReturn($this->createStub(CancellableWorkflowHandle::class));
+        $client = new LaravelWorkflowClient($runtime, $this->configuration([]));
+        $client->cancel('invoice-1');
+
+        $this->expectException(LogicException::class);
+        $this->expectExceptionMessage('does not provide handles that can request a cancellation');
+        $client->requestCancellation('invoice-1');
+    }
+
+    public function testFakesTellACancellationWithCleanupFromOneWithout(): void
+    {
+        $fake = new LaravelWorkflowClientFake($this->configuration([]));
+        $first = self::requestThroughTheInterface($fake->workflow('order-1'));
+        $second = $fake->requestCancellation('order-1', 'again', 60);
+        $fake->cancel('order-2', 'now');
+
+        self::assertFalse($first['duplicate']);
+        self::assertTrue($second['duplicate']);
+        self::assertSame($first['cancellation_request'], $second['cancellation_request']);
+        CancellationRequest::fromObservation($first['cancellation_request']);
+        $fake->assertCancellationRequested('order-1', 'customer');
+        $fake->assertCancellationRequested('order-1', 'again', withCleanup: true);
+        $fake->assertCancellationRequested('order-2', 'now', withCleanup: false);
+        foreach ([['order-1', false], ['order-2', true]] as [$id, $withCleanup]) {
+            try {
+                $fake->assertCancellationRequested($id, withCleanup: $withCleanup);
+            } catch (AssertionFailed) {
+                continue;
+            }
+            self::fail("{$id} was not cancelled that way.");
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private static function requestThroughTheInterface(WorkflowHandleInterface $handle): array
+    {
+        return $handle->requestCancellation('customer', cleanupTimeoutSeconds: 120);
     }
 
     public function testTheLaravelFakeRecordsProtocolStartsAndIdAddressedOperations(): void
