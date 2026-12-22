@@ -6227,7 +6227,12 @@ final class Worker
                 return;
             }
             $this->taskObservation?->outcome('aborted');
-            if ($taskKind === 'workflow' && $taskFailure instanceof ServerException
+            if ($this->isTaskHandedOn($taskKind, $taskFailure)) {
+                $this->forgetCachedRun($this->currentTask);
+                $this->diagnostic('worker.claim_aborted', ['task_id' => $taskId, 'task_kind' => $taskKind,
+                    'workflow_task_attempt' => $workflowTaskAttempt, 'reason' => $taskFailure instanceof ServerException ? $taskFailure->reason : null,
+                    'message' => 'The Server had already handed this task out again. The run goes on there, and nothing is lost.'], 'info');
+            } elseif ($taskKind === 'workflow' && $taskFailure instanceof ServerException
                 && ($taskFailure->details['task_status'] ?? null) === 'ready') {
                 $this->diagnostic('worker.claim_aborted', ['task_id' => $taskId, 'task_kind' => $taskKind,
                     'workflow_task_attempt' => $workflowTaskAttempt, 'reason' => $taskFailure->reason], 'warning');
@@ -6323,6 +6328,17 @@ final class Worker
         return $receipt;
     }
 
+    /**
+     * Another claim of this workflow task is open. That happens after a lost answer: the Server had
+     * refused or released the first copy of a completion, and by the time the second copy arrives
+     * another worker has the task. A failure report would be refused in the same way.
+     */
+    private function isTaskHandedOn(string $taskKind, Throwable $exception): bool
+    {
+        return $this->managedRun && $taskKind === 'workflow' && $exception instanceof ServerException && $exception->status === 409
+            && in_array($exception->reason, ['lease_owner_mismatch', 'workflow_task_attempt_mismatch'], true);
+    }
+
     private function isTaskAuthorityLost(string $taskKind, string $taskId, Throwable $exception, ?int $workflowTaskAttempt = null): bool
     {
         if (!$exception instanceof ServerException || $exception->status !== 409) {
@@ -6351,6 +6367,8 @@ final class Worker
                 // more, or its history moved on (update_queued_behind_wake, signal_queued_behind_selection).
                 || (($reason === 'task_not_leased' || ($details['recorded'] ?? null) === false)
                     && ($details['task_status'] ?? null) === 'ready' && $workflowTaskAttempt !== null
+                    && ($details['workflow_task_attempt'] ?? null) === $workflowTaskAttempt)
+                || ($this->isTaskHandedOn($taskKind, $exception) && $workflowTaskAttempt !== null
                     && ($details['workflow_task_attempt'] ?? null) === $workflowTaskAttempt)
                 || ($reason === 'lease_expired' && $workflowTaskAttempt !== null
                     && ($details['workflow_task_attempt'] ?? null) === $workflowTaskAttempt

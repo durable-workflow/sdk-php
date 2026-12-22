@@ -197,6 +197,40 @@ final class WorkerTaskFaultTest extends TestCase
         self::assertLessThan(160.0, $this->now);
     }
 
+    /** @return iterable<string, array{string, array<string, mixed>}> */
+    public static function handedOnTasks(): iterable
+    {
+        yield 'another worker has it' => ['lease_owner_mismatch', ['lease_owner' => 'worker-2']];
+        yield 'this worker has it again' => ['workflow_task_attempt_mismatch', ['current_attempt' => 2]];
+    }
+
+    /** The answer to the first copy of the completion was lost, and the Server handed the task out again. */
+    #[DataProvider('handedOnTasks')]
+    public function testATaskThatTheServerHandedOnIsNoError(string $reason, array $details): void
+    {
+        $this->tasks['workflow'] = [self::workflow('faulty')];
+        $this->answers['/workflow-tasks/faulty/complete'] = self::refusal(409, $reason, $details + ['task_id' => 'faulty', 'workflow_task_attempt' => 1]);
+        $this->runBesideAHealthyWorkflow();
+
+        self::assertCount(1, $this->sent('/workflow-tasks/faulty/complete'));
+        self::assertSame([], $this->sent('/workflow-tasks/faulty/fail'));
+        self::assertSame($reason, $this->event('worker.claim_aborted')['reason']);
+        self::assertSame([], array_intersect(['worker.handler_failed', 'worker.task_abandoned'], array_column($this->events, 0)));
+    }
+
+    /** A refusal that names another task or another attempt says nothing about this one. */
+    public function testALeaseRefusalOfAnotherTaskStaysAnError(): void
+    {
+        foreach ([['task_id' => 'other', 'workflow_task_attempt' => 1], ['task_id' => 'faulty', 'workflow_task_attempt' => 7]] as $details) {
+            $this->events = [];
+            $this->tasks = ['workflow' => [self::workflow('faulty')], 'activity' => [], 'query' => []];
+            $this->answers['/workflow-tasks/faulty/complete'] = self::refusal(409, 'lease_owner_mismatch', $details);
+            $this->runBesideAHealthyWorkflow();
+            $this->requests = [];
+            self::assertContains('worker.handler_failed', array_column($this->events, 0));
+        }
+    }
+
     /** @return iterable<string, array{int, string}> */
     public static function workerRefusals(): iterable
     {
