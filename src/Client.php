@@ -105,6 +105,7 @@ use DurableWorkflow\Worker\TrackedWorkflowTaskHistory;
 use DurableWorkflow\Worker\SdkBehaviorFlags;
 use DurableWorkflow\Transport\PollTransport;
 use DurableWorkflow\Exception\PaginationException;
+use DurableWorkflow\Worker\TransientFailure;
 use InvalidArgumentException;
 use Psr\Log\LoggerInterface;
 
@@ -2050,6 +2051,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * After 5 and after 30 seconds, and shortly before the timeout, the client asks the Server whether a worker can
      * take the run's next task. If none can, it logs a warning, and the timeout error says why the run waits.
      *
+     * While the Server doesn't answer, or answers with 429, 502, 503 or 504, the client asks again
+     * until the timeout is over.
+     *
      * @throws WorkflowStillRunning when the run is still open after `$timeoutSeconds`
      */
     public function workflowResult(
@@ -2074,7 +2078,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             }
             // Waiting for terminal status needs no input or output bytes.
             $execution = WorkflowExecution::fromArray(
-                $this->request('GET', $path, false, payloadPaths: static fn (array $response): array => []),
+                $this->outliveOutage($workflowId, $deadline,
+                    fn (): array => $this->request('GET', $path, false, payloadPaths: static fn (array $response): array => [])),
                 $workflowId,
                 $runId,
             );
@@ -2086,7 +2091,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     throw new WorkflowFailed("Workflow {$workflowId} reached a terminal state without a run ID.");
                 }
 
-                return $this->terminalResult($workflowId, $runId, $status, $execution);
+                return $this->outliveOutage($workflowId, $deadline,
+                    fn (): mixed => $this->terminalResult($workflowId, $runId, $status, $execution));
             }
             if (microtime(true) >= $deadline) {
                 throw new WorkflowStillRunning("Workflow {$workflowId} was not terminal after {$timeoutSeconds} seconds"
@@ -2105,6 +2111,40 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             usleep(max(1, (int) ($pause * 1_000_000)));
             $delay = min($delay * 1.5, max($pollIntervalSeconds, 0.05));
         } while (true);
+    }
+
+    /**
+     * Repeats a read of a waiting client while the Server is away, until the wait is over.
+     *
+     * @template T
+     * @param \Closure(): T $read
+     * @return T
+     */
+    private function outliveOutage(string $workflowId, float $deadline, \Closure $read): mixed
+    {
+        $since = microtime(true);
+        // A wait without an end gives up when the Server has been away for five minutes.
+        $deadline = is_infinite($deadline) ? $since + 300 : $deadline;
+        for ($attempt = 1; true; ++$attempt) {
+            try {
+                return $read();
+            } catch (ServerException $error) {
+                if (!TransientFailure::isUnansweredRead($error)) {
+                    throw $error;
+                }
+                $now = microtime(true);
+                if ($now >= $deadline) {
+                    throw $attempt === 1 ? $error : new ServerException(sprintf(
+                        'The Durable Workflow Server was away for %s while the client waited for workflow "%s". The workflow may still be running. Last error: %s',
+                        $now - $since < 1.5 ? 'a second' : round($now - $since).' seconds', $workflowId, $error->getMessage()), $error->status, $error->reason, $error->details, $error);
+                }
+                if ($attempt === 1) {
+                    $this->logger->warning("can't read workflow \"{$workflowId}\", trying again until the wait is over: {$error->getMessage()}");
+                }
+                $pause = TransientFailure::delay($attempt, TransientFailure::retryAfterSeconds($error, $now));
+                usleep(max(1, (int) (min($pause, $deadline - $now) * 1_000_000)));
+            }
+        }
     }
 
     /**

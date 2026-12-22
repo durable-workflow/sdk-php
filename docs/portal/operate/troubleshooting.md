@@ -99,6 +99,8 @@ typed Avro binary and map adapters.
 
 `WorkflowHandle::result()` polls for a bounded caller duration. When it times out, the durable execution may still be running. Call `describe()` and inspect its status before starting anything again. Reuse the original workflow ID or an application idempotency key; do not create duplicates just because the client lost patience.
 
+If the Server is away during the wait, for example while it restarts, the client logs one warning and asks again until your timeout is over. Set `timeoutSeconds` longer than a restart takes. If the Server is still away at the end, `result()` throws a `ServerException` that says for how long. The run may still be going on then, too.
+
 ## Replay became nondeterministic
 
 Compare the history's scheduled command type and sequence with the deployed workflow handler. Common causes are reordering context calls, renaming an activity type, inserting a timer before an old command, or returning before an operation that existing histories expect.
