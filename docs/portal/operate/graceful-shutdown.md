@@ -31,6 +31,14 @@ php -r 'exit(extension_loaded("pcntl") ? 0 : 1);'
 
 Set the platform's termination grace period longer than the maximum time one synchronous activity can run without reaching a safe boundary. On Kubernetes, combine `terminationGracePeriodSeconds` with a pre-stop drain only if the platform can address the worker instance reliably.
 
+**With cooperative cancellation** (`enableCooperativeCancellation: true`), an activity runs in its own process, so the worker can end it:
+
+- By default, a stopping worker waits until its activity ends, as without the setting. Workers before 3.65.2 ended it at once.
+- `shutdownTimeoutSeconds` limits the wait. In Laravel it's `DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT`, in Symfony `worker.shutdown_timeout_seconds`. Set it a few seconds below the supervisor's grace period.
+- A second signal, at least one second after the first, ends the activity at once.
+
+After such an end, the activity's retry policy applies. An activity without retries has failed.
+
 Long activities should heartbeat progress and split work into idempotent chunks. A PHP signal cannot safely interrupt an arbitrary library call and then claim its side effect did not happen.
 
 ## Integrate a framework command

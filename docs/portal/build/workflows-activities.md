@@ -637,9 +637,12 @@ $context->activity('order.notify', [$orderId]);
   `cancel()`. The shield holds back only what comes from outside it: the run's
   cancellation and that of a scope around the shield. Workers before 3.65.1 held
   back the inner scope's own cancellation too.
-- After a scope's cancellation arrived, code in that scope can still record a side
-  effect, a version, a memo and search attributes. Run the other cleanup after the
-  scope ended.
+- After a scope's cancellation arrived, a further step in that scope ends at once with the
+  same `WorkflowCancelled`. Put cleanup into `cancellationShield()`: its steps then
+  belong to the nearest enclosing scope that isn't cancelled, or to the run. A saga in
+  the scope does this for its compensations. Workers before 3.65.2 refused such steps,
+  and the run got stuck. Side effects, versions, memos and search attributes still work
+  without a shield.
 - After the run's cancellation was delivered, the Server opens no new scope.
   Write that cleanup without one, for example with activity timeouts.
 - Run cancellation (`requestCancellation()`) still reaches every unshielded
@@ -666,9 +669,9 @@ that advertises `server_capabilities.cancellation_scopes` version 1.
 **Set up every worker of the queue first.** Before you deploy a workflow with cancellation
 scopes, give all workers on its task queue the same settings, with
 `enableCooperativeCancellation: true`. If a worker that can't run scopes takes the task that
-opens one, the workflow can get an error there, although nothing failed. A saga then runs
-its compensation, and an error handler takes its error path. A Server without scope support
-has the same effect.
+opens one, the task fails with `cancellation_scope_execution_not_supported`, and the run waits
+until a worker that can do it takes over. Before 3.65.2, the workflow got an error there. A saga
+then ran its compensation although nothing had failed.
 
 ### Condition waits in a scope
 
@@ -806,8 +809,8 @@ forward decision order and each compensation type stable while a run is open.
 Use version 3.65.1 or later. From 3.38.0 to 3.65.0, a saga could compensate although nothing
 had failed, when a local activity or a cancellation scope came after an activity. The
 [3.65.1 release notes](https://github.com/durable-workflow/sdk-php/releases/tag/3.65.1) say how to
-find affected runs and what to check. If you use scopes in a saga, open them inside
-`saga()->run()`, and
+find affected runs and what to check. If you use scopes in a saga,
+use 3.65.2 or later, and
 [set up every worker of the queue first](#cancel-part-of-a-workflow-with-a-scope).
 
 `Saga::run()` compensates `ActivityFailed`, cancellation thrown by

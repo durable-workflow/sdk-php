@@ -3,8 +3,8 @@
   "schema_version": 3,
   "package": {
     "name": "durable-workflow/sdk",
-    "published_version": "3.65.1",
-    "composer_requirement": "3.65.1",
+    "published_version": "3.65.2",
+    "composer_requirement": "3.65.2",
     "onboarding_requirement": "^3.65"
   },
   "runtime_targets": {

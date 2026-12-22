@@ -455,6 +455,11 @@ runs in a child process with its own database and Redis connections. Read
 [Let a cancelled workflow clean up](/build/workers/#let-a-cancelled-workflow-clean-up)
 before you turn it on.
 
+`worker.shutdown_timeout_seconds` works together with it: the number of seconds that a
+stopping worker waits for its running activity. The published configuration reads
+`DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT`. Leave it unset to wait until the activity ends. Read
+[Graceful shutdown](/operate/graceful-shutdown/).
+
 `worker.activity_continuation` selects
 [activity continuations](/build/workers/#activity-continuations). The published
 configuration reads `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION`. Leave it unset to
