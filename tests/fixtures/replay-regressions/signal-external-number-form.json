@@ -1,10 +1,17 @@
 {
   "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
   "fixture_schema": "durable-workflow.replay-regression/v1",
-  "id": "php-signal-external-new-null-field",
+  "id": "php-signal-external-number-form",
   "protocol_version": "1.20",
-  "bindings": ["php"],
-  "workflow": {"type": "golden.signal-external-map", "input": []},
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.signal-external-amount",
+    "input": [
+      3
+    ]
+  },
   "history": [
     {
       "event_type": "ExternalSignalRequested",
@@ -14,9 +21,14 @@
         "target_workflow_run_id": null,
         "signal_name": "approve",
         "request_id": "workflow-signal:regression-inline:1",
-        "arguments": {"codec": "avro", "blob": "wwHioz3/VYAiNwwCDgQKYWxwaGEOAgJ5AgEACHpldGEEAgAA"},
+        "arguments": {
+          "codec": "avro",
+          "blob": "wwHioz3/VYAiNwwECgZBZGEGAAAAAAAACEAA"
+        },
         "payload_codec": "avro",
-        "task": {"id": "sender-task-1"}
+        "task": {
+          "id": "sender-task-1"
+        }
       }
     },
     {
@@ -29,11 +41,19 @@
         "request_id": "workflow-signal:regression-inline:1",
         "outcome": "delivered",
         "target_command_id": "cmd-9",
-        "target_signal_id": "sig-9"
+        "target_signal_id": "sig-9",
+        "retained": false
       }
     }
   ],
   "expected": {
-    "command_sequence": [{"type": "complete_workflow", "result": {"outcome": "delivered"}}]
+    "command_sequence": [
+      {
+        "type": "complete_workflow",
+        "result": {
+          "outcome": "delivered"
+        }
+      }
+    ]
   }
 }

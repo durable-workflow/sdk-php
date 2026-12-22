@@ -1591,6 +1591,12 @@ final class ReplayRegressionFixture
                 ];
             },
             // server#1598: history written from Avro JSON holds map entries in UTF-8 key order.
+            // .github#879: 3 has the same meaning as a recorded 3.0.
+            'golden.signal-external-amount' => static function (WorkflowContext $context, int $amount): array {
+                $result = $context->signalExternalWorkflow('order-42', 'approve', ['Ada', $amount]);
+
+                return ['outcome' => $result->outcome->value];
+            },
             'golden.signal-external-map' => static function (WorkflowContext $context): array {
                 $result = $context->signalExternalWorkflow('order-42', 'approve', [['zeta' => 1, 'alpha' => ['y' => true, 'b' => null]]]);
 
