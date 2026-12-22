@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowStillRunning;
@@ -109,6 +110,64 @@ final class ResultOutageTest extends TestCase
         $this->expectException(WorkflowStillRunning::class);
 
         $client->workflowResult('order-42', timeoutSeconds: 0.8);
+    }
+
+    public function testAWaitForAnUpdateOutlivesAnOutageToo(): void
+    {
+        $away = new TransportException('Connection refused', transientConnectionFailure: true);
+        $done = ['update_id' => 'upd-1', 'update_status' => 'completed', 'result_envelope' => (new AvroPayloadCodec())->envelope('done')];
+        [$client, $answers, $requests] = $this->updates([$away, ['capabilities' => ['update_outcome_reads' => true]], $away, new TransportException('Bad Gateway', 502), $done]);
+
+        self::assertSame('done', $client->updateOutcome('order-42', 'upd-1', waitTimeoutSeconds: 20));
+        self::assertCount(0, $answers);
+        self::assertStringEndsWith('/updates/upd-1?wait_for=completed&wait_timeout_seconds=20', $requests[2]);
+    }
+
+    public function testTheUpdateErrorSaysHowLongTheServerWasAway(): void
+    {
+        $away = new TransportException('Bad Gateway', 502);
+        [$client] = $this->updates([['capabilities' => ['update_outcome_reads' => true]], ...array_fill(0, 1000, $away)]);
+        $this->expectException(ServerException::class);
+        $this->expectExceptionMessage('The Durable Workflow Server was away for a second while the client waited for update "upd-1" of workflow "order-42".');
+
+        $client->updateOutcome('order-42', 'upd-1', waitTimeoutSeconds: 1);
+    }
+
+    /** Reading a receipt and sending an update are single requests, and the caller decides about a repeat. */
+    public function testOnlyAWaitIsRepeated(): void
+    {
+        $away = new TransportException('Bad Gateway', 502);
+        [$client, , $requests] = $this->updates([['capabilities' => ['update_outcome_reads' => true]], $away, $away]);
+        foreach ([fn () => $client->updateOutcomeReceipt('order-42', 'upd-1'), fn () => $client->updateWorkflow('order-42', 'rename')] as $call) {
+            try {
+                $call();
+                self::fail('The Server is away.');
+            } catch (ServerException $exception) {
+                self::assertSame(502, $exception->status);
+            }
+        }
+        self::assertCount(3, $requests);
+    }
+
+    /**
+     * @param list<TransportException|array<string, mixed>> $answers
+     * @return array{Client, \ArrayObject<int, TransportException|array<string, mixed>>, \ArrayObject<int, string>}
+     */
+    private function updates(array $answers): array
+    {
+        $left = new \ArrayObject($answers);
+        $requests = new \ArrayObject();
+        $transport = new FakeTransport(handler: static function (string $method, string $uri) use ($left, $requests): array {
+            $requests[] = $uri;
+            $key = array_key_first($left->getArrayCopy());
+            self::assertNotNull($key, "No answer for {$uri}");
+            $answer = $left[$key];
+            unset($left[$key]);
+
+            return $answer instanceof TransportException ? throw $answer : $answer;
+        });
+
+        return [new Client('https://server.example', transport: $transport), $left, $requests];
     }
 
     /**
