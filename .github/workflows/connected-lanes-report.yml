@@ -1,0 +1,36 @@
+name: Connected lanes report
+
+# Keeps one issue open while CI's nightly connected lanes fail (sdk-php#786).
+# It is separate from CI because a workflow that pull requests start must not
+# have write access. It only reads the job results of the night's CI run on
+# main, which starts two hours earlier, and runs no product code.
+on:
+  schedule:
+    - cron: '41 10 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connected-lanes-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report the nightly connected lanes
+    if: ${{ github.repository == 'durable-workflow/sdk-php' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/report-connected-lanes.sh
