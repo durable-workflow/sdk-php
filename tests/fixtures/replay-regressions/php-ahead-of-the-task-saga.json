@@ -1,0 +1,299 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-ahead-of-the-task-saga",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.ahead-of-the-task",
+    "input": [
+      "sagalocal"
+    ],
+    "task": {
+      "workflow_id": "v1797958156-sagalocal",
+      "run_id": "01MAFAGJ1NCKCV6ANSZH3230ZV"
+    },
+    "recorded_by": "durable-workflow/server 3.74.0 history of a run on PHP 3.64.2 that compensated by mistake, up to the finished activity, sdk-php#826"
+  },
+  "history": [
+    {
+      "sequence": 1,
+      "event_type": "StartAccepted",
+      "timestamp": "2026-12-22T16:49:18.390000Z",
+      "principal": {
+        "type": "auth:token",
+        "id": "role:operator",
+        "label": "Operator"
+      },
+      "payload": {
+        "workflow_instance_id": "v1797958156-sagalocal",
+        "workflow_run_id": "01MAFAGJ1NCKCV6ANSZH3230ZV",
+        "workflow_type": "spec",
+        "workflow_class": "spec",
+        "workflow_command_id": "01MAFAGJ1NCKCV6ANSZH3230ZW",
+        "memo": null,
+        "business_key": null,
+        "visibility_labels": null,
+        "search_attributes": null,
+        "outcome": "started_new",
+        "command": {
+          "id": "01MAFAGJ1NCKCV6ANSZH3230ZW",
+          "sequence": 1,
+          "type": "start",
+          "target_scope": "instance",
+          "resolved_run_id": "01MAFAGJ1NCKCV6ANSZH3230ZV",
+          "payload_codec": "avro",
+          "payload": {
+            "codec": "avro",
+            "blob": "wwHioz3/VYAiNwwCChJzYWdhbG9jYWwA"
+          },
+          "source": "control_plane",
+          "context": {
+            "principal": {
+              "type": "auth:token",
+              "id": "role:operator",
+              "label": "Operator"
+            }
+          },
+          "caller_label": "Standalone Server",
+          "principal_type": "auth:token",
+          "principal_id": "role:operator",
+          "principal_label": "Operator",
+          "auth_status": "authorized",
+          "auth_method": "token",
+          "request_method": "POST",
+          "request_path": "/api/workflows",
+          "request_fingerprint": "sha256:b57b74bc4ca75207e48ce8a69596c31e55941f97dd7194510e124959aef2b1c4",
+          "status": "accepted",
+          "outcome": "started_new",
+          "accepted_at": "2026-12-22T16:49:18.389000Z",
+          "applied_at": "2026-12-22T16:49:18.389000Z"
+        }
+      }
+    },
+    {
+      "sequence": 2,
+      "event_type": "WorkflowStarted",
+      "timestamp": "2026-12-22T16:49:18.391000Z",
+      "principal": {
+        "type": "auth:token",
+        "id": "role:operator",
+        "label": "Operator"
+      },
+      "payload": {
+        "workflow_instance_id": "v1797958156-sagalocal",
+        "workflow_run_id": "01MAFAGJ1NCKCV6ANSZH3230ZV",
+        "workflow_type": "spec",
+        "workflow_class": "spec",
+        "workflow_command_id": "01MAFAGJ1NCKCV6ANSZH3230ZW",
+        "workflow_definition_fingerprint": "sha256:3ccc5e26f199e88f80350abdb10dab35ac7423af8665ad04d7bbf48c362b94c6",
+        "workflow_definition_fingerprint_source": "worker",
+        "declared_signals": [],
+        "declared_signal_contracts": [],
+        "declared_queries": [],
+        "declared_query_contracts": [],
+        "declared_updates": [],
+        "declared_update_contracts": [],
+        "declared_update_validators": [],
+        "declared_entry_method": "handle",
+        "declared_entry_mode": "canonical",
+        "declared_entry_declaring_class": "external:spec",
+        "command": {
+          "id": "01MAFAGJ1NCKCV6ANSZH3230ZW",
+          "sequence": 1,
+          "type": "start",
+          "target_scope": "instance",
+          "resolved_run_id": "01MAFAGJ1NCKCV6ANSZH3230ZV",
+          "payload_codec": "avro",
+          "payload": {
+            "codec": "avro",
+            "blob": "wwHioz3/VYAiNwwCChJzYWdhbG9jYWwA"
+          },
+          "source": "control_plane",
+          "context": {
+            "principal": {
+              "type": "auth:token",
+              "id": "role:operator",
+              "label": "Operator"
+            }
+          },
+          "caller_label": "Standalone Server",
+          "principal_type": "auth:token",
+          "principal_id": "role:operator",
+          "principal_label": "Operator",
+          "auth_status": "authorized",
+          "auth_method": "token",
+          "request_method": "POST",
+          "request_path": "/api/workflows",
+          "request_fingerprint": "sha256:b57b74bc4ca75207e48ce8a69596c31e55941f97dd7194510e124959aef2b1c4",
+          "status": "accepted",
+          "outcome": "started_new",
+          "accepted_at": "2026-12-22T16:49:18.389000Z",
+          "applied_at": "2026-12-22T16:49:18.389000Z"
+        }
+      }
+    },
+    {
+      "sequence": 3,
+      "event_type": "ActivityScheduled",
+      "timestamp": "2026-12-22T16:49:18.458000Z",
+      "principal": null,
+      "payload": {
+        "activity_execution_id": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+        "activity_type": "mark",
+        "activity_class": "mark",
+        "sequence": 1,
+        "activity": {
+          "id": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+          "idempotency_key": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+          "sequence": 1,
+          "type": "mark",
+          "class": "mark",
+          "local_activity": false,
+          "activity_type": "mark",
+          "arguments": {
+            "codec": "avro",
+            "blob": "wwHioz3/VYAiNwwEChJzYWdhbG9jYWwKCGJvb2sA"
+          },
+          "queue": "v1797958156",
+          "status": "pending",
+          "attempt_count": 0,
+          "closed_at": null,
+          "attempt_id": null,
+          "exception": null,
+          "payload_codec": "avro",
+          "namespace_start_to_close_timeout_seconds": 3600
+        },
+        "task": {
+          "id": "01MAFAGJ1QCQW6PHHT7EW03CNS",
+          "type": "workflow",
+          "status": "leased",
+          "attempt_count": 1,
+          "repair_count": 0,
+          "queue": "v1797958156",
+          "connection": "sqlite",
+          "available_at": "2026-12-22T16:49:18.391000Z",
+          "leased_at": "2026-12-22T16:49:18.425000Z",
+          "lease_expires_at": "2026-12-22T16:50:18.425000Z",
+          "last_dispatch_attempt_at": "2026-12-22T16:49:18.391000Z",
+          "last_dispatched_at": "2026-12-22T16:49:18.391000Z",
+          "lease_owner": "php-worker-2645d590ee42b502"
+        }
+      }
+    },
+    {
+      "sequence": 4,
+      "event_type": "ActivityStarted",
+      "timestamp": "2026-12-22T16:49:18.460000Z",
+      "principal": null,
+      "payload": {
+        "activity_execution_id": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+        "activity_type": "mark",
+        "activity_class": "mark",
+        "sequence": 1,
+        "activity": {
+          "id": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+          "idempotency_key": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+          "sequence": 1,
+          "type": "mark",
+          "class": "mark",
+          "local_activity": false,
+          "activity_type": "mark",
+          "arguments": {
+            "codec": "avro",
+            "blob": "wwHioz3/VYAiNwwEChJzYWdhbG9jYWwKCGJvb2sA"
+          },
+          "started_at": "2026-12-22T16:49:18.460Z",
+          "status": "running",
+          "attempt_count": 1,
+          "closed_at": null,
+          "attempt_id": "01MAFAGJ3WTD4QTMX8DB0XHQ5P",
+          "exception": null,
+          "payload_codec": "avro",
+          "queue": "v1797958156"
+        },
+        "activity_attempt_id": "01MAFAGJ3WTD4QTMX8DB0XHQ5P",
+        "attempt_number": 1,
+        "task": {
+          "id": "01MAFAGJ3TDT74M4KM34YX0CGM",
+          "type": "activity",
+          "status": "leased",
+          "repair_count": 0,
+          "available_at": "2026-12-22T16:49:18.458Z",
+          "leased_at": "2026-12-22T16:49:18.460Z",
+          "lease_owner": "php-worker-2645d590ee42b502",
+          "lease_expires_at": "2026-12-22T16:54:18.460Z",
+          "attempt_count": 1,
+          "queue": "v1797958156",
+          "connection": "sqlite"
+        }
+      }
+    },
+    {
+      "sequence": 5,
+      "event_type": "ActivityCompleted",
+      "timestamp": "2026-12-22T16:49:18.539000Z",
+      "principal": null,
+      "payload": {
+        "activity_execution_id": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+        "activity_type": "mark",
+        "activity_class": "mark",
+        "sequence": 1,
+        "activity": {
+          "id": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+          "idempotency_key": "01MAFAGJ3TDT74M4KM34YX0CGJ",
+          "sequence": 1,
+          "type": "mark",
+          "class": "mark",
+          "local_activity": false,
+          "activity_type": "mark",
+          "arguments": {
+            "codec": "avro",
+            "blob": "wwHioz3/VYAiNwwEChJzYWdhbG9jYWwKCGJvb2sA"
+          },
+          "started_at": "2026-12-22T16:49:18.460Z",
+          "status": "completed",
+          "attempt_count": 1,
+          "closed_at": "2026-12-22T16:49:18.539Z",
+          "attempt_id": "01MAFAGJ3WTD4QTMX8DB0XHQ5P",
+          "exception": null,
+          "payload_codec": "avro",
+          "queue": "v1797958156"
+        },
+        "activity_attempt_id": "01MAFAGJ3WTD4QTMX8DB0XHQ5P",
+        "attempt_number": 1,
+        "result": {
+          "codec": "avro",
+          "blob": "wwHioz3/VYAiNwoIYm9vaw=="
+        },
+        "payload_codec": "avro",
+        "task": {
+          "id": "01MAFAGJ3TDT74M4KM34YX0CGM",
+          "type": "activity",
+          "status": "leased",
+          "repair_count": 0,
+          "available_at": "2026-12-22T16:49:18.458Z",
+          "leased_at": "2026-12-22T16:49:18.460Z",
+          "lease_owner": "php-worker-2645d590ee42b502",
+          "lease_expires_at": "2026-12-22T16:54:18.519Z",
+          "attempt_count": 1,
+          "queue": "v1797958156",
+          "connection": "sqlite"
+        }
+      }
+    }
+  ],
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "record_local_activity",
+        "sent_with_the_activity": []
+      },
+      {
+        "type": "complete_workflow"
+      }
+    ]
+  }
+}

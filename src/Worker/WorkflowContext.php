@@ -49,10 +49,18 @@ final class WorkflowContext
             || $this->cancellationRequested || $this->deliveredCancellationRequestId !== null || $this->cancellationContext() !== null
             || $this->businessReplayClock === null) {
             $this->businessReplayClock?->noteUnavailableRead();
+            if ($this->execution !== null && Fiber::getCurrent() === $this->execution) {
+                $this->leaveToTheTask();
+            }
             throw new ReplayClockUnavailable('Business replay time requires an active, validated consumed boundary.');
         }
 
-        return $this->businessReplayClock->time();
+        try {
+            return $this->businessReplayClock->time();
+        } catch (ReplayClockUnavailable $unavailable) {
+            $this->leaveToTheTask();
+            throw $unavailable;
+        }
     }
 
     /**
@@ -104,6 +112,20 @@ final class WorkflowContext
         $this->replaying = $replaying;
         $this->logSink = $logSink;
         $this->logIdentity = $identity;
+    }
+
+    /** @internal This replay runs ahead of the workflow task, so it ends at a call that only the task can answer. */
+    public function runAheadOfTheTask(): void
+    {
+        $this->aheadOfTheTask = true;
+    }
+
+    /** End a replay that runs ahead of the workflow task. Nothing is thrown into the workflow, which could catch it. */
+    private function leaveToTheTask(): void
+    {
+        if ($this->aheadOfTheTask) {
+            WorkflowFiberSuspension::suspend(new LeftToTheTask());
+        }
     }
 
     /**
@@ -275,6 +297,8 @@ final class WorkflowContext
     /** @var (Closure(): bool)|null true while recorded steps remain to be replayed */
     private ?Closure $replaying = null;
 
+    private bool $aheadOfTheTask = false;
+
     /** @var (Closure(mixed, string, array<array-key, mixed>): void)|null */
     private ?Closure $logSink = null;
 
@@ -346,6 +370,7 @@ final class WorkflowContext
     public function cancellationScope(callable $body, bool $shieldParent = false): mixed
     {
         $this->assertActiveFiber();
+        $this->leaveToTheTask();
         if (!$this->allowCancellationScopeAuthoring) {
             throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need a Server that '
                 .'advertises cancellation_scopes version 1 and a worker that enables cooperative cancellation.');
@@ -558,6 +583,7 @@ final class WorkflowContext
     public function localActivity(string $activityType, array $arguments = [], array $options = []): mixed
     {
         $this->assertActiveFiber();
+        $this->leaveToTheTask();
         $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
             || ($this->cancellationScopeId === 'root' && $this->deliveredCancellationContext !== null);
         if ($this->hasAuthoredCancellationScopes && (!$this->prepareLocalActivities
@@ -1004,6 +1030,7 @@ final class WorkflowContext
     ): never {
         $this->assertActiveFiber();
         if ($targetBuild !== null && !$this->allowContinueAsNewTargetBuild) {
+            $this->leaveToTheTask();
             throw new WorkflowClaimDeferred('unsupported_target_build: the Server did not advertise continue-as-new build selection for this worker session.');
         }
 

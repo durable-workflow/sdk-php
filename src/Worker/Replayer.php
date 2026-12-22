@@ -451,7 +451,7 @@ final class Replayer
 
             return ((int) $stepCursor).':'.$authored;
         };
-        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $appliedSignals, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $allowScopeAuthoring, $allowScopedPreparedLocalActivities, $allowContinueAsNewTargetBuild, $replaying, $cancellationScopes, &$context): mixed {
+        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $appliedSignals, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $allowScopeAuthoring, $allowScopedPreparedLocalActivities, $allowContinueAsNewTargetBuild, $replaying, $cancellationScopes, $allowNewSideEffects, &$context): mixed {
             $current = Fiber::getCurrent();
             if ($current === null) {
                 throw new LogicException('Workflow execution did not start inside its Fiber.');
@@ -487,6 +487,10 @@ final class Replayer
                 'workflow_type' => isset($task['workflow_type']) ? (string) $task['workflow_type'] : null,
             ]);
 
+            if (!$allowNewSideEffects) {
+                $context->runAheadOfTheTask();
+            }
+
             try {
                 return $handler($context, ...$input);
             } catch (WorkflowFiberDiscarded) {
@@ -517,6 +521,9 @@ final class Replayer
 
         try {
             while (!$execution->isTerminated()) {
+                if ($suspended instanceof LeftToTheTask) {
+                    return $this->result([], $context);
+                }
                 while (isset($signalMarkerSequences[$nextSequence])) {
                     ++$nextSequence;
                 }
