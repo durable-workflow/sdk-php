@@ -13,7 +13,7 @@ class QuickstartServerTest(unittest.TestCase):
     def problem(self, named, latest, days):
         now = datetime.datetime(2026, 12, 22, tzinfo=datetime.timezone.utc)
         published = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return check.problem({"runtime_targets": {"server": {"image": f"durableworkflow/server:{named}"}}},
+        return check.problem({"runtime_targets": {"server": {"image": f"example/server:{named}"}}},
                              {"tag_name": latest, "published_at": published}, now)
 
     def test_the_current_and_a_newer_server_pass(self):

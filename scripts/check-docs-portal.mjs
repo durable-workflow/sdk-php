@@ -8,7 +8,10 @@ import {assertPrimaryGuideNavigation} from './check-docs-portal-navigation.mjs';
 import {fragmentLinks} from './check-docs-portal-links.mjs';
 
 const projectDirectory = path.resolve(process.env.DOCS_SOURCE_DIRECTORY || path.join(import.meta.dirname, '..'));
-const siteDirectory = path.resolve(process.argv[2] ?? path.join(projectDirectory, 'build/site'));
+if (process.argv[2] && process.argv[2] !== 'build/site') {
+  throw new Error('The portal check accepts only the build/site output.');
+}
+const siteDirectory = path.resolve('build/site');
 const composer = JSON.parse(fs.readFileSync(path.join(projectDirectory, 'composer.json'), 'utf8'));
 const navigation = JSON.parse(fs.readFileSync(path.join(projectDirectory, 'docs/portal/_data/navigation.json'), 'utf8'));
 const quickstartContract = JSON.parse(fs.readFileSync(path.join(projectDirectory, 'docs/quickstart-contract.json'), 'utf8'));

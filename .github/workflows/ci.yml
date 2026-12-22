@@ -1886,7 +1886,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api repos/durable-workflow/server/releases/latest > "$RUNNER_TEMP/server-release.json"
-          python3 -I -S sdk-php/scripts/ci/check-quickstart-server.py "$RUNNER_TEMP/server-release.json"
+          python3 -I -S sdk-php/scripts/ci/check-quickstart-server.py < "$RUNNER_TEMP/server-release.json"
       - name: Retain parity scenario results
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
