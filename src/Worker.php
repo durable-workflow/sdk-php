@@ -522,6 +522,7 @@ final class Worker
      * @param int|null $maxConcurrentWorkerSessions The most worker sessions held at once; null sends Native's default, 10.
      * @param bool $enableCooperativeCancellation Lets a cancelled workflow clean up; see the constructor.
      * @param float|null $shutdownTimeoutSeconds How long a stopping worker waits for its running activity; see the constructor.
+     * @param float $refusedTokenTimeout How many seconds the worker goes on while its token is refused; see the constructor.
      */
     public static function create(
         Client $client,
@@ -543,6 +544,7 @@ final class Worker
         ?int $maxConcurrentWorkerSessions = null,
         bool $enableCooperativeCancellation = false,
         ?float $shutdownTimeoutSeconds = null,
+        float $refusedTokenTimeout = 300.0,
     ): self {
         return new self(
             $client,
@@ -564,6 +566,7 @@ final class Worker
             maxConcurrentWorkerSessions: $maxConcurrentWorkerSessions,
             enableCooperativeCancellation: $enableCooperativeCancellation,
             shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
+            refusedTokenTimeout: $refusedTokenTimeout,
         );
     }
 
