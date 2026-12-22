@@ -51,6 +51,8 @@ final class Configuration implements ConfigurationInterface
         $cacheChildren->integerNode('ttl_seconds')->defaultValue(300)->min(1)->max(3600);
         $worker->children()->booleanNode('cooperative_cancellation')->defaultFalse()
             ->info('Lets a cancelled workflow run its cleanup, and turns on cancellation scopes. Activities then run in a child process. Needs pcntl and posix.');
+        $worker->children()->floatNode('shutdown_timeout_seconds')->defaultNull()->min(0)
+            ->info('With cooperative cancellation: how long a stopping worker lets its running activity go on. Null waits until it ends.');
         $worker->children()->scalarNode('activity_continuation')
             ->defaultNull()
             ->info('Null uses activity continuation v2 only when the Server negotiates it. False keeps the ordinary activity completion.')

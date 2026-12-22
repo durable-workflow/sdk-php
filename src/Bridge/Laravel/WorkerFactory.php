@@ -76,6 +76,7 @@ final class WorkerFactory
             stickyCacheTtlSeconds: $this->configuration->stickyCacheTtlSeconds,
             telemetry: $this->telemetry,
             enableCooperativeCancellation: $this->configuration->cooperativeCancellation,
+            shutdownTimeoutSeconds: $this->configuration->shutdownTimeoutSeconds,
             enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: array_map(fn (string $interceptor): object => $this->container->make($interceptor),
                 $this->configuration->interceptors),

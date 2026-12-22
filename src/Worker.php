@@ -207,6 +207,10 @@ final class Worker
     private int $finishedTasks = 0;
     /** Set only by requestShutdown() and process signals, so stale-registration recovery never overrides them. */
     private bool $shutdownByRequest = false;
+    /** When run() was asked to stop, on the monotonic clock. A running activity may finish after that. */
+    private ?float $shutdownRequestedAt = null;
+    /** A second signal ends the running activity too. */
+    private bool $shutdownForced = false;
     private bool $registered = false;
     private bool $staleRegistrationObserved = false;
     private int $staleRegistrationRecoveries = 0;
@@ -402,8 +406,16 @@ final class Worker
         array $sessionCapabilities = [],
         /** The most worker sessions this worker holds at once. Null sends Native's default, 10. */
         private readonly ?int $maxConcurrentWorkerSessions = null,
+        /**
+         * How long a worker with cooperative cancellation lets its running activity go on after it was asked
+         * to stop. Then it ends the activity, and the retry policy applies. Null waits until the activity ends.
+         */
+        private readonly ?float $shutdownTimeoutSeconds = null,
     ) {
         $this->sessionCapabilities = self::sessionCapabilities($sessionCapabilities);
+        if ($shutdownTimeoutSeconds !== null && !($shutdownTimeoutSeconds >= 0)) {
+            throw new \InvalidArgumentException('shutdownTimeoutSeconds must be zero or more seconds, or null.');
+        }
         if ($maxConcurrentWorkerSessions !== null && $maxConcurrentWorkerSessions < 1) {
             throw new \InvalidArgumentException('The worker session limit must be at least 1.');
         }
@@ -493,6 +505,7 @@ final class Worker
      * @param list<string> $sessionCapabilities What this worker offers worker sessions; see the constructor.
      * @param int|null $maxConcurrentWorkerSessions The most worker sessions held at once; null sends Native's default, 10.
      * @param bool $enableCooperativeCancellation Lets a cancelled workflow clean up; see the constructor.
+     * @param float|null $shutdownTimeoutSeconds How long a stopping worker waits for its running activity; see the constructor.
      */
     public static function create(
         Client $client,
@@ -513,6 +526,7 @@ final class Worker
         array $sessionCapabilities = [],
         ?int $maxConcurrentWorkerSessions = null,
         bool $enableCooperativeCancellation = false,
+        ?float $shutdownTimeoutSeconds = null,
     ): self {
         return new self(
             $client,
@@ -533,6 +547,7 @@ final class Worker
             sessionCapabilities: $sessionCapabilities,
             maxConcurrentWorkerSessions: $maxConcurrentWorkerSessions,
             enableCooperativeCancellation: $enableCooperativeCancellation,
+            shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
         );
     }
 
@@ -748,6 +763,7 @@ final class Worker
     public function requestShutdown(): void
     {
         $this->shutdownByRequest = true;
+        $this->shutdownRequestedAt ??= hrtime(true) / 1e9;
         $this->haltPolling();
     }
 
@@ -762,6 +778,22 @@ final class Worker
             $this->activityLeaseHelper?->stop();
         }
         $this->diagnostic('worker.shutdown_requested', ['worker_id' => $this->workerId]);
+    }
+
+    /**
+     * A worker that was asked to stop finishes its running activity, unless a second signal or the time limit ends it
+     * (sdk-php#831). A worker whose registration ended stops at once.
+     */
+    private function assertActivityMayFinish(): void
+    {
+        if (!$this->shutdownRequested) {
+            return;
+        }
+        $waited = $this->shutdownRequestedAt === null ? 0.0 : hrtime(true) / 1e9 - $this->shutdownRequestedAt;
+        if (!$this->shutdownByRequest || $this->shutdownForced
+            || ($this->shutdownTimeoutSeconds !== null && $waited >= $this->shutdownTimeoutSeconds)) {
+            throw new WorkflowClaimAborted('Worker shutdown abandoned its remote activity claim.');
+        }
     }
 
     /** Create an explicit typed worker-session lifecycle handle. */
@@ -5086,9 +5118,7 @@ final class Worker
                 $unanswered = 0;
                 $authorityUntil = null;
                 $check = function (bool $force) use ($task, $taskId, $attemptId, &$nextObservation, &$unanswered, &$authorityUntil): void {
-                    if ($this->shutdownRequested) {
-                        throw new WorkflowClaimAborted('Worker shutdown abandoned its remote activity claim.');
-                    }
+                    $this->assertActivityMayFinish();
                     $due = hrtime(true) / 1e9 >= $nextObservation;
                     if ($unanswered > 0) {
                         // The Server can't be asked, so only the lease already granted decides.
@@ -5584,9 +5614,7 @@ final class Worker
                     throw $error;
                 }
             }
-            if ($this->shutdownRequested) {
-                throw new WorkflowClaimAborted('Worker shutdown abandoned its remote activity claim.');
-            }
+            $this->assertActivityMayFinish();
             if ($this->now() >= min($timestamps)) {
                 throw new WorkflowClaimAborted('Remote activity ownership or execution deadline elapsed.');
             }
@@ -7672,6 +7700,10 @@ final class Worker
         pcntl_async_signals(true);
         foreach ([SIGINT, SIGTERM] as $signal) {
             pcntl_signal($signal, function (): void {
+                $now = hrtime(true) / 1e9;
+                // A terminal or a supervisor can deliver one stop twice, so a second signal counts after a second.
+                $this->shutdownForced = $this->shutdownForced || ($this->shutdownRequestedAt !== null && $now - $this->shutdownRequestedAt >= 1);
+                $this->shutdownRequestedAt ??= $now;
                 $this->shutdownByRequest = true;
                 $this->shutdownRequested = true;
                 $this->completionPipeline?->requestStop();

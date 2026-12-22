@@ -588,8 +588,13 @@ final class CooperativeActivityExecutor
 
     private function resetSignals(): void
     {
-        foreach ([SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD] as $signal) {
+        foreach ([SIGHUP, SIGPIPE, SIGCHLD] as $signal) {
             pcntl_signal($signal, $signal === SIGPIPE ? SIG_IGN : SIG_DFL);
+        }
+        // Systemd and a terminal send these to every process of the worker. The worker alone decides whether the
+        // activity may finish (sdk-php#831). A handler, unlike SIG_IGN, isn't passed on to programs the activity starts.
+        foreach ([SIGINT, SIGTERM] as $signal) {
+            pcntl_signal($signal, static function (): void {});
         }
     }
 
