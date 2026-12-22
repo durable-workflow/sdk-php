@@ -1,6 +1,6 @@
 {
   "$schema": "https://php.durable-workflow.com/laravel-adoption-contract.schema.json",
-  "schema_version": 1,
+  "schema_version": 2,
   "framework": {
     "package": "laravel/framework",
     "constraint": "^12.77.0|^13.46.0",
@@ -13,7 +13,7 @@
       {"laravel": "13", "php": "8.4", "package": "laravel/framework:^13.46.0", "exercised_package": "laravel/framework:13.46.0", "bootstrap": "fresh_supported_install"}
     ]
   },
-  "embedded_transition_authority": {
+  "embedded_v2_support_authority": {
     "package": "durable-workflow/workflow",
     "manifest": "resources/laravel-embedded-upgrade-contract.json",
     "schema": "durable-workflow.laravel-embedded-upgrade.contract",
@@ -21,35 +21,32 @@
   },
   "modes": {
     "embedded_v1": {
+      "role": "migration_source",
       "package": "durable-workflow/workflow",
       "channel": "^1.0",
       "state_owner": "laravel_application"
     },
     "embedded_v2": {
+      "role": "migration_source",
       "package": "durable-workflow/workflow",
-      "channel": "^2.21",
+      "channel": "^2.51.1",
       "state_owner": "laravel_application"
     },
     "service_v2": {
+      "role": "destination",
       "package": "durable-workflow/sdk",
       "channel": "^3.63",
-      "state_owner": "server_or_cloud"
+      "state_owner": "server"
     }
   },
   "transitions": [
-    {
-      "id": "v1_to_v2_embedded",
-      "from": "embedded_v1",
-      "to": "embedded_v2",
-      "authority": "embedded_transition_authority"
-    },
     {
       "id": "v1_to_v2_service",
       "from": "embedded_v1",
       "to": "service_v2",
       "ownership_change": true,
       "open_run_policies": ["drain", "coexist_by_runtime"],
-      "history_disposition": "explicit_state_migration_required",
+      "history_disposition": "remains_with_source",
       "rollback_boundary": "per_runtime"
     },
     {
@@ -57,8 +54,8 @@
       "from": "embedded_v2",
       "to": "service_v2",
       "ownership_change": true,
-      "open_run_policies": ["drain", "coexist_by_runtime"],
-      "history_disposition": "explicit_state_migration_required",
+      "open_run_policies": ["drain", "coexist_by_runtime", "import_eligible_runs"],
+      "history_disposition": "remains_with_source_unless_imported",
       "rollback_boundary": "per_runtime"
     }
   ],
@@ -95,13 +92,9 @@
     "cross_language_activity_binding": true
   },
   "qualification": {
-    "embedded": {
-      "owner": "durable-workflow/workflow",
-      "targets": ["local_laravel_runtime"]
-    },
     "service": {
       "owner": "durable-workflow/sdk",
-      "targets": ["standalone_server", "managed_cloud"],
+      "targets": ["standalone_server"],
       "published_artifacts_required": true,
       "saga_cross_language_activities_required": true,
       "saga_replay_required": true

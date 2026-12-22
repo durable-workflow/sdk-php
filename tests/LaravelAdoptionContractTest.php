@@ -21,7 +21,7 @@ final class LaravelAdoptionContractTest extends TestCase
         $this->composer = $this->json('composer.json');
     }
 
-    public function testBridgeCompatibilityMatchesTheEmbeddedLaravelSurface(): void
+    public function testBridgeCompatibilityMatchesComposerMetadataAndTheEmbeddedSource(): void
     {
         self::assertSame(
             $this->composer['extra']['durable-workflow']['frameworks']['laravel'],
@@ -45,7 +45,7 @@ final class LaravelAdoptionContractTest extends TestCase
             'manifest' => 'resources/laravel-embedded-upgrade-contract.json',
             'schema' => 'durable-workflow.laravel-embedded-upgrade.contract',
             'version' => 1,
-        ], $this->contract['embedded_transition_authority']);
+        ], $this->contract['embedded_v2_support_authority']);
     }
 
     public function testServiceModePublishesThePatchedLaravelFloors(): void
@@ -253,6 +253,53 @@ final class LaravelAdoptionContractTest extends TestCase
         return $to === false ? substr($text, $from) : substr($text, $from, $to - $from);
     }
 
+    public function testServiceModeIsTheOnlyDestination(): void
+    {
+        self::assertSame(2, $this->contract['schema_version']);
+        $modes = $this->contract['modes'];
+        self::assertSame(
+            ['embedded_v1' => 'migration_source', 'embedded_v2' => 'migration_source', 'service_v2' => 'destination'],
+            array_map(static fn (array $mode): string => $mode['role'], $modes),
+        );
+        self::assertSame('durable-workflow/sdk', $modes['service_v2']['package']);
+        self::assertSame('server', $modes['service_v2']['state_owner']);
+
+        $sources = [];
+        foreach ($this->contract['transitions'] as $transition) {
+            self::assertSame('destination', $modes[$transition['to']]['role']);
+            self::assertSame('migration_source', $modes[$transition['from']]['role']);
+            $sources[] = $transition['from'];
+        }
+        self::assertSame($this->contract['qualification']['established_application_transitions']['sources'], $sources,
+            'Every migration source needs a qualified transition to service mode.');
+    }
+
+    public function testCiExercisesEachMigrationSourceFromItsPublishedChannel(): void
+    {
+        preg_match_all(
+            "/^ {12}source_mode: ([a-z0-9_]+)\n {12}php: '[0-9.]+'\n {12}laravel: '[^']+'\n {12}workflow: '([^']+)'$/m",
+            (string) file_get_contents(dirname(__DIR__).'/.github/workflows/ci.yml'),
+            $matches,
+        );
+
+        // v1 resolves its newest release; embedded 2.x installs the exact minimum of its range.
+        self::assertSame([
+            'embedded_v1' => $this->contract['modes']['embedded_v1']['channel'],
+            'embedded_v2' => ltrim($this->contract['modes']['embedded_v2']['channel'], '^'),
+        ], array_combine($matches[1], $matches[2]));
+    }
+
+    public function testContractAndSchemaOfferNoHostedService(): void
+    {
+        foreach (['laravel-adoption-contract.json', 'laravel-adoption-contract.schema.json'] as $file) {
+            self::assertStringNotContainsStringIgnoringCase(
+                'cloud',
+                (string) file_get_contents(dirname(__DIR__).'/docs/'.$file),
+                $file,
+            );
+        }
+    }
+
     public function testEverySupportedOwnershipTransitionHasOneExplicitPolicy(): void
     {
         $transitions = [];
@@ -262,19 +309,13 @@ final class LaravelAdoptionContractTest extends TestCase
         }
 
         self::assertSame([
-            'v1_to_v2_embedded' => [
-                'id' => 'v1_to_v2_embedded',
-                'from' => 'embedded_v1',
-                'to' => 'embedded_v2',
-                'authority' => 'embedded_transition_authority',
-            ],
             'v1_to_v2_service' => [
                 'id' => 'v1_to_v2_service',
                 'from' => 'embedded_v1',
                 'to' => 'service_v2',
                 'ownership_change' => true,
                 'open_run_policies' => ['drain', 'coexist_by_runtime'],
-                'history_disposition' => 'explicit_state_migration_required',
+                'history_disposition' => 'remains_with_source',
                 'rollback_boundary' => 'per_runtime',
             ],
             'v2_embedded_to_v2_service' => [
@@ -282,8 +323,8 @@ final class LaravelAdoptionContractTest extends TestCase
                 'from' => 'embedded_v2',
                 'to' => 'service_v2',
                 'ownership_change' => true,
-                'open_run_policies' => ['drain', 'coexist_by_runtime'],
-                'history_disposition' => 'explicit_state_migration_required',
+                'open_run_policies' => ['drain', 'coexist_by_runtime', 'import_eligible_runs'],
+                'history_disposition' => 'remains_with_source_unless_imported',
                 'rollback_boundary' => 'per_runtime',
             ],
         ], $transitions);
@@ -304,11 +345,7 @@ final class LaravelAdoptionContractTest extends TestCase
             array_column($this->contract['continuity'], 'surface'),
         );
         self::assertSame(
-            ['local_laravel_runtime'],
-            $this->contract['qualification']['embedded']['targets'],
-        );
-        self::assertSame(
-            ['standalone_server', 'managed_cloud'],
+            ['standalone_server'],
             $this->contract['qualification']['service']['targets'],
         );
         self::assertTrue($this->contract['qualification']['service']['published_artifacts_required']);

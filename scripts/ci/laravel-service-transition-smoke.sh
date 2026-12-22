@@ -393,7 +393,8 @@ if [ "$source_mode" = embedded_v1 ]; then
         JSON_THROW_ON_ERROR,
     );
     $source = $service["modes"]["embedded_v1"];
-    if ($source["package"] !== "durable-workflow/workflow" || $source["channel"] !== "^1.0") {
+    if ($source["package"] !== "durable-workflow/workflow" || $source["channel"] !== "^1.0"
+        || $source["role"] !== "migration_source") {
         throw new RuntimeException("The service adoption contract did not retain the stable Workflow source identity.");
     }
   '

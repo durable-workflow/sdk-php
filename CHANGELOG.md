@@ -6,6 +6,22 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The Laravel adoption contract (`docs/laravel-adoption-contract.json`) moves to
+  `schema_version` 2 and describes service mode as the only destination:
+  - Each mode has a `role`: `migration_source` for Workflow v1 and embedded 2.x,
+    `destination` for service mode.
+  - The `v1_to_v2_embedded` transition and `qualification.embedded` are removed.
+  - `embedded_transition_authority` is renamed `embedded_v2_support_authority`.
+  - The service `state_owner` is `server`, and the service qualification target
+    is `standalone_server`.
+  - The embedded 2.x source range is `^2.51.1`, the first release with the
+    bridge's Laravel and PHP floors.
+  - `history_disposition` is `remains_with_source` from Workflow v1, whose
+    history the Server cannot import, and `remains_with_source_unless_imported`
+    from embedded 2.x, which adds the `import_eligible_runs` open-run policy.
+
 ## [3.63.1] - 2026-12-21
 
 A PHP worker that receives a capabilities digest it cannot resolve now reads

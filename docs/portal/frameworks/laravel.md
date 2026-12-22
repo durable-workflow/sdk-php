@@ -119,13 +119,16 @@ embedded 2.x line, moves to service mode in place. It installs
 their own runs during the transition. The two packages are not interchangeable
 storage adapters: they have different authoritative histories, worker
 lifecycles, queue boundaries, backups, and rollback procedures.
-Embedded-to-service transitions require the installed Workflow package to
-publish the same Laravel and PHP support contract.
+
+On embedded 2.x, first update to Workflow 2.51.1 or later, the first release
+that publishes the same Laravel and PHP support contract as the service-mode
+bridge. On Workflow v1, first bring the application to a Laravel and PHP version
+the bridge supports. The current 1.1 releases run on Laravel 12 and 13.
 
 | Starting point | State owner after the change | Open-run choices | History rule |
 | --- | --- | --- | --- |
-| Laravel Workflow v1 | Server namespace | Drain v1, or keep v1 running while new starts go to service mode | Moving history requires an explicit migration; installing the SDK does not move it |
-| Embedded 2.x | Server namespace | Drain embedded runs, or operate both runtimes with explicit ingress routing | Export is evidence and backup, not an automatic import into Server |
+| Laravel Workflow v1 | Server namespace | Drain v1, or keep v1 running while new starts go to service mode | v1 history stays with v1. The Server cannot import it |
+| Embedded 2.x | Server namespace | Drain embedded runs, operate both runtimes with explicit ingress routing, or import eligible runs into the Server | History stays with the embedded runtime unless the Server import accepts the run |
 
 Existing start calls change from the embedded `WorkflowStub` to the injected
 client:
@@ -137,7 +140,10 @@ client:
 
 The public [Laravel adoption contract](/laravel-adoption-contract.json) is the
 machine-readable authority for these transitions, the supported Laravel/PHP
-cells, continuity surfaces, and qualification destinations. Stable v1 keeps
+cells, continuity surfaces, and qualification targets. It names service mode as
+the destination and the embedded library as a migration source. Its
+`schema_version` is 2, described by its
+[JSON Schema](/laravel-adoption-contract.schema.json). Stable v1 keeps
 its own published support policy, and the service-mode floors do not move or
 reinterpret v1 history.
 
@@ -250,12 +256,12 @@ move with the class name.
 4. Start new service runs with translated payloads plus the required memo and
    search attributes. Inspect their result through the injected client.
 
-The embedded history export is not a Server import command. Moving an
-authoritative open history requires a separately qualified migration procedure;
-it is never implied by `composer remove` or `composer require`.
-The Server-side
-[Embedded to Server migration](https://durable-workflow.com/docs/polyglot/embedded-to-server/)
-runbook covers importing eligible embedded 2.x runs into the Server.
+To move an open run instead, import it into the Server. The history export
+alone changes nothing on the Server, and neither does `composer remove` or
+`composer require`. The Server-side
+[Embedded to Server migration](https://durable-workflow.com/docs/polyglot/embedded-to-server/#phase-e-import-eligible-embedded-v2-runs)
+runbook covers which embedded 2.x runs are eligible, the dry run, and the
+import. After a committed import, the Server owns that run.
 
 Rollback is also per runtime: stop new service starts and send new IDs back to
 the embedded runtime, while service workers finish or explicitly terminate the
@@ -745,8 +751,7 @@ and run the same container, credential, config-cache, diagnostics,
 workflow/activity, and fake smoke. Separate clean applications begin with the
 maintained stable v1 and embedded v2 Workflow package channels, retain an open
 embedded-owned run, add the SDK, and prove a new service-mode start with the same
-injected application dependency. Embedded behavior is qualified in the Workflow
-package against the local Laravel runtime. Service-mode release qualification
+injected application dependency. Service-mode release qualification
 uses published SDK artifacts against the current standalone Server in a Laravel application.
 
 ## Application HTTP request deadline
