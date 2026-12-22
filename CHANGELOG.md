@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An activity gets its full timeout again when the worker's poll had waited before
+  the activity arrived (#798). The worker took that wait off `start_to_close_timeout`,
+  `schedule_to_close_timeout` and `heartbeat_timeout`: up to 5 seconds with the
+  default poll timeout, more with a longer one. An activity that needed most of its
+  timeout then finished, but its result wasn't sent, and the attempt timed out.
+  This affects every release since at least 3.10.0.
+
 ## [3.64.0] - 2026-12-22
 
 ### Changed

@@ -31,6 +31,7 @@ final class ActivityLeaseAuthority
     /**
      * @param array<string, mixed> $task
      * @param (Closure(): float)|null $clock Monotonic seconds, including in tests.
+     * @param float|null $receivedAt When the delivery arrived, if the lease counts from earlier.
      */
     public function __construct(
         array $task,
@@ -40,6 +41,7 @@ final class ActivityLeaseAuthority
         mixed $serverTime,
         private readonly float $capturedAt,
         ?Closure $clock = null,
+        private readonly ?float $receivedAt = null,
     ) {
         $this->clock = $clock ?? static fn (): float => hrtime(true) / 1e9;
         try {
@@ -58,7 +60,9 @@ final class ActivityLeaseAuthority
     }
 
     /** Unknown or slow deliveries retain confirmation; a fast grant charges the
-     * entire poll before its lease, business and heartbeat bounds are captured.
+     * entire poll before its lease bound is captured. The activity's own timeouts
+     * always count from the reply: the Server starts them when it hands out the
+     * activity, after any time that the poll waited (sdk-php#798).
      *
      * The fourth member says whether the returned grant is conservative: it is
      * charged from the poll's own start, so it never outlasts the Server's
@@ -77,7 +81,7 @@ final class ActivityLeaseAuthority
             return [$authority, $received, false, false];
         }
         try {
-            $original = new self($task, $namespace, $owner, $queue, $serverTime, (float) $started);
+            $original = new self($task, $namespace, $owner, $queue, $serverTime, (float) $started, receivedAt: $received);
             if ($original->remaining() >= 3) {
                 return [$original, (float) $started, $received - $started < 1, true];
             }
@@ -121,10 +125,11 @@ final class ActivityLeaseAuthority
         if (!is_array($deadlines)) {
             throw new \UnexpectedValueException('Invalid activity deadlines.');
         }
+        $from = $this->receivedAt ?? $this->capturedAt;
         $bounds = [];
         foreach (['start_to_close', 'schedule_to_close', 'run', 'execution'] as $key) {
             if (isset($deadlines[$key])) {
-                $bounds[] = $this->capturedAt + self::timestamp($deadlines[$key]) - $this->serverTime;
+                $bounds[] = $from + self::timestamp($deadlines[$key]) - $this->serverTime;
             }
         }
         $this->businessUntil = $bounds === [] ? null : min($bounds);
@@ -137,7 +142,7 @@ final class ActivityLeaseAuthority
             throw new \UnexpectedValueException('Missing original heartbeat policy.');
         }
         $this->heartbeatUntil = $this->heartbeatDeadline === null ? null
-            : $this->capturedAt + $this->heartbeatDeadline - $this->serverTime;
+            : $from + $this->heartbeatDeadline - $this->serverTime;
         $this->heartbeatTime = $this->heartbeatDeadline === null ? null
             : $this->heartbeatDeadline - $this->heartbeatInterval;
     }
