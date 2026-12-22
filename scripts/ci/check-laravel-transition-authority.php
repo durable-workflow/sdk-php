@@ -3,14 +3,16 @@
 declare(strict_types=1);
 
 /*
- * Embedded v2 to service mode must not change the supported Laravel boundary.
+ * An application can move from the embedded package to service mode on the Laravel it already runs.
  *
  * Usage: php check-laravel-transition-authority.php <sdk laravel-adoption-contract.json> <durable-workflow/workflow package directory>
  *
- * The SDK's published service-mode authority must equal the installed Workflow
- * package's embedded v2 authority: the same manifest identity, the exact same
- * Laravel and PHP constraints (patched floors included, not only majors), and
- * the same Laravel/PHP cells. Each qualification cell must name the floor that
+ * The SDK must support everything the installed Workflow package's embedded v2
+ * authority names: the same manifest identity, PHP constraint and Laravel ranges
+ * (patched floors included, not only majors), and the same Laravel/PHP cells.
+ * The SDK may add newer Laravel majors by itself: the Workflow package gets no
+ * new ones, and nobody can migrate from it on them. It can't add or change
+ * anything in the embedded range. Each qualification cell must name the floor that
  * the constraint publishes for its Laravel major, as its caret support range
  * and as the exact release it exercises.
  */
@@ -30,6 +32,17 @@ function readJsonDocument(string $path): array
     return $document;
 }
 
+/** @return array<int, string> each range by its major */
+function laravelRanges(mixed $constraint): array
+{
+    $ranges = [];
+    foreach (is_string($constraint) ? explode('|', $constraint) : [] as $range) {
+        $ranges[(int) ltrim($range, '^')] = $range;
+    }
+
+    return $ranges;
+}
+
 /**
  * @param array<string, mixed> $service
  * @param array<string, mixed> $embedded
@@ -47,7 +60,11 @@ function laravelTransitionAuthorityErrors(array $service, array $embedded): arra
 
     $framework = $service['framework'] ?? [];
     $authority = $embedded['supported_intersection']['authority']['embedded_v2'] ?? [];
-    if (!is_string($framework['constraint'] ?? null) || $framework['constraint'] !== ($authority['laravel'] ?? null)) {
+    $serviceRanges = laravelRanges($framework['constraint'] ?? null);
+    $embeddedRanges = laravelRanges($authority['laravel'] ?? null);
+    $newMajors = array_diff_key($serviceRanges, $embeddedRanges);
+    if ($embeddedRanges === [] || array_diff_key($serviceRanges, $newMajors) !== $embeddedRanges
+        || ($newMajors !== [] && min(array_keys($newMajors)) < max(array_keys($embeddedRanges)))) {
         $errors[] = 'Embedded and service modes publish different Laravel constraints.';
     }
     if (!is_string($framework['php_constraint'] ?? null) || $framework['php_constraint'] !== ($authority['php'] ?? null)) {
@@ -63,6 +80,7 @@ function laravelTransitionAuthorityErrors(array $service, array $embedded): arra
         static fn (array $cell): array => ['laravel' => $cell['laravel'] ?? null, 'php' => $cell['php'] ?? null],
         $matrix,
     );
+    $serviceCells = array_values(array_filter($serviceCells, static fn (array $cell): bool => !isset($newMajors[(int) $cell['laravel']])));
     if ($embeddedCells !== $serviceCells) {
         $errors[] = 'Embedded and service modes publish different Laravel/PHP support cells.';
     }

@@ -71,9 +71,15 @@ final class DependencyBoundaryTest extends TestCase
         $series = implode('.', array_slice(explode('.', $metadata['product-train']), 0, 2));
         $channel = str_contains($metadata['product-train'], '-') ? '@RC' : '';
         self::assertSame('^'.$series.$channel, $quickstart['package']['onboarding_requirement']);
-        self::assertSame(
-            'durableworkflow/server:'.$metadata['supported-server-versions'],
-            $quickstart['runtime_targets']['server']['image'],
-        );
+    }
+
+    /** The quickstart names the Server that CI's connected lanes test, so moving the lanes moves it too. */
+    public function testTheQuickstartStartsTheServerThatCiTests(): void
+    {
+        $workflow = (string) file_get_contents(dirname(__DIR__).'/.github/workflows/ci.yml');
+        self::assertSame(3, preg_match_all("/^ +(?:NATIVE|SCOPES|PARITY)_VERSION: '([^']+)'$/m", $workflow, $lanes));
+        self::assertCount(1, array_unique($lanes[1]), 'The connected lanes test different Servers.');
+        self::assertSame(['server'], array_keys($this->quickstartContract()['runtime_targets']));
+        self::assertSame('durableworkflow/server:'.$lanes[1][0], $this->quickstartContract()['runtime_targets']['server']['image']);
     }
 }

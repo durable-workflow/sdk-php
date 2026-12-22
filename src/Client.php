@@ -261,7 +261,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $hasSdkApiSuffix = is_string($basePath) && str_ends_with(rtrim($basePath, '/'), '/api');
         if ($hasSdkApiSuffix) {
             throw new InvalidArgumentException(
-                'Invalid Durable Workflow base URI: omit the SDK-owned /api suffix and pass the Server or Cloud runtime base URI; the SDK appends /api automatically.',
+                'Invalid Durable Workflow base URI: omit the SDK-owned /api suffix and pass the base URL of the Server; the SDK appends /api automatically.',
             );
         }
         if ($authentication !== null && ($token !== null || $controlToken !== null || $workerToken !== null)) {

@@ -7,7 +7,7 @@ use DurableWorkflow\Bridge\Laravel\EnvironmentVariables;
 // Each setting reads its canonical environment name first, then any alias, then the
 // default. An empty value counts as unset. A value written here directly wins.
 return [
-    // Server origin or complete Cloud runtime base URI. Do not append /api.
+    // The Server's base URL, including a path if a proxy adds one. Do not append /api.
     // DURABLE_WORKFLOW_RUNTIME_URL is an accepted alias of DURABLE_WORKFLOW_SERVER_URL.
     'runtime_url' => EnvironmentVariables::first(
         env('DURABLE_WORKFLOW_SERVER_URL'),

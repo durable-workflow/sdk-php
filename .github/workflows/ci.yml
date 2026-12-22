@@ -1356,6 +1356,8 @@ jobs:
           grep -F 'Installed Composer product-train identifies' "$RUNNER_TEMP/stale-release-metadata.log"
       - name: Reject Git metadata and CI tooling in real Composer archives
         run: python3 -I -S -B tests/ci/test_composer_archive.py
+      - name: Test the check of the quickstart's Server version
+        run: python3 -B tests/ci/test_quickstart_server.py
       - name: Check the PHP replay release gate
         run: python3 -B -m unittest discover -s scripts/ci/cross-release-replay -p 'test_*.py'
       - name: Select a release candidate or replay-tooling reference pair
@@ -1879,6 +1881,12 @@ jobs:
               counts = {key: int(suite.get(key, '0')) for key in ('tests', 'skipped', 'failures', 'errors')}
               assert counts == {'tests': tests, 'skipped': skipped, 'failures': 0, 'errors': 0}, (name, counts)
           PY
+      - name: Check that the quickstart starts a current Server
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/durable-workflow/server/releases/latest > "$RUNNER_TEMP/server-release.json"
+          python3 -I -S sdk-php/scripts/ci/check-quickstart-server.py "$RUNNER_TEMP/server-release.json"
       - name: Retain parity scenario results
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7

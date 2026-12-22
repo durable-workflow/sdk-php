@@ -30,19 +30,13 @@ Choose one path and keep its values in both terminals.
 
 ### Self-hosted Server on your machine
 
-Bootstrap a durable volume once, then start the Server version qualified with this SDK:
+Start the Server version that this SDK release was tested with. It keeps its data in a Docker volume, so your workflows survive a restart:
 
 ```bash
 {{ release.serverImageCommand | safe }}
 export DW_AUTH_TOKEN=dev-token
 
 docker volume create durable-workflow-php-quickstart
-docker run --rm \
-  -v durable-workflow-php-quickstart:/app/database \
-  -e DW_AUTH_DRIVER=token \
-  -e DW_AUTH_TOKEN="$DW_AUTH_TOKEN" \
-  "$DW_SERVER_IMAGE" server-bootstrap
-
 docker run -d --name durable-workflow-php-server \
   -p 8080:8080 \
   -v durable-workflow-php-quickstart:/app/database \
