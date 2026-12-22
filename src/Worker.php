@@ -1630,7 +1630,7 @@ final class Worker
         $managed = $this->pipelineManagedTick;
         $this->pipelineManagedTick = false;
         try {
-            return $this->performTick($pollTimeoutSeconds);
+            return $this->tickAllKinds($pollTimeoutSeconds);
         } finally {
             $this->pipelineManagedTick = $managed;
         }
@@ -1645,7 +1645,7 @@ final class Worker
             $this->shutdownRequested = false;
         }
         try {
-            return $this->performTick($pollTimeoutSeconds);
+            return $this->tickAllKinds($pollTimeoutSeconds);
         } finally {
             $this->pipelineManagedTick = false;
             $this->drainingCarriedLease = false;
@@ -1660,9 +1660,9 @@ final class Worker
      * and updates never fall between two polls. An idle run() looks at activities and queries after
      * every second empty wait, which finds one that became ready between two workflow polls.
      */
-    private function performTick(int $pollTimeoutSeconds): bool
+    private function tickAllKinds(int $pollTimeoutSeconds): bool
     {
-        $handled = $this->sweepTaskKinds($pollTimeoutSeconds);
+        $handled = $this->performTick($pollTimeoutSeconds);
         if ($handled) {
             $this->pollSweepRequested = true;
         }
@@ -1670,7 +1670,7 @@ final class Worker
         return $handled;
     }
 
-    private function sweepTaskKinds(int $pollTimeoutSeconds): bool
+    private function performTick(int $pollTimeoutSeconds): bool
     {
         if ($this->shutdownRequested) {
             return false;
