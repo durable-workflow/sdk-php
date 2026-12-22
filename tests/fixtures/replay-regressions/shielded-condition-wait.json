@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-shielded-condition-wait",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.shielded-condition-wait",
+    "input": []
+  },
+  "history": [
+    {
+      "event_type": "StartAccepted",
+      "payload": {}
+    },
+    {
+      "event_type": "WorkflowStarted",
+      "payload": {}
+    },
+    {
+      "event_type": "ConditionWaitOpened",
+      "payload": {
+        "sequence": 1,
+        "condition_wait_id": "wait-1",
+        "condition_key": "approved",
+        "condition_wait_occurrence_id": "php:condition-wait:0"
+      }
+    },
+    {
+      "event_type": "CooperativeCancellationRequested",
+      "recorded_at": "2026-10-01T00:00:00Z",
+      "payload": {
+        "workflow_run_id": "regression-inline",
+        "workflow_command_id": "request-1",
+        "cleanup_deadline_at": "2026-10-01T00:01:00Z"
+      }
+    }
+  ],
+  "expected": {
+    "command_sequence": []
+  }
+}

@@ -854,6 +854,11 @@ final class Replayer
                                     continue;
                                 }
 
+                                if ($cancellation->request !== null && $this->conditionStaysOpen($step, $task)) {
+                                    $pending = true;
+                                    continue;
+                                }
+
                                 $metadata = $path[array_key_last($path)] ?? [];
                                 // Grouped reopens keep the authored timeout and group position.
                                 $command = $command->withAttributes([
@@ -1268,6 +1273,9 @@ final class Replayer
                             continue;
                         }
 
+                        if ($cancellation->request !== null && $this->conditionStaysOpen($step, $task)) {
+                            return $this->result($commands, $context);
+                        }
                         if (($encodingFailure = $this->appendWorkflowCommand(
                             $commands,
                             $this->conditionReopen($suspended, $step, $history, $task),
@@ -2416,6 +2424,19 @@ final class Replayer
             && ($terminal['condition_wait_id'] ?? null) === $step['condition_wait_id']
             && ($terminal['sequence'] ?? null) === $step['sequence']
             && is_int($step['opened_order'] ?? null) && $step['resolution_order'] > $step['opened_order'];
+    }
+
+    /**
+     * Whether a recorded wait stays open when a task ends without a command for it (sdk-php#815). Once the
+     * run's cancellation is requested, the Server refuses `open_condition_wait`. It ends an open wait only
+     * for a signal's task, and with the resolution clock policy not even then unless the task confirms it.
+     *
+     * @param array<string, mixed> $step
+     * @param array<string, mixed> $task
+     */
+    private function conditionStaysOpen(array $step, array $task): bool
+    {
+        return ($step['resolution_clock_policy'] ?? false) === true || ($task['resume_source_kind'] ?? null) !== 'workflow_signal';
     }
 
     /**

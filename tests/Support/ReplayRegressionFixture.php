@@ -671,6 +671,17 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.shielded-condition-wait') {
+            // sdk-php#815: the cancellation woke the workflow, and the wait in its shield is still open. The
+            // Server refuses to open it again once the run's cancellation is requested.
+            $commands = (new \DurableWorkflow\Worker\Replayer(new AvroPayloadCodec()))->replay(self::workflow($workflowType), $history, $input,
+                'regression-corpus', ['workflow_type' => $workflowType, 'workflow_id' => 'shield-workflow', 'run_id' => 'regression-inline',
+                    'resume_source_kind' => 'cancellation_request'])->commands;
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $identity.'.expected');
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.activity-continuation-untimed-result') {
             // Server #1078: replay directly so the fixture can assert that the replayer
             // reports a business-time read it could not answer at an untimed result.
@@ -1503,6 +1514,11 @@ final class ReplayRegressionFixture
                 $context->sleep(60);
 
                 return 'missed';
+            },
+            'golden.shielded-condition-wait' => static function (WorkflowContext $context): string {
+                $context->cancellationShield(static fn (): bool => $context->waitCondition(static fn (): bool => false, 'approved'));
+
+                return 'approved';
             },
             'golden.timer' => static function (WorkflowContext $context, mixed $seconds): string {
                 $context->sleep((float) $seconds);
