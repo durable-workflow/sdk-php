@@ -257,8 +257,9 @@ final class CooperativeRemoteActivityTest extends TestCase
         $ends = microtime(true) + 3;
         $transport->status['lease_expires_at'] = \DateTimeImmutable::createFromFormat('U.u', sprintf('%.6F', $ends))->format('Y-m-d\TH:i:s.uP');
         $worker = $this->worker($transport, $pids);
-        $transport->observe = static function () use ($entered): void {
-            if (is_file($entered)) { throw new TransportException('Connection refused.', transientConnectionFailure: true); }
+        $transport->observe = static function (RemoteOwnerTransport $transport) use ($entered, $ends): void {
+            if (is_file($entered) && microtime(true) < $ends + 2) { throw new TransportException('Connection refused.', transientConnectionFailure: true); }
+            $transport->status['can_continue'] = !is_file($entered);
         };
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): never {
             file_put_contents($entered, 'entered');
@@ -267,7 +268,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         });
         $worker->tick(0);
         self::assertGreaterThanOrEqual($ends, microtime(true));
-        // The report of the stopped callback may take its own five seconds.
+        // Then the worker asks whether the activity was cancelled, until the Server is back.
         self::assertLessThan($ends + 7, microtime(true));
         self::assertSame(['Remote activity ownership or execution deadline elapsed.'], $transport->aborts);
         self::assertSame([], $transport->completions);
