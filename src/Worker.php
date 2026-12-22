@@ -268,6 +268,15 @@ final class Worker
     private float $claimingActivityDeadline = 0;
     /** @var array{0: array<string, mixed>, 1: string, 2: float}|null A stopped claim to release once its lease binding is gone. */
     private ?array $abandonedActivityClaim = null;
+
+    /** @var array{string, string, string}|null The task, attempt and owner of an activity whose code has ended without a recorded outcome. */
+    private ?array $endedActivity = null;
+
+    /** Whether the Server closed the ended activity's attempt, so it may wait to hear that the code has stopped. */
+    private bool $endedActivityRefused = false;
+
+    /** Whether the Server refused that attempt's own result or failure, which tells it as well that the code has stopped. */
+    private bool $endedActivityReported = false;
     private ?WorkflowPollGrant $workflowPollGrant = null;
     private ?float $workflowPollStartedAt = null;
     private ?float $activityPollStartedAt = null;
@@ -2655,6 +2664,18 @@ final class Worker
                     $this->abandonedActivityClaim = null;
                     $this->releaseAbandonedActivityClaim($claim, $reason, $deadline);
                 }
+                if ($this->endedActivity !== null && $this->endedActivityRefused
+                    && Version::supportsCooperativeCancellation($this->client->workerProtocolVersion)) {
+                    // sdk-php#804: with wait_cancellation_completed, the workflow gets its cancellation only
+                    // after the Server knows that the activity's code stopped. It takes an acknowledgement from
+                    // a cooperative Worker only, and the attempt's own late outcome from any other.
+                    if ($this->enableCooperativeCancellation) {
+                        $this->acknowledgeStoppedRemoteActivity(...$this->endedActivity, onlyIfCancelled: true);
+                    } elseif (!$this->endedActivityReported) {
+                        $this->reportStoppedActivity(...$this->endedActivity);
+                    }
+                }
+                $this->endedActivity = null;
             } elseif ($taskKind === 'workflow') {
                 --$this->workflowTasksInFlight;
             }
@@ -2732,6 +2753,7 @@ final class Worker
             'task_kind' => 'activity', 'reason' => 'stale_attempt',
             'message' => 'Discarded a late activity outcome after the Server fenced its original attempt.',
         ], 'warning');
+        $this->endedActivityRefused = $this->endedActivityReported = true;
 
         return true;
     }
@@ -4933,6 +4955,8 @@ final class Worker
         $callbackStopped = false;
         $callbackStarted = false;
         $resultComputed = false;
+        $this->endedActivity = null;
+        $this->endedActivityRefused = $this->endedActivityReported = false;
         $this->continuationV2OutcomeUnknown = false;
         $heartbeatResume = $this->polledActivityHeartbeatResume ?? ActivityHeartbeatResume::unavailable();
         $this->polledActivityHeartbeatResume = null;
@@ -5152,6 +5176,10 @@ final class Worker
                 ]);
             }
         } catch (Throwable $exception) {
+            if (!$this->enableCooperativeCancellation || !$callbackStarted || $resultComputed || $callbackStopped) {
+                // Not so for code in its own process that wasn't seen to stop.
+                $this->endedActivity = [$taskId, $attemptId, $leaseOwner];
+            }
             if ($exception instanceof ServerException && $this->discardClosedActivityAttempt($task, $exception)) {
                 return;
             }
@@ -5181,6 +5209,7 @@ final class Worker
             if ($exception instanceof WorkflowClaimRevoked
                 || ($this->enableCooperativeCancellation && $exception instanceof WorkflowClaimAborted)) {
                 if ($callbackStopped) {
+                    $this->endedActivity = null;
                     $this->acknowledgeStoppedRemoteActivity($taskId, $attemptId, $leaseOwner);
                 } elseif ($exception instanceof WorkflowClaimRevoked
                     && (!$callbackStarted || !$this->enableCooperativeCancellation)) {
@@ -5192,6 +5221,7 @@ final class Worker
                     // only before the grant's deadline.
                     $this->abandonedActivityClaim = [$task, $exception->reason,
                         $this->activityLeaseProcess?->publicationDeadline() ?? 0.0];
+                    $this->endedActivityRefused = !self::activityLossByWorker($exception->reason);
                 }
                 $this->diagnostic('worker.claim_aborted', [
                     'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
@@ -5255,16 +5285,46 @@ final class Worker
         }
     }
 
-    /** This is reached only after the isolated callback stopped and its relay joined. */
-    private function acknowledgeStoppedRemoteActivity(string $taskId, string $attemptId, string $leaseOwner): void
+    /** Whether this Worker, not an answer of the Server, ended an activity's claim. */
+    private static function activityLossByWorker(string $reason): bool
+    {
+        return str_starts_with($reason, 'activity_maintenance_')
+            || in_array($reason, ['activity_supervisor_conflict', 'worker_stopped', 'worker_shutdown'], true);
+    }
+
+    /** Sends the late outcome of a cancelled attempt whose lease was gone before the activity ended. The Server refuses it, and learns of the stop. */
+    private function reportStoppedActivity(string $taskId, string $attemptId, string $leaseOwner): void
+    {
+        try {
+            $client = $this->client->supportsBoundedWorkerRequests() ? $this->client->withBoundedWorkerRequests() : $this->client;
+            $budget = $client === $this->client ? null : new RequestBudget(5);
+            $status = $client->activityTaskStatus($taskId, $attemptId, $leaseOwner, $budget);
+            if (($status['cancel_requested'] ?? null) !== true || ($status['can_continue'] ?? null) !== false) {
+                return; // the attempt was closed for another reason
+            }
+            $client->failActivityTask($taskId, $attemptId, $leaseOwner, 'The activity ended after its cancellation.',
+                ActivityCancelled::class, true, budget: $budget);
+        } catch (Throwable $error) {
+            if (!$error instanceof ServerException || $error->status !== 409) {
+                $this->diagnostic('worker.activity_cancellation_acknowledgement_failed', [
+                    'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
+                    'callback_stopped' => true, 'message' => $error->getMessage(),
+                ], 'warning');
+            }
+        }
+    }
+
+    /** This is reached only after the activity's code ended, and after its relay joined if it ran in its own process. */
+    private function acknowledgeStoppedRemoteActivity(string $taskId, string $attemptId, string $leaseOwner, bool $onlyIfCancelled = false): void
     {
         try {
             // Discovery and every retry share one bounded report budget. This
             // observation grants no callback or workflow execution authority.
+            $client = $this->client->supportsBoundedWorkerRequests() ? $this->client->withBoundedWorkerRequests() : $this->client;
             $reportDeadline = hrtime(true) / 1e9 + 5;
             $budget = new RequestBudget(5, $reportDeadline);
             $status = $this->retryStoppedRemoteActivityReceiptRequest(
-                fn (): array => $this->client->activityTaskStatus($taskId, $attemptId, $leaseOwner, $budget), $budget,
+                fn (): array => $client->activityTaskStatus($taskId, $attemptId, $leaseOwner, $budget), $budget,
             );
             $receipt = $status['cancellation_acknowledgement'] ?? null;
             if (($status['task_id'] ?? null) !== $taskId
@@ -5273,6 +5333,9 @@ final class Worker
                 throw new WorkflowClaimAborted('Remote callback-stop observation changed its original claim identity.');
             }
             if (($status['cancel_requested'] ?? null) !== true) {
+                if ($onlyIfCancelled) {
+                    return; // the attempt was refused for another reason
+                }
                 $this->diagnostic('worker.activity_cancellation_acknowledgement_skipped', [
                     'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
                     'callback_stopped' => true, 'reason' => 'cancellation_not_observed',
@@ -5304,7 +5367,7 @@ final class Worker
             // Never refresh the captured identity or deadline after an uncertain
             // response. Native's duplicate receipt retains the first history ID.
             $reply = $this->retryStoppedRemoteActivityReceiptRequest(
-                fn (): array => $this->client->acknowledgeActivityCancellation($taskId, $attemptId, $leaseOwner, $receipt['request_id'], $budget),
+                fn (): array => $client->acknowledgeActivityCancellation($taskId, $attemptId, $leaseOwner, $receipt['request_id'], $budget),
                 $budget,
             );
             if (($reply['task_id'] ?? null) !== $taskId
@@ -7183,8 +7246,7 @@ final class Worker
         // Only a loss this Worker caused. When the Server answered (refused,
         // cancelled, expired or timed out the attempt) it already owns the
         // outcome, and a Worker failure could misstate it.
-        if (!str_starts_with($reason, 'activity_maintenance_')
-            && !in_array($reason, ['activity_supervisor_conflict', 'worker_stopped', 'worker_shutdown'], true)) {
+        if (!self::activityLossByWorker($reason)) {
             return;
         }
         $taskId = $task['task_id'] ?? null;

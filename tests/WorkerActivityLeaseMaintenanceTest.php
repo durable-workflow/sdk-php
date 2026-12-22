@@ -13,6 +13,7 @@ use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Transport\Psr18Transport;
 use GuzzleHttp\Client as GuzzleClient;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class WorkerActivityLeaseMaintenanceTest extends TestCase
@@ -574,6 +575,25 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         yield 'run cancelled before the callback starts' => [['renew_status' => 409, 'renew_refuse_reason' => 'run_cancelled'], 0];
         // The first renewal succeeds; the activity alone is then cancelled while its run stays open.
         yield 'activity cancelled while the callback runs' => [['renew_refuse_after' => 1, 'renew_refuse_reason' => 'activity_cancelled'], 1];
+    }
+
+    /** sdk-php#804: with wait_cancellation_completed, the Server holds the workflow until it knows that the activity ended. */
+    #[TestWith([true, 1])]
+    #[TestWith([false, 0])]
+    public function testTheEndOfACancelledActivityIsReportedAfterItsLeaseWasRefused(bool $cancelled, int $reports): void
+    {
+        $worker = $this->worker(['lease_seconds' => 6, 'renew_refuse_after' => 1, 'renew_refuse_reason' => 'activity_cancelled',
+            'cancel_requested' => $cancelled]);
+        $worker->registerActivity('slow', static function (ActivityContext $context): string {
+            usleep(2_800_000);
+
+            return 'late';
+        });
+        $worker->tick(0);
+        $state = $this->state();
+        self::assertSame([], $state['outcomes'] ?? []);
+        self::assertSame([], $this->paths($state, '/api/worker/activity-tasks/task/complete'));
+        self::assertCount($reports, $this->paths($state, '/api/worker/activity-tasks/task/fail'));
     }
 
     /** @return list<array<string, mixed>> */
