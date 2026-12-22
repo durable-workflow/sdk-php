@@ -27,6 +27,7 @@ use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
+use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\QueryContext;
@@ -316,6 +317,15 @@ final class ReplayRegressionFixture
             $commands = $workflowType === NativeScopedAbandonScenario::WORKFLOW
                 ? NativeScopedAbandonScenario::replay($history, $input, $task)
                 : NativeSelectionPairScenario::replay($history, $input, $task);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
+        if ($workflowType === 'golden.reopened-scope-wait') {
+            // The input names the workflow (sdk-php#776).
+            $commands = NativeCancellationScopeScenario::replayWith(HeldConditionWorkflows::reopened()[$input[0]],
+                CancellationScopeCapability::version1WithWaits(), $history, [], $workflow['task']);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;

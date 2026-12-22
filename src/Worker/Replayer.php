@@ -1215,8 +1215,10 @@ final class Replayer
                     if ($suspended->type === 'open_condition_wait') {
                         $this->assertConditionWaitCompatible($step, $suspended);
                         $nextStep = $steps[$stepCursor] ?? null;
-                        if ($cancellation->request !== null && $nextStep !== null
-                            && $this->isConditionReopen($step, $nextStep)) {
+                        if ($nextStep !== null && $this->isConditionReopen($step, $nextStep)
+                            && ($cancellation->request !== null || $this->sameRecordedCondition($step, $nextStep))) {
+                            // A signal closed this open and left the condition false, so the same
+                            // call opened again. Its result is the last open's.
                             continue;
                         }
                         if ($step['resolved'] && $step['failure'] instanceof WorkflowCancelled) {
@@ -2151,6 +2153,20 @@ final class Replayer
         $resolved = $previous['resolution_order'] ?? null;
 
         return is_int($nextOpened) && is_int($resolved) && $resolved > $nextOpened;
+    }
+
+    /**
+     * Two physical opens that both recorded the same call. Opens without a recorded
+     * occurrence can also be two calls with the same key.
+     *
+     * @param array<string, mixed> $previous
+     * @param array<string, mixed> $next
+     */
+    private function sameRecordedCondition(array $previous, array $next): bool
+    {
+        $recorded = fn (array $step): ?string => $this->stepOccurrence($step['physical_condition_steps'][0] ?? $step);
+
+        return $recorded($previous) !== null && $recorded($previous) === $recorded($next);
     }
 
     /**
