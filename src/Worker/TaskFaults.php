@@ -25,6 +25,9 @@ final class TaskFaults
      */
     public const REFUSED = 'workflow_task_refused';
 
+    /** The Server has a different result for the same activity attempt. */
+    public const CONFLICT = 'conflicting_completion';
+
     private const REGISTRATION_REASONS = ['stale_worker_registration', 'worker_registration_fenced',
         'worker_registration_superseded', 'worker_registration_lost_authority', 'worker_not_registered', 'worker_not_found'];
     private const PROTOCOL_REASONS = ['unsupported_protocol_version', 'missing_protocol_version'];
@@ -49,6 +52,17 @@ final class TaskFaults
         }
 
         return false;
+    }
+
+    /**
+     * The Server already has an outcome for this activity attempt.
+     *
+     * @phpstan-assert-if-true ServerException $error
+     */
+    public static function attemptSettled(Throwable $error): bool
+    {
+        return $error instanceof ServerException && $error->status === 409
+            && in_array($error->reason, [self::CONFLICT, 'stale_attempt'], true);
     }
 
     /** What the Server refused and why, for a log line and the task's failure. */

@@ -15,6 +15,7 @@ use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\TaskFaults;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -111,6 +112,32 @@ final class WorkerTaskFaultTest extends TestCase
         $this->tasks['activity'] = [self::activity()];
         $this->answers['/activity-tasks/faulty/complete'] = self::refusal($status, $reason);
         $this->runBesideAHealthyWorkflow();
+
+        self::assertCount(1, $this->sent('/activity-tasks/faulty/fail'));
+    }
+
+    #[TestWith(['conflicting_completion', 'two workers use the same worker ID'])]
+    #[TestWith(['stale_attempt', 'already closed on the Server'])]
+    public function testAnAttemptTheServerAlreadySettledIsLoggedAndNotReported(string $reason, string $hint): void
+    {
+        $this->tasks['activity'] = [self::activity()];
+        $this->answers['/activity-tasks/faulty/complete'] = self::refusal(409, $reason);
+        $this->runBesideAHealthyWorkflow();
+
+        self::assertSame([], $this->sent('/activity-tasks/faulty/fail'));
+        $event = $this->event('worker.handler_failed');
+        self::assertNamesTheRun($event);
+        self::assertSame($reason, $event['reason']);
+        self::assertStringContainsString($hint, $event['message']);
+    }
+
+    /** The same refusals mean something else when the handler's own client got them. */
+    #[TestWith(['conflicting_completion'])]
+    #[TestWith(['stale_attempt'])]
+    public function testAHandlersOwnConflictStillFailsTheAttempt(string $reason): void
+    {
+        $this->tasks['activity'] = [self::activity()];
+        $this->runBesideAHealthyWorkflow(self::refusal(409, $reason));
 
         self::assertCount(1, $this->sent('/activity-tasks/faulty/fail'));
     }
