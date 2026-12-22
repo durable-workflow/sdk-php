@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # The connected lanes alone, against the pinned Server (sdk-php#786).
+    # connected-lanes-report.yml keeps an issue open while they fail.
+    - cron: '41 8 * * *'
   workflow_dispatch:
     inputs:
       cross_release_replay:
@@ -65,6 +69,7 @@ jobs:
 
   regression-corpus:
     name: Regression corpus
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -153,6 +158,7 @@ jobs:
 
   test:
     name: PHP ${{ matrix.php }}
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     needs: action-policy
     timeout-minutes: 15
@@ -218,6 +224,7 @@ jobs:
 
   test-php83:
     name: PHP 8.3
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     needs: action-policy
     timeout-minutes: 15
@@ -290,6 +297,7 @@ jobs:
 
   framework-compat:
     name: ${{ matrix.framework }} ${{ matrix.version }}
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: action-policy
@@ -458,6 +466,7 @@ jobs:
 
   framework-compat81:
     name: ${{ matrix.framework }} ${{ matrix.version }}
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: action-policy
@@ -619,6 +628,7 @@ jobs:
 
   framework-compat84:
     name: ${{ matrix.framework }} ${{ matrix.version }}
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: action-policy
@@ -794,6 +804,7 @@ jobs:
 
   framework-compat83:
     name: ${{ matrix.framework }} ${{ matrix.version }}
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: action-policy
@@ -968,6 +979,7 @@ jobs:
 
   laravel-transition-compat:
     name: Laravel ${{ matrix.source }} to service mode
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: action-policy
@@ -1017,6 +1029,7 @@ jobs:
 
   laravel-transition-compat83:
     name: Laravel ${{ matrix.source }} to service mode
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: action-policy
@@ -1072,6 +1085,7 @@ jobs:
 
   load-driver-drain:
     name: Laravel HTTP load-driver drain
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1087,6 +1101,7 @@ jobs:
         run: bash examples/laravel-http/qualification/check-load-drain.sh cleanup
 
   analyse:
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1123,6 +1138,7 @@ jobs:
 
   docs:
     name: ${{ matrix.source == 'current' && 'docs' || format('docs compatibility ({0})', matrix.source) }}
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -1285,6 +1301,7 @@ jobs:
           identity="$("$DOCS_PHP_LAUNCHER" identity)"
           test "$(printf '%s\n' "$identity" | sha256sum | cut -d ' ' -f1)" = "$EXPECTED_PHP_IDENTITY"
   package-smoke:
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -1423,6 +1440,7 @@ jobs:
 
   example-lock-audit:
     name: Laravel example lock audit
+    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1456,7 +1474,7 @@ jobs:
   # overlay.
   cooperative-integration:
     name: Connected cooperative cancellation
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1650,7 +1668,7 @@ jobs:
   # from the historical Server stack, through the same hardened PHP runner.
   native-scope-integration:
     name: Connected Native scope cancellation
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1763,7 +1781,7 @@ jobs:
 
   native-parity-integration:
     name: Connected Native 3.74.0 parity
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification }}
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1806,6 +1824,7 @@ jobs:
             --publish 127.0.0.1::8080 \
             --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
             --env DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 --env DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 \
+            --env DW_ORDERED_CONDITION_WAIT_AUTHORING=1 \
             "$PARITY_IMAGE" > /dev/null
           port="$(docker port "$PARITY_RUNTIME" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
           [[ "$port" =~ ^[0-9]+$ ]]
@@ -1845,6 +1864,21 @@ jobs:
           counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
           assert counts == {'tests': 4, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
           PY
+      - name: Qualify activity continuations and the condition clock
+        working-directory: sdk-php
+        run: |
+          set -euo pipefail
+          mkdir -p build/connected
+          connected-php-test continuation | tee build/connected/continuation.log
+          connected-php-test condition-clock | tee build/connected/condition-clock.log
+          # sdk-php#786: eight continuation cases need a specially configured Server and skip.
+          /usr/bin/python3 -I -S -B - build/connected <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as ElementTree
+          for name, tests, skipped in (('continuation', 34, 8), ('condition-clock', 4, 0)):
+              suite = ElementTree.parse(pathlib.Path(sys.argv[1], f'{name}-results.xml')).getroot().find('testsuite')
+              counts = {key: int(suite.get(key, '0')) for key in ('tests', 'skipped', 'failures', 'errors')}
+              assert counts == {'tests': tests, 'skipped': skipped, 'failures': 0, 'errors': 0}, (name, counts)
+          PY
       - name: Retain parity scenario results
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
@@ -1862,7 +1896,7 @@ jobs:
 
   target-branch-qualification:
     name: Target branch qualification
-    if: ${{ always() && github.server_url == 'https://github.com' }}
+    if: ${{ always() && github.event_name != 'schedule' && github.server_url == 'https://github.com' }}
     needs:
       - action-policy
       - regression-corpus
@@ -1880,6 +1914,7 @@ jobs:
       - example-lock-audit
       - cooperative-integration
       - native-scope-integration
+      - native-parity-integration
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -1922,6 +1957,8 @@ jobs:
         env:
           CONNECTED_RESULT: ${{ needs.cooperative-integration.result }}
           SCOPE_RESULT: ${{ needs.native-scope-integration.result }}
+          PARITY_RESULT: ${{ needs.native-parity-integration.result }}
         run: |
           test "$CONNECTED_RESULT" = success
           test "$SCOPE_RESULT" = success
+          test "$PARITY_RESULT" = success
