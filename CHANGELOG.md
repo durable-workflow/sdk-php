@@ -6,6 +6,50 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.65.1] - 2026-12-22
+
+### Fixed
+
+- A workflow can cancel a scope that it opened inside `cancellationShield()` (#814).
+  The shield held that request back too, so the wait in the scope went on until it
+  ended by itself. The shield still holds back everything from outside: the run's
+  cancellation and that of a scope around it.
+- A workflow that waits for a condition inside a shield no longer gets stuck when its
+  run is cancelled (#815). The worker tried to open the wait again, and the Server
+  refuses that after a cancellation request
+  (`cancellation_cleanup_command_not_available`). One case still needs a newer Server:
+  a wait in a scope, in `all()` or in `select()` that a signal wakes while its
+  condition stays false (durable-workflow/server#2099).
+- After a scope's cancellation arrived, the code in that scope can record a side effect,
+  a version marker, a memo or search attributes (#819). The worker refused them, so the
+  task failed on every attempt.
+- When a run is cancelled while a worker delivers a scope's cancellation, the same task
+  now delivers both (#820). Before, that task failed once and the next one went on.
+- A workflow can cancel a scope and then open another one in the same workflow task
+  (#823). Every attempt of that task failed, so the run was stuck. If the scope already
+  had a cancellation request, the task still fails, now with
+  `cancellation_scope_repeated_request`: remove the second `cancel()`.
+- When the Server doesn't answer in time while a scope is opened or its cancellation is
+  delivered, the worker's error says so (#821). The task fails after about five seconds,
+  and the next attempt continues. No step is lost, as long as the Server is back
+  before the scope's cleanup time is over.
+
+**Upgrading:**
+
+- Replace all workers of a task queue. Once a 3.65.1 worker has opened a scope inside a
+  shield, an older worker refuses that run as nondeterministic.
+- **Runs that are stuck in a condition wait continue** with the first task on a 3.65.1
+  worker, until the run's cleanup time is over. They need no repair.
+- **Runs that wait in a scope inside a shield** although the scope was cancelled get the
+  cancellation when something wakes them, for example a signal or the end of the wait. This works
+  until the scope's cleanup time is over, which is 30 seconds after the request by default.
+  After that, the run goes on without the cancellation, as with earlier workers.
+- **Runs that failed on such a record in a cancelled scope continue** with their next
+  attempt on a 3.65.1 worker. If the workflow caught the refusal and went on, it gets the
+  same refusal when it replays, so its history still fits.
+- **Runs that are stuck because they cancelled a scope and opened another one continue**
+  with their next attempt on a 3.65.1 worker. They need no repair.
+
 ## [3.65.0] - 2026-12-22
 
 ### Added
@@ -3532,7 +3576,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.65.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.65.1...HEAD
+[3.65.1]: https://github.com/durable-workflow/sdk-php/compare/3.65.0...3.65.1
 [3.65.0]: https://github.com/durable-workflow/sdk-php/compare/3.64.2...3.65.0
 [3.64.2]: https://github.com/durable-workflow/sdk-php/compare/3.64.1...3.64.2
 [3.64.1]: https://github.com/durable-workflow/sdk-php/compare/3.64.0...3.64.1
