@@ -32,6 +32,11 @@ between two steps.
 - The errors for an unreachable Server, a refused token and a workflow ID that's already used
   say what to do. Their class, status and reason are the same as before. If your code
   compares the message text, use the status or the reason instead.
+- **A running worker no longer stops at the first refused token.** After a 401 or 403 it goes on
+  trying, and stops with an error when one kind of request has been refused for 5 minutes. Set
+  `refusedTokenTimeout` to change that time, in Laravel `DURABLE_WORKFLOW_REFUSED_TOKEN_TIMEOUT`;
+  0 stops it at once, as before. A worker that's just starting still stops at once
+  (durable-workflow/.github#911).
 - An idle worker sends about 35 requests per minute instead of 23, heartbeats included.
 - `result()` goes on waiting while the Server is away, for example during a restart. It logs one
   warning and asks again until your timeout is over. Before, one read without an answer ended
@@ -50,6 +55,9 @@ between two steps.
 - After a lost answer, a worker could log an error although the run went on correctly: it sent its
   workflow completion again, and the Server had already given the task to another worker. That's
   now an `info` event, `worker.claim_aborted`, without a failure report.
+- When the Server was away just as a cancelled activity stopped, the worker gave up reporting it
+  after a few tries. The cancelled run then waited until its cleanup time was over, 10 minutes by
+  default. Now the worker reports it until then (durable-workflow/.github#924).
 
 ## [3.65.2] - 2026-12-22
 
