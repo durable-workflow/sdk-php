@@ -248,20 +248,17 @@ final class ActivityDeliveryTest extends TestCase
         self::assertSame([], $this->sent('/worker/activity-tasks/at-1/fail'));
     }
 
-    public function testAnInvalidGrantStopsTheWorkerBeforeTheActivityRuns(): void
+    public function testAnInvalidGrantSkipsTheAttemptAndKeepsTheWorkerRunning(): void
     {
         $this->activityPolls = [self::reservation()];
         $this->admits = [['task_id' => 'at-1', 'activity_attempt_id' => '01JTESTATTEMPT000000000001',
             'lease_owner' => 'worker-1', 'attempt_number' => 2, 'outcome' => 'admitted',
             'lease_expires_at' => self::now(300), 'deadlines' => []]];
         $seen = null;
-        try {
-            $this->runWorker($this->client(), $seen);
-            self::fail('An invalid grant must not be run.');
-        } catch (ServerException $error) {
-            self::assertSame('invalid_activity_admission_grant', $error->reason);
-        }
-        self::assertNull($seen);
+        $this->runWorker($this->client(), $seen);
+
+        self::assertNull($seen, 'An invalid grant must not be run.');
+        self::assertSame([], $this->sent('/worker/activity-tasks/at-1/fail'));
     }
 
     public function testAReservationWithoutAnAcknowledgedRegistrationIsNotRun(): void

@@ -139,8 +139,13 @@ final class CompletionPipeline
             $timeout = 0;
         } while ($this->prefetched !== null || ($this->recovery !== null && !$this->stopping));
         $this->current = null;
-        if ($this->failure !== null) {
-            throw $this->failure;
+        $failure = $this->failure;
+        if ($failure !== null) {
+            if (!$this->authorityLost) {
+                // Reported once. The next tick starts clean, and may prefetch again.
+                $this->failure = null;
+            }
+            throw $failure;
         }
     }
 

@@ -22,6 +22,8 @@ next:
 | `request_timeout` with status zero | Ordinary control HTTP deadline | Inspect the original operation outcome; a lost response does not authorize repeating a mutation. Configure the [HTTP request deadline](/getting-started/client-setup/#bound-ordinary-http-requests) for the application. |
 | Result wait times out | Describe the workflow and inspect history | Distinguish client wait timeout from workflow terminal timeout. |
 | `NonDeterministicWorkflow` | Deployed build and committed command sequence | Restore replay-compatible code or route old histories correctly. |
+| `worker.handler_failed` or `worker.task_abandoned` in the log | The workflow ID, run ID and error in the same entry | Only that task failed, and the worker keeps running. See [what happens next](/build/workers/#one-failing-task-doesnt-stop-the-worker). |
+| Worker process ends without `worker.stopped` | Memory limit, `exit()` in a handler, system log | PHP can't catch it. Run the worker [under a supervisor](/build/workers/#errors-that-end-the-process). |
 | Worker exits after a poll | Typed poll status and reason | Treat draining/stopped/stale registration as lifecycle, not empty work. |
 
 ## Verify each boundary

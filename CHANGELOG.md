@@ -6,6 +6,45 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- One failing task no longer stops the worker (durable-workflow/.github#881).
+  Once `run()` has claimed a task, an error in that task, a refused command or a
+  refused admission fails or skips only that task, and the worker polls again.
+  It stops only when the Server refuses the worker itself: a 401 or 403, its
+  registration or its protocol version. This also applies to the Laravel and
+  Symfony worker commands. Before, a restarted worker claimed the same task and
+  stopped again, so one bad run could hold up a whole task queue. These cases
+  stopped it:
+  - an activity whose own `Client` call was refused, for example with a 401, 404
+    or 409 (only without `enableCooperativeCancellation`);
+  - a query handler with such an error, or with a very long error message;
+  - a command too large for the namespace when no external storage is set up;
+  - an update that was still running when another event woke its workflow
+    (`update_queued_behind_wake`), for example a timer or a cancellation;
+  - an activity the Server refused to admit, and other refusals of a single
+    task's result;
+  - a task whose stored payload was missing or damaged.
+- When the Server refuses a workflow's commands with a 422, the worker reports
+  the task as failed with the reason `workflow_task_refused`. The Server retries
+  it after about 1, 2, 4, 8, 16 and 32 seconds, and then every 60 seconds. Before,
+  the worker left the task to its lease, and it came back at a constant interval.
+  Once you deploy a fix, the run continues without a repair.
+- `worker.handler_failed` now names the task, workflow ID, run ID and type, and
+  the status and reason of a refusal. Two new log entries do the same:
+  `worker.task_abandoned` for a task the worker could neither finish nor fail,
+  and `worker.task_unfinished` for one an outage interrupted. **Check your
+  alerts:** if you noticed bad tasks because the worker stopped, alert on these
+  entries instead.
+- `tick()` still throws a task's error to its caller. With completion
+  pipelining, an outage is now thrown once and no longer on every later
+  `tick()`.
+
+Running out of memory, `exit()` in a handler and a killed process still end the
+worker, because PHP can't catch them. The
+[worker guide](https://php.durable-workflow.com/build/workers/#errors-that-end-the-process)
+shows how to run it under a supervisor.
+
 ## [3.63.3] - 2026-12-22
 
 ### Fixed

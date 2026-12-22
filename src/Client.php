@@ -16,6 +16,7 @@ use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\FailureReportLimiter;
+use DurableWorkflow\Failure\FailureText;
 use DurableWorkflow\Failure\FailureReportLimits;
 use DurableWorkflow\Failure\LocalFailureReports;
 use DurableWorkflow\Exception\QueryFailed;
@@ -4436,8 +4437,22 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $client->worker('POST', '/worker/query-tasks/'.$this->segment($taskId).'/fail', [
             'lease_owner' => $leaseOwner,
             'query_task_attempt' => $attempt,
-            'failure' => ['message' => $message, 'reason' => $reason, 'type' => 'PhpQueryFailure'],
+            'failure' => ['message' => self::queryFailureMessage($message), 'reason' => $reason, 'type' => 'PhpQueryFailure'],
         ], $budget);
+    }
+
+    /** The Server refuses a query failure over 32 KiB, and its caller would then wait for the query to time out. */
+    private static function queryFailureMessage(string $message): string
+    {
+        // Escaping can make a byte six bytes long, so the second bound always fits.
+        foreach ([28 * 1024, 5 * 1024] as $limit) {
+            $message = FailureText::bound($message, $limit, 'message')['value'];
+            if (strlen((string) json_encode($message, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) <= 30 * 1024) {
+                break;
+            }
+        }
+
+        return $message;
     }
 
     /**

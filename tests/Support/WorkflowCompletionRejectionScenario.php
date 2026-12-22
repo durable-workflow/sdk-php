@@ -15,18 +15,18 @@ final class WorkflowCompletionRejectionScenario
     /**
      * @param  list<array<string, mixed>>  $history
      * @return array{commands: list<array<string, mixed>>, polls: int, accepted: list<string>,
-     *     failures: int, rejection: array<string, mixed>, healthy_result: mixed}
+     *     failures: int, failure: array<string, mixed>, rejection: array<string, mixed>, healthy_result: mixed}
      */
     public static function run(int $status = 422, array $history = []): array
     {
         $polls = $failures = 0;
-        $commands = $accepted = $rejection = [];
+        $commands = $accepted = $rejection = $failure = [];
         $worker = null;
         $healthyResult = null;
         $codec = new AvroPayloadCodec();
         $transport = new FakeTransport(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
-        ) use (&$worker, &$polls, &$failures, &$commands, &$healthyResult, $codec, $status, $history): array {
+        ) use (&$worker, &$polls, &$failures, &$failure, &$commands, &$healthyResult, $codec, $status, $history): array {
             if (str_ends_with($uri, '/cluster/info')) {
                 return ['implementation' => 'rust', 'version' => '3.33.2'];
             }
@@ -70,6 +70,7 @@ final class WorkflowCompletionRejectionScenario
             }
             if (str_contains($uri, '/workflow-tasks/') && str_ends_with($uri, '/fail')) {
                 ++$failures;
+                $failure = $body['failure'];
             }
 
             return ['task' => null, 'poll_status' => 'empty', 'acknowledged' => true];
@@ -77,7 +78,7 @@ final class WorkflowCompletionRejectionScenario
         $worker = new Worker(new Client('https://replay.invalid', transport: $transport), 'orders',
             workerId: 'worker-1', clock: static fn (): float => 0.0,
             diagnosticListener: static function (string $event, array $context) use (&$rejection): void {
-                if ($event === 'worker.claim_aborted') {
+                if ($event === 'worker.handler_failed') {
                     $rejection = $context;
                 }
             });
@@ -94,7 +95,7 @@ final class WorkflowCompletionRejectionScenario
         $worker->registerWorkflow('orders.healthy', static fn (WorkflowContext $context): string => 'served');
         $worker->run(0);
 
-        return ['commands' => $commands, 'polls' => $polls, 'accepted' => $accepted, 'failures' => $failures,
+        return ['commands' => $commands, 'polls' => $polls, 'accepted' => $accepted, 'failures' => $failures, 'failure' => $failure,
             'rejection' => $rejection, 'healthy_result' => $healthyResult];
     }
 }

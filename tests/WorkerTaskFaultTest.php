@@ -1,0 +1,351 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DurableWorkflow\Tests;
+
+use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\ServerException;
+use DurableWorkflow\Exception\TransportException;
+use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\QueryContext;
+use DurableWorkflow\Worker\TaskFaults;
+use DurableWorkflow\Worker\WorkflowContext;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * One task never stops a running Worker (.github#881). Every case gives the
+ * Worker a faulty task first and a healthy workflow after it.
+ */
+final class WorkerTaskFaultTest extends TestCase
+{
+    /** @var list<array{path: string, body: ?array<string, mixed>}> */
+    private array $requests = [];
+    /** @var list<array{string, array<string, mixed>}> */
+    private array $events = [];
+    /** @var array<string, list<array<string, mixed>>> tasks to lease, by kind */
+    private array $tasks = ['workflow' => [], 'activity' => [], 'query' => []];
+    /** @var array<string, \Throwable|\Closure(): array<string, mixed>> answers by path suffix */
+    private array $answers = [];
+    private float $now = 0.0;
+
+    /** @return iterable<string, array{\Throwable, string}> */
+    public static function handlerErrors(): iterable
+    {
+        yield 'its client got a 404' => [self::refusal(404, 'instance_not_found'), 'instance_not_found'];
+        yield 'its client got a 401' => [self::refusal(401, 'unauthorized'), 'unauthorized'];
+        yield 'its client got a 403' => [self::refusal(403, 'forbidden'), 'forbidden'];
+        yield 'its client got a 409' => [self::refusal(409, 'stale_worker_registration'), 'stale_worker_registration'];
+        yield 'its client got a 503' => [self::refusal(503, 'storage_unavailable'), 'storage_unavailable'];
+        yield 'a type error' => [new \TypeError('type error'), 'type error'];
+    }
+
+    #[DataProvider('handlerErrors')]
+    public function testAnActivityHandlersErrorFailsOnlyThatAttempt(\Throwable $error, string $text): void
+    {
+        $this->tasks['activity'] = [self::activity()];
+        $this->runBesideAHealthyWorkflow($error);
+
+        $failures = $this->sent('/activity-tasks/faulty/fail');
+        self::assertCount(1, $failures);
+        self::assertStringContainsString($text, json_encode($failures[0], JSON_THROW_ON_ERROR));
+        self::assertNamesTheRun($this->event('worker.handler_failed'));
+    }
+
+    #[DataProvider('handlerErrors')]
+    public function testAQueryHandlersErrorFailsOnlyThatQuery(\Throwable $error, string $text): void
+    {
+        $this->tasks['query'] = [self::query()];
+        $this->runBesideAHealthyWorkflow($error);
+
+        self::assertStringContainsString($text, $this->sent('/query-tasks/faulty/fail')[0]['failure']['message']);
+        self::assertNamesTheRun($this->event('worker.handler_failed'));
+    }
+
+    public function testAQueryFailureStaysUnderTheServersLimit(): void
+    {
+        foreach ([str_repeat('x', 100_000), str_repeat("\x01", 100_000), str_repeat("\u{20ac}", 50_000)] as $message) {
+            $this->requests = $this->events = [];
+            $this->tasks['query'] = [self::query()];
+            $this->runBesideAHealthyWorkflow(new \RuntimeException($message));
+
+            $failure = $this->sent('/query-tasks/faulty/fail')[0]['failure'];
+            self::assertLessThan(32 * 1024, strlen(json_encode($failure, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)));
+            self::assertStringContainsString('truncated', $failure['message']);
+        }
+    }
+
+    /** @return iterable<string, array{int, string}> */
+    public static function refusals(): iterable
+    {
+        yield 'invalid command' => [422, 'validation_failed'];
+        yield 'command not available' => [422, 'cancellation_cleanup_command_not_available'];
+        yield 'changed child call' => [409, 'child_call_mismatch'];
+        yield 'not found' => [404, 'task_not_found'];
+        yield 'too large' => [413, 'too_large'];
+        yield 'an answer without a reason' => [400, ''];
+    }
+
+    #[DataProvider('refusals')]
+    public function testARefusedWorkflowCompletionFailsTheTaskSoThatTheServerRetriesIt(int $status, string $reason): void
+    {
+        $this->tasks['workflow'] = [self::workflow('faulty')];
+        $this->answers['/workflow-tasks/faulty/complete'] = self::refusal($status, $reason);
+        $this->runBesideAHealthyWorkflow();
+
+        $failures = $this->sent('/workflow-tasks/faulty/fail');
+        self::assertCount(1, $failures);
+        self::assertSame(TaskFaults::REFUSED, $failures[0]['failure']['reason'], 'Without it the Server may block the run.');
+        self::assertStringContainsString("HTTP {$status}", $failures[0]['failure']['message']);
+        self::assertSame($status, $this->event('worker.handler_failed')['status']);
+        self::assertNamesTheRun($this->event('worker.handler_failed'));
+    }
+
+    #[DataProvider('refusals')]
+    public function testARefusedActivityResultFailsTheAttempt(int $status, string $reason): void
+    {
+        $this->tasks['activity'] = [self::activity()];
+        $this->answers['/activity-tasks/faulty/complete'] = self::refusal($status, $reason);
+        $this->runBesideAHealthyWorkflow();
+
+        self::assertCount(1, $this->sent('/activity-tasks/faulty/fail'));
+    }
+
+    #[DataProvider('refusals')]
+    public function testARefusedAdmissionSkipsTheAttempt(int $status, string $reason): void
+    {
+        $calls = 0;
+        $this->tasks['activity'] = [self::activity() + ['admission_required' => true, 'lease_expires_at' => self::time(30), 'deadlines' => []]];
+        $this->answers['/activity-tasks/faulty/admit'] = self::refusal($status, $reason);
+        $this->runBesideAHealthyWorkflow(activity: static function () use (&$calls): void { ++$calls; });
+
+        self::assertNotSame([], $this->sent('/activity-tasks/faulty/admit'));
+        self::assertSame(0, $calls);
+        self::assertSame([], $this->sent('/activity-tasks/faulty/fail'));
+        if ($status !== 409) {
+            self::assertNamesTheRun($this->event('worker.task_abandoned'));
+        }
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function releasedRefusals(): iterable
+    {
+        foreach (['update_queued_behind_wake', 'signal_queued_behind_selection'] as $reason) {
+            yield "{$reason}, complete_update" => [$reason, false];
+            yield "{$reason}, fail_update" => [$reason, true];
+        }
+    }
+
+    #[DataProvider('releasedRefusals')]
+    public function testATaskTheServerTookBackIsDroppedWithoutAFailure(string $reason, bool $handlerFails): void
+    {
+        $this->tasks['workflow'] = [self::workflow('faulty') + ['workflow_update_id' => 'u1', 'update_name' => $handlerFails ? 'broken' : 'release']];
+        $this->answers['/workflow-tasks/faulty/complete'] = self::refusal(409, $reason, ['task_id' => 'faulty',
+            'workflow_task_attempt' => 1, 'recorded' => false, 'run_id' => 'run-faulty', 'task_status' => 'ready', 'resolved_sequence' => 9]);
+        $this->runBesideAHealthyWorkflow();
+
+        self::assertSame($handlerFails ? 'fail_update' : 'complete_update',
+            $this->sent('/workflow-tasks/faulty/complete')[0]['commands'][0]['type']);
+        self::assertSame([], $this->sent('/workflow-tasks/faulty/fail'));
+        self::assertSame($reason, $this->event('worker.claim_aborted')['reason']);
+    }
+
+    public function testATaskThatCanNeitherFinishNorFailIsLeftToItsLeaseWithAGrowingDelay(): void
+    {
+        $this->tasks['workflow'] = array_fill(0, 40, self::workflow('faulty'));
+        $this->answers['/workflow-tasks/faulty/complete'] = self::refusal(422, 'validation_failed');
+        $this->answers['/workflow-tasks/faulty/fail'] = self::refusal(422, 'invalid_failure');
+        $this->runBesideAHealthyWorkflow();
+
+        $abandoned = array_values(array_filter($this->events, static fn (array $event): bool => $event[0] === 'worker.task_abandoned'));
+        self::assertCount(40, $abandoned);
+        self::assertSame(range(1, 40), array_column(array_column($abandoned, 1), 'attempt'));
+        self::assertNamesTheRun($abandoned[0][1]);
+        // Full jitter: 0.25 s doubling to 4 s. 35 capped delays average 2 s each.
+        self::assertGreaterThan(30.0, $this->now);
+        self::assertLessThan(160.0, $this->now);
+    }
+
+    /** @return iterable<string, array{int, string}> */
+    public static function workerRefusals(): iterable
+    {
+        yield 'credentials' => [401, 'unauthorized'];
+        yield 'permission' => [403, 'forbidden'];
+        yield 'registration' => [409, 'worker_registration_lost_authority'];
+        yield 'protocol' => [400, 'unsupported_protocol_version'];
+    }
+
+    #[DataProvider('workerRefusals')]
+    public function testARefusalOfTheWorkerItselfStillEndsRun(int $status, string $reason): void
+    {
+        foreach (['/workflow-tasks/faulty/complete' => 'workflow', '/activity-tasks/faulty/complete' => 'activity'] as $path => $kind) {
+            $this->requests = $this->events = [];
+            $this->tasks = ['workflow' => [], 'activity' => [], 'query' => []];
+            $this->tasks[$kind] = [$kind === 'workflow' ? self::workflow('faulty') : self::activity()];
+            $this->answers = [$path => self::refusal($status, $reason)];
+            try {
+                $this->serve();
+                self::fail('The Worker must stop.');
+            } catch (ServerException $error) {
+                self::assertSame([$status, $reason], [$error->status, $error->reason]);
+            }
+            self::assertSame([], $this->sent("/{$kind}-tasks/faulty/fail"));
+        }
+    }
+
+    public function testCredentialsRefusedForAFailureReportStillEndRun(): void
+    {
+        $this->tasks['activity'] = [self::activity()];
+        $this->answers['/activity-tasks/faulty/fail'] = self::refusal(401, 'unauthorized');
+        $this->expectExceptionCode(401);
+        $this->serve(new \RuntimeException('handler'));
+    }
+
+    public function testTickStillReturnsEveryErrorToItsCaller(): void
+    {
+        $this->tasks['workflow'] = [self::workflow('faulty')];
+        $this->answers['/workflow-tasks/faulty/complete'] = self::refusal(409, 'child_call_mismatch');
+        $worker = $this->worker();
+        try {
+            $worker->tick(0);
+            self::fail('tick() has no loop to protect.');
+        } catch (ServerException $error) {
+            self::assertSame('child_call_mismatch', $error->reason);
+        }
+        self::assertSame([], $this->sent('/workflow-tasks/faulty/fail'));
+    }
+
+    private static function assertNamesTheRun(array $context): void
+    {
+        self::assertSame(['faulty', 'wf-faulty', 'run-faulty'], [$context['task_id'], $context['workflow_id'], $context['run_id']]);
+        self::assertInstanceOf(\Throwable::class, $context['exception']);
+    }
+
+    private function runBesideAHealthyWorkflow(?\Throwable $error = null, ?\Closure $activity = null): void
+    {
+        $this->tasks['workflow'][] = self::workflow('healthy');
+        $this->serve($error, $activity);
+
+        self::assertCount(1, $this->sent('/workflow-tasks/healthy/complete'), 'The healthy workflow must complete.');
+        $names = array_column($this->events, 0);
+        self::assertNotContains('worker.fatal_failure', $names);
+        self::assertContains('worker.stopped', $names);
+    }
+
+    private function serve(?\Throwable $error = null, ?\Closure $activity = null): void
+    {
+        $this->worker($error, $activity)->run(0);
+    }
+
+    private function worker(?\Throwable $error = null, ?\Closure $activity = null): Worker
+    {
+        $worker = null;
+        $transport = new FakeTransport(handler: function (string $method, string $uri, array $headers, ?array $body) use (&$worker): array {
+            $path = substr($uri, strlen('https://server.example/api/worker'));
+            $this->requests[] = ['path' => $path, 'body' => $body];
+            foreach ($this->answers as $suffix => $answer) {
+                if (str_ends_with($path, $suffix)) {
+                    throw $answer;
+                }
+            }
+            $capabilities = [\DurableWorkflow\Worker\ActivityDelivery::CAPABILITY => ['supported' => true, 'version' => 1, 'receipt_retention_seconds' => 600],
+                'worker_deregistration_fencing' => ['schema' => 'durable-workflow.v2.worker-deregistration.v1', 'supported' => true,
+                    'endpoint' => '/worker/registrations/{workerId}/deregister', 'receipt_retention_seconds' => 600]];
+            if (str_ends_with($uri, '/cluster/info')) {
+                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+            }
+            if ($path === '/register') {
+                return ['registered' => true, 'worker_id' => 'worker-1', 'namespace' => 'default', 'task_queue' => 'orders',
+                    'registration_token' => str_repeat('0123456789abcdef', 2), 'server_capabilities' => $capabilities];
+            }
+            if (preg_match('~\A/(workflow|activity|query)-tasks/poll\z~', $path, $kind) === 1) {
+                $task = array_shift($this->tasks[$kind[1]]);
+                if ($task === null && $kind[1] === 'query' && $this->tasks['workflow'] === [] && $this->tasks['activity'] === []) {
+                    $worker?->requestShutdown();
+                }
+
+                return ['task' => $task, 'poll_status' => $task === null ? 'empty' : 'leased', 'server_time' => self::time()];
+            }
+            if (preg_match('~\A/workflow-tasks/([^/]+)/heartbeat\z~', $path, $task) === 1) {
+                return ['task_id' => $task[1], 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];
+            }
+
+            return ['ok' => true, 'worker_id' => 'worker-1', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0,
+                'registration_token' => str_repeat('0123456789abcdef', 2)];
+        });
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'orders', workerId: 'worker-1',
+            clock: fn (): float => $this->now,
+            sleeper: function (int $microseconds): void { $this->now += $microseconds / 1_000_000; },
+            diagnosticListener: function (string $event, array $context): void { $this->events[] = [$event, $context]; });
+        $worker->registerWorkflow('healthy', static fn (WorkflowContext $context): string => 'served');
+        $worker->registerWorkflow('faulty', static fn (WorkflowContext $context): mixed => $context->activity('charge'));
+        $worker->registerActivity('charge', static function (ActivityContext $context) use ($error, $activity): string {
+            $activity?->__invoke();
+
+            return $error === null ? 'charged' : throw $error;
+        });
+        $worker->registerQuery('faulty', 'state', static fn (QueryContext $context): string => $error === null ? 'x' : throw $error);
+        $worker->registerUpdate('faulty', 'release', static fn (QueryContext $context): string => 'released');
+        $worker->registerUpdate('faulty', 'broken', static fn (QueryContext $context): string => throw new \RuntimeException('broken'));
+
+        return $worker;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function sent(string $suffix): array
+    {
+        return array_values(array_map(static fn (array $request): array => $request['body'] ?? [],
+            array_filter($this->requests, static fn (array $request): bool => str_ends_with($request['path'], $suffix))));
+    }
+
+    /** @return array<string, mixed> */
+    private function event(string $name): array
+    {
+        foreach ($this->events as [$event, $context]) {
+            if ($event === $name) {
+                return $context;
+            }
+        }
+        self::fail("No {$name} in ".json_encode(array_column($this->events, 0)));
+    }
+
+    /** @param array<string, mixed> $details */
+    private static function refusal(int $status, string $reason, array $details = []): ServerException|TransportException
+    {
+        $body = $details + ['message' => "{$reason} text"] + ($reason === '' ? [] : ['reason' => $reason]);
+
+        return TransportException::fromResponse($status, $body, json_encode($body, JSON_THROW_ON_ERROR));
+    }
+
+    private static function time(int $offset = 0): string
+    {
+        return gmdate('Y-m-d\TH:i:s', time() + $offset).'.000000Z';
+    }
+
+    /** @return array<string, mixed> */
+    private static function workflow(string $name): array
+    {
+        return ['task_id' => $name, 'workflow_task_attempt' => 1, 'workflow_id' => "wf-{$name}", 'run_id' => "run-{$name}",
+            'workflow_type' => $name, 'lease_owner' => 'worker-1', 'payload_codec' => 'avro', 'history_events' => []];
+    }
+
+    /** @return array<string, mixed> */
+    private static function activity(): array
+    {
+        return ['task_id' => 'faulty', 'activity_attempt_id' => '01JTESTATTEMPT000000000001', 'workflow_id' => 'wf-faulty',
+            'run_id' => 'run-faulty', 'activity_type' => 'charge', 'attempt_number' => 1, 'lease_owner' => 'worker-1',
+            'payload_codec' => 'avro', 'arguments' => (new AvroPayloadCodec())->envelope([])];
+    }
+
+    /** @return array<string, mixed> */
+    private static function query(): array
+    {
+        return ['query_task_id' => 'faulty', 'query_task_attempt' => 1, 'workflow_id' => 'wf-faulty', 'run_id' => 'run-faulty',
+            'workflow_type' => 'faulty', 'query_name' => 'state', 'lease_owner' => 'worker-1', 'payload_codec' => 'avro',
+            'query_arguments' => (new AvroPayloadCodec())->envelope([]), 'history_events' => []];
+    }
+}

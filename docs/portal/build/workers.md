@@ -200,7 +200,7 @@ Python and Rust read flags the same way; see the
 
 `Worker::run()` registers, negotiates heartbeat cadence, polls workflow/activity/query tasks, renews workflow-task leases, and reports terminal outcomes. Typed transient poll pressure is retried with capped backoff while registration heartbeats and shutdown checks remain responsive.
 
-An untyped outage does not stop the Worker either. That covers a connection that is refused, reset or timed out; a 502/503/504 with no protocol body; a 503 `storage_unavailable` or `backend_unavailable`, for example while the Server's database warms up; and any 5xx or 429 with `retryable: true`. The Worker retries using the schedule all SDKs share: 0.25 s doubling to a 4 s cap, with full random jitter. This applies to polls, and to any request that fails a tick, such as a completion; the Server re-delivers a claimed task when its lease ends. Authentication and authorization failures, other protocol refusals, and explicit `retryable: false` stay fatal. They are reported as a `worker.fatal_failure` diagnostic before `run()` rethrows.
+An untyped outage does not stop the Worker either. That covers a connection that is refused, reset or timed out; a 502/503/504 with no protocol body; a 503 `storage_unavailable` or `backend_unavailable`, for example while the Server's database warms up; and any 5xx or 429 with `retryable: true`. The Worker retries using the schedule all SDKs share: 0.25 s doubling to a 4 s cap, with full random jitter. This applies to polls, and to any request that fails a tick, such as a completion; the Server re-delivers a claimed task when its lease ends. When a poll gets a 401 or 403, another protocol refusal or an explicit `retryable: false`, the Worker stops. It logs `worker.fatal_failure` before `run()` rethrows. An error that concerns a single task doesn't stop it, as the next section describes.
 
 **Startup and long outages.** A Worker started while the Server or its load balancer is unavailable keeps retrying registration on the same schedule instead of exiting. Registration is safe to repeat: the Server accepts the same worker ID registering again. An outage that lasts 60 s is reported as a `worker.outage_persisting` error, then every 5 minutes until a request succeeds.
 
@@ -213,6 +213,26 @@ An untyped outage does not stop the Worker either. That covers a connection that
 **Running activities.** An outage doesn't stop a running activity. With `enableCooperativeCancellation: true`, the Worker asks the Server about once a second whether the activity may continue. When it gets no answer, it logs `worker.activity_observation_unanswered` once, keeps the activity running and asks again with a delay of up to 5 seconds, so a cancellation is noticed soon after the Server is back. The Worker stops the activity when the Server refuses it, or shortly before the lease it last renewed ends, because the Server may then start another attempt. If the Server answers that the Worker's registration was superseded, the running activity still finishes and reports before `run()` ends.
 
 Without that option, the activity's callback runs inside the Worker process, so the Worker can't stop it. If an outage lasts longer than the activity's lease (5 minutes), the Server starts another attempt while the first is still running. Both can then run to the end side by side, and only the new attempt's result counts. With the option on, the old attempt stops first. Only a Worker process that was frozen past its lease can still overlap with the new attempt, for about a second after it resumes. Make every activity with a retry policy safe to run twice.
+
+### One failing task doesn't stop the worker
+
+Once `run()` has claimed a task, an error in that task fails or skips only that task. The worker logs it and polls again. It stops only when the Server refuses the worker itself: its credentials (401 or 403), its registration or its protocol version.
+
+| What goes wrong | What the worker does | What happens next |
+| --- | --- | --- |
+| An activity throws, also when its own `Client` call was refused | Fails the attempt | The activity's retry policy decides |
+| A query handler throws | Fails the query | The caller gets the error |
+| The workflow's code no longer matches its history | Fails the workflow task | The run waits. Deploy matching code, then [repair the run](https://durable-workflow.com/docs/failures-and-recovery) |
+| The Server refuses a workflow's commands, for example a queue name over 255 characters | Fails the workflow task | The Server retries it after about 1, 2, 4, 8, 16, 32 and then every 60 seconds. Fix the code and deploy it, and the run continues |
+| A stored payload of a task is missing or damaged | Fails the task | The Server retries it in the same way. An activity follows its retry policy |
+| The Server refuses to admit an activity | Skips the attempt | The Server offers it again when the reservation ends |
+| A task can be neither finished nor failed | Leaves the task and waits up to 4 seconds | The Server hands it out again when its lease ends |
+
+For a task that failed, the log has `worker.handler_failed`. For one that was left, it has `worker.task_abandoned`. Both name the workflow ID, the run ID, the task and the error. Alert on them: a run that keeps failing doesn't show up as a stopped worker.
+
+This applies to `run()` and to the Laravel and Symfony worker commands. `tick()` has no loop to protect and still throws these errors to its caller.
+
+PHP can't catch everything. See [errors that end the process](#errors-that-end-the-process).
 
 **Across SDKs.** PHP and Rust Workers stop on a 401 or 403 after logging it as an error. Python Workers keep retrying polls through a 401 or 403 so that credentials can be rotated without a restart, and log every refusal at error level.
 
@@ -472,6 +492,30 @@ Run one process per container or a bounded number under systemd, Supervisor, Kub
 - keep client and worker credentials separate.
 
 <div class="warning"><strong>Do not daemonize in a web request</strong><p>Workers need a real process lifecycle. Start them through your platform's process supervisor, not a controller, queue callback, or request shutdown hook.</p></div>
+
+### Errors that end the process
+
+Some errors end a PHP process, and no code can catch them: running out of memory, `exit()` or `die()` in a handler, a crash in an extension, or the system killing the process. The worker can't report the task it held. The Server notices when the task's lease or timeout ends, and gives the task to a worker again.
+
+So run every worker under a supervisor that always starts it again. With systemd:
+
+```ini
+[Service]
+ExecStart=/usr/bin/php /srv/app/artisan durable-workflow:work
+Restart=always
+RestartSec=2
+TimeoutStopSec=330
+```
+
+Supervisor needs `autorestart=true`. In Kubernetes, a Deployment restarts its containers. Set `TimeoutStopSec`, or your platform's equivalent, longer than your longest activity.
+
+How often the process ends depends on where the error is:
+
+- **In an activity:** once per attempt, until the retry policy is used up. Set `start_to_close_timeout`. Without a timeout, the Server waits for the lease to end, up to 5 minutes, before it starts the next attempt.
+- **In an activity, with `enableCooperativeCancellation: true`:** the worker keeps running. Activities then run in a child process, and only that child ends.
+- **In workflow code:** about every 30 seconds, until you deploy a fix or terminate the run. Workflow code has no retry limit. Other runs continue between the restarts.
+
+The worker can't log which run it held. Compare the time of the exit with the last workflow or activity start in the Server's history, or log the workflow ID at the start of heavy handlers.
 
 ### Recover from a stale registration
 
