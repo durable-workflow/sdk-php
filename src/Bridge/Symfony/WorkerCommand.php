@@ -50,8 +50,12 @@ final class WorkerCommand extends Command
                 OutputFormatter::escape(implode(', ', $contracts['activities'])),
             ));
             $errors = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
-            $console = new ConsoleLogger(static fn (string $line): mixed => $errors->writeln(OutputFormatter::escape($line)));
-            $worker->showMessagesOn(static fn (string $event, array $context, string $level): mixed => $console->log($level, $event, $context));
+            $console = new ConsoleLogger(static function (string $line) use ($errors): void {
+                $errors->writeln(OutputFormatter::escape($line));
+            });
+            $worker->showMessagesOn(static function (string $event, array $context, string $level) use ($console): void {
+                $console->log($level, $event, $context);
+            });
             $worker->run($this->pollTimeout($input->getOption('poll-timeout')), ...$limits);
 
             return self::SUCCESS;

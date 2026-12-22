@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Follow a first-install guide literally: run its commands and save its files as a reader would.
 
-run-first-install.py <built page> <plain|laravel> <empty directory>
+run-first-install.py <plain|laravel> < built-page.html
 
 Every command block runs as it is printed. A block that starts a worker or a Server keeps running, like
 in a terminal of its own. To test an unreleased SDK, point Composer's global configuration at it.
@@ -13,6 +13,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 # Section headings of the page, and what the last command of a section must print.
@@ -160,7 +161,4 @@ def follow(page, guide, root):
 
 
 if __name__ == "__main__":
-    page, name, root = sys.argv[1:]
-    root = pathlib.Path(root).resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    follow(pathlib.Path(page).read_text(), GUIDES[name], root)
+    follow(sys.stdin.read(), GUIDES[sys.argv[1]], pathlib.Path(tempfile.mkdtemp(prefix="first-install-")))
