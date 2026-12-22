@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.64.2] - 2026-12-22
+
 ### Fixed
 
 - A run that is cancelled while its workflow is in a cancellation scope no longer
@@ -15,6 +17,8 @@ project follows [Semantic Versioning](https://semver.org/).
   refuses it when the code first records a version marker, a memo or search
   attributes, starts a child, signals another workflow or opens a further scope
   (durable-workflow/server#2056).
+  A run that is already stuck this way continues on a worker with this release and
+  runs its cleanup, as long as its cleanup time isn't over.
 - When the Server refuses to open or cancel a scope, the worker's error now names
   the Server's reason.
 - A cancelled run cleans up when a local activity had ended just before the
@@ -34,6 +38,8 @@ project follows [Semantic Versioning](https://semver.org/).
     lost the lease. Server 3.74.0 takes that as proof when a cancellation scope was
     cancelled, but not yet when the whole run was (durable-workflow/server#2095).
     For that, run such activities on a worker with `enableCooperativeCancellation`.
+  - If the activity ends only after a scope's cleanup time (30 seconds by default),
+    the workflow still gets no cancellation (durable-workflow/server#2054).
 - When the Server refuses an activity's result because that attempt is already
   closed or has a different result, the worker no longer sends a failure report
   that the Server refuses too. `worker.handler_failed` now says what to check
@@ -45,8 +51,8 @@ project follows [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - The worker no longer keeps the history of a waiting run in memory for good
-  (#795). **This could stop production workers**, and it was already so in 3.35.0.
-  Earlier releases weren't checked.
+  (#795). **This could stop production workers.** Every release from 2.0.0
+  to 3.64.0 has this problem.
   - **Who is affected:** workflows with a `waitCondition()` or `deferCondition()`
     whose condition uses the workflow context, for example
     `fn () => $context->signals('approve') !== []`. That includes conditions in
@@ -3450,7 +3456,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.64.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.64.2...HEAD
+[3.64.2]: https://github.com/durable-workflow/sdk-php/compare/3.64.1...3.64.2
 [3.64.1]: https://github.com/durable-workflow/sdk-php/compare/3.64.0...3.64.1
 [3.64.0]: https://github.com/durable-workflow/sdk-php/compare/3.63.3...3.64.0
 [3.63.3]: https://github.com/durable-workflow/sdk-php/compare/3.63.2...3.63.3
