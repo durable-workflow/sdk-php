@@ -5996,6 +5996,16 @@ final class Worker
             }
             return;
         }
+        if ($this->managedRun && $taskKind === 'activity' && !$applicationFailure && TaskFaults::attemptSettled($taskFailure)) {
+            // The Server has this attempt's outcome, so there is nothing left to report.
+            $this->taskObservation?->outcome('aborted');
+            $this->handlerFailure($taskKind, $taskId, $taskFailure, $taskFailure->reason === TaskFaults::CONFLICT
+                ? 'The Server already has a different result for this activity attempt and kept it. '
+                    .'Check whether two workers use the same worker ID, or whether the attempt ran twice.'
+                : 'This activity attempt is already closed on the Server, so its result was not recorded.');
+
+            return;
+        }
         $this->taskObservation?->outcome('failed');
         $this->handlerFailure($taskKind, $taskId, $taskFailure);
         // The handler's own exception is its outcome, even when it is a refusal
@@ -7776,7 +7786,7 @@ final class Worker
         );
     }
 
-    private function handlerFailure(string $kind, string $identity, Throwable $exception): void
+    private function handlerFailure(string $kind, string $identity, Throwable $exception, ?string $message = null): void
     {
         ExecutionTelemetry::failure($exception);
         $context = [
@@ -7790,6 +7800,9 @@ final class Worker
         }
         if ($exception instanceof ServerException) {
             $context += ['status' => $exception->status, 'reason' => $exception->reason];
+        }
+        if ($message !== null) {
+            $context['message'] = $message;
         }
         if ($exception instanceof SagaCompensationFailed) {
             $context['saga_failure'] = $exception->diagnosticContext();

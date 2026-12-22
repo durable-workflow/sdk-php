@@ -408,13 +408,12 @@ final class ActivityContinuationV2Test extends TestCase
         self::assertSame('conflicting_completion', $conflict['answer']['reason']);
         self::assertCount(2, array_filter($requests, static fn (array $row): bool => $row['uri'] === $conflict['uri']));
         self::assertSame([], $run['requests']['ordinary']);
-        // The refusal doesn't end the Worker (.github#881). It reports the attempt as failed once, and
-        // the Server, which has its result, records nothing.
-        self::assertCount(1, $run['requests']['failure']);
-        [$report] = $run['requests']['failure'];
-        self::assertSame(409, $report['status']);
-        self::assertSame('stale_attempt', $report['answer']['reason']);
-        self::assertFalse($report['answer']['recorded']);
+        // The refusal doesn't end the Worker, which logs it and reports nothing more (.github#881).
+        self::assertSame([], $run['requests']['failure']);
+        $failed = array_values(array_filter($this->diagnostics, static fn (array $row): bool => $row[0] === 'worker.handler_failed'));
+        self::assertCount(1, $failed);
+        self::assertSame('conflicting_completion', $failed[0][1]['reason']);
+        self::assertStringContainsString('same worker ID', $failed[0][1]['message']);
     }
 
     #[DataProvider('wireDeclines')]

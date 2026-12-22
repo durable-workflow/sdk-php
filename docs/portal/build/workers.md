@@ -225,6 +225,7 @@ Once `run()` has claimed a task, an error in that task fails or skips only that 
 | The workflow's code no longer matches its history | Fails the workflow task | The run waits. Deploy matching code, then [repair the run](https://durable-workflow.com/docs/failures-and-recovery) |
 | The Server refuses a workflow's commands, for example a queue name over 255 characters | Fails the workflow task | The Server retries it after about 1, 2, 4, 8, 16, 32 and then every 60 seconds. Fix the code and deploy it, and the run continues |
 | A stored payload of a task is missing or damaged | Fails the task | The Server retries it in the same way. An activity follows its retry policy |
+| An activity's attempt is already closed, or has a different result (409 `stale_attempt`, `conflicting_completion`) | Logs an error and reports nothing | The Server keeps what it has. For a different result, check whether two workers use the same worker ID |
 | The Server refuses to admit an activity | Skips the attempt | The Server offers it again when the reservation ends |
 | A task can be neither finished nor failed | Leaves the task and waits up to 4 seconds | The Server hands it out again when its lease ends |
 
@@ -346,8 +347,8 @@ Answers follow the
   `history_invariant_violated`). Nothing was written, so the worker sends the
   ordinary activity completion with the same carried workflow poll. The two
   500 reasons also evict the cache entry and log an error. 409 `stale_attempt`
-  and `conflicting_completion` keep the ordinary stale-attempt and duplicate
-  handling and are not retried.
+  and `conflicting_completion` mean that this attempt is already closed or has
+  another result. The worker logs them and sends nothing more.
 - **Unknown outcome** (another 5xx, or a transport failure). The worker resends
   the identical request on the completion retry schedule, never an ordinary
   completion. A retry that outlasts its attempts is logged as

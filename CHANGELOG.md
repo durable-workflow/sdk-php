@@ -6,6 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- When the Server refuses an activity's result because that attempt is already
+  closed or has a different result, the worker no longer sends a failure report
+  that the Server refuses too. `worker.handler_failed` now says what to check
+  after a `conflicting_completion`: whether two workers use the same worker ID,
+  or whether the attempt ran twice.
+
 ## [3.64.1] - 2026-12-22
 
 ### Fixed
