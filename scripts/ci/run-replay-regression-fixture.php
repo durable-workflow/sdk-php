@@ -1293,6 +1293,18 @@ final class ReplayRegressionConsumer
 
                 return ['held' => $held, 'expired' => $expired, 'group' => $group];
             },
+            'golden.context-conditions' => static function (WorkflowContext $context): array {
+                $failed = false;
+                try {
+                    $context->activity('golden.first', []);
+                } catch (ActivityFailed) {
+                    $failed = true;
+                }
+                $approved = $context->waitCondition(static fn (): bool => $context->signals('approve') !== [], 'approve');
+                $late = $context->waitCondition(static fn (): bool => $context->signals('late') !== [], 'late', 30);
+
+                return ['failed' => $failed, 'approved' => $approved, 'late' => $late];
+            },
             'golden.timer' => static function (WorkflowContext $context, mixed $seconds): string {
                 $context->sleep((float) $seconds);
 
