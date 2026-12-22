@@ -347,7 +347,8 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             }
             ++$polls;
             return self::json(['task' => self::task($blob)]);
-        }), 'payload-workers');
+        }), 'payload-workers',
+            refusedTokenTimeout: 0.0);
         try {
             $worker->tick(0);
             self::fail('Permanent payload failure must be surfaced.');
@@ -397,7 +398,8 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             }
 
             return self::json(['task' => null, 'registered' => true, 'ok' => true]);
-        }), 'payload-workers', workerId: 'worker-1');
+        }), 'payload-workers', workerId: 'worker-1',
+            refusedTokenTimeout: 0.0);
         try {
             $worker->run(0);
             self::assertFalse($stops, 'Refused credentials still end run().');

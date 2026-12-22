@@ -10,7 +10,9 @@ use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\RefusedTokens;
+use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -38,7 +40,7 @@ final class WorkerRefusedTokenTest extends TestCase
         } catch (ServerException $error) {
             self::assertSame($status, $error->status);
         }
-        self::assertSame(1_000.0, $this->now, 'Nothing was repeated.');
+        self::assertSame(1_000.5, $this->now, 'Nothing was repeated: one request takes half a second.');
         self::assertNotContains('worker.token_refused', array_column($this->events, 0));
     }
 
@@ -172,7 +174,7 @@ final class WorkerRefusedTokenTest extends TestCase
             $this->answered[$path] = ($this->answered[$path] ?? 0) + 1;
             if ($path === '/register') {
                 return ['registered' => true, 'worker_id' => 'worker-1', 'namespace' => 'default', 'task_queue' => 'orders',
-                    'registration_token' => str_repeat('0123456789abcdef', 2), 'heartbeat_interval_seconds' => 10];
+                    'heartbeat_interval_seconds' => 10];
             }
 
             return str_ends_with($path, '/poll') ? ['task' => null, 'poll_status' => 'empty'] : ['ok' => true, 'worker_id' => 'worker-1'];
@@ -182,8 +184,8 @@ final class WorkerRefusedTokenTest extends TestCase
             sleeper: function (int $microseconds): void { $this->now += $microseconds / 1_000_000; },
             diagnosticListener: function (string $event, array $context): void { $this->events[] = [$event, $context]; },
             refusedTokenTimeout: $timeout);
-        $worker->registerWorkflow('greet', static fn (): string => 'hello');
-        $worker->registerActivity('charge', static fn (): string => 'charged');
+        $worker->registerWorkflow('greet', static fn (WorkflowContext $context): string => 'hello');
+        $worker->registerActivity('charge', static fn (ActivityContext $context): string => 'charged');
 
         return $worker;
     }

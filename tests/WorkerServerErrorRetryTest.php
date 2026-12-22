@@ -48,7 +48,8 @@ final class WorkerServerErrorRetryTest extends TestCase
      * @param list<array{0: string, 1: int, 2: float}> $retries
      * @param list<string> $events
      */
-    private static function worker(FakeTransport $transport, float &$now, float &$slept, array &$retries, array &$events): Worker
+    private static function worker(FakeTransport $transport, float &$now, float &$slept, array &$retries, array &$events,
+        float $refusedTokenTimeout = 300.0): Worker
     {
         return new Worker(new Client('https://server.example', transport: $transport), 'orders', workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
@@ -60,7 +61,8 @@ final class WorkerServerErrorRetryTest extends TestCase
             transientPollRetryObserver: static function (string $operation, int $attempt, float $delay) use (&$retries): void {
                 $retries[] = [$operation, $attempt, $delay];
             },
-            diagnosticListener: static function (string $event) use (&$events): void { $events[] = $event; });
+            diagnosticListener: static function (string $event) use (&$events): void { $events[] = $event; },
+            refusedTokenTimeout: $refusedTokenTimeout);
     }
 
     /** @return iterable<string, array{string}> */
@@ -373,7 +375,7 @@ final class WorkerServerErrorRetryTest extends TestCase
         });
         $now = $slept = 0.0;
         $retries = $events = [];
-        $worker = self::worker($transport, $now, $slept, $retries, $events);
+        $worker = self::worker($transport, $now, $slept, $retries, $events, refusedTokenTimeout: 0.0);
 
         try {
             $worker->run(0);

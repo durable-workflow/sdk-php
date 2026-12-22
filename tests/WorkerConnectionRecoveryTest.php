@@ -334,6 +334,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
             'orders',
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (): void { self::fail('A terminal heartbeat must not retry.'); },
+            refusedTokenTimeout: 0.0,
         );
 
         try {

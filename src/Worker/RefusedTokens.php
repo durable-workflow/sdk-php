@@ -46,7 +46,10 @@ final class RefusedTokens
     {
         for ($cause = $error; $cause !== null && $this->limitSeconds > 0; $cause = $cause->getPrevious()) {
             if (($cause instanceof ServerException || $cause instanceof TransportException) && in_array($cause->status, [401, 403], true)) {
-                return $cause;
+                $reason = $cause instanceof ServerException ? $cause->reason : $cause->response['reason'] ?? null;
+
+                // A refused registration isn't a refused token.
+                return is_string($reason) && str_starts_with($reason, 'worker_registration') ? null : $cause;
             }
         }
 
