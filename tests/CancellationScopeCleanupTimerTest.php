@@ -23,11 +23,10 @@ final class CancellationScopeCleanupTimerTest extends TestCase
     public function test_cleanup_timer_keeps_original_proof_and_replacement_clock_without_cancelling_parent(): void
     {
         $fixture = self::fixture();
-        $expected = ['type' => 'start_timer', 'delay_seconds' => 1,
-            'cancellation_cleanup' => array_intersect_key(self::snapshot($fixture),
-                array_flip(['scope_id', 'request_id', 'delivery_history_event_id'])),
-            'cancellation_scope_id' => $fixture['scope_id']];
-        self::assertEquals([$expected], $this->replay($fixture)->commands);
+        // A new timer in the shield belongs to the enclosing scope (durable-workflow/.github#916). One that a worker before
+        // 3.65.2 recorded in the cancelled scope stays there.
+        self::assertSame([['type' => 'start_timer', 'delay_seconds' => 1, 'cancellation_scope_id' => $fixture['outer_scope_id']]],
+            $this->replay($fixture)->commands);
         self::scheduleCleanup($fixture);
         self::assertSame([], $this->replay($fixture)->commands);
         // Shielded cleanup must not be fenced again by a later ancestor inventory.
@@ -84,11 +83,11 @@ final class CancellationScopeCleanupTimerTest extends TestCase
         }
     }
 
-    public function test_removing_the_cleanup_shield_cannot_replay_an_admitted_timer(): void
+    public function test_without_the_shield_the_cleanup_ends_with_the_cancellation(): void
     {
         $fixture = self::fixture();
         self::scheduleCleanup($fixture);
-        $this->expectException(WorkflowClaimAborted::class);
+        $this->expectException(WorkflowCancelled::class);
         $this->replay($fixture, self::workflow(shield: false));
     }
 
