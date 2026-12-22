@@ -38,11 +38,11 @@ function readJsonDocument(string $path): array
 function laravelTransitionAuthorityErrors(array $service, array $embedded): array
 {
     $errors = [];
-    $reference = $service['embedded_transition_authority'] ?? [];
+    $reference = $service['embedded_v2_support_authority'] ?? [];
     if (($embedded['schema'] ?? null) !== ($reference['schema'] ?? false)
         || ($embedded['version'] ?? null) !== ($reference['version'] ?? false)
         || ($reference['package'] ?? null) !== 'durable-workflow/workflow') {
-        $errors[] = 'The service adoption contract did not consume the installed embedded transition authority.';
+        $errors[] = 'The service adoption contract did not consume the installed embedded v2 support authority.';
     }
 
     $framework = $service['framework'] ?? [];
@@ -98,9 +98,9 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
     }
     try {
         $service = readJsonDocument($argv[1]);
-        $manifest = $service['embedded_transition_authority']['manifest'] ?? null;
+        $manifest = $service['embedded_v2_support_authority']['manifest'] ?? null;
         if (!is_string($manifest) || $manifest === '' || str_contains($manifest, '..')) {
-            throw new RuntimeException('The service adoption contract names no embedded transition manifest.');
+            throw new RuntimeException('The service adoption contract names no embedded v2 support manifest.');
         }
         $errors = laravelTransitionAuthorityErrors($service, readJsonDocument(rtrim($argv[2], '/').'/'.$manifest));
     } catch (Throwable $error) {

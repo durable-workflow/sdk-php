@@ -106,6 +106,14 @@ final class LaravelTransitionAuthorityTest extends TestCase
         self::assertStringContainsString('Embedded and service modes publish different PHP constraints.', $errors);
     }
 
+    public function testEmbeddedSourceChannelStartsAtTheFirstReleaseWithTheServiceFloors(): void
+    {
+        // 2.51.1 is the first Workflow release whose support contract matches the
+        // service bridge, so the published source range must start exactly there.
+        self::assertSame('^'.substr(basename(self::WORKFLOW_2_51_1), strlen('workflow-')),
+            $this->contract()['modes']['embedded_v2']['channel']);
+    }
+
     /** @param callable(array<string, mixed>): array<string, mixed> $change */
     #[DataProvider('counterfactuals')]
     public function testDriftedServiceAuthorityFailsTheTransitionCheck(callable $change, string $expected): void
@@ -170,10 +178,10 @@ final class LaravelTransitionAuthorityTest extends TestCase
             return $contract;
         }, 'Embedded and service modes publish different Laravel/PHP support cells.'];
         yield 'other embedded authority' => [static function (array $contract): array {
-            $contract['embedded_transition_authority']['version'] = 2;
+            $contract['embedded_v2_support_authority']['version'] = 2;
 
             return $contract;
-        }, 'did not consume the installed embedded transition authority'];
+        }, 'did not consume the installed embedded v2 support authority'];
     }
 
     /** @return array<string, mixed> */

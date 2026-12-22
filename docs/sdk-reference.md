@@ -9,22 +9,20 @@ runnable path.
 
 - **Laravel adoption:** start with the [ownership-first transition
   guide](https://php.durable-workflow.com/frameworks/laravel/) when moving a
-  Laravel Workflow v1 application to v2 embedded or service mode, or when
-  moving embedded v2 to service mode. The current bridge supports PHP `^8.2`
+  Laravel Workflow v1 or embedded 2.x application to service mode. The current
+  bridge supports PHP `^8.2`
   and patched Laravel `^12.77.0|^13.46.0`; Laravel 13 needs PHP 8.3 or newer.
-  Embedded-to-service transitions require the installed Workflow package to
-  publish that same support contract. The bare SDK retains PHP `^8.1`.
+  Embedded 2.x applications start from Workflow 2.51.1 or later, the first
+  release with that same support contract. The bare SDK retains PHP `^8.1`.
   Existing applications must apply Laravel security updates while upgrading.
   Stable-v1 authority is unchanged.
 - **Plain PHP service mode:** follow the quickstart below when a framework-neutral
   application and remote worker connect to a self-hosted Server.
 - **Symfony service mode:** use the [Symfony bridge](#symfony-service-mode) from
   this SDK for autowired remote handlers and a managed console worker.
-- **Embedded Laravel workflows:** use
-  [`durable-workflow/workflow`](https://php.durable-workflow.com/frameworks/laravel/)
-  when the Laravel application itself should own durable state and execute
-  through Laravel queues. That is a different deployment model, not a
-  prerequisite for this SDK.
+- **Embedded Laravel workflows:** `durable-workflow/workflow` is frozen. It gets
+  security fixes but no new features. [Move those applications to service
+  mode](https://php.durable-workflow.com/frameworks/laravel/#move-an-embedded-application-to-service-mode).
 
 ## Protect payloads with application-held keys
 
