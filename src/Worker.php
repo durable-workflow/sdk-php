@@ -7,6 +7,7 @@ namespace DurableWorkflow;
 use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\ActivityResultNotSent;
 use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\CodecException;
@@ -172,6 +173,10 @@ final class Worker
     private const TRANSIENT_RETRY_SLEEP_SLICE_SECONDS = 0.1;
     /** The Server's cleanup time after a cancellation, unless the caller set another one. */
     private const DEFAULT_CLEANUP_SECONDS = 600;
+    /** How long a stopping worker without a time limit repeats the report of finished work, and the least time with one. */
+    private const STOP_REPORT_SECONDS = 30.0;
+    private const MIN_STOP_REPORT_SECONDS = 5.0;
+    private const STOP_REQUEST_SECONDS = 10;
     private const MAX_STALE_REGISTRATION_BACKOFF_SECONDS = 60.0;
     private const REREGISTRATION_METRIC = 'durable_workflow_worker_reregistrations';
     /** Server #1181: the registration capabilities a v2 continuation may require; this Worker always registers both. */
@@ -215,6 +220,7 @@ final class Worker
     private ?float $shutdownRequestedAt = null;
     /** A second signal ends the running activity too. */
     private bool $shutdownForced = false;
+    private ?ActivityResultNotSent $unsentAtStop = null;
     private bool $registered = false;
     private bool $staleRegistrationObserved = false;
     private int $staleRegistrationRecoveries = 0;
@@ -866,6 +872,7 @@ final class Worker
         $this->runLimits = ['tasks' => $maxTasks, 'seconds' => $maxSeconds, 'memory_megabytes' => $maxMemoryMegabytes];
         $this->runStartedAt = hrtime(true) / 1e9;
         $this->finishedTasks = 0;
+        $this->unsentAtStop = null;
         $this->diagnostic('worker.starting', [
             'worker_id' => $this->workerId,
             'task_queue' => $this->taskQueue,
@@ -967,7 +974,8 @@ final class Worker
                         'worker_id' => $this->workerId,
                         'exception' => $exception,
                     ], 'error');
-                    if ($runFailure === null) {
+                    // The lost result below matters more.
+                    if ($runFailure === null && $this->unsentAtStop === null) {
                         throw $exception;
                     }
                 }
@@ -977,6 +985,9 @@ final class Worker
                 'task_queue' => $this->taskQueue,
                 'sticky_cache' => $this->stickyCacheMetrics(),
             ]);
+            if ($runFailure === null && $this->unsentAtStop !== null) {
+                throw $this->unsentAtStop;
+            }
         }
     }
 
@@ -2326,7 +2337,9 @@ final class Worker
         $attempt = 0;
         $uncertainActivityCompletion = false;
         $resentUncertain = false;
+        $stopEnd = null;
         while (true) {
+            $stopEnd ??= $this->stopReportEnd($operation);
             if (str_starts_with($operation, 'query_')) {
                 $this->queryTaskAuthority?->confirm();
             }
@@ -2334,7 +2347,12 @@ final class Worker
                 $this->assertCancellationDeadline();
             }
             try {
-                $result = $request();
+                $this->client->limitWorkerRequests($stopEnd === null ? null : self::STOP_REQUEST_SECONDS);
+                try {
+                    $result = $request();
+                } finally {
+                    $this->client->limitWorkerRequests(null);
+                }
                 if (str_ends_with($operation, '_complete')) {
                     // A completion got through, so its payload policy was available.
                     $this->clearOutage('cluster_info');
@@ -2419,7 +2437,8 @@ final class Worker
                         || $untypedOutage);
                 if ((!$exception->isStorageAdmissionFailure() && !$backendUnavailable && !$activityDiscoveryUnavailable
                     && !$workflowCompletionDeferred && !$claimedTaskTransportFailure)
-                    || $this->shutdownRequested) {
+                    || ($this->shutdownRequested && ($workflowCompletionDeferred || $this->shutdownForced
+                        || ($stopEnd ??= $this->stopReportEnd($operation)) === null || $this->now() >= $stopEnd))) {
                     if ($workflowCompletionDeferred && $this->shutdownRequested) {
                         throw new WorkflowClaimDeferred('Shutdown stopped the fenced workflow completion retry.');
                     }
@@ -2428,7 +2447,7 @@ final class Worker
                 $uncertainActivityCompletion = $uncertainActivityCompletion || $activityBackendUnavailable
                     || ($operation === 'activity_complete' && $claimedTaskTransportFailure);
                 $resentUncertain = $resentUncertain || $claimedTaskTransportFailure;
-                if ($untypedOutage && $attempt >= $this->untypedOutageAttemptLimit($operation)) {
+                if ($untypedOutage && $stopEnd === null && $attempt >= $this->untypedOutageAttemptLimit($operation)) {
                     // Retries stay inside the claim: with lease maintenance the
                     // publication fence ends them when the grant ends; without
                     // it, a bounded number of attempts does. The Server then
@@ -2446,6 +2465,9 @@ final class Worker
                 $delaySeconds = $untypedOutage
                     ? TransientFailure::delay($attempt, TransientFailure::retryAfterSeconds($exception, $this->now()))
                     : $this->transientRetryDelay($attempt, $exception->details['retry_after_seconds'] ?? null);
+                if ($stopEnd !== null) {
+                    $delaySeconds = min($delaySeconds, max(0.0, $stopEnd - $this->now()));
+                }
                 if ($this->transientPollRetryObserver !== null) {
                     ($this->transientPollRetryObserver)($operation, $attempt, $delaySeconds, $exception);
                 }
@@ -2459,16 +2481,71 @@ final class Worker
                 if ($discoveryOutage) {
                     $this->observeOutage('cluster_info', $exception, 'cluster_info');
                 }
-                $this->waitForTransientRetry($delaySeconds);
+                if ($stopEnd !== null) {
+                    $this->waitWhileStopping($delaySeconds);
+                } else {
+                    $this->waitForTransientRetry($delaySeconds);
+                }
                 if ($this->shutdownRequested) {
                     if ($workflowCompletionDeferred) {
                         throw new WorkflowClaimDeferred('Shutdown stopped the fenced workflow completion retry.');
+                    }
+                    if (!$this->shutdownForced && ($stopEnd ??= $this->stopReportEnd($operation)) !== null) {
+                        continue;
                     }
                     // Leave the task unacknowledged; shutdown is not completion.
                     throw $exception;
                 }
             }
         }
+    }
+
+    /**
+     * Until when a worker that was asked to stop repeats the report of finished work: until its time limit
+     * ends, and for at least 5 seconds (durable-workflow/.github#933). Null: it isn't stopping, or not for that.
+     */
+    private function stopReportEnd(string $operation): ?float
+    {
+        if (!$this->managedRun || !$this->shutdownByRequest || $this->shutdownForced || $this->shutdownRequestedAt === null
+            || !in_array($operation, ['activity_complete', 'activity_fail', 'workflow_complete'], true)) {
+            return null;
+        }
+
+        return $this->now() + ($this->shutdownTimeoutSeconds === null ? self::STOP_REPORT_SECONDS
+            : max(self::MIN_STOP_REPORT_SECONDS, $this->shutdownTimeoutSeconds - (hrtime(true) / 1e9 - $this->shutdownRequestedAt)));
+    }
+
+    /** waitForTransientRetry() ends at a stop. This wait ends early only at a second signal. */
+    private function waitWhileStopping(float $seconds): void
+    {
+        $until = $this->now() + $seconds;
+        while (!$this->shutdownForced && ($left = $until - $this->now()) > 0) {
+            ($this->sleeper)((int) max(1, ceil(min(self::TRANSIENT_RETRY_SLEEP_SLICE_SECONDS, $left) * 1_000_000)));
+        }
+    }
+
+    /** The Server didn't take the outcome of finished work. It isn't a failure of that work, so none is reported. */
+    private function outcomeNotSent(string $taskId, Throwable $error, ?string $localActivity = null): void
+    {
+        $task = $this->currentTask;
+        $type = $localActivity ?? $task['activity_type'] ?? null;
+        $attempt = $localActivity === null && $type !== null ? (int) ($task['attempt_number'] ?? 1) : 1;
+        $attemptId = $task['activity_attempt_id'] ?? $task['attempt_id'] ?? null;
+        $this->diagnostic('worker.outcome_unpublished', ['task_id' => $taskId, 'task_kind' => $type === null || $localActivity !== null ? 'workflow' : 'activity',
+            ...($attemptId === null ? [] : ['activity_attempt_id' => $attemptId]),
+            ...($type === null ? [] : ['activity_type' => $type, 'attempt_number' => $attempt]),
+            'workflow_id' => $task['workflow_id'] ?? null, 'run_id' => $task['run_id'] ?? null, 'exception' => $error], 'error');
+        if ($this->shutdownByRequest && $type !== null) {
+            $this->unsentAtStop ??= new ActivityResultNotSent((string) $type, (string) ($task['workflow_id'] ?? ''),
+                (string) ($task['run_id'] ?? ''), $attempt, $localActivity !== null, $error);
+        }
+    }
+
+    /** A stopping worker reached the end of its time to report finished work, and the Server still didn't answer. */
+    private function gaveUpReportAtStop(Throwable $error): bool
+    {
+        return $this->managedRun && $this->shutdownByRequest && (TransientFailure::is($error, acknowledgement: true)
+            || ($error instanceof ServerException && $error->isStorageAdmissionFailure()));
     }
 
     /**
@@ -3248,6 +3325,10 @@ final class Worker
                     $completion = $complete($commands, [], []);
                 }
             } catch (ServerException $error) {
+                if ($this->gaveUpReportAtStop($error)) {
+                    $local = array_filter($commands, static fn (array $command): bool => ($command['type'] ?? null) === 'record_local_activity');
+                    $this->outcomeNotSent($taskId, $error, $local === [] ? null : (string) (end($local)['activity_type'] ?? ''));
+                }
                 if ($error->status !== 422 || self::conditionClockRefusal($error) !== null || $this->managedRun) {
                     throw $error;
                 }
@@ -5420,13 +5501,13 @@ final class Worker
             if ($exception instanceof ServerException && $this->discardClosedActivityAttempt($task, $exception)) {
                 return;
             }
-            if ($resultComputed && ($this->continuationV2OutcomeUnknown || TransientFailure::is($exception, acknowledgement: true))) {
+            if ($resultComputed && ($this->continuationV2OutcomeUnknown || TransientFailure::is($exception, acknowledgement: true)
+                || $this->gaveUpReportAtStop($exception))) {
                 // An outage outlasted publishing a computed result. It is not
                 // an activity failure: leave the attempt to the Server, which
                 // re-delivers it when the lease ends (a committed completion
                 // is answered as a duplicate then).
-                $this->diagnostic('worker.outcome_unpublished', ['task_id' => $taskId,
-                    'activity_attempt_id' => $attemptId, 'task_kind' => 'activity', 'exception' => $exception], 'error');
+                $this->outcomeNotSent($taskId, $exception);
 
                 return;
             }
@@ -5463,7 +5544,8 @@ final class Worker
                 $this->diagnostic('worker.claim_aborted', [
                     'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
                     'reason' => $exception instanceof WorkflowClaimRevoked ? $exception->reason : null,
-                    'task_kind' => 'activity', 'message' => $exception->getMessage(),
+                    'task_kind' => 'activity', 'message' => $exception->getMessage(), 'activity_type' => $activityType,
+                    'workflow_id' => $task['workflow_id'] ?? null, 'run_id' => $task['run_id'] ?? null, 'attempt_number' => (int) ($task['attempt_number'] ?? 1),
                 ], 'warning');
 
                 return;
@@ -6359,6 +6441,11 @@ final class Worker
                 $failureAcknowledgement($taskFailure);
             }, fencedTaskId: $taskId);
         } catch (Throwable $acknowledgementFailure) {
+            if ($taskKind === 'activity' && $this->gaveUpReportAtStop($acknowledgementFailure)) {
+                $this->outcomeNotSent($taskId, $acknowledgementFailure);
+
+                return;
+            }
             if (!$this->isTaskAuthorityLost($taskKind, $taskId, $acknowledgementFailure, $workflowTaskAttempt)) {
                 throw $acknowledgementFailure;
             }

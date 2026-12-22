@@ -107,8 +107,12 @@ final class ConsoleLogger extends AbstractLogger
             case 'worker.token_refused':
                 return self::text($context['message'] ?? 'The Server refused the worker\'s token.');
             case 'worker.outcome_unpublished':
-                return "An activity finished, but its result couldn't be sent: ".($error ?? 'unknown error')
-                    .' The Server counts the attempt as failed when its lease ends. The retry policy then decides whether the activity runs again.';
+                $activity = self::text($context['activity_type'] ?? '');
+                $what = $activity === '' ? 'A workflow task' : "Activity \"{$activity}\"";
+                $next = ($context['task_kind'] ?? null) === 'workflow' ? 'A worker gets the workflow task again'.($activity === '' ? '.' : ', and the activity runs again.')
+                    : 'The Server counts the attempt as failed, and the retry policy decides whether the activity runs again.';
+
+                return "{$what} finished, but its result couldn't be sent: ".($error ?? 'unknown error')." {$next}".$this->ids($context);
             case 'worker.limit_reached':
                 return 'The worker reached its limit '.self::text($context['limit'] ?? '').' and stops.';
             case 'worker.retrying':

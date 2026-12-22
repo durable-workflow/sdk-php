@@ -149,6 +149,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private readonly RuntimePayloadUploads $payloadUploads;
     private FailureReportLimiter $failureReports;
     private bool $boundedWorkerRequests = false;
+    private ?int $workerRequestLimit = null;
     private ActivityLeaseBinding $activityLeaseBinding;
     private TaskDelivery $taskDelivery;
     private ?string $activityLeaseBootstrap = null;
@@ -509,6 +510,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     public function confirmActivityLeaseRenewalDiscovered(): void
     {
         $this->activityLeaseRenewalDiscovered = true;
+    }
+
+    /** @internal The longest time in seconds for each of the Worker's requests, while it stops; null for the usual one. */
+    public function limitWorkerRequests(?int $seconds): void
+    {
+        $this->workerRequestLimit = $seconds;
     }
 
     /** @internal Whether lifecycle requests can enforce their complete I/O budget. */
@@ -4593,7 +4600,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $lease->checkRequest($body);
             $budget ??= $lease->budget();
         }
-        if ($budget !== null && !$this->boundedWorkerRequests && !$governed) {
+        $limited = $this->workerRequestLimit !== null && $this->supportsSupervisedQueryRequests();
+        if ($limited) {
+            $budget ??= new RequestBudget($this->workerRequestLimit);
+            $budget->restrictRequestDuration($this->workerRequestLimit);
+        }
+        if ($budget !== null && !$this->boundedWorkerRequests && !$governed && !$limited) {
             throw new \LogicException('An activity receipt budget requires bounded worker requests.');
         }
         if ($method === 'POST'
@@ -4607,7 +4619,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         $started = hrtime(true) / 1e9;
-        $requestClient = $governed ? $this->withBoundedWorkerRequests() : $this;
+        $requestClient = $governed || $limited ? $this->withBoundedWorkerRequests() : $this;
         try {
             $response = $requestClient->request($method, $path, true, $body, budget: $budget,
                 workerProtocolOverride: $protocolOverride);

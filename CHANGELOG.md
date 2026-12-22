@@ -52,6 +52,14 @@ between two steps.
   after 10 seconds although the worker was idle. The worker waited for one kind of task
   while another one was ready (durable-workflow/server#2087). Now the two activities take 0.1
   seconds, and the update 0.2 seconds.
+- **A worker that was stopped while the Server was away could lose a finished activity's result.**
+  It gave up at the first report without an answer, and often ended with exit code 0. A
+  deployment that restarts the worker and the Server together is enough for that, and all
+  earlier versions have the fault. Now a stopping worker repeats the report until
+  `shutdownTimeoutSeconds` is over, for 30 seconds without that setting, and for at least 5
+  seconds. If the result still can't be sent, `run()` throws the new `ActivityResultNotSent`,
+  which names the activity, and the process ends with an error
+  (durable-workflow/.github#933).
 - `ActivityFailed::leaseLossReason()` now goes by the reason that the Server records for a lost
   worker, no longer by the name of a PHP class. A failure that an activity reports itself can't
   look like a lost worker any more (durable-workflow/server#2114).

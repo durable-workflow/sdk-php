@@ -50,6 +50,25 @@ After such an end, the activity's retry policy applies. An activity without retr
 
 Long activities should heartbeat progress and split work into idempotent chunks. A PHP signal cannot safely interrupt an arbitrary library call and then claim its side effect did not happen.
 
+## When the Server is away during a stop
+
+A deployment often restarts the worker and the Server together. A stopping worker therefore
+repeats the report of the work it has finished:
+
+- It goes on until `shutdownTimeoutSeconds` is over, and for at least 5 seconds after the work finished. Without that setting it's 30 seconds.
+- One request takes at most 10 seconds, so a Server that accepts connections but doesn't answer can't hold up the stop.
+- A second signal ends the attempts.
+
+If the Server doesn't come back in time, the result is lost. `run()` then throws
+`ActivityResultNotSent`, which names the activity, the workflow and the attempt, and the process
+ends with an error. The Server counts the attempt as failed, and the activity's retry policy
+decides whether it runs again. A finished workflow task isn't lost: a worker gets it
+again. Only a local activity in it runs a second time, so that ends with the error too.
+
+Leave time for these attempts in the supervisor's grace period: at least 15 seconds more than
+`shutdownTimeoutSeconds`, or, without that setting, 40 seconds more than your longest activity.
+If the supervisor kills the process first, there's no error message.
+
 ## Integrate a framework command
 
 Run the managed loop inside your Console command. The supplied
@@ -82,8 +101,7 @@ committed outcome, so the Server reconciles the retry using the original task,
 lease owner and attempt. A revoked or expired claim cannot acquire a new fence
 through this retry.
 
-These retries use exponential backoff capped at five seconds. Shutdown stops
-the retry and leaves an unacknowledged outcome for Server recovery. Authentication
+These retries use exponential backoff capped at five seconds. Authentication
 errors, malformed successful replies and explicit nonretryable Server refusals
 remain errors. Client start, signal and update calls are not retried by this
 worker policy.
