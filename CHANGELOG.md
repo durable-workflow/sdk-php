@@ -13,7 +13,7 @@ project follows [Semantic Versioning](https://semver.org/).
   `schedule_to_close_timeout` and `heartbeat_timeout`: up to 5 seconds with the
   default settings, up to about 9 with a longer poll timeout.
   - **Who is affected:** activities that need most of their timeout, or that send no
-    heartbeat for most of `heartbeat_timeout`. This goes back to at least 3.10.0.
+    heartbeat for most of `heartbeat_timeout`. This started with 3.23.0.
   - **How to recognise it:** the attempt timed out, although the activity's own log
     says that it finished in time. The worker reports `worker.claim_aborted` with
     `activity_execution_budget_expired` or `activity_maintenance_unavailable`.
