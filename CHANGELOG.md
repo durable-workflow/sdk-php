@@ -38,12 +38,23 @@ project follows [Semantic Versioning](https://semver.org/).
   it after about 1, 2, 4, 8, 16 and 32 seconds, and then every 60 seconds. Before,
   the worker left the task to its lease, and it came back at a constant interval.
   Once you deploy a fix, the run continues without a repair.
-- The same report helps a run that is cancelled with
-  `enableCooperativeCancellation` while its workflow task is still running. The
-  Server refuses the next step of such a task. The worker only logged that and
-  kept the task until its lease ended, up to 60 seconds. With a cleanup time of
-  30 seconds, the run then closed without any cleanup. Now the task is retried
-  after about a second, and the workflow gets the cancellation.
+- A run that is cancelled while one of its workflow tasks is running now gets
+  its cleanup in time. This concerns workers with
+  `enableCooperativeCancellation`. The Server refuses the next step of such a
+  task. The worker only logged that and kept the task until its lease ended. So
+  with the default cleanup time of 600 seconds, the cleanup started up to 60
+  seconds late. With a cleanup time of 60 seconds or less, it was lost, and the
+  run closed without it. Now the task is retried after about a second, and the
+  workflow gets the cancellation.
+
+  **On Server 3.74.0, 3.64.0 alone isn't enough for every workflow:**
+  - If the workflow was about to start a group or a `select()`, the cleanup still
+    stops after its first step. Server 3.75.0 will fix this
+    (durable-workflow/server#2050).
+  - In the cleanup of a cancelled run, the Server refuses a group, a `select()`, a
+    child workflow, a memo, a search attribute, a version marker, a signal to
+    another workflow and any wait. Use activities, timers, local activities and
+    side effects there (durable-workflow/server#2073).
 - `worker.handler_failed` now names the task, workflow ID, run ID and type, and
   the status and reason of a refusal. Two new log entries do the same:
   `worker.task_abandoned` for a task the worker could neither finish nor fail,
