@@ -637,11 +637,20 @@ $context->activity('order.notify', [$orderId]);
   `cancel()`. The shield holds back only what comes from outside it: the run's
   cancellation and that of a scope around the shield. Workers before 3.65.1 held
   back the inner scope's own cancellation too.
+- After a scope's cancellation arrived, code in that scope can still record a side
+  effect, a version, a memo and search attributes. Run the other cleanup after the
+  scope ended.
 - After the run's cancellation was delivered, the Server opens no new scope.
   Write that cleanup without one, for example with activity timeouts.
 - Run cancellation (`requestCancellation()`) still reaches every unshielded
   scope. Scopes belong to one run: a continued run starts with none.
-- Local activities cannot join a scope. Create them outside the scope.
+- Local activities cannot join a scope, and once a workflow has opened a scope, the
+  worker refuses every later local activity in that run with
+  `cancellation_scope_local_activity_not_supported`. Run them before the first scope,
+  or use activities.
+- Cancel a scope only once if the workflow then opens another scope without an
+  activity, a timer or another wait in between. After a second `cancel()`, the worker
+  fails such a task with `cancellation_scope_repeated_request`.
 - Activities with the `Abandon` policy join a scope on Native 3.67.0 and later.
   Older Servers refuse one inside a scope with
   `cancellation_scope_activity_abandon_not_supported` before anything is

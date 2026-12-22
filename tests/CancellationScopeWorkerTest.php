@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DateTimeImmutable;
+use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\CancellationContext;
+use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use LogicException;
@@ -164,6 +166,83 @@ final class CancellationScopeWorkerTest extends TestCase
 
     public static function prefixReplies(): iterable { yield 'accepted' => [false]; yield 'lost reply' => [true]; }
 
+    public function test_a_run_cancelled_during_the_scope_delivery_is_delivered_on_the_same_claim(): void
+    {
+        // sdk-php#820: the poll didn't name the run's request, so only the scope's answers carry a cursor for it.
+        $transport = new ScopeWorkerTransport(self::fixture(), 5);
+        $transport->cancelsRun = true;
+        $seen = [];
+        $scoped = self::handler($seen, $transport);
+        $worker = self::worker($transport);
+        $worker->registerWorkflow('scoped', static function (WorkflowContext $context) use ($scoped): string {
+            $scoped($context);
+            try {
+                $context->sleep(30);
+            } catch (WorkflowCancelled) {
+                return 'the run was cancelled';
+            }
+
+            return 'missed';
+        });
+        $worker->run(0);
+
+        self::assertSame([], $transport->failures);
+        self::assertSame(['prepare', 'deliver', 'deliver-cancellation'], array_values(array_intersect(
+            array_column($transport->requests, 'phase'), ['prepare', 'deliver', 'deliver-cancellation'])));
+        self::assertCount(1, $transport->completions);
+        self::assertSame('the run was cancelled', (new AvroPayloadCodec())->decodeEnvelope($transport->completions[0]['commands'][0]['result']));
+    }
+
+    /** sdk-php#821 */
+    public function test_a_server_that_does_not_answer_is_named_and_the_next_attempt_continues(): void
+    {
+        $transport = new ScopeWorkerTransport(self::fixture());
+        $transport->fault = 'no answer';
+        $seen = [];
+        $worker = self::worker($transport);
+        $worker->registerWorkflow('scoped', self::handler($seen, $transport));
+        self::assertTrue($worker->tick(0));
+
+        self::assertSame([], $seen);
+        self::assertStringEndsWith("The Server didn't answer in time, or it wasn't available. The next attempt of this task continues.",
+            $transport->failures[0]['failure']['message']);
+
+        $transport->fault = null;
+        $next = self::worker($transport);
+        $next->registerWorkflow('scoped', self::handler($seen, $transport));
+        self::assertTrue($next->tick(0));
+        self::assertCount(1, $seen);
+        self::assertCount(1, $transport->completions);
+    }
+
+    /** sdk-php#823: the Server accepts a scope's request only in a completion, and creates a task only for a scope's first one. */
+    #[DataProvider('requestsBeforeAnOpening')]
+    public function test_a_scope_request_before_another_opening_ends_the_task(int $count, array $completed, array $failures): void
+    {
+        $transport = new ScopeWorkerTransport(self::fixture(), $count);
+        $transport->capabilities = ['cancellation_scopes' => CancellationScopeExecutionTest::DESCRIPTOR];
+        $worker = self::worker($transport);
+        $worker->registerWorkflow('scoped', static fn (WorkflowContext $context): mixed => $context->cancellationScope(
+            static fn (): mixed => $context->cancellationScope(static fn (CancellationScope $scope): mixed => $context->cancellationShield(
+                static function () use ($context, $scope): void {
+                    $context->sideEffect(static fn (): string => 'before');
+                    $scope->cancel('stop');
+                    $context->cancellationScope(static fn (): mixed => $context->sleep(60));
+                }))));
+        $worker->run(0);
+
+        self::assertSame($completed, array_map(static fn (array $body): array => array_column($body['commands'], 'type'), $transport->completions));
+        self::assertSame($failures, array_map(static fn (array $body): string => strtok($body['failure']['message'], ',') ?: '', $transport->failures));
+        self::assertSame([], array_intersect(array_column($transport->requests, 'phase'), ['checkpoint', 'open']));
+    }
+
+    public static function requestsBeforeAnOpening(): iterable
+    {
+        yield 'first request' => [4, [['record_side_effect', 'request_scope_cancellation']], []];
+        yield 'repeated request' => [5, [], ['PHP workflow task execution failed: cancellation_scope_repeated_request: the workflow cancelled '
+            .'a scope again and then opened a scope or started a local activity in the same workflow task. Remove the second cancel()']];
+    }
+
     public function test_scope_opt_in_requires_explicit_cooperative_worker_authority(): void
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -234,6 +313,10 @@ final class ScopeWorkerTransport implements BoundedTransport
     public array $failures = [];
     public ?string $loseReply = null;
     public ?string $fault = null;
+    /** @var array<string, mixed> What the Server advertises when the worker registers. */
+    public array $capabilities = [];
+    /** Whether the run's cancellation is requested while the scope's is being delivered. */
+    public bool $cancelsRun = false;
     public int $historyCount = 0;
     private bool $checkpointed = false;
     private int $preparationIndex = 5;
@@ -260,7 +343,9 @@ final class ScopeWorkerTransport implements BoundedTransport
         if (str_ends_with($uri, '/cluster/info')) {
             return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
-        if ($phase === 'register') { return ['registered' => true]; }
+        if ($phase === 'register') {
+            return ['registered' => true, ...($this->capabilities === [] ? [] : ['server_capabilities' => $this->capabilities])];
+        }
         if (str_contains($uri, '/worker/registrations/')) {
             return ['worker_id' => 'replacement-owner', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
         }
@@ -305,8 +390,25 @@ final class ScopeWorkerTransport implements BoundedTransport
                 'checkpoint_id' => $body['checkpoint_id'], 'start_sequence' => $body['start_sequence'],
                 'next_sequence' => $body['start_sequence'] + count($body['commands']), 'history_refresh_page_token' => 'prefix-cursor'];
         }
+        if ($phase === 'deliver-cancellation') {
+            $request = $this->fixture['history'][7]['payload'];
+            $this->fixture['history'][] = ['id' => 'run-delivery', 'namespace' => 'sdk-scope-fixture', 'sequence' => 9,
+                'event_type' => 'CooperativeCancellationDelivered', 'timestamp' => gmdate('Y-m-d\TH:i:s\Z'), 'payload' => [
+                    'workflow_command_id' => $body['request_id'], 'workflow_run_id' => $request['workflow_run_id'],
+                    'sequence' => $body['sequence'], 'call_kind' => $body['call_kind'], 'cancellation' => $request['cancellation']]];
+            $this->count = 9;
+
+            return ['delivered' => true, 'task_id' => 'replacement-task',
+                ...array_intersect_key($body, array_flip(['request_id', 'sequence', 'call_kind', 'sequence_span']))];
+        }
+        if ($phase === 'prepare' && $this->fault === 'no answer') {
+            throw new TransportException('The request timed out.', transientConnectionFailure: true);
+        }
+        if ($this->cancelsRun && $phase === 'deliver') {
+            $this->requestRunCancellation();
+        }
         if (in_array($phase, ['prepare', 'deliver'], true)) {
-            $this->count = $phase === 'prepare' ? max($this->preparationIndex + 1, $this->count) : $this->preparationIndex + 2;
+            $this->count = $phase === 'prepare' ? max($this->preparationIndex + 1, $this->count) : $this->preparationIndex + 2 + (int) $this->cancelsRun;
             if ($this->loseReply === $phase) {
                 $this->loseReply = null;
                 throw new TransportException('Accepted mutation reply lost.', transientConnectionFailure: true);
@@ -327,5 +429,22 @@ final class ScopeWorkerTransport implements BoundedTransport
         if ($phase === 'complete') { $this->completions[] = $body; return ['completed' => true]; }
         if ($phase === 'fail') { $this->failures[] = $body; return ['failed' => true]; }
         throw new LogicException('Unexpected scope Worker request '.$uri);
+    }
+
+    private function requestRunCancellation(): void
+    {
+        $history = &$this->fixture['history'];
+        $history = array_slice($history, 0, 7);
+        $requestedAt = gmdate('Y-m-d\TH:i:s\Z');
+        $deadline = gmdate('Y-m-d\TH:i:s\Z', time() + 60);
+        $run = ['workflow_instance_id' => $this->fixture['task']['workflow_id'], 'workflow_run_id' => $this->fixture['task']['run_id']];
+        $history[] = ['id' => 'run-request', 'namespace' => 'sdk-scope-fixture', 'sequence' => 8,
+            'event_type' => 'CooperativeCancellationRequested', 'timestamp' => $requestedAt, 'payload' => [
+                'workflow_command_id' => 'run-request-1', ...$run, 'cleanup_deadline_at' => $deadline, 'cancellation' => [
+                    'schema' => 'durable-workflow.cancellation-context/v1', 'request_id' => 'run-request-1', 'root_request_id' => 'run-request-1',
+                    'root_workflow_instance_id' => $run['workflow_instance_id'], 'root_workflow_run_id' => $run['workflow_run_id'],
+                    'parent_request_id' => null, 'reason' => 'stop', 'requester' => ['type' => 'test'],
+                    'source' => 'control_plane', 'requested_at' => $requestedAt, 'cleanup_deadline_at' => $deadline,
+                    'lineage' => [['request_id' => 'run-request-1', ...$run]]]]];
     }
 }

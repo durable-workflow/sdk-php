@@ -83,6 +83,7 @@ use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ConditionInputOrder;
 use DurableWorkflow\Worker\ConditionClockCompletionRequired;
 use DurableWorkflow\Worker\ConditionWaitResolutionClock;
+use DurableWorkflow\Worker\ScopeRefusal;
 use DurableWorkflow\Worker\ScopedActivityCancellationObserved;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowClaimDeferred;
@@ -4266,7 +4267,7 @@ final class Worker
                         if ($claim['checkpointed']) {
                             throw new WorkflowClaimAborted('Scope prefix did not advance past its original canonical checkpoint.');
                         }
-                        $history = $this->completionInsteadOf($task, $replay, fn (): array => $this->checkpointPreparedLocalPrefix($task, $replay->commands, $intent->boundary->sequence,
+                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix($task, $replay->commands, $intent->boundary->sequence,
                             scopePrefix: true, budget: $claim['budget'], conditionClockConfirmation: $replay->conditionWaitResolutionClockWaitId));
                         if ($history instanceof ReplayResult) {
                             return $history;
@@ -4275,10 +4276,12 @@ final class Worker
                     } elseif ($claim['phase'] === 'selected') {
                         $receipt = $claim['claim']->prepare();
                         $history = $receipt->history;
+                        $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
                         $receipt = $claim['claim']->deliver($intent);
                         $history = $receipt->history;
+                        $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
                     }
                 } catch (CancellationScopeChildCompletionPending $pending) {
@@ -4292,7 +4295,8 @@ final class Worker
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
                     throw $error;
                 } catch (Throwable $error) {
-                    throw new WorkflowClaimAborted(self::scopeRefusal('Scope delivery authority could not be proved on the original claim.', $error), previous: $error);
+                    throw new WorkflowClaimAborted(ScopeRefusal::message('Scope delivery authority could not be proved on the original claim.', $error,
+                        $scopeClaims[$key]['budget'] ?? null), previous: $error);
                 }
                 continue;
             }
@@ -4303,7 +4307,7 @@ final class Worker
                 }
                 try {
                     if ($replay->commands !== []) {
-                        $history = $this->completionInsteadOf($task, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
+                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
                             $task, $replay->commands, $opening->sequence, scopePrefix: true,
                             conditionClockConfirmation: $replay->conditionWaitResolutionClockWaitId));
                         if ($history instanceof ReplayResult) {
@@ -4316,18 +4320,19 @@ final class Worker
                             $opening->sequence, $opening->parentScopeId, $opening->shieldParent,
                         );
                         $history = $receipt->history;
+                        $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $lastScopeOpening = $opening->sequence;
                     }
                 } catch (WorkflowClaimAborted|NonDeterministicWorkflow $error) {
                     throw $error;
                 } catch (Throwable $error) {
-                    throw new WorkflowClaimAborted(self::scopeRefusal('Scope authoring authority could not be proved on the original claim.', $error), previous: $error);
+                    throw new WorkflowClaimAborted(ScopeRefusal::message('Scope authoring authority could not be proved on the original claim.', $error), previous: $error);
                 }
                 continue;
             }
             if ($replay->preparedLocalActivityGroup !== null) {
                 try {
-                    $history = $this->completionInsteadOf($task, $replay,
+                    $history = $this->completionInsteadOf($task, $history, $replay,
                         fn (): array => $this->executePreparedLocalActivityGroup($task, $history, $replay));
                     if ($history instanceof ReplayResult) {
                         return $history;
@@ -4340,7 +4345,7 @@ final class Worker
             }
             if ($replay->preparedLocalActivity !== null) {
                 try {
-                    $history = $this->completionInsteadOf($task, $replay,
+                    $history = $this->completionInsteadOf($task, $history, $replay,
                         fn (): array => $this->executePreparedLocalActivity($task, $history, $replay));
                     if ($history instanceof ReplayResult) {
                         return $history;
@@ -4353,15 +4358,7 @@ final class Worker
                     // The runner has already joined and acknowledged this attempt.
                     // Retain the hosting claim and replay the canonical scope boundary.
                     $history = $this->refreshWorkflowClaimHistory($task, $error->historyRefreshPageToken);
-                    $canonicalRunRequest = CancellationHistory::fromEvents(
-                        $history, (string) $task['run_id'], $this->claimCancellation
-                    )->request;
-                    if ($canonicalRunRequest !== null) {
-                        // A canonical run request supplies root replay with the
-                        // Server-issued cursor from this same original claim.
-                        $this->claimCancellation = $canonicalRunRequest
-                            ->withHistoryRefreshPageToken($error->historyRefreshPageToken);
-                    }
+                    $this->adoptRunCancellation($task, $history, $error->historyRefreshPageToken);
                 } catch (CooperativeCancellationObserved) {
                     $history = $this->refreshCancellationHistory($task);
                 }
@@ -4392,6 +4389,22 @@ final class Worker
             }
         }
 
+    }
+
+    /**
+     * Keep the run's cancellation that this claim's reloaded history shows. It can be requested while the
+     * claim settles a scope, so the poll didn't name it. The root delivery then uses the cursor that the
+     * Server issued with that answer, for this same claim (sdk-php#820).
+     *
+     * @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
+     */
+    private function adoptRunCancellation(array $task, array $history, string $historyRefreshPageToken): void
+    {
+        $request = CancellationHistory::fromEvents($history, (string) $task['run_id'], $this->claimCancellation)->request;
+        if ($request !== null) {
+            $this->claimCancellation = $request->withHistoryRefreshPageToken($historyRefreshPageToken);
+        }
     }
 
     /**
@@ -4432,23 +4445,35 @@ final class Worker
             conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
     }
 
-    /** Adds the Server's reason, so that the log says why the scope couldn't be settled. */
-    private static function scopeRefusal(string $message, Throwable $error): string
-    {
-        return $error instanceof ServerException && $error->reason !== null
-            ? "{$message} The Server answered {$error->reason}." : $message;
-    }
-
     /**
      * Run a retained-claim operation, or complete the task with its commands so
      * far and the confirmation when Core requires completion first (.github#525).
      *
      * @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
      * @param callable(): list<array<string, mixed>> $operation
      * @return list<array<string, mixed>>|ReplayResult
      */
-    private function completionInsteadOf(array $task, ReplayResult $replay, callable $operation): array|ReplayResult
+    private function completionInsteadOf(array $task, array $history, ReplayResult $replay, callable $operation): array|ReplayResult
     {
+        $requested = array_column(array_filter($replay->commands,
+            static fn (array $command): bool => $command['type'] === 'request_scope_cancellation'), 'scope_id');
+        if ($requested !== []) {
+            // Only a completion can carry a scope's request. The Server then creates the task that delivers it (sdk-php#823).
+            foreach ($history as $event) {
+                if (($event['event_type'] ?? $event['type'] ?? null) === 'CancellationScopeRequested') {
+                    $requested = array_diff($requested, [$event['payload']['scope_id'] ?? null]);
+                }
+            }
+            if ($requested === []) {
+                // It creates none for a scope that already has a request, and the run would wait forever.
+                throw new WorkflowClaimAborted('cancellation_scope_repeated_request: the workflow cancelled a scope again and then opened a scope '
+                    .'or started a local activity in the same workflow task. Remove the second cancel(), or run an activity after it.');
+            }
+
+            return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits,
+                conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
+        }
         try {
             return $operation();
         } catch (ConditionClockCompletionRequired $required) {
