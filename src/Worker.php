@@ -219,6 +219,8 @@ final class Worker
     private const LEASE_REGISTRATION_TOKEN_CAPABILITY = 'lease_registration_token';
     private ?string $registrationToken = null;
     private bool $pollSweepRequested = false;
+    /** run() skipped the activity and query polls after the last empty wait. */
+    private bool $otherKindsSkipped = false;
     private float $lastHeartbeatAt = 0.0;
     private float $heartbeatRetryAt = 0.0;
     private int $heartbeatRetryAttempt = 0;
@@ -851,6 +853,7 @@ final class Worker
             $this->establishRegistration($registration);
             $transientAttempt = 0;
             $this->managedRun = true;
+            $this->otherKindsSkipped = true; // The first tick looks at every kind.
             while (!$this->shutdownRequested || $this->staleRegistrationObserved) {
                 try {
                     if ($this->completionPipeline !== null) {
@@ -1073,6 +1076,7 @@ final class Worker
         $this->claimDeliveredCancellationId = null;
         $this->queryTaskAuthority = null;
         $this->pollSweepRequested = false;
+        $this->otherKindsSkipped = true; // The first tick looks at every kind.
         $this->shutdownRequested = $this->shutdownByRequest;
         $this->stopActivityLease();
         $this->stickyCache->clear();
@@ -1626,7 +1630,7 @@ final class Worker
         $managed = $this->pipelineManagedTick;
         $this->pipelineManagedTick = false;
         try {
-            return $this->performTick($pollTimeoutSeconds);
+            return $this->tickAllKinds($pollTimeoutSeconds);
         } finally {
             $this->pipelineManagedTick = $managed;
         }
@@ -1641,12 +1645,29 @@ final class Worker
             $this->shutdownRequested = false;
         }
         try {
-            return $this->performTick($pollTimeoutSeconds);
+            return $this->tickAllKinds($pollTimeoutSeconds);
         } finally {
             $this->pipelineManagedTick = false;
             $this->drainingCarriedLease = false;
             $this->shutdownRequested = $stop || $this->shutdownRequested;
         }
+    }
+
+    /**
+     * The Server wakes a held poll only for work that becomes ready while it is held. Work of
+     * another kind that was ready before waits until the poll ends (server#2087). So a tick after
+     * handled work doesn't wait, and only the workflow poll of an idle tick waits: starts, signals
+     * and updates never fall between two polls. An idle run() looks at activities and queries after
+     * every second empty wait, which finds one that became ready between two workflow polls.
+     */
+    private function tickAllKinds(int $pollTimeoutSeconds): bool
+    {
+        $handled = $this->performTick($pollTimeoutSeconds);
+        if ($handled) {
+            $this->pollSweepRequested = true;
+        }
+
+        return $handled;
     }
 
     private function performTick(int $pollTimeoutSeconds): bool
@@ -1670,10 +1691,14 @@ final class Worker
         }
         $this->rememberWorkflowPollCapabilities($workflowPoll);
         $this->heartbeatIfDue();
-        if ($this->crossKindPollWakeReceived($workflowPoll)) {
-            $pollTimeoutSeconds = 0;
-        }
+        $this->crossKindPollWakeReceived($workflowPoll);
         $workflowTask = $this->taskFromPoll($workflowPoll);
+        $this->otherKindsSkipped = $workflowTask === null && $pollTimeoutSeconds > 0 && $this->managedRun
+            && !$this->otherKindsSkipped && !$this->pollSweepRequested && $this->completionPipeline === null
+            && $this->carriedActivityPoll === null && $this->carriedWorkflowPoll === null;
+        if ($this->otherKindsSkipped) {
+            return false;
+        }
         if ($workflowTask !== null) {
             $this->executePolledTask($this->polledWorkflowTaskKind($workflowTask), $workflowTask);
             $handled = true;
@@ -1706,7 +1731,7 @@ final class Worker
                         $timeoutSeconds,
                         $requestId,
                     ),
-                    $handled ? 0 : $pollTimeoutSeconds,
+                    0,
                     $this->carriedActivityPoll,
                 );
                 if ($activityPoll === null) {
@@ -1717,9 +1742,7 @@ final class Worker
                 }
                 $this->rememberCarriedPollCapabilities($activityPoll);
                 $this->heartbeatIfDue();
-                if ($this->crossKindPollWakeReceived($activityPoll)) {
-                    $pollTimeoutSeconds = 0;
-                }
+                $this->crossKindPollWakeReceived($activityPoll);
                 $activityTask = $this->taskFromPoll($activityPoll);
                 $admitted = false;
                 if ($activityTask !== null && ActivityDelivery::required($activityTask)) {
@@ -1791,7 +1814,7 @@ final class Worker
                 $timeoutSeconds,
                 $requestId,
             ),
-            $handled ? 0 : $pollTimeoutSeconds,
+            0,
         );
         if ($queryPoll === null) {
             return $handled;
@@ -1879,15 +1902,11 @@ final class Worker
     }
 
     /** @param array<string, mixed> $response */
-    private function crossKindPollWakeReceived(array $response): bool
+    private function crossKindPollWakeReceived(array $response): void
     {
-        if (($response['poll_status'] ?? null) !== 'task_queue_changed') {
-            return false;
+        if (($response['poll_status'] ?? null) === 'task_queue_changed') {
+            $this->pollSweepRequested = true;
         }
-
-        $this->pollSweepRequested = true;
-
-        return true;
     }
 
     /** @param array<string, mixed> $response */

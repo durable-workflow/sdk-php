@@ -123,7 +123,7 @@ final class WorkerActivityContinuationTest extends TestCase
         self::assertSame(0, $polls[$before]['body']['timeout_seconds'], 'The first poll after an accepted continuation does not wait.');
     }
 
-    public function testDeclinedContinuationKeepsTheOrdinaryPollTimeout(): void
+    public function testTheTickAfterADeclinedContinuationDoesNotWaitEither(): void
     {
         $calls = [];
         $transport = self::transport(static fn (): array => ['task_id' => 'activity', 'outcome' => 'completed', 'recorded' => true,
@@ -134,7 +134,7 @@ final class WorkerActivityContinuationTest extends TestCase
         $before = count(self::requests($transport, '/workflow-tasks/poll'));
         $worker->tick(5);
         $polls = self::requests($transport, '/workflow-tasks/poll');
-        self::assertSame(5, $polls[$before]['body']['timeout_seconds'] ?? null);
+        self::assertSame(0, $polls[$before]['body']['timeout_seconds'] ?? null, 'A tick after handled work looks at every kind first.');
     }
 
     #[DataProvider('ordinaryPaths')]

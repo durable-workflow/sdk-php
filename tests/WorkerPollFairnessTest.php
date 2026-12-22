@@ -100,12 +100,89 @@ final class WorkerPollFairnessTest extends TestCase
             ['workflow', 'activity', 'query', 'workflow', 'activity', 'query', 'workflow', 'activity', 'query'],
             array_column($polls, 'kind'),
         );
-        $firstTickTimeouts = match ($wakingKind) {
-            'workflow' => [5, 0, 0],
-            'activity' => [5, 5, 0],
-            'query' => [5, 5, 5],
-        };
-        self::assertSame([...$firstTickTimeouts, 0, 0, 0, 5, 5, 5], array_column($polls, 'timeout'));
+        self::assertSame([5, 0, 0, 0, 0, 0, 5, 0, 0], array_column($polls, 'timeout'));
+    }
+
+    public function testAnIdleTickWaitsInOnePollOnly(): void
+    {
+        $polls = [];
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls): array {
+            preg_match('#/worker/(workflow|activity|query)-tasks/poll$#', $uri, $match);
+            $polls[] = [$match[1], $body['timeout_seconds']];
+
+            return ['task' => null, 'poll_status' => 'empty'];
+        });
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'orders');
+
+        self::assertFalse($worker->tick(5));
+        self::assertFalse($worker->tick(5));
+
+        $idle = [['workflow', 5], ['activity', 0], ['query', 0]];
+        self::assertSame([...$idle, ...$idle], $polls);
+    }
+
+    public function testAnIdleManagedWorkerLooksAtOtherKindsAfterEverySecondWait(): void
+    {
+        $polls = [];
+        $waits = 0;
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls, &$waits): array {
+            if (preg_match('#/worker/(workflow|activity|query)-tasks/poll$#', $uri, $match) !== 1) {
+                return ['registered' => true, 'acknowledged' => true];
+            }
+            $polls[] = [$match[1], $body['timeout_seconds']];
+            if ($match[1] === 'workflow' && ++$waits === 5) {
+                return ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
+            }
+
+            return ['task' => null, 'poll_status' => $waits === 4 ? 'task_queue_changed' : 'empty'];
+        });
+
+        (new Worker(new Client('https://server.example', transport: $transport), 'orders'))->run(5);
+
+        self::assertSame([
+            ['workflow', 5], ['activity', 0], ['query', 0], // the first look is at every kind
+            ['workflow', 5],
+            ['workflow', 5], ['activity', 0], ['query', 0],
+            ['workflow', 5], ['activity', 0], ['query', 0], // the Server reported another kind
+            ['workflow', 0],
+        ], $polls);
+    }
+
+    public function testASecondReadyActivityStartsWithoutAWait(): void
+    {
+        $polls = [];
+        $ready = 2;
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls, &$ready): array {
+            if (preg_match('#/worker/(workflow|activity|query)-tasks/poll$#', $uri, $match) !== 1) {
+                return ['outcome' => 'completed', 'recorded' => true];
+            }
+            $polls[] = [$match[1], $body['timeout_seconds']];
+            if ($match[1] !== 'activity' || $ready === 0) {
+                return ['task' => null, 'poll_status' => 'empty'];
+            }
+            --$ready;
+
+            return ['poll_status' => 'leased', 'task' => [
+                'task_id' => "activity-{$ready}", 'activity_attempt_id' => "attempt-{$ready}", 'attempt_number' => 1,
+                'activity_type' => 'orders.pack', 'lease_owner' => $body['worker_id'], 'payload_codec' => 'avro',
+            ]];
+        });
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'orders');
+        $packed = 0;
+        $worker->registerActivity('orders.pack', static function (ActivityContext $context) use (&$packed): int {
+            return ++$packed;
+        });
+
+        self::assertTrue($worker->tick(5));
+        self::assertTrue($worker->tick(5));
+        self::assertFalse($worker->tick(5));
+
+        self::assertSame(2, $packed);
+        self::assertSame([
+            ['workflow', 5], ['activity', 0], ['query', 0],
+            ['workflow', 0], ['activity', 0], ['query', 0],
+            ['workflow', 0], ['activity', 0], ['query', 0],
+        ], $polls);
     }
 
     /** @return iterable<string, array{string}> */
