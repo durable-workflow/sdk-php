@@ -53,6 +53,8 @@ final class Configuration implements ConfigurationInterface
             ->info('Lets a cancelled workflow run its cleanup, and turns on cancellation scopes. Activities then run in a child process. Needs pcntl and posix.');
         $worker->children()->floatNode('shutdown_timeout_seconds')->defaultNull()->min(0)
             ->info('With cooperative cancellation: how long a stopping worker lets its running activity go on. Null waits until it ends.');
+        $worker->children()->floatNode('refused_token_timeout')->defaultValue(300)->min(0)
+            ->info('How many seconds a running worker goes on while the Server refuses its token. Zero stops at the first refusal.');
         $worker->children()->scalarNode('activity_continuation')
             ->defaultNull()
             ->info('Null uses activity continuation v2 only when the Server negotiates it. False keeps the ordinary activity completion.')

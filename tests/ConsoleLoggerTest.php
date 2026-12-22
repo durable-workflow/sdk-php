@@ -42,6 +42,16 @@ final class ConsoleLoggerTest extends TestCase
         }));
     }
 
+    public function testAResultThatWasNotSentIsExplained(): void
+    {
+        $lines = [];
+        $logger = new ConsoleLogger(static function (string $line) use (&$lines): void { $lines[] = $line; });
+        $logger->error('worker.outcome_unpublished', ['task_id' => 'task-1', 'exception' => new \RuntimeException('Connection timed out.')]);
+        self::assertCount(1, $lines);
+        self::assertStringContainsString(
+            " ERROR An activity finished, but its result couldn't be sent: Connection timed out. The Server counts the attempt as failed", $lines[0]);
+    }
+
     public function testItHidesOtherWorkerMessagesAndKeepsWorkflowLogs(): void
     {
         self::assertSame(['Packing order 7 [workflow order-7]'], $this->lines(static function (ConsoleLogger $log): void {

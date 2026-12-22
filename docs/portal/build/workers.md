@@ -200,11 +200,11 @@ Python and Rust read flags the same way; see the
 
 `Worker::run()` registers, negotiates heartbeat cadence, polls workflow/activity/query tasks, renews workflow-task leases, and reports terminal outcomes. Typed transient poll pressure is retried with capped backoff while registration heartbeats and shutdown checks remain responsive.
 
-An untyped outage does not stop the Worker either. That covers a connection that is refused, reset or timed out; a 502/503/504 with no protocol body; a 503 `storage_unavailable` or `backend_unavailable`, for example while the Server's database warms up; and any 5xx or 429 with `retryable: true`. The Worker retries using the schedule all SDKs share: 0.25 s doubling to a 4 s cap, with full random jitter. This applies to polls, and to any request that fails a tick, such as a completion; the Server re-delivers a claimed task when its lease ends. When a poll gets a 401 or 403, another protocol refusal or an explicit `retryable: false`, the Worker stops. It logs `worker.fatal_failure` before `run()` rethrows. An error that concerns a single task doesn't stop it, as the next section describes.
+An untyped outage does not stop the Worker either. That covers a connection that is refused, reset or timed out; a 502/503/504 with no protocol body; a 503 `storage_unavailable` or `backend_unavailable`, for example while the Server's database warms up; and any 5xx or 429 with `retryable: true`. The Worker retries using the schedule all SDKs share: 0.25 s doubling to a 4 s cap, with full random jitter. This applies to polls, and to any request that fails a tick, such as a completion; the Server re-delivers a claimed task when its lease ends. When a poll gets a protocol refusal or an explicit `retryable: false`, the Worker stops. A 401 or 403 stops it only after a while, see [A refused token](#a-refused-token). It logs `worker.fatal_failure` before `run()` rethrows. An error that concerns a single task doesn't stop it, as the next section describes.
 
 **Startup and long outages.** A Worker started while the Server or its load balancer is unavailable keeps retrying registration on the same schedule instead of exiting. Registration is safe to repeat: the Server accepts the same worker ID registering again. An outage that lasts 60 s is reported as a `worker.outage_persisting` error, then every 5 minutes until a request succeeds.
 
-**Cluster info.** Reads of `GET /api/cluster/info` are read-only, so any outage of them is retried: a refused, reset or timed-out connection, or any 5xx or 429 unless it says `retryable: false`. At startup, a Worker that needs discovery waits for it as it waits for registration. While running, the transport keeps the last payload policy it discovered and tries discovery again later. If it has none yet, the request that needed it is not sent and is retried. A lasting outage is reported as `worker.outage_persisting`. Authentication and authorization refusals stay fatal.
+**Cluster info.** Reads of `GET /api/cluster/info` are read-only, so any outage of them is retried: a refused, reset or timed-out connection, or any 5xx or 429 unless it says `retryable: false`. At startup, a Worker that needs discovery waits for it as it waits for registration. While running, the transport keeps the last payload policy it discovered and tries discovery again later. If it has none yet, the request that needed it is not sent and is retried. A lasting outage is reported as `worker.outage_persisting`.
 
 **A lowered payload limit.** If the Server refuses a completion for its size (`413 payload_too_large`), for example because its inline limit was lowered after the Worker read it, the Worker reads the payload policy again, encodes the same outcome under it (externalising large values when storage is configured) and sends it once more. The result is never recomputed. An activity result that is still too large fails the attempt as a non-retryable `ActivityResultTooLarge`; the Worker keeps running.
 
@@ -214,9 +214,19 @@ An untyped outage does not stop the Worker either. That covers a connection that
 
 Without that option, the activity's callback runs inside the Worker process, so the Worker can't stop it. If an outage lasts longer than the activity's lease (5 minutes), the Server starts another attempt while the first is still running. Both can then run to the end side by side, and only the new attempt's result counts. With the option on, the old attempt stops first. Only a Worker process that was frozen past its lease can still overlap with the new attempt, for about a second after it resumes. Make every activity with a retry policy safe to run twice.
 
+### A refused token
+
+- **A worker that starts** with a token that the Server refuses (401 or 403) stops at once with an error and a non-zero exit code.
+- **A running worker** goes on: a proxy can have a short fault, and a token can change. It logs `worker.token_refused` with the kind of request and the status, never the token, and tries again after a growing delay of up to 4 seconds.
+- **After 5 minutes** of refusals for one kind of request, for example activity polls or the worker heartbeat, it stops with an error and a non-zero exit code. Only a success of the same kind starts the 5 minutes again.
+
+Change the time with `refusedTokenTimeout`, in seconds. In Laravel it's `DURABLE_WORKFLOW_REFUSED_TOKEN_TIMEOUT`, in Symfony `worker.refused_token_timeout`. Zero stops the worker at the first refusal.
+
+A worker reads its token when it starts. After you change the token, restart the worker.
+
 ### One failing task doesn't stop the worker
 
-Once `run()` has claimed a task, an error in that task fails or skips only that task. The worker logs it and polls again. It stops only when the Server refuses the worker itself: its credentials (401 or 403), its registration or its protocol version.
+Once `run()` has claimed a task, an error in that task fails or skips only that task. The worker logs it and polls again. It stops only when the Server refuses the worker itself: its registration, its protocol version or, for [longer than 5 minutes](#a-refused-token), its token.
 
 | What goes wrong | What the worker does | What happens next |
 | --- | --- | --- |
@@ -234,8 +244,6 @@ For a task that failed, the log has `worker.handler_failed`. For one that was le
 This applies to `run()` and to the Laravel and Symfony worker commands. `tick()` has no loop to protect and still throws these errors to its caller.
 
 PHP can't catch everything. See [errors that end the process](#errors-that-end-the-process).
-
-**Across SDKs.** PHP and Rust Workers stop on a 401 or 403 after logging it as an error. Python Workers keep retrying polls through a 401 or 403 so that credentials can be rotated without a restart, and log every refusal at error level.
 
 ### Let a cancelled workflow clean up
 

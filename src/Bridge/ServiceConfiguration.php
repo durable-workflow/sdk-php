@@ -25,6 +25,7 @@ final class ServiceConfiguration
      * @param int|null $maxConcurrentWorkerSessions the Worker's session limit; null sends Native's default, 10
      * @param bool $cooperativeCancellation the Worker's enableCooperativeCancellation; needs Unix CLI with pcntl and posix
      * @param float|null $shutdownTimeoutSeconds the Worker's shutdownTimeoutSeconds; null lets a running activity finish
+     * @param float $refusedTokenTimeout the Worker's refusedTokenTimeout: how long it goes on while its token is refused
      */
     public function __construct(
         public readonly string $endpoint,
@@ -46,6 +47,7 @@ final class ServiceConfiguration
         public readonly ?int $maxConcurrentWorkerSessions = null,
         public readonly bool $cooperativeCancellation = false,
         public readonly ?float $shutdownTimeoutSeconds = null,
+        public readonly float $refusedTokenTimeout = 300.0,
     ) {
         foreach (['token' => $this->token, 'control_token' => $this->controlToken, 'worker_token' => $this->workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, 'credentials.'.$setting);
@@ -110,6 +112,16 @@ final class ServiceConfiguration
             throw new InvalidArgumentException('Durable Workflow worker.shutdown_timeout_seconds must be zero or more seconds, or null.');
         }
 
+        $refusedTokenTimeout = $worker['refused_token_timeout'] ?? 300;
+        if ($refusedTokenTimeout === '') {
+            $refusedTokenTimeout = 300; // An empty environment variable counts as unset.
+        } elseif (is_string($refusedTokenTimeout) && is_numeric($refusedTokenTimeout)) {
+            $refusedTokenTimeout = (float) $refusedTokenTimeout;
+        }
+        if ((!is_int($refusedTokenTimeout) && !is_float($refusedTokenTimeout)) || !($refusedTokenTimeout >= 0)) {
+            throw new InvalidArgumentException('Durable Workflow worker.refused_token_timeout must be zero or more seconds.');
+        }
+
         $avroJson = $values['avro_json'] ?? false;
         if (!is_bool($avroJson)) {
             throw new InvalidArgumentException('Durable Workflow avro_json must be true or false.');
@@ -135,6 +147,7 @@ final class ServiceConfiguration
             $sessionLimit,
             $cooperativeCancellation,
             $shutdownTimeout === null ? null : (float) $shutdownTimeout,
+            (float) $refusedTokenTimeout,
         );
     }
 

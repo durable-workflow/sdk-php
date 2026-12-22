@@ -81,7 +81,8 @@ final class WorkflowCompletionRejectionScenario
                 if ($event === 'worker.handler_failed') {
                     $rejection = $context;
                 }
-            });
+            },
+            refusedTokenTimeout: 0.0);
         $worker->observeDeliveredWorkflowHistory(static function (string $phase, string $taskId) use (&$accepted): void {
             if ($phase === 'accepted') {
                 $accepted[] = $taskId;

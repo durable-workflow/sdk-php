@@ -492,6 +492,7 @@ final class WorkerTransientPollRetryTest extends TestCase
             ) use (&$observedRetries): void {
                 ++$observedRetries;
             },
+            refusedTokenTimeout: 0.0,
         );
 
         try {

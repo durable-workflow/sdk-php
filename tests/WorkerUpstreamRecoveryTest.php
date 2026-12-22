@@ -206,7 +206,8 @@ final class WorkerUpstreamRecoveryTest extends TestCase
         $worker = new Worker(self::client(static function () use (&$calls, $status, $body): ResponseInterface {
             ++$calls;
             return new Response($status, [], $body);
-        }), 'orders');
+        }), 'orders',
+            refusedTokenTimeout: 0.0);
         try {
             $worker->tick(0);
             self::fail('This failure must remain terminal.');

@@ -6,7 +6,7 @@ namespace DurableWorkflow\Exception;
 
 class ActivityFailed extends DurableWorkflowException
 {
-    /** The class the Server records when an attempt's task lease is lost. */
+    /** The class that older histories record, without a reason, when an attempt's task lease is lost. */
     public const SERVER_LEASE_LOST_TYPE = 'Workflow\\V2\\Exceptions\\ActivityLeaseExpiredException';
     /**
      * The reason code every SDK reports, as the failure `type`, when a Worker
@@ -51,13 +51,11 @@ class ActivityFailed extends DurableWorkflowException
         if (in_array(self::WORKER_LOST_TYPE, [$this->failureType, $this->failure['exception_type'] ?? null], true)) {
             return 'worker_lost';
         }
-        $types = [$this->failureType, $this->failure['exception_type'] ?? null, $this->failure['exception_class'] ?? null];
-        if (in_array(self::SERVER_LEASE_LOST_TYPE, $types, true)) {
-            $reason = $this->failure['failure_reason'] ?? null;
+        // Only the Server's own settlement writes the reason. The type and the class come from the program that failed.
+        $event = $this->historyEventType === 'ActivityFailed' ? $this->failure : null;
+        $old = ($event['exception_class'] ?? null) === self::SERVER_LEASE_LOST_TYPE;
+        $reason = $event['failure_reason'] ?? ($old ? 'lease_expired' : null);
 
-            return is_string($reason) && $reason !== '' ? $reason : 'lease_expired';
-        }
-
-        return null;
+        return in_array($reason, ['lease_expired', 'worker_deregistered'], true) ? $reason : null;
     }
 }

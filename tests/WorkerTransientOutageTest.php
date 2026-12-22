@@ -499,7 +499,8 @@ final class WorkerTransientOutageTest extends TestCase
             workerId: 'worker-1', sleeper: static function (int $microseconds): void {},
             diagnosticListener: static function (string $event, array $context) use (&$events): void {
                 $events[] = [$event, $context['status'] ?? null, $context['reason'] ?? null];
-            });
+            },
+            refusedTokenTimeout: 0.0);
 
         try {
             $worker->run(0);

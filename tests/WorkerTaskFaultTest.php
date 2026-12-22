@@ -234,8 +234,6 @@ final class WorkerTaskFaultTest extends TestCase
     /** @return iterable<string, array{int, string}> */
     public static function workerRefusals(): iterable
     {
-        yield 'credentials' => [401, 'unauthorized'];
-        yield 'permission' => [403, 'forbidden'];
         yield 'registration' => [409, 'worker_registration_lost_authority'];
         yield 'protocol' => [400, 'unsupported_protocol_version'];
     }
@@ -258,12 +256,28 @@ final class WorkerTaskFaultTest extends TestCase
         }
     }
 
-    public function testCredentialsRefusedForAFailureReportStillEndRun(): void
+    /** .github#911: the task is left to its lease, and the worker goes on. */
+    #[DataProvider('refusedTokens')]
+    public function testARefusedTokenForOneTaskDoesNotEndRun(int $status, string $reason, string $path, bool $throws): void
     {
-        $this->tasks['activity'] = [self::activity()];
-        $this->answers['/activity-tasks/faulty/fail'] = self::refusal(401, 'unauthorized');
-        $this->expectExceptionCode(401);
-        $this->serve(new \RuntimeException('handler'));
+        $this->tasks[str_starts_with($path, '/workflow') ? 'workflow' : 'activity'] = [str_starts_with($path, '/workflow') ? self::workflow('faulty') : self::activity()];
+        $this->answers = [$path => self::refusal($status, $reason)];
+        $this->runBesideAHealthyWorkflow($throws ? new \RuntimeException('handler') : null);
+
+        $event = $this->event('worker.token_refused');
+        self::assertSame([$status, 1], [$event['status'], $event['attempt']]);
+        self::assertStringContainsString('completion', $event['request']);
+        self::assertStringContainsString("(HTTP {$status})", $event['message']);
+    }
+
+    /** @return iterable<string, array{int, string, string, bool}> */
+    public static function refusedTokens(): iterable
+    {
+        foreach ([[401, 'unauthorized'], [403, 'forbidden']] as [$status, $reason]) {
+            yield "workflow completion {$status}" => [$status, $reason, '/workflow-tasks/faulty/complete', false];
+            yield "activity completion {$status}" => [$status, $reason, '/activity-tasks/faulty/complete', false];
+            yield "activity failure {$status}" => [$status, $reason, '/activity-tasks/faulty/fail', true];
+        }
     }
 
     public function testTickStillReturnsEveryErrorToItsCaller(): void

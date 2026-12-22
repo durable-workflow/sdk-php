@@ -76,7 +76,8 @@ final class WorkerClaimedTaskTransportRecoveryTest extends TestCase
         $this->withServer($operation, $status, false, $body,
             static function (string $url, string $directory) use ($operation): void {
                 $calls = 0;
-                $worker = new Worker(new Client($url), 'orders', workerId: 'worker-1');
+                $worker = new Worker(new Client($url), 'orders', workerId: 'worker-1',
+            refusedTokenTimeout: 0.0);
                 $worker->registerWorkflow('test.workflow', static function (WorkflowContext $context) use (&$calls): string {
                     ++$calls;
                     return 'result';

@@ -17,8 +17,9 @@ final class ActivityFailedLeaseLossTest extends TestCase
         $revoked = new ActivityFailed('lost', 'echo', null, false,
             ['exception_class' => ActivityFailed::SERVER_LEASE_LOST_TYPE, 'failure_reason' => 'worker_deregistered'], 'ActivityFailed');
         self::assertSame('worker_deregistered', $revoked->leaseLossReason());
-        $bare = new ActivityFailed('lost', 'echo', ActivityFailed::SERVER_LEASE_LOST_TYPE);
-        self::assertSame('lease_expired', $bare->leaseLossReason());
+        $old = new ActivityFailed('lost', 'echo', null, false,
+            ['exception_class' => ActivityFailed::SERVER_LEASE_LOST_TYPE], 'ActivityFailed');
+        self::assertSame('lease_expired', $old->leaseLossReason());
     }
 
     public function testAWorkerReleasedClaimIsWorkerLost(): void
@@ -39,5 +40,36 @@ final class ActivityFailedLeaseLossTest extends TestCase
     {
         self::assertNull((new ActivityFailed('boom', 'echo', 'RuntimeException', false, ['exception_type' => 'RuntimeException']))->leaseLossReason());
         self::assertNull((new ActivityFailed('timed out', 'echo', null, false, ['timeout_kind' => 'start_to_close'], 'ActivityTimedOut'))->leaseLossReason());
+    }
+
+    public function testTheServersReasonIsEnough(): void
+    {
+        foreach (['lease_expired', 'worker_deregistered'] as $reason) {
+            $failure = new ActivityFailed('lost', 'echo', 'activity_lease_expired', false,
+                ['exception_type' => 'activity_lease_expired', 'failure_reason' => $reason], 'ActivityFailed');
+            self::assertSame($reason, $failure->leaseLossReason());
+        }
+    }
+
+    public function testNothingThatAProgramReportsLooksLikeALostWorker(): void
+    {
+        $old = ActivityFailed::SERVER_LEASE_LOST_TYPE;
+        foreach ([
+            ['exception_type' => 'activity_lease_expired'],
+            ['exception_type' => $old],
+            ['exception' => ['failure_reason' => 'lease_expired', 'class' => $old, 'type' => $old]],
+            ['exception_class' => $old, 'failure_reason' => 'something_else'],
+        ] as $payload) {
+            $failure = new ActivityFailed('boom', 'echo', $payload['exception_type'] ?? $old, false, $payload, 'ActivityFailed');
+            self::assertNull($failure->leaseLossReason());
+        }
+        self::assertNull((new ActivityFailed('late', 'echo', null, false, ['failure_reason' => 'lease_expired'], 'ActivityTimedOut'))->leaseLossReason());
+    }
+
+    public function testAFailureWithoutTypeAndClassHasNone(): void
+    {
+        $failure = new ActivityFailed('boom', 'echo', null, false, ['message' => 'boom'], 'ActivityFailed');
+        self::assertNull($failure->failureType);
+        self::assertNull($failure->leaseLossReason());
     }
 }
