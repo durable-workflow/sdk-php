@@ -7,6 +7,7 @@ namespace DurableWorkflow\Bridge\Laravel;
 use DurableWorkflow\Bridge\Event\WorkerDiagnosticEvent;
 use DurableWorkflow\Bridge\FrameworkRuntimeException;
 use DurableWorkflow\Bridge\ServiceConfiguration;
+use DurableWorkflow\Bridge\WorkerRunLimits;
 use DurableWorkflow\Exception\ServerException;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
@@ -19,7 +20,10 @@ final class WorkerCommand extends Command
     protected $signature = 'durable-workflow:work
         {--queue= : Override the configured task queue}
         {--poll-timeout= : Long-poll timeout in seconds (0-60)}
-        {--worker-id= : Override the configured worker ID}';
+        {--worker-id= : Override the configured worker ID}
+        {--max-tasks= : Stop after this many tasks}
+        {--max-time= : Stop after this many seconds}
+        {--memory= : Stop when the process uses this many megabytes after a task}';
 
     protected $description = 'Run the Durable Workflow service-mode worker';
 
@@ -43,6 +47,7 @@ final class WorkerCommand extends Command
             $queue = $this->option('queue');
             $timeout = $this->pollTimeout($workers);
             $workerId = $this->option('worker-id');
+            $limits = WorkerRunLimits::fromOptions($this->option(...));
             foreach ($workers->unregisteredHandlers() as $handler) {
                 $this->components->warn("Attributed handler {$handler} is missing from durable-workflow.handlers and durable-workflow.discover.");
             }
@@ -71,7 +76,7 @@ final class WorkerCommand extends Command
                 ));
             });
             $this->components->info("Starting Durable Workflow worker on task queue {$worker->taskQueue}.");
-            $worker->run($timeout);
+            $worker->run($timeout, ...$limits);
 
             return self::SUCCESS;
         } catch (FrameworkRuntimeException $exception) {

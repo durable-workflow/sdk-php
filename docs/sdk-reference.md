@@ -1889,7 +1889,9 @@ dispatcher under the diagnostic name. A `KernelTestCase` can use
 `InteractsWithDurableWorkflow::fakeDurableWorkflow()` to replace the autowired
 interface with the same assertion-capable fake used by plain PHP and Laravel.
 
-Both console commands accept `--queue` and `--poll-timeout`. They require
+Both console commands accept `--queue`, `--poll-timeout`, and the limits
+`--max-tasks`, `--max-time` and `--memory`, which end the process with exit code
+0 after its current task. They require
 `ext-pcntl` so SIGINT and SIGTERM always request a graceful worker shutdown.
 Configuration errors, an unreachable endpoint, rejected credentials, and
 worker-protocol or contract mismatches are reported with remediation specific

@@ -198,6 +198,11 @@ final class Worker
     /** @var list<array{level: mixed, message: string, context: array<array-key, mixed>}> */
     private array $speculativeWorkflowLogs = [];
     private bool $shutdownRequested = false;
+
+    /** @var array{tasks: int|null, seconds: int|null, memory_megabytes: int|null} What ends run(); see there. */
+    private array $runLimits = ['tasks' => null, 'seconds' => null, 'memory_megabytes' => null];
+    private float $runStartedAt = 0;
+    private int $finishedTasks = 0;
     /** Set only by requestShutdown() and process signals, so stale-registration recovery never overrides them. */
     private bool $shutdownByRequest = false;
     private bool $registered = false;
@@ -755,10 +760,31 @@ final class Worker
         return $this->stickyCache->metrics();
     }
 
-    /** Register, initialize heartbeat state, poll, and deregister on exit. */
-    public function run(int $pollTimeoutSeconds = 5): void
-    {
+    /**
+     * Register, initialize heartbeat state, poll, and deregister on exit.
+     *
+     * With a limit, the worker returns after the task that reached it, so that a process supervisor
+     * can start a fresh process. An idle worker checks its time limit after each poll.
+     *
+     * @param int|null $maxTasks Return after this many tasks of any kind.
+     * @param int|null $maxSeconds Return after this time. A running task is finished first.
+     * @param int|null $maxMemoryMegabytes Return once PHP has reserved at least this much memory after a task.
+     */
+    public function run(
+        int $pollTimeoutSeconds = 5,
+        ?int $maxTasks = null,
+        ?int $maxSeconds = null,
+        ?int $maxMemoryMegabytes = null,
+    ): void {
+        foreach (compact('maxTasks', 'maxSeconds', 'maxMemoryMegabytes') as $limit => $value) {
+            if ($value !== null && $value < 1) {
+                throw new \InvalidArgumentException("{$limit} must be at least 1, or null for no limit.");
+            }
+        }
         $this->validate();
+        $this->runLimits = ['tasks' => $maxTasks, 'seconds' => $maxSeconds, 'memory_megabytes' => $maxMemoryMegabytes];
+        $this->runStartedAt = hrtime(true) / 1e9;
+        $this->finishedTasks = 0;
         $this->diagnostic('worker.starting', [
             'worker_id' => $this->workerId,
             'task_queue' => $this->taskQueue,
@@ -785,6 +811,9 @@ final class Worker
                     $this->heartbeatIfDue();
                     $transientAttempt = 0;
                     $this->clearOutage();
+                    if (!($this->carriedWorkflowPoll?->hasLease() ?? false) && !($this->carriedActivityPoll?->hasLease() ?? false)) {
+                        $this->stopAtRunLimit(); // an idle worker reaches its time limit here
+                    }
                 } catch (Throwable $exception) {
                     if ($this->recoversFromStaleRegistration($exception)) {
                         $this->staleRegistrationObserved = true;
@@ -2678,6 +2707,31 @@ final class Worker
                 $this->endedActivity = null;
             } elseif ($taskKind === 'workflow') {
                 --$this->workflowTasksInFlight;
+            }
+            ++$this->finishedTasks;
+            // Within the tick, so that a task that the last completion already brought along is finished too.
+            $this->stopAtRunLimit();
+        }
+    }
+
+    /** Ends run() as a signal does once it has reached one of its limits. */
+    private function stopAtRunLimit(): void
+    {
+        if (!$this->managedRun || $this->shutdownRequested || $this->drainingCarriedLease) {
+            return;
+        }
+        $reached = [
+            'tasks' => $this->finishedTasks,
+            'seconds' => (int) floor(hrtime(true) / 1e9 - $this->runStartedAt),
+            'memory_megabytes' => (int) ceil(memory_get_usage(true) / 1048576),
+        ];
+        foreach ($this->runLimits as $limit => $value) {
+            if ($value !== null && $reached[$limit] >= $value) {
+                $this->diagnostic('worker.limit_reached', ['worker_id' => $this->workerId, 'task_queue' => $this->taskQueue,
+                    'limit' => $limit, 'value' => $value] + $reached);
+                $this->requestShutdown();
+
+                return;
             }
         }
     }

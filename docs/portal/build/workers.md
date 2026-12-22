@@ -489,7 +489,7 @@ Run one process per container or a bounded number under systemd, Supervisor, Kub
 - restart unexpected exits with backoff;
 - deliver `SIGTERM` and allow a drain window;
 - report the worker build ID and task queue;
-- cap memory and recycle processes deliberately;
+- cap memory, and start a new process when a worker [stops at its limit](#let-a-worker-stop-by-itself);
 - keep client and worker credentials separate.
 
 <div class="warning"><strong>Do not daemonize in a web request</strong><p>Workers need a real process lifecycle. Start them through your platform's process supervisor, not a controller, queue callback, or request shutdown hook.</p></div>
@@ -540,7 +540,65 @@ What to set:
 
 If one history needs more than the limit, every worker that picks up the run ends with `Allowed memory size of ... bytes exhausted`. The Server gives the task to a worker again after its lease ends, and that worker ends too. Raise `memory_limit` to let the run continue.
 
-The worker has no option to stop by itself at a memory limit or after a number of tasks. Restart it through your supervisor if your handlers leak memory.
+### Let a worker stop by itself
+
+If your handlers leak memory, let the worker end before it runs out. It finishes its current task, deregisters and ends with exit code 0. Your supervisor then starts a fresh process.
+
+| Stop | Plain PHP | Laravel and Symfony command |
+| --- | --- | --- |
+| after a number of tasks | `$worker->run(maxTasks: 1000)` | `--max-tasks=1000` |
+| after a time in seconds | `$worker->run(maxSeconds: 3600)` | `--max-time=3600` |
+| at a memory limit in megabytes | `$worker->run(maxMemoryMegabytes: 200)` | `--memory=200` |
+
+All three are off by default, and you can combine them.
+
+- **Restart after exit code 0 too:** that's `Restart=always` in systemd and `autorestart=true` in Supervisor. A Kubernetes Deployment always does it. If a container ran for less than 10 minutes, Kubernetes waits longer before each restart, so choose the limits high enough.
+- **Run at least two processes,** so that one keeps working while the other starts.
+- **The memory limit is checked after a task.** Set it well below PHP's `memory_limit`, so that the largest history still fits in between. Neither this nor the time limit interrupts a long activity.
+- **Every kind of task counts:** workflow, activity and query tasks.
+- **Runs aren't affected.** The next worker loads their histories from the Server again.
+
+The worker logs `worker.limit_reached` with the limit and its current values.
+
+For a Laravel application with PHP's `memory_limit` at 256 MB:
+
+```ini
+# systemd: /etc/systemd/system/orders-worker@.service, start with orders-worker@1, orders-worker@2
+[Service]
+WorkingDirectory=/srv/app
+ExecStart=/usr/bin/php artisan durable-workflow:work --max-tasks=1000 --memory=200
+Restart=always
+RestartSec=1
+TimeoutStopSec=60
+```
+
+```ini
+; Supervisor
+[program:orders-worker]
+directory=/srv/app
+command=php artisan durable-workflow:work --max-tasks=1000 --memory=200
+process_name=%(program_name)s_%(process_num)02d
+numprocs=2
+autorestart=true
+stopsignal=TERM
+stopwaitsecs=60
+```
+
+```yaml
+# Kubernetes: a Deployment restarts the container after every exit
+spec:
+  replicas: 2
+  template:
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: orders-worker
+          image: registry.example.com/orders:1.4.0
+          command: ["php", "artisan", "durable-workflow:work", "--max-tasks=1000", "--memory=200"]
+          resources:
+            limits:
+              memory: 384Mi
+```
 
 ### Recover from a stale registration
 

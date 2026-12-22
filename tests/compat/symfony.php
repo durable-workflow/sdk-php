@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require $argv[1];
 require __DIR__.'/history-cache.php';
+require __DIR__.'/run-limits.php';
 require __DIR__.'/execution-telemetry.php';
 require __DIR__.'/interceptors.php';
 require __DIR__.'/task-faults.php';
@@ -331,5 +332,16 @@ verifyTaskFaultsAreContained('Symfony', static function (TaskFaultTransport $tra
         new TaskFaultActivities(),
     ]))->make()->run(0);
 });
+
+verifyWorkerCommandRunLimits(static function (Transport $transport, array $flags): int {
+    $configuration = DurableWorkflow\Bridge\ServiceConfiguration::fromArray([
+        'endpoint' => 'http://localhost:8080', 'task_queue' => 'symfony-workers',
+    ]);
+    $command = new DurableWorkflow\Bridge\Symfony\WorkerCommand(new WorkerFactory($configuration, $configuration->workerClient($transport), [
+        new WorkflowFactory(static fn (): TaskFaultHealthyWorkflow => new TaskFaultHealthyWorkflow()),
+    ]));
+
+    return $command->run(new Symfony\Component\Console\Input\ArrayInput($flags), new Symfony\Component\Console\Output\NullOutput());
+}, 'Symfony');
 
 fwrite(STDOUT, 'Symfony bridge compatibility passed.'.PHP_EOL);

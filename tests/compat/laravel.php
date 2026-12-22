@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require $argv[1];
 require __DIR__.'/history-cache.php';
+require __DIR__.'/run-limits.php';
 require __DIR__.'/execution-telemetry.php';
 require __DIR__.'/interceptors.php';
 require __DIR__.'/task-faults.php';
@@ -716,6 +717,15 @@ if ((new ReflectionMethod(WorkerFactory::class, 'make'))->getNumberOfParameters(
             throw new RuntimeException('The Laravel worker command failed.');
         }
     });
+    verifyWorkerCommandRunLimits(static function (Transport $transport, array $flags) use ($app, $configuration): int {
+        $events = new Dispatcher($app);
+        $app->instance(WorkerFactory::class, new WorkerFactory(
+            $app, $configuration, $configuration->workerClient($transport), new LaravelBridgeLogger(), $events));
+        $artisan = new \Illuminate\Console\Application($app, $events, 'compat');
+        $artisan->addCommands([new \DurableWorkflow\Bridge\Laravel\WorkerCommand($app, $events)]);
+
+        return $artisan->call('durable-workflow:work', $flags);
+    }, 'Laravel');
     $app->make('config')->set('durable-workflow.poll_timeout_seconds', '61');
     $app->forgetInstance(\DurableWorkflow\Bridge\ServiceConfiguration::class);
     try {

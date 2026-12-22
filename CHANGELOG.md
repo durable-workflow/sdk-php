@@ -6,6 +6,20 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A worker can stop by itself, so that a supervisor starts a fresh process: after a
+  number of tasks, after a time or at a memory limit (#796). It finishes its current
+  task, deregisters and ends with exit code 0. Plain PHP:
+  `$worker->run(maxTasks: 1000, maxSeconds: 3600, maxMemoryMegabytes: 200)`. The
+  Laravel and Symfony commands have `--max-tasks`, `--max-time` and `--memory`. All
+  are off by default. The guide has
+  [examples for systemd, Supervisor and Kubernetes](https://php.durable-workflow.com/build/workers/#let-a-worker-stop-by-itself).
+  Measured on Server 3.74.0 with 40 runs whose activities leak memory, at a
+  `memory_limit` of 128 MB: with a limit of 80 MB, 8 processes ended with exit code
+  0, and no task was repeated. Without a limit, 4 processes crashed, and 4 runs had
+  to wait for their leases to end.
+
 ## [3.64.2] - 2026-12-22
 
 ### Fixed
@@ -27,7 +41,11 @@ project follows [Semantic Versioning](https://semver.org/).
   next step. Each further task then failed, until the cleanup time was over.
   Workers with `enablePreparedLocalActivities` weren't affected. A run that already
   received its cancellation in the wrong place isn't repaired. It closes when its
-  cleanup time is over.
+  cleanup time is over, 10 minutes after the request by default. To end it sooner,
+  terminate it: `$client->terminateWorkflow($workflowId)`. Its cleanup doesn't run
+  either way, so do that by hand.
+  You recognize such a run by its status `waiting` and, in the worker's log,
+  `worker.handler_failed` with "History contains ... but workflow scheduled activity".
 - A cancelled workflow no longer waits needlessly for an activity with
   `'cancellation_policy' => 'wait_cancellation_completed'` that has already ended
   (#804). The Server delivers the cancellation only after it knows that the
