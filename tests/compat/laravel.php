@@ -6,6 +6,7 @@ require $argv[1];
 require __DIR__.'/history-cache.php';
 require __DIR__.'/execution-telemetry.php';
 require __DIR__.'/interceptors.php';
+require __DIR__.'/task-faults.php';
 require __DIR__.'/laravel-handler-discovery.php';
 
 use DurableWorkflow\Attribute\Activity;
@@ -701,6 +702,20 @@ if ((new ReflectionMethod(WorkerFactory::class, 'make'))->getNumberOfParameters(
             throw new RuntimeException('Laravel Artisan worker did not advertise the canonical command and deprecated alias.');
         }
     }
+    verifyTaskFaultsAreContained('Laravel', static function (TaskFaultTransport $transport) use ($app): void {
+        $configuration = \DurableWorkflow\Bridge\ServiceConfiguration::fromArray([
+            'endpoint' => 'http://localhost:8080', 'task_queue' => 'laravel-workers',
+            'handlers' => [TaskFaultHealthyWorkflow::class, TaskFaultRefusedWorkflow::class, TaskFaultActivities::class],
+        ]);
+        $events = new Dispatcher($app);
+        $app->instance(WorkerFactory::class, new WorkerFactory(
+            $app, $configuration, $configuration->workerClient($transport), new LaravelBridgeLogger(), $events));
+        $artisan = new \Illuminate\Console\Application($app, $events, 'compat');
+        $artisan->addCommands([new \DurableWorkflow\Bridge\Laravel\WorkerCommand($app, $events)]);
+        if ($artisan->call('durable-workflow:work', []) !== 0) {
+            throw new RuntimeException('The Laravel worker command failed.');
+        }
+    });
     $app->make('config')->set('durable-workflow.poll_timeout_seconds', '61');
     $app->forgetInstance(\DurableWorkflow\Bridge\ServiceConfiguration::class);
     try {

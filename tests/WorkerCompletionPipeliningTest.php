@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Tests\Support\WorkerPipelineScenario;
 use DurableWorkflow\Exception\ServerException;
+use DurableWorkflow\Worker\CompletionPipeline;
 use DurableWorkflow\Worker;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -128,6 +129,23 @@ final class WorkerCompletionPipeliningTest extends TestCase
         self::assertSame([], array_filter($observed['requests'], static fn (array $request): bool => str_ends_with($request['path'], '/fail')));
     }
 
+    public function testAnOutageIsReportedOnceAndTheNextTickStartsClean(): void
+    {
+        $ticks = 0;
+        $nothing = static function (): void {};
+        $pipeline = new CompletionPipeline(static function () use (&$ticks): bool {
+            return ++$ticks === 1 ? throw new ServerException('down', 503, 'storage_unavailable') : false;
+        }, static fn (): array => [], $nothing, $nothing, $nothing);
+        try {
+            $pipeline->tick(0);
+            self::fail('The outage must reach run().');
+        } catch (ServerException $error) {
+            self::assertSame('storage_unavailable', $error->reason);
+        }
+        $pipeline->tick(0);
+        self::assertSame(2, $ticks);
+    }
+
     public function testAParentRegistrationRefusalAlsoPreventsTheNextTasksFailureAcknowledgement(): void
     {
         $observed = WorkerPipelineScenario::run(true, ['parent_status' => 403, 'child_bad_arguments' => true]);
@@ -159,11 +177,11 @@ final class WorkerCompletionPipeliningTest extends TestCase
         self::assertSame([], array_filter($observed['requests'], static fn (array $request): bool => str_ends_with($request['path'], '/fail')));
     }
 
-    public function testAMismatchedLostClaimAnswerRemainsFatalAfterTheNextWorkflowCompletes(): void
+    public function testAMismatchedLostClaimAnswerFailsOnlyItsOwnTask(): void
     {
         $observed = WorkerPipelineScenario::run(true, ['parent_status' => 409, 'wrong_parent_binding' => true]);
-        self::assertInstanceOf(ServerException::class, $observed['error']);
-        self::assertSame(409, $observed['error']->status);
+        if ($observed['error'] !== null) throw $observed['error'];
+        self::assertCount(1, array_filter($observed['requests'], static fn (array $request): bool => str_ends_with($request['path'], '/fail')));
         self::assertSame([1, 2, 3], $observed['callbacks']);
         self::assertArrayHasKey(3, $observed['completions']);
     }
@@ -212,8 +230,8 @@ final class WorkerCompletionPipeliningTest extends TestCase
     public function testAClientSideRefusalBeforeTheArmedRequestReleasesOwnership(): void
     {
         $observed = WorkerPipelineScenario::run(true, ['oversized_parent_result' => true]);
-        self::assertInstanceOf(ServerException::class, $observed['error']);
-        self::assertSame('external_payload_oversized', $observed['error']->reason);
+        if ($observed['error'] !== null) throw $observed['error'];
+        self::assertCount(1, array_filter($observed['requests'], static fn (array $request): bool => str_ends_with($request['path'], '/fail')));
         self::assertSame([1, 2, 3], $observed['callbacks']);
         self::assertArrayNotHasKey(2, $observed['completions']);
         self::assertArrayHasKey(3, $observed['completions']);

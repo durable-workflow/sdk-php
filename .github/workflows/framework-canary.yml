@@ -172,7 +172,7 @@ jobs:
             bridge_path=src/Bridge/Symfony
             compatibility_scripts=("tests/compat/${compat_script}")
           fi
-          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/execution-telemetry.php tests/compat/interceptors.php)
+          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
           php tests/compat/static-credentials.php "$consumer/vendor/autoload.php" "$compat_script"
           php "$consumer/vendor/bin/phpstan" analyse -c phpstan-framework.neon \
             --autoload-file="$consumer/vendor/autoload.php" \

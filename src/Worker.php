@@ -11,6 +11,7 @@ use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\PayloadProtectionException;
+use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
@@ -36,6 +37,7 @@ use DurableWorkflow\Worker\ActivityLeaseMaintainer;
 use DurableWorkflow\Worker\ActivityLeaseAuthority;
 use DurableWorkflow\Worker\ActivityLeaseMaintenanceException;
 use DurableWorkflow\Worker\ActivityResultKind;
+use DurableWorkflow\Worker\TaskFaults;
 use DurableWorkflow\Worker\TransientFailure;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
 use DurableWorkflow\Failure\ActivityFailureCauses;
@@ -226,6 +228,13 @@ final class Worker
     /** @var list<string> */
     private readonly array $sessionCapabilities;
     private ?WorkerTaskObservation $taskObservation = null;
+    /** True while run() polls: a fault of one claimed task then never ends the Worker (.github#881). */
+    private bool $managedRun = false;
+    private readonly TaskFaults $taskFaults;
+    /** @var array<string, mixed> the claimed task that errors and log lines belong to */
+    private array $currentTask = [];
+    /** @var array<string, mixed>|null the task whose payloads the last poll read */
+    private ?array $claimBeingRead = null;
     /** @var array<string, WorkerSessionOptions> */
     private array $activeWorkerSessions = [];
     /** @var array<string, mixed>|null */
@@ -418,6 +427,7 @@ final class Worker
         $this->handlerDiscovery = new HandlerDiscovery(new HandlerResolver($container));
         $this->interceptors = WorkerInterceptorChain::resolve($interceptors, new HandlerResolver($container));
         $this->replayer->useWorkflowLogger($this->logger, $client->namespace);
+        $this->taskFaults = new TaskFaults();
         $this->stickyCache = new StickyWorkflowCache($stickyCacheCapacity, $stickyCacheTtlSeconds, $this->clock);
         $this->metricsObserver = new MetricsObserver($metrics ?? $client->metricsRecorder());
     }
@@ -754,6 +764,7 @@ final class Worker
             $this->clearOutage();
             $this->establishRegistration($registration);
             $transientAttempt = 0;
+            $this->managedRun = true;
             while (!$this->shutdownRequested || $this->staleRegistrationObserved) {
                 try {
                     if ($this->completionPipeline !== null) {
@@ -809,6 +820,7 @@ final class Worker
         } finally {
             $this->completionPipeline?->finish();
             $this->completionPipeline = null;
+            $this->managedRun = false;
             $this->replayer->useParallelGroupPolicies([]);
             $this->stopActivityLease();
             $this->activityLeaseHelper?->stop();
@@ -1624,7 +1636,14 @@ final class Worker
                 if ($activityTask !== null && ActivityDelivery::required($activityTask)) {
                     // server#1598: a reservation runs only once admitted; a draining Worker releases it.
                     // An admitted attempt is in-flight work, which a drain finishes.
-                    $activityTask = $this->settleProvisionalActivity($activityPoll, $activityTask);
+                    $reserved = $activityTask;
+                    try {
+                        $activityTask = $this->settleProvisionalActivity($activityPoll, $reserved);
+                    } catch (Throwable $fault) {
+                        // Nothing ran. The Server offers the attempt again when its lease ends.
+                        $activityTask = null;
+                        $this->containTaskFault('activity', $reserved, $fault);
+                    }
                     $admitted = $activityTask !== null;
                 }
                 if ($activityTask !== null && !$admitted && $this->shutdownRequested && !$this->drainingCarriedLease) {
@@ -1930,6 +1949,7 @@ final class Worker
         }
         while (!$this->shutdownRequested) {
             try {
+                $this->claimBeingRead = null;
                 $timeoutSeconds = $this->preparePoll($requestedTimeoutSeconds);
                 if ($this->shutdownRequested) {
                     return null;
@@ -1979,6 +1999,9 @@ final class Worker
                 }
                 $policy = $this->pollFailurePolicy($taskKind, $requestId, $exception);
                 if (!$policy['retry']) {
+                    if ($this->failUnreadableClaim($taskKind, $exception)) {
+                        return ['task' => null, 'poll_status' => 'empty'];
+                    }
                     throw $exception;
                 }
                 if ($carried === null && !$policy['retain']) {
@@ -2001,6 +2024,38 @@ final class Worker
         }
 
         return null;
+    }
+
+    /**
+     * The poll leased a task, but a stored payload of it is missing or doesn't
+     * match its reference. Fail that task; the poll itself worked.
+     */
+    private function failUnreadableClaim(string $pollKind, ServerException $error): bool
+    {
+        $task = $this->claimBeingRead;
+        $this->claimBeingRead = null;
+        if (!$this->managedRun || $task === null || !$error instanceof ExternalPayloadException || TaskFaults::stopsWorker($error)) {
+            return false;
+        }
+        $kind = $pollKind === 'workflow' ? $this->polledWorkflowTaskKind($task) : $pollKind;
+        $this->claimingActivityTask = null;
+        $this->workflowPollGrant = null;
+        $this->queryTaskAuthority = null;
+        $previous = $this->currentTask;
+        $this->currentTask = $task;
+        try {
+            if ($kind === 'activity' && ActivityDelivery::required($task)) {
+                // Never admitted, so there is no attempt to fail. The reservation expires.
+                throw $error;
+            }
+            $this->rejectPolledTask($kind, $task, $error);
+        } catch (Throwable $fault) {
+            $this->containTaskFault($kind, $task, $fault);
+        } finally {
+            $this->currentTask = $previous;
+        }
+
+        return true;
     }
 
     private function isPollCapacityRefusal(ServerException $error): bool
@@ -2463,6 +2518,77 @@ final class Worker
     /** @param array<string, mixed> $task */
     private function executePolledTask(string $taskKind, array $task): void
     {
+        $previous = $this->currentTask;
+        $this->currentTask = $task;
+        try {
+            $this->observePolledTask($taskKind, $task);
+            $this->taskFaults->settled(self::faultKey($task));
+        } catch (Throwable $fault) {
+            $this->containTaskFault($taskKind, $task, $fault);
+        } finally {
+            $this->currentTask = $previous;
+        }
+    }
+
+    /**
+     * A claimed task that could be neither finished nor failed is left to its
+     * lease, and the Server hands it out again. Only run() contains it; tick()
+     * returns every error to its caller.
+     *
+     * @param array<string, mixed> $task
+     */
+    private function containTaskFault(string $taskKind, array $task, Throwable $fault): void
+    {
+        if (!$this->managedRun || TaskFaults::stopsWorker($fault) || self::conditionClockRefusal($fault) !== null) {
+            throw $fault;
+        }
+        $context = $this->taskContext($taskKind, $task) + [
+            'status' => $fault instanceof ServerException ? $fault->status : null,
+            'reason' => $fault instanceof ServerException ? $fault->reason : null,
+            'exception' => $fault,
+        ];
+        if (TransientFailure::is($fault)) {
+            // The outage's own warning names no run.
+            $this->diagnostic('worker.task_unfinished', $context, 'warning');
+            throw $fault;
+        }
+        $attempt = $this->taskFaults->unsettled(self::faultKey($task));
+        $delay = TransientFailure::delay($attempt);
+        $this->diagnostic('worker.task_abandoned', $context + ['attempt' => $attempt, 'delay_seconds' => $delay,
+            'message' => 'The task could not be settled. Its claim will expire, and the Worker keeps running.'], 'error');
+        // The Server may offer the same task again at once.
+        $this->waitForTransientRetry($delay);
+    }
+
+    /** @param array<string, mixed> $task */
+    private static function faultKey(array $task): string
+    {
+        $key = $task['run_id'] ?? $task['task_id'] ?? '';
+
+        return is_scalar($key) ? (string) $key : '';
+    }
+
+    /**
+     * @param array<string, mixed> $task
+     * @return array<string, mixed>
+     */
+    private function taskContext(string $taskKind, array $task): array
+    {
+        $context = ['worker_id' => $this->workerId, 'task_queue' => $this->taskQueue, 'task_kind' => $taskKind,
+            'task_id' => $task['task_id'] ?? $task['query_task_id'] ?? $task['update_validation_task_id'] ?? null,
+            'workflow_id' => $task['workflow_id'] ?? null, 'run_id' => $task['run_id'] ?? null];
+        foreach (['workflow_type', 'activity_type', 'activity_attempt_id', 'workflow_task_attempt', 'query_name', 'update_name'] as $field) {
+            if (isset($task[$field])) {
+                $context[$field] = $task[$field];
+            }
+        }
+
+        return $context;
+    }
+
+    /** @param array<string, mixed> $task */
+    private function observePolledTask(string $taskKind, array $task): void
+    {
         $this->observeTaskReadyAge($taskKind, $task);
         if (!$this->metricsObserver->enabled()) {
             $this->dispatchPolledTask($taskKind, $task);
@@ -2610,7 +2736,7 @@ final class Worker
     }
 
     /** @param array<string, mixed> $task */
-    private function rejectPolledTask(string $taskKind, array $task, CodecException $exception): void
+    private function rejectPolledTask(string $taskKind, array $task, CodecException|ExternalPayloadException $exception): void
     {
         $taskId = (string) ($task[$taskKind === 'query' ? 'query_task_id' : 'task_id'] ?? '');
         $leaseOwner = (string) ($task['lease_owner'] ?? $this->workerId);
@@ -2627,6 +2753,7 @@ final class Worker
                         (int) ($task['workflow_task_attempt'] ?? 1),
                         $this->workflowTaskFailureMessage($failure),
                         $failure::class,
+                        self::workflowTaskFailureReason($failure),
                         stackTrace: $protected ? null : $failure->getTraceAsString(),
                     );
                 },
@@ -2637,7 +2764,8 @@ final class Worker
                         $leaseOwner,
                         $protected ? self::PROTECTED_ACTIVITY_FAILURE : $failure->getMessage(),
                         $failure::class,
-                        nonRetryable: true,
+                        // A codec stays unsupported. A stored payload can be restored.
+                        nonRetryable: !$failure instanceof ExternalPayloadException,
                         stackTrace: $protected ? null : $failure->getTraceAsString(),
                     );
                 },
@@ -2882,7 +3010,7 @@ final class Worker
                     $completion = $complete($commands, [], []);
                 }
             } catch (ServerException $error) {
-                if ($error->status !== 422 || self::conditionClockRefusal($error) !== null) {
+                if ($error->status !== 422 || self::conditionClockRefusal($error) !== null || $this->managedRun) {
                     throw $error;
                 }
 
@@ -2962,6 +3090,10 @@ final class Worker
 
                 return;
             }
+            if ($exception instanceof ServerException && $this->isTimedOutWorkflowCompletion($task, $exception)) {
+                // The run closed at its deadline, so there is nothing left to report.
+                throw $exception;
+            }
             $this->acknowledgeTaskFailure(
                 'workflow',
                 $taskId,
@@ -2973,13 +3105,7 @@ final class Worker
                         $attempt,
                         $this->workflowTaskFailureMessage($failure),
                         $failure::class,
-                        match (true) {
-                            $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch => $failure->reason,
-                            $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
-                            $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
-                            $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
-                            default => null,
-                        },
+                        self::workflowTaskFailureReason($failure),
                         match (true) {
                             $failure instanceof NonDeterministicWorkflow, $failure instanceof ActivityResultTypeMismatch,
                             $failure instanceof HistoryPayloadTypeMismatch => $failure->sequence,
@@ -3032,7 +3158,7 @@ final class Worker
         return ['cancellation' => $this->claimCancellation, 'delivered' => $this->claimDeliveredCancellationId,
             'grant' => $this->workflowPollGrant, 'started' => $this->workflowPollStartedAt,
             'local' => $this->workflowExecutedLocalActivity, 'managed' => $this->pipelineManagedTick,
-            'tracked_history' => $this->trackedWorkflowHistory,
+            'tracked_history' => $this->trackedWorkflowHistory, 'task' => $this->currentTask,
             'draining' => $this->drainingCarriedLease];
     }
 
@@ -3043,6 +3169,7 @@ final class Worker
         $this->workflowPollGrant = null;
         $this->workflowPollStartedAt = null;
         $this->trackedWorkflowHistory = null;
+        $this->currentTask = [];
         $this->workflowExecutedLocalActivity = false;
         $this->pipelineManagedTick = false;
         $this->drainingCarriedLease = false;
@@ -3056,6 +3183,7 @@ final class Worker
         $this->workflowPollGrant = $state['grant'];
         $this->workflowPollStartedAt = $state['started'];
         $this->trackedWorkflowHistory = $state['tracked_history'];
+        $this->currentTask = $state['task'];
         $this->workflowExecutedLocalActivity = $state['local'];
         $this->pipelineManagedTick = $state['managed'];
         $this->drainingCarriedLease = $state['draining'];
@@ -3115,6 +3243,8 @@ final class Worker
                     'poll_request_id' => $requestId, 'timeout_seconds' => 0,
                     'history_page_size' => self::WORKFLOW_HISTORY_PAGE_SIZE, 'task_kinds' => ['workflow']], $startedAt, workflow: true) : null;
                 $pipeline->recovery = new WorkflowPollRetry($error, $carried);
+                $pipeline->prefetchPending = false;
+            } elseif ($error instanceof ServerException && $this->failUnreadableClaim('workflow', $error)) {
                 $pipeline->prefetchPending = false;
             } else {
                 $pipeline->defer($error);
@@ -3641,6 +3771,10 @@ final class Worker
      */
     private function observeWorkerPayload(string $path, ?array $body, array $response, ?RequestBudget $budget): ?\Closure
     {
+        // Renewals of the claim pass here too while its payloads are read.
+        if (str_ends_with($path, '/poll')) {
+            $this->claimBeingRead = is_array($response['task'] ?? null) ? $response['task'] : null;
+        }
         if ($path === self::ACTIVITY_POLL_PATH && is_array($response['task'] ?? null)
             && ActivityDelivery::required($response['task'])) {
             return null;
@@ -5099,6 +5233,7 @@ final class Worker
                         causes: $causes,
                     );
                 },
+                applicationFailure: $callbackStarted && !$resultComputed,
             );
         }
     }
@@ -5405,6 +5540,7 @@ final class Worker
         $attempt = (int) ($task['query_task_attempt'] ?? 1);
         $leaseOwner = (string) ($task['lease_owner'] ?? $this->workerId);
         $authority = $this->queryTaskAuthority;
+        $handlerRunning = false;
         try {
             if ($authority === null) {
                 $this->queryTaskAuthority = $authority = $this->queryAuthorityForTask($task);
@@ -5445,12 +5581,14 @@ final class Worker
                 throw new WorkflowClaimRevoked('worker_stopped', 'Worker stopped before query dispatch.');
             }
             $authority?->confirm();
+            $handlerRunning = true;
             $result = $this->interceptors->queryTask(
                 new QueryTaskInterceptorContext($this->workerId, $this->taskQueue, $this->client->namespace, $task, $taskId,
                     $workflowType, $queryName, $context->workflowId, $context->runId, $arguments, $context,
                     $this->client->observabilityContextAvailable()),
                 static fn (QueryTaskInterceptorContext $ctx): mixed => $handler($ctx->queryContext, ...$ctx->arguments),
             );
+            $handlerRunning = false;
             $authority?->confirm();
             $preparedPayload = $this->client->payloadProtection() === null
                 ? null : $this->client->encodePayload($result, 'query_result');
@@ -5487,6 +5625,7 @@ final class Worker
                         budget: $this->queryRequestBudget($authority),
                     );
                 },
+                applicationFailure: $handlerRunning,
             );
         } finally {
             $traceScope?->__invoke();
@@ -5833,6 +5972,7 @@ final class Worker
         Throwable $taskFailure,
         callable $failureAcknowledgement,
         ?int $workflowTaskAttempt = null,
+        bool $applicationFailure = false,
     ): void {
         $this->completionPipeline?->join();
         if ($this->completionPipeline?->authorityLost() ?? false) {
@@ -5851,14 +5991,21 @@ final class Worker
             if ($taskKind === 'workflow' && $taskFailure instanceof ServerException
                 && ($taskFailure->details['task_status'] ?? null) === 'ready') {
                 $this->diagnostic('worker.claim_aborted', ['task_id' => $taskId, 'task_kind' => $taskKind,
-                    'workflow_task_attempt' => $workflowTaskAttempt, 'reason' => 'task_not_leased'], 'warning');
+                    'workflow_task_attempt' => $workflowTaskAttempt, 'reason' => $taskFailure->reason], 'warning');
             }
             return;
         }
         $this->taskObservation?->outcome('failed');
         $this->handlerFailure($taskKind, $taskId, $taskFailure);
-        if ($taskFailure instanceof ServerException) {
+        // The handler's own exception is its outcome, even when it is a refusal
+        // that its own client received. Any other refusal about this task fails
+        // the task. An outage, or a refusal of the Worker itself, isn't reported.
+        if ($taskFailure instanceof ServerException && !($this->managedRun
+            && ($applicationFailure || (!TaskFaults::stopsWorker($taskFailure) && !TransientFailure::is($taskFailure))))) {
             throw $taskFailure;
+        }
+        if ($taskKind === 'workflow' && $taskFailure instanceof ServerException) {
+            $this->forgetCachedRun($this->currentTask);
         }
 
         try {
@@ -5950,9 +6097,12 @@ final class Worker
                     && ($details['can_continue'] ?? null) === false
                     && in_array($details['task_status'] ?? null, ['cancelled', 'completed'], true))
                 || ($reason === 'task_not_leased'
-                    && (in_array($details['task_status'] ?? null, ['cancelled', 'completed'], true)
-                        || (($details['task_status'] ?? null) === 'ready' && $workflowTaskAttempt !== null
-                            && ($details['workflow_task_attempt'] ?? null) === $workflowTaskAttempt)))
+                    && in_array($details['task_status'] ?? null, ['cancelled', 'completed'], true))
+                // The Server recorded nothing and already offers this task again: it was not leased any
+                // more, or its history moved on (update_queued_behind_wake, signal_queued_behind_selection).
+                || (($reason === 'task_not_leased' || ($details['recorded'] ?? null) === false)
+                    && ($details['task_status'] ?? null) === 'ready' && $workflowTaskAttempt !== null
+                    && ($details['workflow_task_attempt'] ?? null) === $workflowTaskAttempt)
                 || ($reason === 'lease_expired' && $workflowTaskAttempt !== null
                     && ($details['workflow_task_attempt'] ?? null) === $workflowTaskAttempt
                     && ($details['task_status'] ?? null) === 'leased'
@@ -7634,6 +7784,12 @@ final class Worker
             'handler' => $identity,
             'exception' => $exception,
         ];
+        if ($this->currentTask !== []) {
+            $context += $this->taskContext($kind, $this->currentTask);
+        }
+        if ($exception instanceof ServerException) {
+            $context += ['status' => $exception->status, 'reason' => $exception->reason];
+        }
         if ($exception instanceof SagaCompensationFailed) {
             $context['saga_failure'] = $exception->diagnosticContext();
         }
@@ -7692,10 +7848,23 @@ final class Worker
         }
     }
 
+    private static function workflowTaskFailureReason(Throwable $failure): ?string
+    {
+        return match (true) {
+            $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch => $failure->reason,
+            $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
+            $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
+            $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
+            $failure instanceof ServerException => TaskFaults::REFUSED,
+            default => null,
+        };
+    }
+
     private function workflowTaskFailureMessage(Throwable $failure): string
     {
         if ($this->client->payloadProtection() === null) {
-            return 'PHP workflow task execution failed: '.$failure->getMessage();
+            return 'PHP workflow task execution failed: '
+                .($failure instanceof ServerException ? TaskFaults::describe($failure) : $failure->getMessage());
         }
         if ($failure instanceof ActivityResultTypeMismatch && ActivityResultKind::tryFrom($failure->expected) !== null) {
             return "Protected activity result could not be bound to declared kind {$failure->expected}.";

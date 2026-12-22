@@ -579,7 +579,7 @@ final class ReplayRegressionFixture
             return [];
         }
 
-        if ($workflowType === 'golden.workflow-completion-rejection') {
+        if (in_array($workflowType, ['golden.workflow-completion-rejection', 'golden.workflow-completion-refusal'], true)) {
             $observed = WorkflowCompletionRejectionScenario::run(history: $history);
             self::assertMatches($fixture['expected'], $observed, $identity.'.expected');
 

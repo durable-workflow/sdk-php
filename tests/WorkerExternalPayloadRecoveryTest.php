@@ -358,6 +358,66 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
         }
     }
 
+    /** @return iterable<string, array{string, int, string, bool}> */
+    public static function unreadableClaims(): iterable
+    {
+        foreach (['workflow', 'activity', 'query'] as $kind) {
+            foreach (self::permanentFailures() as $name => [$status, $reason]) {
+                yield "{$kind}, {$name}" => [$kind, $status, $reason, in_array($status, [401, 403], true)];
+            }
+        }
+    }
+
+    /** .github#881: the poll worked, so only the leased task fails. */
+    #[DataProvider('unreadableClaims')]
+    public function testARunningWorkerFailsOnlyTheTaskWhosePayloadCannotBeRead(string $kind, int $status, string $reason, bool $stops): void
+    {
+        $blob = (new AvroPayloadCodec())->envelope(['portable'])['blob'];
+        $polls = 0;
+        $failures = [];
+        $worker = null;
+        $worker = new Worker(self::client(static function (RequestInterface $request) use ($blob, $kind, $status, $reason, &$polls, &$failures, &$worker): ResponseInterface {
+            $path = $request->getUri()->getPath();
+            if (str_contains($path, '/external-payloads/')) {
+                return $reason === 'external_payload_integrity_mismatch' ? self::payload($blob, str_repeat('x', strlen($blob)))
+                    : new Response($status, [], json_encode(['reason' => $reason, 'retryable' => false], JSON_THROW_ON_ERROR));
+            }
+            if (str_ends_with($path, "/{$kind}-tasks/poll")) {
+                if (++$polls > 1) {
+                    $worker?->requestShutdown();
+                }
+
+                return self::json(['task' => $polls > 1 ? null : ['query_task_id' => 'task-1', 'query_task_attempt' => 1] + self::task($blob)]);
+            }
+            if (str_ends_with($path, '/workflow-tasks/task-1/heartbeat')) {
+                return self::json(['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true]);
+            }
+            if (str_ends_with($path, '/fail')) {
+                $failures[] = [$path, json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR)['failure']];
+            }
+
+            return self::json(['task' => null, 'registered' => true, 'ok' => true]);
+        }), 'payload-workers', workerId: 'worker-1');
+        try {
+            $worker->run(0);
+            self::assertFalse($stops, 'Refused credentials still end run().');
+        } catch (ExternalPayloadException $exception) {
+            self::assertTrue($stops, $exception->getMessage());
+            self::assertSame([], $failures);
+
+            return;
+        }
+        self::assertSame(2, $polls);
+        self::assertCount(1, $failures);
+        self::assertStringEndsWith("/{$kind}-tasks/task-1/fail", $failures[0][0]);
+        if ($kind === 'workflow') {
+            self::assertSame('workflow_task_refused', $failures[0][1]['reason']);
+            self::assertStringContainsString($reason, $failures[0][1]['message']);
+        } elseif ($kind === 'activity') {
+            self::assertNotTrue($failures[0][1]['non_retryable'] ?? null, 'The payload can be restored before the next attempt.');
+        }
+    }
+
     public static function permanentFailures(): iterable
     {
         yield 'authentication' => [401, 'external_payload_unauthorized'];

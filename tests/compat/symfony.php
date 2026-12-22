@@ -6,6 +6,7 @@ require $argv[1];
 require __DIR__.'/history-cache.php';
 require __DIR__.'/execution-telemetry.php';
 require __DIR__.'/interceptors.php';
+require __DIR__.'/task-faults.php';
 
 use DurableWorkflow\Attribute\Activity;
 use DurableWorkflow\Attribute\Query;
@@ -319,5 +320,16 @@ if ($diagnostics !== ['worker.shutdown_requested']
 ) {
     throw new RuntimeException('Symfony logging and event diagnostics were not connected.');
 }
+
+verifyTaskFaultsAreContained('Symfony', static function (TaskFaultTransport $transport): void {
+    $configuration = DurableWorkflow\Bridge\ServiceConfiguration::fromArray([
+        'endpoint' => 'http://localhost:8080', 'task_queue' => 'symfony-workers',
+    ]);
+    (new WorkerFactory($configuration, $configuration->workerClient($transport), [
+        new WorkflowFactory(static fn (): TaskFaultHealthyWorkflow => new TaskFaultHealthyWorkflow()),
+        new WorkflowFactory(static fn (): TaskFaultRefusedWorkflow => new TaskFaultRefusedWorkflow()),
+        new TaskFaultActivities(),
+    ]))->make()->run(0);
+});
 
 fwrite(STDOUT, 'Symfony bridge compatibility passed.'.PHP_EOL);

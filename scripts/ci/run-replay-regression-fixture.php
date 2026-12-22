@@ -591,6 +591,7 @@ final class ReplayRegressionConsumer
             'golden.local-activity-nested-failure',
             'golden.typed-activity-timeout',
             'golden.workflow-completion-rejection',
+            'golden.workflow-completion-refusal',
             'golden.native-scope-parent',
             'golden.native-scope-update',
             'golden.native-scope-wait',

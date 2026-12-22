@@ -10,7 +10,7 @@ use PHPUnit\Framework\TestCase;
 
 final class WorkerWorkflowCompletionRejectionTest extends TestCase
 {
-    public function testRejectedCompletionAbandonsOneTaskAndKeepsServingWorkflows(): void
+    public function testRejectedCompletionFailsOneTaskAndKeepsServingWorkflows(): void
     {
         $observed = WorkflowCompletionRejectionScenario::run();
 
@@ -18,7 +18,10 @@ final class WorkerWorkflowCompletionRejectionTest extends TestCase
         self::assertSame(3, $observed['polls']);
         self::assertSame(['healthy-task'], $observed['accepted']);
         self::assertSame('served', $observed['healthy_result']);
-        self::assertSame(0, $observed['failures']);
+        self::assertSame(1, $observed['failures']);
+        self::assertSame('workflow_task_refused', $observed['failure']['reason'], 'The Server retries it with a growing delay.');
+        self::assertStringContainsString('validation_failed', $observed['failure']['message']);
+        self::assertStringContainsString('commands.0.start_to_close_timeout: Must fit within the schedule deadline.', $observed['failure']['message']);
         self::assertSame('broken-workflow', $observed['rejection']['workflow_id']);
         self::assertSame('orders.broken', $observed['rejection']['workflow_type']);
         self::assertSame(422, $observed['rejection']['status']);
