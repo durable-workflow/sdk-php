@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Transport\BoundedPayloadTransport;
@@ -395,7 +394,7 @@ final class ActivityContinuationV2Test extends TestCase
             $first['workflow_poll']['poll_request_id'] .= '-original';
 
             return ['send_first' => $first];
-        }, expectedTerminalReason: 'conflicting_completion');
+        });
         self::assertTrue($conflicted);
         self::assertSame(21, $run['result']);
         self::assertSame(3, $run['activity_completed']);
@@ -409,7 +408,13 @@ final class ActivityContinuationV2Test extends TestCase
         self::assertSame('conflicting_completion', $conflict['answer']['reason']);
         self::assertCount(2, array_filter($requests, static fn (array $row): bool => $row['uri'] === $conflict['uri']));
         self::assertSame([], $run['requests']['ordinary']);
-        self::assertSame([], $run['requests']['failure']);
+        // The refusal doesn't end the Worker (.github#881). It reports the attempt as failed once, and
+        // the Server, which has its result, records nothing.
+        self::assertCount(1, $run['requests']['failure']);
+        [$report] = $run['requests']['failure'];
+        self::assertSame(409, $report['status']);
+        self::assertSame('stale_attempt', $report['answer']['reason']);
+        self::assertFalse($report['answer']['recorded']);
     }
 
     #[DataProvider('wireDeclines')]
@@ -1133,7 +1138,7 @@ final class ActivityContinuationV2Test extends TestCase
      * @return array{result: mixed, activity_completed: int, requests: array<string, list<array<string, mixed>>>}
      */
     private function driveRun(string $case, \Closure $intercept, bool $signalFirstActivity = false, bool $bigFirstResult = false,
-        bool $withUpdate = false, ?string $expectedTerminalReason = null, ?\Closure $configureWorker = null,
+        bool $withUpdate = false, ?\Closure $configureWorker = null,
         bool $expectCancelled = false): array
     {
         $suffix = $case.'-'.bin2hex(random_bytes(4));
@@ -1286,16 +1291,7 @@ final class ActivityContinuationV2Test extends TestCase
 
         $configureWorker?->__invoke($worker);
         $client->startWorkflow($type, $workflowId, $queue);
-        $terminal = null;
-        try {
-            $worker->run(0);
-        } catch (ServerException $error) {
-            if ($expectedTerminalReason === null || $error->status !== 409 || $error->reason !== $expectedTerminalReason) {
-                throw $error;
-            }
-            $terminal = $error->reason;
-        }
-        self::assertSame($expectedTerminalReason, $terminal);
+        $worker->run(0);
         self::assertLessThan($deadline, microtime(true), 'The run closed before the deadline.');
         try {
             $result = $client->workflowResult($workflowId, timeoutSeconds: 5);
