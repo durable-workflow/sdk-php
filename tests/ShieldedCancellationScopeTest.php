@@ -74,6 +74,23 @@ final class ShieldedCancellationScopeTest extends TestCase
         self::assertSame([], $late->commands);
     }
 
+    public function testARunThatAnEarlierWorkerCancelledStillReplays(): void
+    {
+        // The earlier worker requested the scope's cancellation too, and never delivered it.
+        ['history' => $history, 'workflow' => $recorded] = json_decode((string) file_get_contents(
+            __DIR__.'/fixtures/shielded-scopes/run-cancelled-on-an-earlier-worker.json'), true, flags: JSON_THROW_ON_ERROR);
+
+        // It ends with the run's own cancellation, not with a scope's.
+        try {
+            $this->replay(static fn (WorkflowContext $context): string => NativeShieldedScopeScenario::workflow($context, 'run'),
+                $history, $recorded['task']);
+            self::fail('The run was cancelled.');
+        } catch (WorkflowCancelled $cancelled) {
+            self::assertSame('ActivityCompleted', $history[9]['event_type']);
+            self::assertSame($history[4]['payload']['workflow_command_id'], $cancelled->requestId);
+        }
+    }
+
     public function testCodeInTheCancelledScopeSeesItsCancellationAndNeedsItsOwnShieldForCleanup(): void
     {
         ['history' => $history, 'workflow' => $recorded] = self::recorded('own');
