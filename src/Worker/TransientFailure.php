@@ -98,6 +98,16 @@ final class TransientFailure
     }
 
     /**
+     * A read of a client that waits for a result: nobody answered, or the answer was 429, 502, 503 or
+     * 504. Unlike isReadOutage(), an HTTP 500 is an answer (durable-workflow/.github#928).
+     */
+    public static function isUnansweredRead(ServerException $error): bool
+    {
+        return $error->isTransientConnectionFailure() || $error->isPayloadDiscoveryUnavailable()
+            || in_array($error->status, [429, 502, 503, 504], true);
+    }
+
+    /**
      * The Server's suggested wait for an untyped outage, in whole seconds,
      * capped at 60: the body's `retry_after_seconds`, else a `Retry-After`
      * header as delta-seconds or an HTTP-date (read against $now, Unix
