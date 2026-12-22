@@ -644,10 +644,10 @@ $context->activity('order.notify', [$orderId]);
   Write that cleanup without one, for example with activity timeouts.
 - Run cancellation (`requestCancellation()`) still reaches every unshielded
   scope. Scopes belong to one run: a continued run starts with none.
-- Local activities cannot join a scope, and once a workflow has opened a scope, the
-  worker refuses every later local activity in that run with
-  `cancellation_scope_local_activity_not_supported`. Run them before the first scope,
-  or use activities.
+- **Don't use local activities and cancellation scopes in the same workflow**, in either
+  order. The run gets stuck with `cancellation_scope_local_activity_not_supported`. If
+  a scope comes directly after a local activity, the local activity runs again on every
+  attempt, so a payment in it would be sent several times. Use a normal activity instead.
 - Cancel a scope only once if the workflow then opens another scope without an
   activity, a timer or another wait in between. After a second `cancel()`, the worker
   fails such a task with `cancellation_scope_repeated_request`.
@@ -661,9 +661,14 @@ $context->activity('order.notify', [$orderId]);
 - An update handler can cancel a scope; a query handler cannot. See below.
 
 Scopes need a worker with `enableCooperativeCancellation: true` and a Server
-that advertises `server_capabilities.cancellation_scopes` version 1. Without
-it, the workflow task fails with `cancellation_scope_execution_not_supported`
-and nothing is recorded, so the run continues once the Server is upgraded.
+that advertises `server_capabilities.cancellation_scopes` version 1.
+
+**Set up every worker of the queue first.** Before you deploy a workflow with cancellation
+scopes, give all workers on its task queue the same settings, with
+`enableCooperativeCancellation: true`. If a worker that can't run scopes takes the task that
+opens one, the workflow can get an error there, although nothing failed. A saga then runs
+its compensation, and an error handler takes its error path. A Server without scope support
+has the same effect.
 
 ### Condition waits in a scope
 
@@ -797,6 +802,13 @@ The activity history is the durable compensation record. On replay the
 workflow recreates the same registrations, consumes any compensation activity
 that already completed, and resumes at the next reverse-order step. Keep the
 forward decision order and each compensation type stable while a run is open.
+
+Use version 3.65.1 or later. From 3.38.0 to 3.65.0, a saga could compensate although nothing
+had failed, when a local activity or a cancellation scope came after an activity. The
+[3.65.1 release notes](https://github.com/durable-workflow/sdk-php/releases/tag/3.65.1) say how to
+find affected runs and what to check. If you use scopes in a saga, open them inside
+`saga()->run()`, and
+[set up every worker of the queue first](#cancel-part-of-a-workflow-with-a-scope).
 
 `Saga::run()` compensates `ActivityFailed`, cancellation thrown by
 `throwIfCancellationRequested()`, and other escaping failures. Successful

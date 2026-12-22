@@ -6,6 +6,101 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.65.1] - 2026-12-22
+
+**Upgrade if a workflow calls `localActivity()`, `cancellationScope()` or
+`continueAsNew()` with a `targetBuild` after an activity.** From 3.38.0 to 3.65.0, such a
+workflow could run its compensation although nothing had failed (#826).
+
+- **What happened:** directly after an activity, such a call threw an error into the
+  workflow. A saga then ran its compensation, for example a refund. A workflow
+  with its own `catch (Throwable)` went into its error path. Without either of them,
+  nothing went wrong.
+- **Affected versions:** 3.38.0 to 3.65.0 with default settings, and 3.12.0 to 3.37.0 only
+  with `enableActivityContinuation: true`.
+- **Find stuck runs:** most sagas are stuck afterwards. The run stays `waiting`, and the
+  worker logs `worker.handler_failed` with "Recorded activity detail changed from
+  *compensation* to local:*activity*" or "Authored scope opening, parent or shielding
+  changed".
+- **Find completed runs:** a workflow that caught the error itself can have completed,
+  without a log entry. In its history, the compensation or error path is
+  scheduled directly after an `ActivityCompleted`, and nothing failed or was
+  cancelled before it.
+- **What to do with them:** check what the compensation did, for example whether a refund
+  was sent. With several compensations, some may have run and others not. Then
+  terminate a stuck run, and start the workflow again if the work is still needed. 3.65.1
+  doesn't continue such a run, because its history has steps that should
+  never have happened.
+- **If you can't upgrade yet:** set `enableActivityContinuation: false` on the worker, in
+  Laravel `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION=false`, in Symfony
+  `activity_continuation: false` under `durable_workflow.worker`. This protects
+  runs from then on.
+
+**Two related problems aren't fixed in this release:**
+
+- **Don't use local activities and cancellation scopes in the same workflow.** The run gets
+  stuck (#829). If the scope comes directly after the local activity, **the local activity
+  runs again on every attempt**, so a payment in it would be sent several times
+  (durable-workflow/server#2101). Use a normal activity instead.
+- **A saga also compensates when a worker refuses one of its steps** (#828). This can hit a
+  workflow that works: a worker without `enableCooperativeCancellation: true`, for example in a
+  rolling deployment, takes over a run and refuses its next `cancellationScope()`. The saga
+  then compensates, and the run is stuck. **Give all workers of a task queue the same settings, and
+  turn cooperative cancellation on everywhere before you deploy a workflow with
+  scopes.** The setting for activity continuations doesn't help here. A run whose scope is
+  already open isn't affected: it waits until a worker with the setting takes it.
+
+### Fixed
+
+- The worker no longer sends the steps of a wrong path after an activity (#826), as described
+  above.
+- A workflow can cancel a scope that it opened inside `cancellationShield()` (#814).
+  The shield held that request back too, so the wait in the scope went on until it
+  ended by itself. The shield still holds back everything from outside: the run's
+  cancellation and that of a scope around it.
+- A workflow that waits for a condition inside a shield no longer gets stuck when its
+  run is cancelled (#815). The worker tried to open the wait again, and the Server
+  refuses that after a cancellation request
+  (`cancellation_cleanup_command_not_available`). One case still needs a newer Server:
+  a wait in a scope, in `all()` or in `select()` that a signal wakes while its
+  condition stays false (durable-workflow/server#2099).
+- After a scope's cancellation arrived, the code in that scope can record a side effect,
+  a version marker, a memo or search attributes (#819). The worker refused them, so the
+  task failed on every attempt.
+- When a run is cancelled while a worker delivers a scope's cancellation, the same task
+  now delivers both (#820). Before, that task failed once and the next one went on.
+- A workflow can cancel a scope and then open another one in the same workflow task
+  (#823). Every attempt of that task failed, so the run was stuck. If the scope already
+  had a cancellation request, the task still fails, now with
+  `cancellation_scope_repeated_request`: remove the second `cancel()`.
+- When the Server doesn't answer in time while a scope is opened or its cancellation is
+  delivered, the worker's error says so (#821). The task fails after about five seconds,
+  and the next attempt continues. No step is lost, as long as the Server is back
+  before the scope's cleanup time is over.
+
+**Upgrading:**
+
+- Replace all workers of a task queue. Once a 3.65.1 worker has opened a scope inside a
+  shield, an older worker refuses that run as nondeterministic.
+- **Runs that are stuck in a condition wait continue** with the first task on a 3.65.1
+  worker, until the run's cleanup time is over. They need no repair.
+- **Runs that wait in a scope inside a shield** although the scope was cancelled get the
+  cancellation when something wakes them, for example a signal or the end of the wait. This works
+  until the scope's cleanup time is over, which is 30 seconds after the request by default.
+  After that, the run goes on without the cancellation, as with earlier workers.
+- **Runs that failed on such a record in a cancelled scope continue** with their next
+  attempt on a 3.65.1 worker. If the workflow caught the refusal and went on, it gets the
+  same refusal when it replays, so its history still fits.
+- **Runs that are stuck because they cancelled a scope and opened another one continue**
+  with their next attempt on a 3.65.1 worker. They need no repair.
+
+**Known issue:**
+
+- When a scope is cancelled, a saga inside it can't run its compensations. The worker
+  refuses them, and the run is stuck (durable-workflow/.github#916). Open the scope
+  inside `saga()->run()` instead of the saga inside the scope. The compensations then
+  run after the scope has ended. Tested on Server 3.74.0.
+
 ## [3.65.0] - 2026-12-22
 
 ### Added
@@ -3532,7 +3627,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.65.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.65.1...HEAD
+[3.65.1]: https://github.com/durable-workflow/sdk-php/compare/3.65.0...3.65.1
 [3.65.0]: https://github.com/durable-workflow/sdk-php/compare/3.64.2...3.65.0
 [3.64.2]: https://github.com/durable-workflow/sdk-php/compare/3.64.1...3.64.2
 [3.64.1]: https://github.com/durable-workflow/sdk-php/compare/3.64.0...3.64.1
