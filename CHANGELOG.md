@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.65.0] - 2026-12-22
+
 ### Added
 
 - A worker can stop by itself, so that a supervisor starts a fresh process: after a
@@ -57,6 +59,24 @@ project follows [Semantic Versioning](https://semver.org/).
   child process shares with the worker.
 - A cancelled workflow that cleans up and throws `WorkflowCancelled` again is logged
   as `info`, no longer as `error`. The entry is still `worker.handler_failed`.
+
+### Known issues
+
+These faults of cancellation scopes are in earlier releases too. Their fixes are planned
+for 3.65.1.
+
+- A run gets stuck when its workflow cancels a scope and then opens another one in the
+  same workflow task (#823). Run an activity between the two.
+- After a scope's cancellation arrived, the code in that scope can't record a side
+  effect, a version marker, a memo or search attributes: the task fails on every
+  attempt (#819). Do that after the scope ended.
+- A cancelled run gets stuck when it waits for a condition inside
+  `cancellationShield()` (#815). End it with `terminateWorkflow()`.
+- A scope that is opened inside `cancellationShield()` doesn't get its own
+  cancellation (#814). The wait in it goes on until it ends by itself.
+- If a whole run is cancelled while a scope's cancellation is being delivered (#820), or
+  if the Server needs more than about five seconds for that delivery (#821), one
+  workflow task fails. The next attempt goes on.
 
 ## [3.64.2] - 2026-12-22
 
@@ -3512,7 +3532,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.64.2...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.65.0...HEAD
+[3.65.0]: https://github.com/durable-workflow/sdk-php/compare/3.64.2...3.65.0
 [3.64.2]: https://github.com/durable-workflow/sdk-php/compare/3.64.1...3.64.2
 [3.64.1]: https://github.com/durable-workflow/sdk-php/compare/3.64.0...3.64.1
 [3.64.0]: https://github.com/durable-workflow/sdk-php/compare/3.63.3...3.64.0
