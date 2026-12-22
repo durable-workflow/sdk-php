@@ -209,34 +209,37 @@ final class CommittedCancellationScopeReplayTest extends TestCase
         $captured->remaining();
     }
 
+    /** A step in a shield leaves the cancelled scope and belongs to the enclosing one, which isn't cancelled (durable-workflow/.github#916). */
     #[DataProvider('newScopedEffects')]
-    public function test_delivery_and_shield_do_not_grant_new_scoped_effect_authority(string $operation): void
+    public function test_a_shielded_step_after_the_delivery_belongs_to_the_enclosing_scope(string $operation, ?string $type): void
     {
-        $entered = false;
-        try {
-            $this->replay(static fn (WorkflowContext $workflow) => $workflow->cancellationScope(static fn () =>
-                $workflow->cancellationScope(static function () use ($workflow, $operation, &$entered): void {
-                    try { $workflow->sleep(10); } catch (WorkflowCancelled) {
-                        $workflow->cancellationShield(static function () use ($workflow, $operation, &$entered): void {
-                            match ($operation) {
-                                'activity' => $workflow->activity('unqualified-cleanup'),
-                                'child' => $workflow->childWorkflow('unqualified-child'),
-                                'scope' => $workflow->cancellationScope(static function () use (&$entered): void { $entered = true; }),
-                                'continuation' => $workflow->continueAsNew([]),
-                            };
-                        });
-                    }
-                })), self::fixture());
-            self::fail('Committed delivery cannot authorize new scoped work.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringContainsString('cancellation_scope_cleanup_authority_missing', $error->getMessage());
-            self::assertFalse($entered);
+        $fixture = self::fixture();
+        $openings = array_values(array_filter($fixture['history'], static fn (array $event): bool => $event['event_type'] === 'CancellationScopeOpened'));
+        $outer = $openings[0]['payload']['scope_id'];
+
+        $result = $this->replay(static fn (WorkflowContext $workflow) => $workflow->cancellationScope(static fn () =>
+            $workflow->cancellationScope(static function () use ($workflow, $operation): void {
+                try { $workflow->sleep(10); } catch (WorkflowCancelled) {
+                    $workflow->cancellationShield(static fn () => match ($operation) {
+                        'activity' => $workflow->activity('cleanup'),
+                        'child' => $workflow->childWorkflow('cleanup-child'),
+                        'scope' => $workflow->cancellationScope(static fn () => null),
+                        'continuation' => $workflow->continueAsNew([]),
+                    });
+                }
+            })), $fixture);
+
+        self::assertSame($type === null ? [] : [$type], array_column($result->commands, 'type'));
+        if ($operation === 'scope') {
+            self::assertSame($outer, $result->cancellationScopeOpening?->parentScopeId);
+        } elseif ($operation !== 'continuation') {
+            self::assertSame($outer, $result->commands[0]['cancellation_scope_id']);
         }
     }
 
     public static function newScopedEffects(): array
     {
-        return array_map(static fn (string $operation): array => [$operation], ['activity', 'child', 'scope', 'continuation']);
+        return [['activity', 'schedule_activity'], ['child', 'start_child_workflow'], ['scope', null], ['continuation', 'continue_as_new']];
     }
 
     #[DataProvider('malformedHistory')]

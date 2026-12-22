@@ -118,6 +118,9 @@ final class Replayer
     /** @var Fiber<mixed, mixed, mixed, mixed>|null */
     private ?Fiber $lastExecution = null;
 
+    /** @var ?\WeakReference<WorkflowContext> weak, so that a finished run doesn't stay in memory (sdk-php#795) */
+    private ?\WeakReference $replayedContext = null;
+
     public function __construct(
         private readonly PayloadCodec $codec,
         private readonly ?PayloadProtection $payloadProtection = null,
@@ -482,6 +485,7 @@ final class Replayer
                 HistoryBudget::fromTask($task, $history),
             );
 
+            $this->replayedContext = \WeakReference::create($context);
             $context->bindReplayObservation($replaying, $this->collectWorkflowLog(...), [
                 'namespace' => $this->workflowLogNamespace,
                 'workflow_type' => isset($task['workflow_type']) ? (string) $task['workflow_type'] : null,
@@ -538,6 +542,15 @@ final class Replayer
                     $consumedConditionTail = null;
                 }
                 $recordedStep = $steps[$stepCursor] ?? null;
+                if ($suspended instanceof RefusedStep) {
+                    if ($suspended->unlessRecorded === '' || ($recordedStep['shape'] ?? null) !== 'activity' || $recordedStep['sequence'] !== $nextSequence
+                        || $recordedStep['detail'] !== 'local:'.$suspended->unlessRecorded) {
+                        throw $suspended->refusal;
+                    }
+                    // This local activity ran before the workflow opened a scope. No step lies in between, so the clock stays.
+                    $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke(static fn (): mixed => $execution->resume()));
+                    continue;
+                }
                 if ($passedCondition !== null && $passedCondition['step']['sequence'] !== ($recordedStep['sequence'] ?? null)) {
                     $passedCondition = null;
                 }
@@ -3905,6 +3918,9 @@ final class Replayer
      */
     private function resumeExecution(Fiber $execution, BusinessReplayClock $clock, mixed $value, ?array $step = null): mixed
     {
+        if ($step !== null) {
+            $this->replayedContext?->get()?->passedRecordedStep();
+        }
         $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         $clock->consume($step);
 
@@ -4430,11 +4446,9 @@ final class Replayer
         if ($step['value'] instanceof ServiceOperationHistory) {
             $step['value']->assertIntent($command);
         }
-        if (($command->attributes['cancellation_cleanup'] ?? null) != ($step['cancellation_cleanup'] ?? null)) {
-            throw new NonDeterministicWorkflow('Cleanup timer changed its original delivery or shielding.', $step['sequence'],
-                reason: 'cancellation_scope_cleanup_authority_mismatch');
-        }
-        if (($command->attributes['cancellation_scope_id'] ?? 'root') !== ($step['cancellation_scope_id'] ?? 'root')) {
+        // Workers before 3.65.2 kept a shielded timer in the cancelled scope. It may stay there.
+        if (!isset($step['cancellation_cleanup'])
+            && ($command->attributes['cancellation_scope_id'] ?? 'root') !== ($step['cancellation_scope_id'] ?? 'root')) {
             throw new NonDeterministicWorkflow('Authored operation cancellation scope changed.', $step['sequence'],
                 reason: 'cancellation_scope_membership_changed');
         }
