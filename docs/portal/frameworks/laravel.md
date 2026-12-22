@@ -667,7 +667,17 @@ final class InvoiceCloseController
 
 The injected client and the `DurableWorkflow` facade also provide
 `query($workflowId, $name, $arguments)`, `update($workflowId, $name, $arguments)`,
-and `cancel($workflowId, $reason)`. Use `workflow($workflowId)` to get a handle
+and two ways to cancel a run:
+
+- `requestCancellation($workflowId, $reason, $cleanupTimeoutSeconds)` lets the
+  workflow [clean up first](/build/workers/#let-a-cancelled-workflow-clean-up), if
+  its workers have cooperative cancellation turned on.
+- `cancel($workflowId, $reason)` closes the run at once, without its cleanup.
+
+In a test with the fake, `assertCancellationRequested($workflowId, withCleanup: true)`
+checks that your code used the first one.
+
+Use `workflow($workflowId)` to get a handle
 for result or history operations. Pass the optional run ID to obtain a handle
 whose explicit selected-run methods address that run.
 

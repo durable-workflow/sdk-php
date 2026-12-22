@@ -625,6 +625,14 @@ $context->activity('order.notify', [$orderId]);
 - Scopes nest. A request reaches unshielded inner scopes. Pass
   `shieldParent: true` to keep a scope out of its parent's cancellation and the
   run's, for example for cleanup.
+- `cancellationShield()` inside a scope holds the scope's cancellation back until
+  the shield ends. **Give the scope a cleanup time that is longer than the shield
+  can take:** `$scope->cancel($reason, cleanupTimeoutSeconds: 600)`. The time counts
+  from the request, and the default is only 30 seconds. On Server 3.75.0 and
+  earlier, a run whose shield takes longer gets stuck. The worker then logs
+  `worker.handler_failed` with "Scope delivery authority could not be proved on
+  the original claim" for every attempt. End such a run with
+  `terminateWorkflow()`; its remaining cleanup doesn't run.
 - Run cancellation (`requestCancellation()`) still reaches every unshielded
   scope. Scopes belong to one run: a continued run starts with none.
 - Local activities cannot join a scope. Create them outside the scope.

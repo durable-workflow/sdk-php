@@ -742,6 +742,14 @@ if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
     $fake->assertQueryRequested($id, 'status', []);
     $fake->assertUpdateRequested($id, 'revise', ['new-date']);
     $fake->assertCancellationRequested($id, 'reopened');
+    // Published SDKs before 3.65.0 don't have this call.
+    if ((new ReflectionClass($fake))->hasMethod('requestCancellation')) {
+        $order = DurableWorkflowFacade::start('billing.close_invoice', workflowId: 'invoice-cleanup');
+        $order->requestCancellation('reopened', cleanupTimeoutSeconds: 60);
+        DurableWorkflowFacade::requestCancellation('invoice-cleanup-2', 'reopened');
+        $fake->assertCancellationRequested('invoice-cleanup', withCleanup: true);
+        $fake->assertCancellationRequested('invoice-cleanup-2', withCleanup: true);
+    }
 }
 
 // The installed compatibility probe also runs against published SDKs that predate the worker ID option.

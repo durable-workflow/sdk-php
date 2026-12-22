@@ -1915,7 +1915,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * Close the run at once, without its cleanup. To let the workflow clean up first, use requestWorkflowCancellation().
+     *
+     * @return array<string, mixed>
+     */
     public function cancelWorkflow(string $workflowId, ?string $reason = null, ?string $runId = null): array
     {
         return $this->control(
@@ -1942,7 +1946,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * Request bounded workflow-authored cleanup on a capable runtime.
+     * Cancel a run and let its workflow clean up first. Needs workers with cooperative cancellation;
+     * without them the run closes when the cleanup time is over.
      * Repeated requests retain the Server's original identity and deadline.
      *
      * @return array<string, mixed>

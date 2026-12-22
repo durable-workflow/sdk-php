@@ -29,6 +29,14 @@ project follows [Semantic Versioning](https://semver.org/).
   its own database connections, and in Laravel its own Redis connections. The new event
   `DurableWorkflow\Bridge\Event\ActivityProcessStarted` lets you replace other
   connections there.
+- `requestCancellation()`, the call that lets a cancelled workflow clean up, is easier
+  to find (#812). Editors and static analysis see it on `WorkflowHandleInterface`,
+  the Laravel client and the `DurableWorkflow` facade, and the handle and fakes for
+  tests support it. `cancel()` closes a run at once, without its cleanup, and its doc
+  text now says so. The interfaces only document the new method, so your own
+  implementations keep working. The next major release will declare it.
+- In tests, `assertCancellationRequested()` accepts `withCleanup: true` or `false` to
+  tell the two calls apart.
 - `Worker::create()` accepts `enableCooperativeCancellation`, as the constructor
   already did.
 
