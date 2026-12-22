@@ -301,6 +301,13 @@ final class ReplayRegressionFixture
 
             return $commands;
         }
+        if ($workflowType === CancelledScopeStepScenario::WORKFLOW) {
+            $commands = CancelledScopeStepScenario::replay(CancelledScopeStepScenario::saga(...), $history, $input, ['workflow_type' => $workflowType, ...$workflow['task']])->commands;
+            self::assertMatches($fixture['expected'], ['command_sequence' => array_map(static fn (array $command): array =>
+                array_intersect_key($command, ['type' => 1, 'activity_type' => 1, 'cancellation_scope_id' => 1]), $commands)], "{$identity}.expected");
+
+            return $commands;
+        }
         if ($workflowType === NativeShieldedScopeScenario::WORKFLOW) {
             $commands = NativeShieldedScopeScenario::replay($history, $input, ['workflow_type' => $workflowType, ...$workflow['task']]);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");

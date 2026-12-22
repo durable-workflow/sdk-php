@@ -222,7 +222,7 @@ final class WorkflowContext
     ): ServiceOperationResult {
         $this->assertActiveFiber();
         if ($this->isCapturing() || $this->cancellationScopeId !== 'root') {
-            throw new WorkflowClaimAborted('service_operation_authoring_not_supported: call sequentially outside cancellation scopes and operation groups.');
+            $this->refuse(new WorkflowClaimAborted('service_operation_authoring_not_supported: call sequentially outside cancellation scopes and operation groups.'));
         }
         $options = $options instanceof ServiceOperationOptions ? $options->toArray() : $options;
         $ordinal = $this->serviceOperationOrdinal++;
@@ -235,7 +235,7 @@ final class WorkflowContext
             $options,
         ));
         if (!$result instanceof ServiceOperationResult) {
-            throw new WorkflowClaimAborted('service_operation_result_missing: the original call has no recorded outcome.');
+            $this->refuse(new WorkflowClaimAborted('service_operation_result_missing: the original call has no recorded outcome.'));
         }
 
         return $result;
@@ -275,8 +275,8 @@ final class WorkflowContext
      */
     private ?array $pendingScopeCancellation = null;
 
-    /** @var array<string, array<string, string>> Original delivery snapshots, never renewed budgets. */
-    private array $deliveredScopeCleanup = [];
+    /** How many steps ended at once in a cancelled scope since the last recorded step. */
+    private int $endedSteps = 0;
 
     private ?CancellationReplayClock $cancellationReplayClock = null;
 
@@ -372,24 +372,22 @@ final class WorkflowContext
         $this->assertActiveFiber();
         $this->leaveToTheTask();
         if (!$this->allowCancellationScopeAuthoring) {
-            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need a Server that '
-                .'advertises cancellation_scopes version 1 and a worker that enables cooperative cancellation.');
+            $this->refuse(new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need a Server that '
+                .'advertises cancellation_scopes version 1 and a worker that enables cooperative cancellation.'));
         }
         $this->raisePendingScopeCancellation();
-        if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId])) {
-            throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new scope.');
-        }
         if ($this->isCapturing()) {
-            throw new WorkflowClaimAborted('cancellation_scope_opening_inside_group_not_supported: open the scope before capturing its operations.');
+            $this->refuse(new WorkflowClaimAborted('cancellation_scope_opening_inside_group_not_supported: open the scope before capturing its operations.'));
         }
-        $parent = $this->cancellationScopeId;
+        $author = $this->cancellationScopeId;
+        $parent = $this->stepScope();
         $scopeId = $this->suspend(new WorkflowCommand('open_cancellation_scope', 'cancellation_scope', [
             'parent_scope_id' => $parent, 'shield_parent' => $shieldParent || $this->isShieldedFrom($parent),
             // Only the call's own argument must match history: earlier workers recorded it without the shield around it.
             'authored_shield_parent' => $shieldParent,
         ]));
         if (!is_string($scopeId) || $scopeId === '' || $scopeId === 'root') {
-            throw new WorkflowClaimAborted('Scope body requires its original canonical opening identity.');
+            $this->refuse(new WorkflowClaimAborted('Scope body requires its original canonical opening identity.'));
         }
         $this->cancellationScopeId = $scopeId;
         $this->hasAuthoredCancellationScopes = true;
@@ -397,7 +395,7 @@ final class WorkflowContext
         try {
             return $body(new CancellationScope($this, $scopeId, $parent, $shieldParent));
         } finally {
-            $this->cancellationScopeId = $parent;
+            $this->cancellationScopeId = $author;
             unset($this->scopeShieldDepths[$scopeId]);
         }
     }
@@ -410,8 +408,8 @@ final class WorkflowContext
             throw new LogicException('A cancellation scope can only be cancelled by the workflow execution that opened it.');
         }
         if ($this->cancellationScopeCapability === null) {
-            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancelling a scope needs a Server that '
-                .'advertises cancellation_scopes version 1.');
+            $this->refuse(new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancelling a scope needs a Server that '
+                .'advertises cancellation_scopes version 1.'));
         }
         if ($this->isCapturing()) {
             throw new LogicException('CancellationScope::cancel() cannot run inside an all(), parallel() or select() group.');
@@ -584,20 +582,26 @@ final class WorkflowContext
     {
         $this->assertActiveFiber();
         $this->leaveToTheTask();
+        if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isShieldedFrom($this->cancellationScopeId)) {
+            $this->stepScope();
+        }
         $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
             || ($this->cancellationScopeId === 'root' && $this->deliveredCancellationContext !== null);
         if ($this->hasAuthoredCancellationScopes && (!$this->prepareLocalActivities
             || ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId)
                 : (!$this->allowScopedPreparedLocalActivities || $this->isCapturing())))) {
-            throw new WorkflowClaimAborted('cancellation_scope_local_activity_not_supported: this PHP worker has not qualified selective callback supervision.');
+            // A local activity from before the first scope is only replayed. It needs no supervision.
+            WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
+                'cancellation_scope_local_activity_not_supported: this PHP worker has not qualified selective callback supervision.',
+            ), $activityType));
         }
         if ($this->prepareLocalActivities && $this->isCapturing() && !$this->prepareLocalActivityGroups) {
-            throw new WorkflowClaimAborted(
+            $this->refuse(new WorkflowClaimAborted(
                 'prepared_local_parallel_admission_unavailable: the installed prepared-local contract cannot atomically admit this group.',
-            );
+            ));
         }
         if ($this->localActivityExecutor === null) {
-            throw new LogicException('This worker explicitly refuses local activity execution.');
+            $this->refuse(new WorkflowClaimAborted('This worker explicitly refuses local activity execution.'));
         }
         foreach (['connection', 'queue', 'worker_session', 'schedule_to_start_timeout'] as $field) {
             if (array_key_exists($field, $options)) {
@@ -615,9 +619,9 @@ final class WorkflowContext
         $command = $this->withCancellationScope($command);
         if (array_key_exists('cancellation_policy', $command->attributes)
             && !in_array($command->attributes['cancellation_policy'], $this->localActivityCancellationPolicies, true)) {
-            throw new WorkflowClaimAborted('prepared_local_activity_cancellation_policy_not_supported: requested '.$command->attributes['cancellation_policy']
+            $this->refuse(new WorkflowClaimAborted('prepared_local_activity_cancellation_policy_not_supported: requested '.$command->attributes['cancellation_policy']
                 .', installed policies '.($this->localActivityCancellationPolicies === [] ? 'none' : implode(', ', $this->localActivityCancellationPolicies))
-                .'. A negotiated original claim requires prepared_local_activity_cancellation_policies.');
+                .'. A negotiated original claim requires prepared_local_activity_cancellation_policies.'));
         }
         if ($this->prepareLocalActivities && $this->isCapturing()) {
             $operation = new DeferredWorkflowOperation($command->preparePayloads($this->codec));
@@ -1031,7 +1035,7 @@ final class WorkflowContext
         $this->assertActiveFiber();
         if ($targetBuild !== null && !$this->allowContinueAsNewTargetBuild) {
             $this->leaveToTheTask();
-            throw new WorkflowClaimDeferred('unsupported_target_build: the Server did not advertise continue-as-new build selection for this worker session.');
+            $this->refuse(new WorkflowClaimDeferred('unsupported_target_build: the Server did not advertise continue-as-new build selection for this worker session.'));
         }
 
         $this->suspend(WorkflowCommand::continueAsNew($arguments, $workflowType, $taskQueue, $targetBuild));
@@ -1176,7 +1180,6 @@ final class WorkflowContext
                 || !$ancestor instanceof ScopedCancellationContext || $snapshot['request_id'] !== $ancestor->requestId) {
                 throw new LogicException('Committed subtree delivery requires its original cleanup snapshot.');
             }
-            $this->deliveredScopeCleanup[$scopeId] = $snapshot;
             $contexts[$scopeId] = $context->withReplayClock($clock, new DateTimeImmutable($snapshot['authority_deadline_at']));
         }
         $error = $this->deliveredCancellation($active->requestId, $contexts[$active->scopeId]);
@@ -1541,43 +1544,86 @@ final class WorkflowContext
         unset($messages);
     }
 
+    /** End the task at a step that this worker can't do, without showing the workflow an error. See RefusedStep. */
+    private function refuse(WorkflowClaimAborted $refusal): never
+    {
+        $this->assertActiveFiber();
+        WorkflowFiberSuspension::suspend(new RefusedStep($refusal));
+
+        throw new LogicException('A refused step cannot return to the workflow.');
+    }
+
     private function suspend(WorkflowCommand|ParallelWorkflowCommand $command): mixed
     {
         $this->assertActiveFiber();
         $this->raisePendingScopeCancellation();
-        if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
+        $author = $this->cancellationScopeId;
+        if (isset($this->deliveredScopeCancellations[$author])
             && !($command instanceof WorkflowCommand && ($this->isScopeCleanup($command) || self::belongsToNoScope($command)))) {
-            throw self::refusedInDeliveredScope();
+            $scope = $this->stepScope();
         }
 
         if ($command instanceof WorkflowCommand) {
             $command->preparePayloads($this->codec);
         }
 
-        return WorkflowFiberSuspension::suspend($command);
+        $this->cancellationScopeId = $scope ?? $author;
+        try {
+            return WorkflowFiberSuspension::suspend($command);
+        } finally {
+            $this->cancellationScopeId = $author;
+        }
+    }
+
+    /**
+     * The scope that the next step belongs to. In a scope whose cancellation the workflow already received, a step
+     * ends with that cancellation. A step in a shield that began inside the scope belongs to the nearest enclosing
+     * scope that isn't cancelled, or to the run (durable-workflow/.github#916).
+     */
+    private function stepScope(): string
+    {
+        $scope = $this->cancellationScopeId;
+        $delivered = $this->deliveredScopeCancellations[$scope] ?? null;
+        if ($delivered === null) {
+            return $scope;
+        }
+        if (!$this->isShieldedFrom($scope)) {
+            if (++$this->endedSteps > 1000) {
+                $this->refuse(new WorkflowClaimAborted("cancelled_scope_step_limit: the workflow started more than 1,000 steps in cancellation scope {$scope} "
+                    .'after its cancellation. Let the scope end, or start the cleanup in cancellationShield().'));
+            }
+            throw WorkflowCancelled::forContext($delivered->requestId, $delivered);
+        }
+        foreach (array_reverse(array_keys($this->scopeShieldDepths)) as $enclosing) {
+            if (!isset($this->deliveredScopeCancellations[$enclosing])) {
+                return (string) $enclosing;
+            }
+        }
+
+        return 'root';
+    }
+
+    /** @internal The workflow got past a recorded step, so it isn't caught in a loop of steps that end at once. */
+    public function passedRecordedStep(): void
+    {
+        $this->endedSteps = 0;
     }
 
     private function withCancellationScope(WorkflowCommand $command): WorkflowCommand
     {
         $this->raisePendingScopeCancellation();
-        if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isScopeCleanup($command)) {
-            throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new operation.');
-        }
         if (array_key_exists('cancellation_scope_id', $command->attributes)) {
             throw new \InvalidArgumentException('Operation scope membership is assigned by the workflow authoring boundary.');
         }
-        if ($this->cancellationScopeId !== 'root' && !$this->isScopeCleanup($command)) {
+        $scope = $this->cancellationScopeId;
+        if (!$this->isScopeCleanup($command)) {
+            $scope = $this->stepScope();
+        }
+        if ($scope !== 'root' && !$this->isScopeCleanup($command)) {
             $this->assertScopeMemberSupported($command);
         }
-        if ($command->type === 'start_timer' && isset($this->deliveredScopeCancellations[$this->cancellationScopeId])) {
-            $snapshot = $this->deliveredScopeCleanup[$this->cancellationScopeId]
-                ?? throw new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: cleanup timer requires its original delivery.');
-            $command = $command->withAttributes(['cancellation_cleanup' => array_intersect_key($snapshot,
-                array_flip(['scope_id', 'request_id', 'delivery_history_event_id']))]);
-        }
 
-        return $this->cancellationScopeId === 'root' ? $command
-            : $command->withAttributes(['cancellation_scope_id' => $this->cancellationScopeId]);
+        return $scope === 'root' ? $command : $command->withAttributes(['cancellation_scope_id' => $scope]);
     }
 
     /** Refuse, before any command is sent, an operation the Server cannot run inside a scope. */
@@ -1601,13 +1647,13 @@ final class WorkflowContext
             default => [$command->type, null, []],
         };
         if (!$capability->admitsMember($kind)) {
-            throw new WorkflowClaimAborted("cancellation_scope_{$kind}_not_supported: a {$kind} cannot join a cancellation scope. "
-                .'Start it outside the scope, before cancellationScope().');
+            $this->refuse(new WorkflowClaimAborted("cancellation_scope_{$kind}_not_supported: a {$kind} cannot join a cancellation scope. "
+                .'Start it outside the scope, before cancellationScope().'));
         }
         if ($policy !== null && !in_array($policy, $policies, true)) {
-            throw new WorkflowClaimAborted($kind === 'activity' && $policy === CancellationPolicy::Abandon->value
+            $this->refuse(new WorkflowClaimAborted($kind === 'activity' && $policy === CancellationPolicy::Abandon->value
                 ? 'cancellation_scope_activity_abandon_not_supported: an activity with the Abandon cancellation_policy cannot join a cancellation scope.'
-                : "cancellation_scope_{$kind}_policy_not_supported: the Server does not run a scoped {$kind} with the {$policy} cancellation_policy.");
+                : "cancellation_scope_{$kind}_policy_not_supported: the Server does not run a scoped {$kind} with the {$policy} cancellation_policy."));
         }
     }
 
@@ -1628,13 +1674,15 @@ final class WorkflowContext
         return in_array($command->type, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes'], true);
     }
 
+    /** A prepared local activity in a shield runs in the cancelled scope, as the Server checks it against the scope's cleanup time. */
     private function isScopeCleanup(WorkflowCommand $command): bool
     {
-        $shielded = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
-            ? $this->isShieldedFrom($this->cancellationScopeId) : $this->isCancellationShielded();
+        if (!$this->prepareLocalActivities || $command->type !== 'record_local_activity') {
+            return false;
+        }
 
-        return $shielded && ($command->type === 'start_timer'
-            || ($this->prepareLocalActivities && $command->type === 'record_local_activity'));
+        return isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
+            ? $this->isShieldedFrom($this->cancellationScopeId) : $this->isCancellationShielded();
     }
 
     private function assertActiveFiber(): void

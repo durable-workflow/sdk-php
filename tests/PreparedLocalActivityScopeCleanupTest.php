@@ -222,10 +222,10 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         return [['root', 4], ['ancestor', 4], ['delivered', 3]];
     }
 
-    public function test_unshielded_cleanup_is_refused_before_callback_admission(): void
+    public function test_unshielded_cleanup_ends_with_the_cancellation_before_callback_admission(): void
     {
         $fixture = self::fixture();
-        $this->expectException(WorkflowClaimAborted::class);
+        $this->expectException(WorkflowCancelled::class);
         self::replay(self::history($fixture, 'before'), false);
     }
 
