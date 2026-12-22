@@ -241,6 +241,6 @@ printf(
 );
 ```
 
-This SDK declares worker protocol `{{ release.workerProtocolVersion }}` and is qualified against the {{ release.serverChannel }} line. Runtime discovery is authoritative for what a particular endpoint advertises.
+This SDK declares worker protocol `{{ release.workerProtocolVersion }}` and was tested with Server {{ release.serverVersion }}. Runtime discovery is authoritative for what a particular endpoint advertises.
 
 <div class="note"><strong>Connection rule</strong><p>Keep any path prefix added by your reverse proxy. The client normalizes that boundary and appends its own API paths.</p></div>

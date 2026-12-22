@@ -11,7 +11,7 @@ use Symfony\Component\Config\Definition\Builder\NodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
 
-/** Symfony configuration schema for Server and Cloud service-mode connections. */
+/** Symfony configuration schema for connections to a Durable Workflow Server. */
 final class Configuration implements ConfigurationInterface
 {
     public function getConfigTreeBuilder(): TreeBuilder
@@ -32,7 +32,7 @@ final class Configuration implements ConfigurationInterface
         $children->scalarNode('endpoint')
             ->defaultValue('http://localhost:8080')
             ->cannotBeEmpty()
-            ->info('Self-hosted Server origin or complete Cloud runtime base URI without /api.');
+            ->info('The base URL of the Server, without /api. A path in front of it is kept.');
         $children->scalarNode('namespace')->defaultValue('default')->cannotBeEmpty();
         $children->scalarNode('task_queue')->defaultValue(ServiceConfiguration::DEFAULT_TASK_QUEUE)->cannotBeEmpty();
         $children->integerNode('poll_timeout_seconds')->defaultValue(5)->min(0)->max(60);

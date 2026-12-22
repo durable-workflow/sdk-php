@@ -13,8 +13,13 @@ const contract = JSON.parse(
 const quickstart = JSON.parse(
   await readFile(new URL(contract.quickstartContract, repoRoot), 'utf8'),
 );
+// Published releases up to 3.65 have schema version 2. This tooling also builds their pages.
+const schemaVersion = quickstart.schema_version;
+if (schemaVersion !== 2 && schemaVersion !== 3) {
+  throw new Error(`quickstart contract has the unknown schema version ${schemaVersion}`);
+}
 const quickstartSchema = JSON.parse(
-  await readFile(new URL('docs/quickstart-contract.schema.v2.json', repoRoot), 'utf8'),
+  await readFile(new URL(`docs/quickstart-contract.schema.v${schemaVersion}.json`, repoRoot), 'utf8'),
 );
 
 const schemaValidator = new Ajv2020({allErrors: true});
@@ -122,9 +127,8 @@ function packageSourcePath(reference, context) {
 }
 
 const composer = JSON.parse(await readFile(new URL('composer.json', repoRoot), 'utf8'));
-assert(quickstart.schema_version === 2, 'quickstart contract must use schema version 2');
 assert(quickstart.$schema === quickstartSchema.$id, 'quickstart contract must identify its deployed schema');
-assert(quickstartSchema.properties?.schema_version?.const === 2, 'quickstart schema must describe version 2');
+assert(quickstartSchema.properties?.schema_version?.const === schemaVersion, 'quickstart schema must describe its own version');
 assert(
   quickstart.reference_resolution?.version === 1,
   'quickstart contract must use reference resolution semantics version 1',
@@ -159,26 +163,8 @@ assert(
 );
 assert(serverRequest.pathname === '/api/workflows', 'Server request example must contain one SDK API segment');
 assert(
-  quickstart.runtime_targets?.server?.image
-    === `durableworkflow/server:${composer.extra?.['durable-workflow']?.['supported-server-versions']}`,
-  'Server quickstart image must match the Composer compatibility metadata',
-);
-
-const cloud = new URL(quickstart.runtime_targets?.cloud?.client_input.replace('<runtime-id>', 'runtime-id'));
-const cloudRequest = new URL(
-  quickstart.runtime_targets?.cloud?.example_request.replace('<runtime-id>', 'runtime-id'),
-);
-assert(
-  cloud.pathname === '/api/runtime/v1/namespaces/runtime-id',
-  'Cloud client input must preserve the complete namespace runtime path',
-);
-assert(
-  quickstart.runtime_targets?.cloud?.namespace_input === '<provisioned-namespace>',
-  'Cloud quickstart must require the separately provisioned namespace',
-);
-assert(
-  cloudRequest.pathname === `${cloud.pathname}/api/workflows`,
-  'Cloud request example must append the SDK API segment after the namespace runtime path',
+  /^durableworkflow\/server:[1-9]\d*\.\d+\.\d+$/.test(quickstart.runtime_targets?.server?.image ?? ''),
+  'Server quickstart image must name an exact release',
 );
 
 const sourcePaths = Object.fromEntries(

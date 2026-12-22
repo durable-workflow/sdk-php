@@ -27,7 +27,6 @@ if (searchResults && reference && searchForm && searchResultsBody) {
   const searchFormNextSibling = searchForm.nextSibling;
   const background = [
     document.querySelector('.phpdocumentor-header'),
-    document.querySelector('.dw-cloud-promotion'),
     ...reference.querySelectorAll(
       ':scope > .phpdocumentor-section > :not(.phpdocumentor-search-results), '
         + ':scope > .phpdocumentor-back-to-top',
