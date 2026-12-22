@@ -32,6 +32,7 @@ use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityHeartbeatResume;
 use DurableWorkflow\Worker\ActivityLeaseProcess;
+use DurableWorkflow\Worker\ActivityLeaseMaintainer;
 use DurableWorkflow\Worker\ActivityLeaseAuthority;
 use DurableWorkflow\Worker\ActivityLeaseMaintenanceException;
 use DurableWorkflow\Worker\ActivityResultKind;
@@ -139,6 +140,8 @@ final class Worker
     private const OUTAGE_ERROR_EVERY_SECONDS = 300.0;
     /** A release must land this long before the claim's grant ends. */
     private const RELEASE_MARGIN_SECONDS = 0.5;
+    /** The longest pause before asking again whether a running activity may continue. */
+    private const ACTIVITY_OBSERVATION_RETRY_SECONDS = 5.0;
     private const WORKFLOW_HISTORY_PAGE_SIZE = 500;
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
     private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
@@ -4809,13 +4812,38 @@ final class Worker
             $callbackStarted = true;
             if ($this->enableCooperativeCancellation) {
                 $nextObservation = 0.0;
-                $check = function (bool $force) use ($task, &$nextObservation): void {
+                $unanswered = 0;
+                $authorityUntil = null;
+                $check = function (bool $force) use ($task, $taskId, $attemptId, &$nextObservation, &$unanswered, &$authorityUntil): void {
                     if ($this->shutdownRequested) {
                         throw new WorkflowClaimAborted('Worker shutdown abandoned its remote activity claim.');
                     }
-                    if ($force || hrtime(true) / 1e9 >= $nextObservation) {
-                        $this->assertRemoteActivityClaimActive($task);
+                    $due = hrtime(true) / 1e9 >= $nextObservation;
+                    if ($unanswered > 0) {
+                        // The Server can't be asked, so only the lease already granted decides.
+                        $this->assertActivityLeaseLasts($authorityUntil);
+                    }
+                    if (!$due && (!$force || $unanswered > 0)) {
+                        return;
+                    }
+                    try {
+                        $authorityUntil = $this->assertRemoteActivityClaimActive($task);
                         $nextObservation = hrtime(true) / 1e9 + 1;
+                        $unanswered = 0;
+                    } catch (WorkflowClaimAborted $error) {
+                        $cause = $error->getPrevious();
+                        if ($cause === null || !TransientFailure::is($cause)) {
+                            throw $error;
+                        }
+                        // No answer is not a stop (sdk-php#773). The callback keeps running while its
+                        // lease certainly lasts, and the Server is asked again after a delay.
+                        $this->assertActivityLeaseLasts($authorityUntil);
+                        $delay = TransientFailure::delay(++$unanswered, TransientFailure::retryAfterSeconds($cause, $this->now()));
+                        $nextObservation = hrtime(true) / 1e9 + min($delay, self::ACTIVITY_OBSERVATION_RETRY_SECONDS);
+                        if ($unanswered === 1) {
+                            $this->diagnostic('worker.activity_observation_unanswered', [
+                                'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'exception' => $cause], 'warning');
+                        }
                     }
                 };
                 $result = (new CooperativeActivityExecutor($this->client->payloadCodec()))->execute(
@@ -5176,8 +5204,24 @@ final class Worker
         }
     }
 
-    /** @param array<string, mixed> $task */
-    private function assertRemoteActivityClaimActive(array $task, ?RequestBudget $budget = null): void
+    /**
+     * The activity's own lease, without asking the Server. The lease helper keeps the authoritative
+     * grant. A Server without lease renewal only has the bounds it last answered with.
+     */
+    private function assertActivityLeaseLasts(?float $until): void
+    {
+        if ($this->activityLeaseProcess !== null) {
+            $this->activityLeaseProcess->check();
+        } elseif ($until === null || $this->now() >= $until) {
+            throw new WorkflowClaimAborted('Remote activity ownership or execution deadline elapsed.');
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $task
+     * @return float Unix seconds until which the Server's answer grants this attempt.
+     */
+    private function assertRemoteActivityClaimActive(array $task, ?RequestBudget $budget = null): float
     {
         try {
             $reply = $this->client->activityTaskStatus((string) $task['task_id'],
@@ -5221,13 +5265,22 @@ final class Worker
             if ($this->now() >= min($timestamps)) {
                 throw new WorkflowClaimAborted('Remote activity ownership or execution deadline elapsed.');
             }
-            $this->heartbeatIfDue($budget);
+            try {
+                $this->heartbeatIfDue($budget);
+            } catch (ServerException $error) {
+                // The registration ended; the attempt's own status above did not (sdk-php#773).
+                if (!ActivityLeaseMaintainer::registrationSuperseded($error)) {
+                    throw $error;
+                }
+            }
             if ($this->shutdownRequested) {
                 throw new WorkflowClaimAborted('Worker shutdown abandoned its remote activity claim.');
             }
             if ($this->now() >= min($timestamps)) {
                 throw new WorkflowClaimAborted('Remote activity ownership or execution deadline elapsed.');
             }
+
+            return min($timestamps);
         } catch (WorkflowClaimAborted $error) {
             throw $error;
         } catch (Throwable $error) {

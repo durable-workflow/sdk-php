@@ -18,6 +18,8 @@ final class ActivityLeaseMaintainer
     private ?string $lostReason = null;
     private float $nextRenewal = 0;
     private float $nextPresence = 0;
+    /** The Server ended this Worker's registration while the activity ran. */
+    private bool $presenceEnded = false;
     /** Unavailable renewals since the last confirmed one. */
     private int $retryAttempt = 0;
     /** The grant this claim started with, which sizes the release reserve. */
@@ -220,8 +222,7 @@ final class ActivityLeaseMaintainer
 
     private function waitForCommand(): void
     {
-        $due = ($this->start['registered'] ?? false) === true
-            ? min($this->nextRenewal, $this->nextPresence) : $this->nextRenewal;
+        $due = $this->reportsPresence() ? min($this->nextRenewal, $this->nextPresence) : $this->nextRenewal;
         $delay = $this->lostReason === null ? max(0, min(1, $due - hrtime(true) / 1e9)) : 1;
         $read = [STDIN];
         $write = $except = null;
@@ -233,8 +234,7 @@ final class ActivityLeaseMaintainer
     /** @return array<string, mixed>|null */
     private function renewWhenDue(float $started): ?array
     {
-        $due = ($this->start['registered'] ?? false) === true
-            ? min($this->nextRenewal, $this->nextPresence) : $this->nextRenewal;
+        $due = $this->reportsPresence() ? min($this->nextRenewal, $this->nextPresence) : $this->nextRenewal;
         if ($this->lostReason !== null || $started < $due) {
             return null;
         }
@@ -309,6 +309,17 @@ final class ActivityLeaseMaintainer
         $this->scheduleRenewal();
     }
 
+    private function reportsPresence(): bool
+    {
+        return ($this->start['registered'] ?? false) === true && !$this->presenceEnded;
+    }
+
+    /** Another worker took over this Worker's workflow tasks. Its activity attempts keep their leases. */
+    public static function registrationSuperseded(Throwable $error): bool
+    {
+        return $error instanceof ServerException && $error->status === 409 && $error->reason === 'worker_registration_superseded';
+    }
+
     /** The Server answered with a refusal (4xx other than 429): it owns the outcome. */
     private static function serverRefusal(Throwable $error): bool
     {
@@ -374,12 +385,22 @@ final class ActivityLeaseMaintainer
             throw new WorkflowClaimRevoked('activity_parent_stopped', 'Original activity process has stopped.');
         }
         $identity = $this->authority->identity();
-        if (($this->start['registered'] ?? false) === true && hrtime(true) / 1e9 >= $this->nextPresence) {
-            $ack = $this->client->heartbeatWorker((string) $identity['lease_owner'],
-                ['workflow_available' => 0, 'activity_available' => 0, 'session_available' => 0], $budget ?? $this->budget(),
-                $this->start['parent_pid']);
-            if (($ack['worker_id'] ?? null) !== $identity['lease_owner'] || ($ack['acknowledged'] ?? null) !== true) {
-                throw new WorkflowClaimRevoked('activity_worker_unconfirmed', 'Original Worker presence was not acknowledged.');
+        if ($this->reportsPresence() && hrtime(true) / 1e9 >= $this->nextPresence) {
+            try {
+                $ack = $this->client->heartbeatWorker((string) $identity['lease_owner'],
+                    ['workflow_available' => 0, 'activity_available' => 0, 'session_available' => 0], $budget ?? $this->budget(),
+                    $this->start['parent_pid']);
+                if (($ack['worker_id'] ?? null) !== $identity['lease_owner'] || ($ack['acknowledged'] ?? null) !== true) {
+                    throw new WorkflowClaimRevoked('activity_worker_unconfirmed', 'Original Worker presence was not acknowledged.');
+                }
+            } catch (ServerException $error) {
+                if (!self::registrationSuperseded($error)) {
+                    throw $error;
+                }
+                // The registration is over, but this attempt and its lease are not: renewals decide
+                // those. The Worker stops at its own next request, after the activity reported
+                // (sdk-php#773).
+                $this->presenceEnded = true;
             }
             $interval = $this->start['heartbeat_interval'] ?? 10;
             $this->nextPresence = hrtime(true) / 1e9 + max(1, min(10, is_int($interval) ? $interval : 10));

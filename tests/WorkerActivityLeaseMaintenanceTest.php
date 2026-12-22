@@ -8,6 +8,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Tests\Support\ActivityGrantScenario;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Transport\Psr18Transport;
 use GuzzleHttp\Client as GuzzleClient;
@@ -470,6 +471,28 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         $state = $this->state();
         self::assertGreaterThanOrEqual(4, $state['renew_attempts'], 'Three 503s, then a jittered retry that renews.');
         self::assertGreaterThanOrEqual(1, $state['renewals'] ?? 0);
+        self::assertCount(1, $state['outcomes']);
+        self::assertArrayHasKey('result', $state['outcomes'][0]);
+    }
+
+    /** The attempt's own lease decides, so an activity longer than one lease still reports (sdk-php#773). */
+    public function testASupersededRegistrationDoesNotEndTheActivityLease(): void
+    {
+        $worker = $this->worker(['lease_seconds' => 4, 'registration_superseded' => true]);
+        (new \ReflectionProperty($worker, 'heartbeatIntervalSeconds'))->setValue($worker, 2);
+        $worker->registerActivity('slow', static function (ActivityContext $context): string {
+            usleep(6_000_000);
+            return 'kept';
+        });
+        try {
+            $worker->tick(0);
+            self::fail('The Worker itself still stops, once the activity has reported.');
+        } catch (ServerException $stopped) {
+            self::assertSame('worker_registration_superseded', $stopped->reason);
+        }
+        $state = $this->state();
+        self::assertCount(2, $this->paths($state, '/api/worker/heartbeat'), 'One from the lease helper, then the Worker\'s own.');
+        self::assertGreaterThanOrEqual(2, $state['renewals'] ?? 0);
         self::assertCount(1, $state['outcomes']);
         self::assertArrayHasKey('result', $state['outcomes'][0]);
     }

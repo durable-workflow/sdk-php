@@ -88,6 +88,114 @@ final class CooperativeRemoteActivityTest extends TestCase
         }
     }
 
+    /** A status request without an answer doesn't stop the callback (sdk-php#773). */
+    public function testAnActivityKeepsRunningWhileTheServerCannotBeReached(): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $entered = $this->directory.'/entered';
+        $pids = [];
+        $unanswered = 0;
+        $worker = $this->worker($transport, $pids);
+        $transport->observe = static function () use ($entered, &$unanswered): void {
+            if (!is_file($entered) || $unanswered === 3) { return; }
+            throw ++$unanswered === 2 ? new TransportException('Bad gateway.', status: 502)
+                : new TransportException('Connection refused.', transientConnectionFailure: true);
+        };
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
+            file_put_contents($entered, 'entered');
+            for ($until = microtime(true) + 4; microtime(true) < $until;) { usleep(50_000); }
+            return 'finished';
+        });
+        $worker->tick(0);
+        self::assertSame(3, $unanswered);
+        self::assertCount(1, $transport->completions);
+        self::assertSame('finished', (new \DurableWorkflow\Codec\AvroPayloadCodec())->decode($transport->completions[0]['result']['blob']));
+        self::assertSame([], $transport->failures);
+        self::assertSame([], $transport->aborts);
+        self::assertCount(1, array_keys($transport->events, 'worker.activity_observation_unanswered', true));
+    }
+
+    public function testACancellationIsNoticedOnceTheServerAnswersAgain(): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $entered = $this->directory.'/entered';
+        $pids = [];
+        $unanswered = 0;
+        $worker = $this->worker($transport, $pids);
+        $transport->observe = static function (RemoteOwnerTransport $transport) use ($entered, &$unanswered): void {
+            if (!is_file($entered)) { return; }
+            if (++$unanswered <= 2) { throw new TransportException('Connection refused.', transientConnectionFailure: true); }
+            $transport->status['can_continue'] = false;
+            $transport->status['cancel_requested'] = true;
+            $transport->status['reason'] = 'activity_cancelled';
+            $transport->status['cancellation_acknowledgement'] = RemoteOwnerTransport::receipt();
+        };
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): never {
+            file_put_contents($entered, 'entered');
+            sleep(60);
+            throw new RuntimeException('Late callback must not run.');
+        });
+        $started = microtime(true);
+        $worker->tick(0);
+        self::assertLessThan(10, microtime(true) - $started);
+        self::assertCount(1, $transport->acknowledgments);
+        self::assertSame([], $transport->completions);
+        foreach ($pids as $pid) { self::assertFalse(posix_kill($pid, 0)); }
+    }
+
+    /** Without an answer, the lease the Server last confirmed is all this attempt has. */
+    public function testAnUnansweredActivityStopsWhenItsLeaseEnds(): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $entered = $this->directory.'/entered';
+        $pids = [];
+        $ends = microtime(true) + 3;
+        $transport->status['lease_expires_at'] = \DateTimeImmutable::createFromFormat('U.u', sprintf('%.6F', $ends))->format('Y-m-d\TH:i:s.uP');
+        $worker = $this->worker($transport, $pids);
+        $transport->observe = static function () use ($entered): void {
+            if (is_file($entered)) { throw new TransportException('Connection refused.', transientConnectionFailure: true); }
+        };
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): never {
+            file_put_contents($entered, 'entered');
+            sleep(60);
+            throw new RuntimeException('Late callback must not run.');
+        });
+        $worker->tick(0);
+        self::assertGreaterThanOrEqual($ends, microtime(true));
+        // The report of the stopped callback may take its own five seconds.
+        self::assertLessThan($ends + 7, microtime(true));
+        self::assertSame(['Remote activity ownership or execution deadline elapsed.'], $transport->aborts);
+        self::assertSame([], $transport->completions);
+        self::assertSame([], $transport->failures);
+        foreach ($pids as $pid) { self::assertFalse(posix_kill($pid, 0)); }
+    }
+
+    /** The registration is over, but the attempt's status and lease are what decide about the activity. */
+    public function testASupersededWorkerFinishesItsRunningActivity(): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $transport->supersededHeartbeats = true;
+        $entered = $this->directory.'/entered';
+        // An hour passes once the activity runs, so a worker heartbeat is due.
+        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+            'queue', workerId: 'owner', enableCooperativeCancellation: true,
+            clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
+            file_put_contents($entered, 'entered');
+            usleep(2_500_000);
+            return 'finished';
+        });
+        try {
+            $worker->run(0);
+            self::fail('A superseded worker stops.');
+        } catch (\DurableWorkflow\Exception\ServerException $stopped) {
+            self::assertSame('worker_registration_superseded', $stopped->reason);
+        }
+        self::assertCount(1, $transport->completions);
+        self::assertSame([], $transport->failures);
+        self::assertGreaterThan(1, $transport->supersededAnswers);
+    }
+
     public static function invalidReceiptProvider(): array
     {
         return [
@@ -514,6 +622,9 @@ final class RemoteOwnerTransport implements BoundedTransport
     public ?\Closure $observe = null;
     /** @var list<\Throwable> Thrown, in order, by the next user heartbeats. */
     public array $heartbeatFaults = [];
+    /** Answer worker heartbeats as the Server does after another worker took over this worker's tasks. */
+    public bool $supersededHeartbeats = false;
+    public int $supersededAnswers = 0;
     private bool $polled = false;
 
     public function supportsBoundedRequests(): bool { return true; }
@@ -553,6 +664,11 @@ final class RemoteOwnerTransport implements BoundedTransport
             $this->userHeartbeats[] = $body;
             if ($this->heartbeatFaults !== []) { throw array_shift($this->heartbeatFaults); }
             return array_replace($this->status, ['heartbeat_recorded' => true]);
+        }
+        if ($this->supersededHeartbeats && str_ends_with($uri, '/worker/heartbeat')) {
+            ++$this->supersededAnswers;
+            $refusal = ['reason' => 'worker_registration_superseded', 'worker_id' => 'owner'];
+            throw TransportException::fromResponse(409, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR));
         }
         if (str_ends_with($uri, '/worker/heartbeat')) { return ['heartbeat_recorded' => true]; }
         if (str_ends_with($uri, '/acknowledge-cancellation')) {
