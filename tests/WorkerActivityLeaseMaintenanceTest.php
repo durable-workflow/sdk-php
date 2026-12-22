@@ -344,6 +344,19 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         return proc_get_status($this->helperHandle($worker))['pid'];
     }
 
+    /** The wait of the poll isn't part of the activity's timeout (sdk-php#798). */
+    public function testAnActivityKeepsItsWholeTimeoutAfterThePollWaited(): void
+    {
+        $worker = $this->worker(['lease_seconds' => 30, 'business_seconds' => 4.6, 'poll_wait_micros' => 1_400_000]);
+        $worker->registerActivity('slow', static function (ActivityContext $context): string {
+            usleep(3_900_000);
+
+            return 'in time';
+        });
+        self::assertTrue($worker->tick(0));
+        self::assertCount(1, $this->state()['outcomes'] ?? []);
+    }
+
     #[DataProvider('lateOutcomes')]
     public function testExpiredBusinessAuthorityFencesBothReturnAndFailure(bool $throw): void
     {

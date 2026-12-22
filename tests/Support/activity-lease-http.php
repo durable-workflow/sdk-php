@@ -10,6 +10,11 @@ $state = json_decode(stream_get_contents($handle), true, 32, JSON_THROW_ON_ERROR
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $body = json_decode(file_get_contents('php://input'), true) ?? [];
 $now = microtime(true);
+if (str_ends_with($path, '/activity-tasks/poll') && isset($state['poll_wait_micros'])) {
+    // A long poll that waits for the activity: the Server's clocks start when it hands it out.
+    usleep($state['poll_wait_micros']);
+    $now = microtime(true);
+}
 $stamp = static fn (float $value): string => (new DateTimeImmutable('@'.sprintf('%.6F', $value)))
     ->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.u\Z');
 $state['requests'][] = ['path' => $path, 'body' => $body,

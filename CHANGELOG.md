@@ -11,9 +11,13 @@ project follows [Semantic Versioning](https://semver.org/).
 - An activity gets its full timeout again when the worker's poll had waited before
   the activity arrived (#798). The worker took that wait off `start_to_close_timeout`,
   `schedule_to_close_timeout` and `heartbeat_timeout`: up to 5 seconds with the
-  default poll timeout, more with a longer one. An activity that needed most of its
-  timeout then finished, but its result wasn't sent, and the attempt timed out.
-  This affects every release since at least 3.10.0.
+  default settings, up to about 9 with a longer poll timeout.
+  - **Who is affected:** activities that need most of their timeout, or that send no
+    heartbeat for most of `heartbeat_timeout`. This goes back to at least 3.10.0.
+  - **How to recognise it:** the attempt timed out, although the activity's own log
+    says that it finished in time. The worker reports `worker.claim_aborted` with
+    `activity_execution_budget_expired` or `activity_maintenance_unavailable`.
+  - **Until you upgrade:** make these timeouts 10 seconds longer.
 
 ## [3.64.0] - 2026-12-22
 
