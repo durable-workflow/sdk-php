@@ -52,6 +52,9 @@ between two steps.
   after 10 seconds although the worker was idle. The worker waited for one kind of task
   while another one was ready (durable-workflow/server#2087). Now the two activities take 0.1
   seconds, and the update 0.2 seconds.
+- `ActivityFailed::leaseLossReason()` now goes by the reason that the Server records for a lost
+  worker, no longer by the name of a PHP class. A failure that an activity reports itself can't
+  look like a lost worker any more (durable-workflow/server#2114).
 - After a lost answer, a worker could log an error although the run went on correctly: it sent its
   workflow completion again, and the Server had already given the task to another worker. That's
   now an `info` event, `worker.claim_aborted`, without a failure report.
