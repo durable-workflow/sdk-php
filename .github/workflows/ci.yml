@@ -432,7 +432,7 @@ jobs:
             bridge_path=src/Bridge/Symfony
             compatibility_scripts=("tests/compat/${COMPAT_SCRIPT}")
           fi
-          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/run-limits.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
+          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/run-limits.php tests/compat/cooperative-cancellation.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
           php tests/compat/static-credentials.php "$consumer/vendor/autoload.php" "$COMPAT_SCRIPT"
           php "$consumer/vendor/bin/phpstan" analyse -c phpstan-framework.neon \
             --autoload-file="$consumer/vendor/autoload.php" \
@@ -594,7 +594,7 @@ jobs:
             bridge_path=src/Bridge/Symfony
             compatibility_scripts=("tests/compat/${COMPAT_SCRIPT}")
           fi
-          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/run-limits.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
+          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/run-limits.php tests/compat/cooperative-cancellation.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
           php tests/compat/static-credentials.php "$consumer/vendor/autoload.php" "$COMPAT_SCRIPT"
           php "$consumer/vendor/bin/phpstan" analyse -c phpstan-framework.neon \
             --autoload-file="$consumer/vendor/autoload.php" \
@@ -770,7 +770,7 @@ jobs:
             bridge_path=src/Bridge/Symfony
             compatibility_scripts=("tests/compat/${COMPAT_SCRIPT}")
           fi
-          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/run-limits.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
+          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/run-limits.php tests/compat/cooperative-cancellation.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
           php tests/compat/static-credentials.php "$consumer/vendor/autoload.php" "$COMPAT_SCRIPT"
           php "$consumer/vendor/bin/phpstan" analyse -c phpstan-framework.neon \
             --autoload-file="$consumer/vendor/autoload.php" \
@@ -946,7 +946,7 @@ jobs:
             bridge_path=src/Bridge/Symfony
             compatibility_scripts=("tests/compat/${COMPAT_SCRIPT}")
           fi
-          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/run-limits.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
+          compatibility_scripts+=(tests/compat/history-cache.php tests/compat/run-limits.php tests/compat/cooperative-cancellation.php tests/compat/execution-telemetry.php tests/compat/interceptors.php tests/compat/task-faults.php)
           php tests/compat/static-credentials.php "$consumer/vendor/autoload.php" "$COMPAT_SCRIPT"
           php "$consumer/vendor/bin/phpstan" analyse -c phpstan-framework.neon \
             --autoload-file="$consumer/vendor/autoload.php" \

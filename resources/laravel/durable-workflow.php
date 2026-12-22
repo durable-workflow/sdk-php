@@ -66,6 +66,9 @@ return [
             'capacity' => 100,
             'ttl_seconds' => 300, // Positive integer, at most 3600 seconds.
         ],
+        // Lets a cancelled workflow run its cleanup, and turns on cancellation scopes. Each activity
+        // then runs in a child process. Needs the pcntl and posix extensions.
+        'cooperative_cancellation' => env('DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION', false),
         // Null uses activity continuation v2 only when the Server negotiates it. True also
         // falls back to v1. False keeps the ordinary activity completion.
         'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION'),

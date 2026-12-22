@@ -62,6 +62,12 @@ The Console worker's process-local history cache defaults to 100 histories and
 exceed 3600 seconds. Cache hits still replay the workflow. Expiry, eviction and
 worker replacement fall back to authoritative history and full replay.
 
+`worker.cooperative_cancellation: true` lets a cancelled workflow run its
+cleanup. The default is `false`. Run at least two worker processes with it. Each
+activity then runs in a child process with its own Doctrine connections. Read
+[Let a cancelled workflow clean up](/build/workers/#let-a-cancelled-workflow-clean-up)
+before you turn it on.
+
 `worker.activity_continuation` selects
 [activity continuations](/build/workers/#activity-continuations). Leave it unset
 to use version 2 when the Server negotiates it, or set it to `false` to keep the

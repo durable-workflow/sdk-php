@@ -18,6 +18,7 @@ use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidWorkerDefinition;
 use DurableWorkflow\Exception\LocalActivityTimedOut;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
+use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
 use DurableWorkflow\Exception\SagaCompensationFailed;
 use DurableWorkflow\Exception\ServerException;
@@ -237,6 +238,8 @@ final class Worker
     /** True while run() polls: a fault of one claimed task then never ends the Worker (.github#881). */
     private bool $managedRun = false;
     private readonly TaskFaults $taskFaults;
+    /** @var (\Closure(): void)|null runs in each activity process before the handler */
+    private ?\Closure $activityProcessStarted = null;
     /** @var array<string, mixed> the claimed task that errors and log lines belong to */
     private array $currentTask = [];
     /** @var array<string, mixed>|null the task whose payloads the last poll read */
@@ -488,6 +491,7 @@ final class Worker
      *     negotiates it, true also falls back to v1, false keeps the ordinary activity completion.
      * @param list<string> $sessionCapabilities What this worker offers worker sessions; see the constructor.
      * @param int|null $maxConcurrentWorkerSessions The most worker sessions held at once; null sends Native's default, 10.
+     * @param bool $enableCooperativeCancellation Lets a cancelled workflow clean up; see the constructor.
      */
     public static function create(
         Client $client,
@@ -507,6 +511,7 @@ final class Worker
         ?array $supportedPatchIds = null,
         array $sessionCapabilities = [],
         ?int $maxConcurrentWorkerSessions = null,
+        bool $enableCooperativeCancellation = false,
     ): self {
         return new self(
             $client,
@@ -526,6 +531,7 @@ final class Worker
             supportedPatchIds: $supportedPatchIds,
             sessionCapabilities: $sessionCapabilities,
             maxConcurrentWorkerSessions: $maxConcurrentWorkerSessions,
+            enableCooperativeCancellation: $enableCooperativeCancellation,
         );
     }
 
@@ -644,6 +650,17 @@ final class Worker
         $this->queries[$workflowType][$queryName] = $handler;
 
         return $this;
+    }
+
+    /**
+     * @internal With cooperative cancellation, each activity runs in a child process that inherits every
+     * open socket of this one. The framework bridges give the child its own connections here.
+     *
+     * @param \Closure(): void $callback
+     */
+    public function onActivityProcess(\Closure $callback): void
+    {
+        $this->activityProcessStarted = $callback;
     }
 
     /**
@@ -7940,7 +7957,9 @@ final class Worker
             $context['saga_failure'] = $exception->diagnosticContext();
         }
 
-        $this->diagnostic('worker.handler_failed', $context, 'error');
+        // The run was cancelled and its workflow passed that on, as it should. That's no error.
+        $cancelled = $kind === 'workflow' && $exception instanceof WorkflowCancelled && $this->claimDeliveredCancellationId !== null;
+        $this->diagnostic('worker.handler_failed', $context, $cancelled ? 'info' : 'error');
     }
 
     /** @param callable(ActivityContext, mixed ...$arguments): mixed $handler
@@ -7950,6 +7969,9 @@ final class Worker
      */
     private function invokeActivity(callable $handler, ActivityContext $context, array $arguments, array $fields, bool $local = false, ?array $authorizedTask = null): mixed
     {
+        if (CooperativeActivityExecutor::isActivityProcess()) {
+            $this->activityProcessStarted?->__invoke();
+        }
         $invoke = static function (ActivityContext $activityContext, array $values) use ($handler): mixed {
             $activityType = $activityContext->activityType;
             try {

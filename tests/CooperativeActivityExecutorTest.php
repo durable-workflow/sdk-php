@@ -482,6 +482,16 @@ final class CooperativeActivityExecutorTest extends TestCase
         ));
     }
 
+    /** A destructor could close a connection that the process shares with the worker (sdk-php#768). */
+    #[\PHPUnit\Framework\Attributes\TestWith(['exit'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['fatal'])]
+    public function testAnActivityThatEndsItsProcessRunsShutdownFunctionsAndNoDestructor(string $ending): void
+    {
+        $output = shell_exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__DIR__.'/Support/activity-process-endings.php').' '.$ending);
+
+        self::assertSame("handler shutdown\nActivity IPC closed before a fenced result.\nworker ends\ndestructor\n", $output);
+    }
+
     public function testRefusalBeforeCallbackStartCannotReportAJoinedCallback(): void
     {
         $stopped = false;

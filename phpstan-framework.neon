@@ -1,3 +1,5 @@
 parameters:
     level: 6
     tmpDir: build/phpstan-framework
+    scanFiles:
+        - tests/Support/CooperativeWorkerTransport.php

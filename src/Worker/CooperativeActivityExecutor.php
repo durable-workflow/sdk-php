@@ -30,6 +30,8 @@ use Throwable;
  */
 final class CooperativeActivityExecutor
 {
+    private static bool $activityProcess = false;
+
     private const RELAY_BUFFER_BYTES = 65536;
     private const CHECK_INTERVAL_SECONDS = 0.1;
     private readonly int $maxFrameBytes;
@@ -501,7 +503,17 @@ final class CooperativeActivityExecutor
      */
     private function callback($socket, Closure $callback): never
     {
+        self::$activityProcess = true;
         $this->resetSignals();
+        // exit() and fatal errors in the handler skip stopFork() below, and PHP would then run destructors.
+        // Shutdown functions still run. This one adds itself again to come after the handler's own, and it
+        // holds the socket, because the relay kills this process once that closes.
+        register_shutdown_function(function () use ($socket): void {
+            register_shutdown_function(function () use ($socket): void {
+                fclose($socket);
+                $this->stopFork();
+            });
+        });
         $encoding = false;
         try {
             $this->requireMessage($socket, 'begin');
@@ -581,9 +593,15 @@ final class CooperativeActivityExecutor
         }
     }
 
+    /** Whether the current process was started for one activity. */
+    public static function isActivityProcess(): bool
+    {
+        return self::$activityProcess;
+    }
+
     private function stopFork(): never
     {
-        // exit() could run inherited application destructors and close its DB session.
+        // Destructors would close connections this process shares with the worker, such as its DB session.
         posix_kill(getmypid(), SIGKILL);
         throw new \LogicException('Could not stop the forked activity process.');
     }

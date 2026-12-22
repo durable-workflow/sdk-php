@@ -237,6 +237,51 @@ PHP can't catch everything. See [errors that end the process](#errors-that-end-t
 
 **Across SDKs.** PHP and Rust Workers stop on a 401 or 403 after logging it as an error. Python Workers keep retrying polls through a 401 or 403 so that credentials can be rotated without a restart, and log every refusal at error level.
 
+### Let a cancelled workflow clean up
+
+By default, a PHP worker can't process a cancellation request. The run then waits until its cleanup time is over and closes without its cleanup. Turn on cooperative cancellation on every worker of the task queue:
+
+| Worker | Setting |
+| --- | --- |
+| Plain PHP | `new Worker(..., enableCooperativeCancellation: true)` |
+| Laravel | `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION=true`, or `worker.cooperative_cancellation` in `config/durable-workflow.php` |
+| Symfony | `durable_workflow.worker.cooperative_cancellation: true` |
+
+Then ask for the cancellation with `requestCancellation()` on the workflow handle, or with `$client->requestWorkflowCancellation($workflowId)`:
+
+```php
+$client->workflowHandle($workflowId)->requestCancellation('Customer cancelled', cleanupTimeoutSeconds: 120);
+```
+
+`cancel()` on the handle, `cancelWorkflow()` on the client and `cancel()` on Laravel's `LaravelWorkflowOperationsInterface` close the run at once, without its cleanup. In Laravel and Symfony, inject `DurableWorkflow\Client` to request a cancellation.
+
+It needs the `pcntl` and `posix` extensions, so it doesn't work on Windows. It also turns on [cancellation scopes](/build/workflows-activities/).
+
+**Run at least two worker processes per task queue.** A PHP worker does one task at a time. If your only worker is busy with an activity when its run is cancelled, nobody can tell the workflow about it. The cleanup starts only when that activity ends. If the cleanup time is over first, the run closes without its cleanup. With more long activities than workers, the same happens, so keep one process free for workflow tasks.
+
+**Each activity then runs in its own child process.** That is how the worker can stop it in the middle of a query or a `sleep()`. For your handlers it means:
+
+- **Memory isn't shared back.** A static property or a cached value that an activity changes is lost when it ends.
+- **Each activity opens its own connections.** A child must not use a connection that the worker had already opened: both would read from the same socket. The Laravel bridge takes care of database and Redis connections, also when the cache or the queue uses them. The Symfony bridge takes care of Doctrine connections, except those with the `persistent` option. The worker's own connections and open transactions aren't touched.
+- **No destructor runs when the activity ends.** Close files and send buffered data before your handler returns. Shutdown functions run only after `exit()` or a fatal error.
+- **Don't call `exit()` in an activity.** The worker can't report a result or an error then. The attempt ends with its `start_to_close_timeout`, or without one, when its lease ends.
+
+**Other connections are up to you.** This concerns clients that already sent a request or connected in the worker process, for example in a service provider, in workflow code or in a query handler: Memcached, message brokers such as Beanstalkd or RabbitMQ, HTTP and gRPC clients that keep connections open, and log handlers that write to a socket. Create them inside the activity, or replace them in a listener for `DurableWorkflow\Bridge\Event\ActivityProcessStarted`. The Laravel and Symfony bridges dispatch it in the child process before each activity:
+
+```php
+use DurableWorkflow\Bridge\Event\ActivityProcessStarted;
+use Illuminate\Support\Facades\Event;
+
+Event::listen(ActivityProcessStarted::class, function (): void {
+    static $inherited = []; // Keeps the old client: its destructor could close the shared connection.
+
+    if (app()->resolved(BrokerClient::class)) {
+        $inherited[] = app(BrokerClient::class);
+        app()->forgetInstance(BrokerClient::class);
+    }
+});
+```
+
 ### Activity continuations
 
 After a successful activity, a worker can replay the run with that result and

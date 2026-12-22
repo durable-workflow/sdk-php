@@ -23,6 +23,7 @@ final class ServiceConfiguration
      * @param bool $avroJson both role clients' Avro JSON payload opt-in (server#1598); false keeps binary Avro
      * @param list<string> $sessionCapabilities the Worker's sessionCapabilities: what it offers worker sessions
      * @param int|null $maxConcurrentWorkerSessions the Worker's session limit; null sends Native's default, 10
+     * @param bool $cooperativeCancellation the Worker's enableCooperativeCancellation; needs Unix CLI with pcntl and posix
      */
     public function __construct(
         public readonly string $endpoint,
@@ -42,6 +43,7 @@ final class ServiceConfiguration
         public readonly bool $avroJson = false,
         public readonly array $sessionCapabilities = [],
         public readonly ?int $maxConcurrentWorkerSessions = null,
+        public readonly bool $cooperativeCancellation = false,
     ) {
         foreach (['token' => $this->token, 'control_token' => $this->controlToken, 'worker_token' => $this->workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, 'credentials.'.$setting);
@@ -91,6 +93,11 @@ final class ServiceConfiguration
             throw new InvalidArgumentException('Durable Workflow worker.max_concurrent_worker_sessions must be a positive integer or null.');
         }
 
+        $cooperativeCancellation = $worker['cooperative_cancellation'] ?? false;
+        if (!is_bool($cooperativeCancellation)) {
+            throw new InvalidArgumentException('Durable Workflow worker.cooperative_cancellation must be true or false.');
+        }
+
         $avroJson = $values['avro_json'] ?? false;
         if (!is_bool($avroJson)) {
             throw new InvalidArgumentException('Durable Workflow avro_json must be true or false.');
@@ -114,6 +121,7 @@ final class ServiceConfiguration
             $avroJson,
             $sessionCapabilities,
             $sessionLimit,
+            $cooperativeCancellation,
         );
     }
 

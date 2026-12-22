@@ -5,6 +5,7 @@ declare(strict_types=1);
 require $argv[1];
 require __DIR__.'/history-cache.php';
 require __DIR__.'/run-limits.php';
+require __DIR__.'/cooperative-cancellation.php';
 require __DIR__.'/execution-telemetry.php';
 require __DIR__.'/interceptors.php';
 require __DIR__.'/task-faults.php';
@@ -168,6 +169,20 @@ function assertWorkerSessionSettings(DurableWorkflow\Worker $worker, array $capa
     }
 }
 
+/** sdk-php#768: worker.cooperative_cancellation reaches the Worker; older SDKs have no such setting. */
+function cooperativeCancellationSettingSupported(): bool
+{
+    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'cooperativeCancellation');
+}
+
+function assertWorkerCooperativeCancellation(DurableWorkflow\Worker $worker, bool $expected, string $bridge): void
+{
+    if (cooperativeCancellationSettingSupported()
+        && (new ReflectionProperty($worker, 'enableCooperativeCancellation'))->getValue($worker) !== $expected) {
+        throw new RuntimeException($bridge.' worker.cooperative_cancellation did not reach the worker.');
+    }
+}
+
 /** server#1435: worker.activity_continuation reaches the Worker; older SDKs have no such setting. */
 function activityContinuationSettingSupported(): bool
 {
@@ -208,6 +223,7 @@ $extension->load([[
     'task_queue' => 'symfony-workers',
     'worker' => ['sticky_cache' => ['capacity' => 1, 'ttl_seconds' => 37], 'interceptors' => [CompatAuditInterceptor::class]]
         + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : [])
+        + (cooperativeCancellationSettingSupported() ? ['cooperative_cancellation' => true] : [])
         + (sessionCapabilitySettingsSupported()
             ? ['session_capabilities' => ['gpu:nvidia-l4', 'fs:documents'], 'max_concurrent_worker_sessions' => 3] : []),
     'credentials' => [
@@ -258,6 +274,7 @@ if (($controlAuthentication->headers(false)['Authorization'] ?? null) !== 'Beare
 }
 $worker = $factory->make();
 assertWorkerActivityContinuation($worker, false, 'Symfony');
+assertWorkerCooperativeCancellation($worker, true, 'Symfony');
 assertWorkerSessionSettings($worker, ['gpu:nvidia-l4', 'fs:documents'], 3, 'Symfony');
 verifyConfiguredInterceptors($worker, $container->get(CompatAuditSink::class));
 verifyFrameworkExecutionTelemetry(static function (Client $client, ?\DurableWorkflow\Telemetry\ExecutionTelemetry $telemetry): \DurableWorkflow\Worker {
@@ -298,6 +315,11 @@ if ($worker->contracts()['workflows'] !== ['symfony.greeting']
 ) {
     throw new RuntimeException('Symfony autowired handlers were not registered.');
 }
+verifyFrameworkCooperativeCancellation(
+    static fn (DurableWorkflow\Bridge\ServiceConfiguration $configuration, Transport $transport): DurableWorkflow\Worker
+        => (new WorkerFactory($configuration, $configuration->workerClient($transport), [new WorkflowFactory(static fn (): CompatCancelledWorkflow => new CompatCancelledWorkflow())]))->make(),
+    'Symfony',
+);
 $harness = new WorkerTestHarness($worker);
 $codec = new AvroPayloadCodec();
 $history = [

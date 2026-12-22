@@ -5,6 +5,7 @@ declare(strict_types=1);
 require $argv[1];
 require __DIR__.'/history-cache.php';
 require __DIR__.'/run-limits.php';
+require __DIR__.'/cooperative-cancellation.php';
 require __DIR__.'/execution-telemetry.php';
 require __DIR__.'/interceptors.php';
 require __DIR__.'/task-faults.php';
@@ -239,6 +240,56 @@ function assertWorkerSessionSettings(DurableWorkflow\Worker $worker, array $capa
     }
 }
 
+/** sdk-php#768: worker.cooperative_cancellation reaches the Worker; older SDKs have no such setting. */
+function cooperativeCancellationSettingSupported(): bool
+{
+    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'cooperativeCancellation');
+}
+
+function assertWorkerCooperativeCancellation(DurableWorkflow\Worker $worker, bool $expected, string $bridge): void
+{
+    if (cooperativeCancellationSettingSupported()
+        && (new ReflectionProperty($worker, 'enableCooperativeCancellation'))->getValue($worker) !== $expected) {
+        throw new RuntimeException($bridge.' worker.cooperative_cancellation did not reach the worker.');
+    }
+}
+
+/** sdk-php#768: an activity process gets its own connection, and the worker keeps its open transaction. */
+function assertInheritedConnectionsAreSetAside(): void
+{
+    if (!class_exists(DurableWorkflow\Bridge\Laravel\InheritedConnections::class) || !extension_loaded('pdo_sqlite')) {
+        return;
+    }
+    $file = tempnam(sys_get_temp_dir(), 'inherited-');
+    $container = new Illuminate\Container\Container();
+    $container->instance('config', new Repository(['database' => ['default' => 'file', 'connections' => [
+        'file' => ['driver' => 'sqlite', 'database' => $file, 'prefix' => ''],
+        'memory' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
+    ]]]));
+    $container->singleton('db', static fn ($app): Illuminate\Database\DatabaseManager
+        => new Illuminate\Database\DatabaseManager($app, new Illuminate\Database\Connectors\ConnectionFactory($app)));
+    $database = $container->make('db');
+    $held = $database->connection();
+    $held->statement('create table notes (what text)');
+    $memory = $database->connection('memory')->getPdo();
+    $worker = $held->getPdo();
+    $held->beginTransaction();
+
+    (new DurableWorkflow\Bridge\Laravel\InheritedConnections($container))->replace();
+
+    $fresh = $database->connection();
+    if ($fresh->getPdo() === $worker || $fresh->transactionLevel() !== 0 || $held->transactionLevel() !== 0
+        || $held->getPdo() === $worker || !$worker->inTransaction() || $database->connection('memory')->getPdo() !== $memory) {
+        throw new RuntimeException('Laravel did not give the activity process its own database connection.');
+    }
+    $worker->exec("insert into notes values ('worker')");
+    $worker->commit();
+    if ($fresh->table('notes')->count() !== 1) {
+        throw new RuntimeException("The worker could not commit the transaction it had open.");
+    }
+    unlink($file);
+}
+
 /** server#1435: worker.activity_continuation reaches the Worker; older SDKs have no such setting. */
 function activityContinuationSettingSupported(): bool
 {
@@ -351,6 +402,20 @@ if (($clientAuthentication->headers(false)['Authorization'] ?? null) !== 'Bearer
 }
 $worker = $factory->make();
 assertWorkerActivityContinuation($worker, false, 'Laravel');
+assertWorkerCooperativeCancellation($worker, false, 'Laravel default');
+if (cooperativeCancellationSettingSupported()) {
+    $cooperative = DurableWorkflow\Bridge\ServiceConfiguration::fromArray([
+        'endpoint' => 'http://localhost:8080',
+        'task_queue' => 'laravel-workers',
+        'handlers' => [LaravelGreetingActivity::class],
+        'worker' => ['cooperative_cancellation' => true],
+    ]);
+    assertWorkerCooperativeCancellation(
+        (new WorkerFactory($app, $cooperative, $cooperative->workerClient(), $logger))->make(),
+        true,
+        'Laravel',
+    );
+}
 assertWorkerSessionSettings($worker, ['gpu:nvidia-l4', 'fs:documents'], 3, 'Laravel');
 verifyConfiguredInterceptors($worker, $app->make(CompatAuditSink::class));
 verifyFrameworkExecutionTelemetry(static function (Client $client, ?\DurableWorkflow\Telemetry\ExecutionTelemetry $telemetry) use ($app): \DurableWorkflow\Worker {
@@ -398,6 +463,12 @@ if ($worker->contracts()['workflows'] !== ['laravel.greeting', 'laravel.compensa
 ) {
     throw new RuntimeException('Laravel container handlers were not registered.');
 }
+assertInheritedConnectionsAreSetAside();
+verifyFrameworkCooperativeCancellation(
+    static fn (DurableWorkflow\Bridge\ServiceConfiguration $configuration, Transport $transport): DurableWorkflow\Worker
+        => (new WorkerFactory($app, $configuration, $configuration->workerClient($transport), new LaravelBridgeLogger()))->make(),
+    'Laravel',
+);
 $harness = new WorkerTestHarness($worker);
 $harness->assertActivityResult('laravel.greet', 'hello from Laravel, Ada', ['Ada']);
 $harness->assertActivityResult(
