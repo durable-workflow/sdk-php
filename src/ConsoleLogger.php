@@ -106,6 +106,9 @@ final class ConsoleLogger extends AbstractLogger
                 return 'Worker stopped.';
             case 'worker.token_refused':
                 return self::text($context['message'] ?? 'The Server refused the worker\'s token.');
+            case 'worker.outcome_unpublished':
+                return "An activity finished, but its result couldn't be sent: ".($error ?? 'unknown error')
+                    .' The Server counts the attempt as failed when its lease ends. The retry policy then decides whether the activity runs again.';
             case 'worker.limit_reached':
                 return 'The worker reached its limit '.self::text($context['limit'] ?? '').' and stops.';
             case 'worker.retrying':
