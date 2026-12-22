@@ -366,10 +366,6 @@ final class CommittedCancellationScopeHistory
                 if (!is_array($entry)) {
                     throw new InvalidArgumentException('Scope group has a malformed original group path.');
                 }
-                if (($entry['parallel_group_mode'] ?? 'all') !== 'all'
-                    || (is_string($entry['parallel_group_id'] ?? null) && str_starts_with($entry['parallel_group_id'], 'select-calls:'))) {
-                    throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker has not qualified scoped selection groups.');
-                }
             }
             if (($path[0]['parallel_group_base_sequence'] ?? null) !== $boundary->sequence
                 || ($path[0]['parallel_group_size'] ?? null) !== $boundary->sequenceSpan
@@ -378,7 +374,8 @@ final class CommittedCancellationScopeHistory
             }
             $members[$sequence] = true;
         }
-        if (count($members) !== $boundary->sequenceSpan) {
+        // The cancellation can also reach a group that was never scheduled (sdk-php#779).
+        if ($members !== [] && count($members) !== $boundary->sequenceSpan) {
             throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker requires every original scoped group member admitted before replay.');
         }
     }

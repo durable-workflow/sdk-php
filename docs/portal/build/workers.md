@@ -212,6 +212,8 @@ An untyped outage does not stop the Worker either. That covers a connection that
 
 **Running activities.** An outage doesn't stop a running activity. With `enableCooperativeCancellation: true`, the Worker asks the Server about once a second whether the activity may continue. When it gets no answer, it logs `worker.activity_observation_unanswered` once, keeps the activity running and asks again with a delay of up to 5 seconds, so a cancellation is noticed soon after the Server is back. The Worker stops the activity when the Server refuses it, or shortly before the lease it last renewed ends, because the Server may then start another attempt. If the Server answers that the Worker's registration was superseded, the running activity still finishes and reports before `run()` ends.
 
+Without that option, the activity's callback runs inside the Worker process, so the Worker can't stop it. If an outage lasts longer than the activity's lease (5 minutes), the Server starts another attempt while the first is still running. Both can then run to the end side by side, and only the new attempt's result counts. With the option on, the old attempt stops first. Only a Worker process that was frozen past its lease can still overlap with the new attempt, for about a second after it resumes. Make every activity with a retry policy safe to run twice.
+
 **Across SDKs.** PHP and Rust Workers stop on a 401 or 403 after logging it as an error. Python Workers keep retrying polls through a 401 or 403 so that credentials can be rotated without a restart, and log every refusal at error level.
 
 ### Activity continuations

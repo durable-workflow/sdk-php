@@ -331,6 +331,15 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.step-cancellation') {
+            // The input names the workflow (sdk-php#779).
+            $commands = NativeCancellationScopeScenario::replayWith(StepCancellationWorkflows::all()[$input[0]],
+                CancellationScopeCapability::version1WithAbandon(), $history, [], $workflow['task']);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.staged-patch-claim-release') {
             return self::executeStagedPatchRelease($fixture, $history);
         }

@@ -3559,7 +3559,14 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             if ($delivering && $error instanceof ServerException && CancellationScopeChildCompletionPending::matches($error)) {
                 throw new CancellationScopeChildCompletionPending($error);
             }
-            throw new WorkflowClaimAborted('Scope boundary authority could not be proved on the original claim.', previous: $error);
+            // Native 3.58 and 3.59 deliver a scope's cancellation only at a single step (sdk-php#779).
+            throw new WorkflowClaimAborted(match (true) {
+                $error instanceof ServerException && $error->reason === 'cancellation_scope_delivery_unavailable' =>
+                    'cancellation_scope_execution_not_supported: this Server cannot deliver a scope\'s cancellation at this call. Upgrade the Server.',
+                $error instanceof ServerException && $error->reason !== null =>
+                    "Scope boundary authority could not be proved on the original claim. The Server answered {$error->reason}.",
+                default => 'Scope boundary authority could not be proved on the original claim.',
+            }, previous: $error);
         }
     }
 

@@ -15,11 +15,30 @@ project follows [Semantic Versioning](https://semver.org/).
   failed. It now keeps running while its lease lasts, up to 5 minutes from the
   last renewal, and its result is reported once the Server is back. The Worker
   still stops it when the Server refuses it or when its lease is about to end.
+  Without the option, nothing changes: the callback runs inside the Worker
+  process and can't be stopped. After an outage longer than the lease, the old
+  and the new attempt can run side by side, and only the new one's result
+  counts. Such activities need to be safe to run twice.
 - An activity that outlasts its lease still reports after its Worker's
   registration was superseded (sdk-php#773), with the option on or off. The
   Worker stopped renewing the lease, so an activity that ran more than about
   5 minutes longer was refused. The Worker still ends once the activity has
   reported.
+- A scope can be cancelled while the workflow waits in a `select()` inside it
+  (sdk-php#779). The Worker refused to deliver that cancellation, and every
+  workflow task failed with `cancellation_scope_execution_not_supported: scope
+  selection groups require their own qualified delivery contract`. The same
+  happened when the scope's next call was an `all()` or `select()` that hadn't
+  been scheduled yet, for example after an inner scope with `shieldParent: true`.
+  Runs that are stuck by this continue after the upgrade, without a repair. If
+  the scope was cancelled longer ago than its cleanup time (30 seconds by
+  default), terminate the run: Server 3.74.0 and earlier refuse such a late
+  cancellation for good (server#2054). Server 3.58 and 3.59 can't deliver a
+  scope's cancellation at an `all()` or `select()` that is already waiting. The
+  workflow task keeps failing there, as before, and the run has to be
+  terminated. Upgrade those Servers to 3.60.0 or later.
+- When the Server refuses to deliver a scope's cancellation, the workflow task's
+  error now names the Server's reason.
 
 ## [3.63.2] - 2026-12-22
 

@@ -668,9 +668,10 @@ try {
   and the next wait reads it through `signals()`.
 - When a scoped `select()` has resolved and the scope is cancelled, awaiting
   another member's handle inside the scope receives the cancellation there.
-  The Server must list `selection_handle` in `delivery_call_kinds`. A `select()`
-  that is still waiting when its scope is cancelled is refused with
-  `cancellation_scope_execution_not_supported`.
+  The Server must list `selection_handle` in `delivery_call_kinds`.
+- A `select()` that is still waiting when its scope is cancelled throws
+  `WorkflowCancelled`, and the Server cancels its open activities, timers and
+  waits.
 
 ### Abandon activities in a scope
 

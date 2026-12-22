@@ -235,7 +235,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
 
     public static function unsupportedGroups(): iterable
     {
-        foreach (['flat-local', 'flat-selection', 'flat-incomplete', 'flat-signal'] as $layout) { yield $layout => [$layout]; }
+        foreach (['flat-local', 'flat-incomplete', 'flat-signal'] as $layout) { yield $layout => [$layout]; }
     }
 
     public function test_group_cannot_consume_a_sibling_scope_member(): void

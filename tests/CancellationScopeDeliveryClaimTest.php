@@ -144,6 +144,24 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
         finally { self::assertCount(2, $transport->fake->requests); }
     }
 
+    #[DataProvider('refusals')]
+    public function test_a_refused_delivery_names_the_servers_reason(string $reason, string $message): void
+    {
+        $refusal = ['reason' => $reason, 'prepared' => false, 'delivered' => false];
+        $claim = self::claim(self::transport([TransportException::fromResponse(409, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR))]), self::fixture());
+        $this->expectException(WorkflowClaimAborted::class);
+        $this->expectExceptionMessage($message);
+        $claim->prepare();
+    }
+
+    public static function refusals(): iterable
+    {
+        // Native 3.58 and 3.59 at a group (sdk-php#779).
+        yield 'a call the Server cannot deliver at' => ['cancellation_scope_delivery_unavailable',
+            "cancellation_scope_execution_not_supported: this Server cannot deliver a scope's cancellation at this call. Upgrade the Server."];
+        yield 'any other refusal' => ['cancellation_scope_authority_expired', 'The Server answered cancellation_scope_authority_expired.'];
+    }
+
     #[DataProvider('phases')]
     public function test_lost_reply_reconciles_one_original_boundary_without_renewing_the_budget(bool $delivering): void
     {
