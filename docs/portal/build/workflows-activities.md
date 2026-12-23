@@ -473,6 +473,13 @@ lists every pair it admits in `server_capabilities.selection_member_pairs`, and
 refuses other shapes with `development_selection_shape_unqualified`. A timer
 that loses can be cancelled through its handle's `cancel()`; a child that loses
 keeps running, and its handle returns its result.
+
+A condition that is already true when `select()` begins, for example because its
+signal arrived earlier, wins at once. If several are, the first in the list
+wins. `select()` then starts no member. Awaiting the handle of such a member
+starts it, and `cancel()` does nothing. A signal that arrives while `select()`
+waits wakes it. An update that a worker applies while `select()` waits doesn't. To race an update against a time limit, use
+`waitCondition()` with a `timeout`.
 The runnable example uses sequential children and committed start handles; it
 does not demonstrate a deferred group.
 

@@ -948,6 +948,9 @@ final class WorkflowContext
      * Schedule every durable member and resume with the first committed winner.
      * Non-winning operations continue and remain available through durable handles.
      *
+     * A condition that is already true when select() begins wins at once, the first one in the list if there
+     * are several, and select() starts no member. Awaiting the handle of such a member starts it.
+     *
      * @param iterable<int|string, callable(): mixed|DeferredWorkflowOperation|ParallelWorkflowCommand> $operations
      */
     public function select(iterable $operations): SelectionResult
@@ -976,6 +979,21 @@ final class WorkflowContext
 
         /** @var SelectionResult */
         return $this->suspend($group);
+    }
+
+    /** @internal Start a select() member that was not started, because another one had already won. */
+    public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation): mixed
+    {
+        if ($operation instanceof ParallelWorkflowCommand) {
+            return $this->suspend($operation);
+        }
+        $command = $operation->command;
+        if ($command->type === 'open_condition_wait') {
+            // The IDs of condition waits grow in the order in which they're opened.
+            $command = $command->withAttributes(['condition_wait_occurrence_id' => 'php:condition-wait:'.$this->conditionWaitOccurrences++]);
+        }
+
+        return $this->suspend($command);
     }
 
     /** @param callable(): mixed $operation */

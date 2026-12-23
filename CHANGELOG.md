@@ -6,6 +6,30 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.66.1] - 2026-12-23
+
+**`select()` no longer misses a signal that arrived before it.**
+
+- **Who is affected:** every version up to 3.66.0 with `select()`. A workflow races a condition
+  against a timer, a child or an activity, and the signal or update that makes the condition true
+  arrives before the race begins, for example during the activity before it. `waitCondition()`,
+  with or without a `timeout`, and `all()` were right.
+- **How to recognize it:** the workflow reports that the time is up although the signal came in
+  time, or it waits for the child. The run's history shows `SignalReceived` before
+  `ConditionWaitOpened`, and no `ConditionWaitSatisfied` after it.
+- **What to do:** upgrade the workers. A run that already waits in such a `select()` goes on when
+  the other member ends. If that never happens, send the signal again. If the condition reads an
+  update, send any signal that the workflow declares; another update doesn't wake it.
+
+### Fixed
+
+- A condition that is already true when `select()` begins wins at once, the first in the list if
+  there are several. `select()` then starts no other member. Awaiting the handle of such a member
+  starts it, and `cancel()` does nothing. A run whose history has the opened race replays as before.
+  An update counts once a worker has applied it. An update that's applied after the race began still
+  doesn't wake the race ([Server #2133](https://github.com/durable-workflow/server/issues/2133)).
+  ([.github#942](https://github.com/durable-workflow/.github/issues/942))
+
 ## [3.66.0] - 2026-12-22
 
 **A worker no longer loses an activity's result when the Server restarts at the same time.**
@@ -3742,7 +3766,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.66.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.66.1...HEAD
+[3.66.1]: https://github.com/durable-workflow/sdk-php/compare/3.66.0...3.66.1
 [3.66.0]: https://github.com/durable-workflow/sdk-php/compare/3.65.2...3.66.0
 [3.65.2]: https://github.com/durable-workflow/sdk-php/compare/3.65.1...3.65.2
 [3.65.1]: https://github.com/durable-workflow/sdk-php/compare/3.65.0...3.65.1
