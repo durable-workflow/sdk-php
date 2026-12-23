@@ -185,8 +185,6 @@ final class Worker
     private const STOP_REQUEST_SECONDS = 10;
     private const MAX_STALE_REGISTRATION_BACKOFF_SECONDS = 60.0;
     private const REREGISTRATION_METRIC = 'durable_workflow_worker_reregistrations';
-    /** Server #1181: the registration capabilities a v2 continuation may require; this Worker always registers both. */
-    private const CONTINUATION_V2_WORKER_CAPABILITIES = ['sticky_execution', 'sticky_history_suffix'];
     /** The v2 refusals that report corrupt stored state: complete the activity the ordinary way and report it. */
     private const CONTINUATION_V2_CORRUPT_STATE = ['invalid_continuation_receipt', 'history_invariant_violated'];
     /** v2 declines after which the cache no longer names this run's history (contract "Declines and fallback"). */
@@ -234,7 +232,6 @@ final class Worker
     private int $staleRegistrationRecoveries = 0;
     private float $lastStaleRegistrationRecoveryAt = 0.0;
     /** Declared so a server that verifies lease tokens requires this worker's token on its lease requests. */
-    private const LEASE_REGISTRATION_TOKEN_CAPABILITY = 'lease_registration_token';
     private ?string $registrationToken = null;
     private bool $pollSweepRequested = false;
     /** run() skipped the activity and query polls after the last empty wait. */
@@ -276,7 +273,6 @@ final class Worker
     private bool $queryTaskAuthoritySupported = false;
     private ?QueryTaskAuthority $queryTaskAuthority = null;
     private bool $activityLeaseRenewalSupported = false;
-    private bool $stickyHistorySuffixSupported = false;
     private ?int $localActivityFailureDetailsMaxBytes = null;
     private ?ActivityLeaseProcess $activityLeaseProcess = null;
     private ?ActivityLeaseProcess $activityLeaseHelper = null;
@@ -307,12 +303,8 @@ final class Worker
     private bool $workflowCompletionWorkflowPollSupported = false;
     private ?CarriedPoll $carriedWorkflowPoll = null;
     private bool $queryPollDeferredForCarriedWorkflow = false;
-    /** @var array<string, mixed>|null The server's advertised activity_workflow_continuation v1 contract. */
+    /** @var array{supported_commands: list<string>, max_commands: int}|null What a continuation may hold (Server #1181). */
     private ?array $activityContinuation = null;
-    /** @var array{supported_commands: list<string>, max_commands: int}|null The advertised v2 member (Server #1181). */
-    private ?array $activityContinuationV2 = null;
-    /** A Server answered 422 unsupported_continuation_version; v2 stays off until the Worker registers again. */
-    private bool $activityContinuationV2Refused = false;
     /** The activity poll an accepted v2 continuation carried, observed after its activity task ends. */
     private ?CarriedPoll $continuationActivityPoll = null;
     /** The current activity's v2 continuation met an unknown outcome: it is resent, never replaced. */
@@ -377,13 +369,8 @@ final class Worker
         /** Opt-in. Changes when completion failures become visible; never applies to public tick(). */
         private readonly bool $enableCompletionPipelining = false,
         /**
-         * Server #1078, #1181. After an activity succeeds, replay its run with the result and send the
-         * next workflow commands with the completion.
-         * - null (the default): use v2 only when the Server negotiates it. Otherwise, including after the
-         *   Server refuses version 2, complete activities the ordinary way. v1 is never used.
-         * - true: v2 when negotiated, with v1 as the fallback when the Server advertises only v1.
-         * - false: always complete activities the ordinary way.
-         * Anything unsupported falls back to the ordinary path.
+         * Server #1181. After an activity succeeds, replay its run with the result and send the
+         * next workflow commands with the completion. Only false turns it off.
          */
         private readonly ?bool $enableActivityContinuation = null,
         /**
@@ -512,8 +499,7 @@ final class Worker
      * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
-     * @param bool|null $enableActivityContinuation See the constructor: null uses v2 only when the Server
-     *     negotiates it, true also falls back to v1, false keeps the ordinary activity completion.
+     * @param bool|null $enableActivityContinuation Send the next workflow commands with an activity's completion. Only false turns it off.
      * @param list<string> $sessionCapabilities What this worker offers worker sessions; see the constructor.
      * @param int|null $maxConcurrentWorkerSessions The most worker sessions held at once; null sends Native's default, 10.
      * @param bool $enableCooperativeCancellation Lets a cancelled workflow clean up; see the constructor.
@@ -985,7 +971,6 @@ final class Worker
     {
         $this->applyHeartbeatInterval($registration);
         $this->captureRegistrationFence($registration);
-        $this->activityContinuationV2Refused = false;
         $this->queryTaskAuthoritySupported = $this->client->supportsSupervisedQueryRequests();
         if (!$this->queryTaskAuthoritySupported && $this->queries !== []) {
             $this->diagnostic('worker.query_authority_unavailable', ['worker_id' => $this->workerId,
@@ -1183,36 +1168,12 @@ final class Worker
     /** @param array<string, mixed> $registration */
     private function captureRegistrationFence(array $registration): void
     {
-        $capabilities = $registration['server_capabilities'] ?? [];
+        $this->activityLeaseRenewalSupported = ($registration['server_capabilities']['activity_lease_renewal'] ?? null) === true;
         $token = $registration['registration_token'] ?? null;
-        if (!is_array($capabilities)) {
-            throw new ServerException('The worker registration fencing contract is invalid.', 201,
-                'invalid_worker_registration_fence');
+        if ($token !== null && (!is_string($token) || preg_match('/^[a-f0-9]{32}$/D', $token) !== 1)) {
+            throw new ServerException('The Server\'s registration token is invalid.', 201, 'invalid_worker_registration_fence');
         }
-        $lease = $capabilities[self::LEASE_REGISTRATION_TOKEN_CAPABILITY] ?? null;
-        $leaseTokenSupported = is_array($lease) && ($lease['supported'] ?? null) === true
-            && ($lease['field'] ?? null) === 'registration_token';
-        $this->client->setLeaseRegistrationToken($this->workerId,
-            $leaseTokenSupported && is_string($token) && preg_match('/^[a-f0-9]{32}$/D', $token) === 1 ? $token : null);
-        $this->activityLeaseRenewalSupported = ($capabilities['activity_lease_renewal'] ?? null) === true;
-        $suffix = $capabilities['sticky_history_suffix'] ?? null;
-        $this->stickyHistorySuffixSupported = is_array($suffix) && ($suffix['supported'] ?? null) === true
-            && ($suffix['version'] ?? null) === 1;
-        $capability = $capabilities['worker_deregistration_fencing'] ?? null;
-        if (($capability === null || (is_array($capability) && ($capability['supported'] ?? null) === false))
-            && $token === null) {
-            $this->registrationToken = null;
-            return;
-        }
-        if (!is_array($capability) || array_is_list($capability)
-            || ($capability['schema'] ?? null) !== 'durable-workflow.v2.worker-deregistration.v1'
-            || ($capability['supported'] ?? null) !== true
-            || ($capability['endpoint'] ?? null) !== '/worker/registrations/{workerId}/deregister'
-            || ($capability['receipt_retention_seconds'] ?? null) !== 600
-            || !is_string($token) || preg_match('/^[a-f0-9]{32}$/D', $token) !== 1) {
-            throw new ServerException('The worker registration fencing contract is invalid.', 201,
-                'invalid_worker_registration_fence');
-        }
+        $this->client->setLeaseRegistrationToken($this->workerId, $token);
         $this->registrationToken = $token;
     }
 
@@ -1403,7 +1364,7 @@ final class Worker
                         ...($protectedUpdates ? [self::PROTECTED_UPDATE_TASKS_CAPABILITY] : []),
                         ...($protectedSignals ? [self::PROTECTED_SIGNAL_VALIDATION_CAPABILITY] : []),
                         'durable_history_replay',
-                        self::LEASE_REGISTRATION_TOKEN_CAPABILITY,
+                        'lease_registration_token',
                         'grouped_condition_wait_replay',
                         'workflow_entry_arguments_validation',
                         'graceful_shutdown',
@@ -1895,61 +1856,21 @@ final class Worker
             && ($capabilities['activity_completion_workflow_poll'] ?? null) === true;
         $this->workflowCompletionWorkflowPollSupported = is_array($capabilities)
             && ($capabilities['workflow_task_completion_workflow_poll'] ?? null) === true;
-        $continuation = is_array($capabilities) ? ($capabilities['activity_workflow_continuation'] ?? null) : null;
-        $this->activityContinuation = is_array($continuation) && ($continuation['version'] ?? null) === 1
-            && is_array($continuation['supported_commands'] ?? null) && is_int($continuation['max_commands'] ?? null)
-            && ($continuation['complete_endpoint'] ?? null) === '/worker/activity-tasks/{taskId}/continuation/complete'
-            ? $continuation : null;
-        $this->activityContinuationV2 = self::activityContinuationV2Contract($continuation);
+        $continuation = $capabilities['activity_workflow_continuation']['v2'] ?? null;
+        $this->activityContinuation = is_array($continuation) && is_array($continuation['supported_commands'] ?? null)
+            && is_int($continuation['max_commands'] ?? null) ? $continuation : null;
     }
 
     /**
-     * Server #1181: the v2 member of activity_workflow_continuation, or null. It is read on its
-     * own, so a malformed member disables v2 and never v1.
-     *
-     * @return array{supported_commands: list<string>, max_commands: int}|null
-     */
-    private static function activityContinuationV2Contract(mixed $continuation): ?array
-    {
-        if (!is_array($continuation)) {
-            return null;
-        }
-        $versions = $continuation['supported_versions'] ?? null;
-        $v2 = $continuation['v2'] ?? null;
-        if (!is_array($versions) || !in_array(2, $versions, true) || !is_array($v2) || array_is_list($v2)
-            || ($v2['version'] ?? null) !== 2
-            || ($v2['complete_endpoint'] ?? null) !== '/worker/activity-tasks/{taskId}/continuation/complete') {
-            return null;
-        }
-        $commands = $v2['supported_commands'] ?? null;
-        $maxCommands = $v2['max_commands'] ?? null;
-        $required = $v2['requires_worker_capabilities'] ?? null;
-        if (!is_array($commands) || !array_is_list($commands) || $commands === []
-            || array_filter($commands, static fn (mixed $command): bool => !is_string($command)) !== []
-            || !is_int($maxCommands) || $maxCommands < 1
-            || !is_array($required) || !array_is_list($required)
-            // Every Worker registers both; a requirement it does not know is never met.
-            || array_diff($required, self::CONTINUATION_V2_WORKER_CAPABILITIES) !== []
-            || !is_int($v2['tail_max_events'] ?? null) || $v2['tail_max_events'] < 1
-            || !is_int($v2['tail_max_bytes'] ?? null) || $v2['tail_max_bytes'] < 1) {
-            return null;
-        }
-
-        return ['supported_commands' => $commands, 'max_commands' => $maxCommands];
-    }
-
-    /**
-     * Server #1181: v2 is used only when the option is not false, the Server advertises a well-formed
-     * v2 member and has not refused its version, and this registration takes sticky history suffixes.
-     * Worker interceptors wrap every workflow task, so they keep the ordinary path, as in v1. A
+     * Server #1181: continuations are used unless the option is false.
+     * Worker interceptors wrap every workflow task, so they keep the ordinary path. A
      * continuation carries a plain result envelope, so payload protection keeps the ordinary path too.
      * A worker without activities never speculates, so it asks for no tail either.
      */
     private function activityContinuationV2Selected(): bool
     {
         return !$this->negotiatedStagedPatches() && $this->enableActivityContinuation !== false
-            && $this->activityContinuationV2 !== null
-            && !$this->activityContinuationV2Refused && $this->stickyHistorySuffixSupported
+            && $this->activityContinuation !== null
             && $this->interceptors->isEmpty() && $this->client->payloadProtection() === null
             && $this->activities !== [];
     }
@@ -2765,7 +2686,7 @@ final class Worker
     private function observeTaskReadyAge(string $taskKind, array $task): void
     {
         if (!$this->metricsObserver->enabled() || !in_array($taskKind, ['workflow', 'activity'], true)
-            || !$this->client->claimedTaskReadyAgeAvailable() || !array_key_exists('ready_age_ms', $task)) {
+            || !array_key_exists('ready_age_ms', $task)) {
             return;
         }
         $milliseconds = $task['ready_age_ms'];
@@ -3454,101 +3375,6 @@ final class Worker
     }
 
     /**
-     * Server #1078: replay the activity's run with its own result appended and return the next
-     * workflow commands, or null for the ordinary completion. The replay has no local executor,
-     * preparation, checkpoint or scope delivery, so it makes no request. It is abandoned when the
-     * workflow reads business time the server has not assigned yet, or produces anything outside
-     * the advertised v1 command set. The server still decides; a decline is always safe.
-     *
-     * @param array<string, mixed> $task
-     * @return array{version: int, history_through_sequence: int, history_last_event_id: string, commands: list<array<string, mixed>>}|null
-     */
-    private function speculateActivityContinuation(array $task, mixed $result): ?array
-    {
-        $contract = $this->activityContinuation;
-        $executionId = $task['activity_execution_id'] ?? null;
-        // v1 needs the explicit option. Interceptors wrap every workflow task, so keep the ordinary
-        // completion and workflow poll.
-        // Speculative history lacks the committed logical turns and the open writer's frozen decisions.
-        if ($this->negotiatedStagedPatches() || $this->enableActivityContinuation !== true
-            || $contract === null || !is_string($executionId) || $executionId === ''
-            || !$this->interceptors->isEmpty()) {
-            return null;
-        }
-        $taskId = (string) ($task['task_id'] ?? '');
-        $attemptId = (string) ($task['activity_attempt_id'] ?? $task['attempt_id'] ?? '');
-        $leaseOwner = (string) ($task['lease_owner'] ?? $this->workerId);
-        try {
-            $read = $this->client->activityContinuationHistory($taskId, $attemptId, $leaseOwner);
-            if (($read['continuation']['eligible'] ?? null) !== true || ($read['continuation']['version'] ?? null) !== 1) {
-                return null;
-            }
-            $workflowType = (string) ($read['workflow_type'] ?? '');
-            $handler = $this->workflows[$workflowType] ?? null;
-            $history = $read['history_events'] ?? null;
-            $through = $read['history_through_sequence'] ?? null;
-            $lastEventId = $read['history_last_event_id'] ?? null;
-            if ($handler === null || !is_array($history) || !array_is_list($history) || !is_int($through)
-                || count($history) !== $through || !is_string($lastEventId) || $lastEventId === ''
-                || ($history[$through - 1]['id'] ?? null) !== $lastEventId) {
-                return null;
-            }
-            // The worker's own result, in the shape the server records: this activity's last
-            // scheduling event with its result. The event has no time: the server assigns it.
-            $scheduled = null;
-            foreach ($history as $event) {
-                if (in_array($event['event_type'] ?? null, ['ActivityScheduled', 'ActivityStarted'], true)
-                    && ($event['payload']['activity_execution_id'] ?? null) === $executionId) {
-                    $scheduled = $event;
-                }
-            }
-            if (!is_array($scheduled) || !is_array($scheduled['payload'] ?? null)) {
-                return null;
-            }
-            $payload = $scheduled['payload'];
-            $payload['result'] = $this->client->payloadCodec()->envelope($result);
-            $payload['payload_codec'] = 'avro';
-            $payload['activity_attempt_id'] = $attemptId;
-            $payload['attempt_number'] = (int) ($task['attempt_number'] ?? 1);
-            $history[] = ['id' => null, 'sequence' => $through + 1, 'event_type' => 'ActivityCompleted', 'payload' => $payload,
-                'recorded_at' => null, 'workflow_task_id' => $taskId, 'workflow_command_id' => null];
-            $input = $this->decodeArguments($read['arguments'] ?? null, 'workflow_input');
-            WorkflowEntryArguments::validate($handler, $input, $workflowType);
-            $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
-                'workflow_type' => $workflowType, 'workflow_id' => (string) ($read['workflow_id'] ?? ''),
-                'run_id' => (string) ($read['run_id'] ?? ''), 'cancel_requested' => false,
-            ], stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false, argumentCheck: $this->argumentCheck($read));
-        } catch (Throwable $error) {
-            $this->diagnostic('worker.activity_continuation_skipped', [
-                'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'error' => $error::class,
-            ]);
-
-            return null;
-        }
-        $supported = $contract['supported_commands'];
-        $commands = $replay->commands;
-        if ($this->replayer->lastReplayReadUnavailableTime() || $replay->terminalFailure !== null
-            || $replay->messageStreamCursors !== [] || $replay->messageStreamWaits !== []
-            || $replay->cancellationDelivery !== null || $replay->preparedLocalActivity !== null
-            || $replay->preparedLocalActivityGroup !== null || $replay->cancellationScopeOpening !== null
-            || $replay->cancellationScopeDelivery !== null
-            || $commands === [] || count($commands) > $contract['max_commands']) {
-            return null;
-        }
-        foreach ($commands as $command) {
-            if (!in_array($command['type'] ?? null, $supported, true)
-                || array_key_exists('cancellation_scope_id', $command) || array_key_exists('parallel_group_path', $command)) {
-                return null;
-            }
-        }
-
-        $this->speculativeWorkflowLogs = $this->replayer->takeWorkflowLogs();
-
-        return ['version' => 1, 'history_through_sequence' => $through, 'history_last_event_id' => $lastEventId,
-            'commands' => $commands];
-    }
-
-    /**
      * Server #1181: speculate the run's next workflow task from the sticky cache plus this
      * activity's own result, with no history request. Returns the v2 continuation member, or
      * null for the ordinary completion. The worker preconditions of the v2 contract:
@@ -3564,7 +3390,7 @@ final class Worker
      */
     private function speculateActivityContinuationV2(array $task, mixed $result): ?array
     {
-        $contract = $this->activityContinuationV2;
+        $contract = $this->activityContinuation;
         $taskId = (string) ($task['task_id'] ?? '');
         $attemptId = (string) ($task['activity_attempt_id'] ?? $task['attempt_id'] ?? '');
         $executionId = $task['activity_execution_id'] ?? null;
@@ -3716,10 +3542,6 @@ final class Worker
     private function refuseActivityContinuationV2(array $task, ServerException $error): void
     {
         $corrupt = $error->status >= 500 && in_array($error->reason, self::CONTINUATION_V2_CORRUPT_STATE, true);
-        if ($error->status === 422 && $error->reason === 'unsupported_continuation_version') {
-            // A Server without v2: use v1 or the ordinary path until the Worker registers again.
-            $this->activityContinuationV2Refused = true;
-        }
         if ($corrupt) {
             $this->forgetCachedRun($task);
         }
@@ -5100,17 +4922,8 @@ final class Worker
             $resultComputed = true;
             $carried = $this->reserveWorkflowPoll($leaseOwner);
             $this->speculativeWorkflowLogs = [];
-            $continuation = null;
-            $continuationV2 = null;
-            if ($carried !== null && $this->client->payloadProtection() === null) {
-                // Server #1181: v2 is preferred when negotiated. Its preconditions failing means the
-                // ordinary completion, which costs nothing extra; v1 is the fallback only without v2.
-                if ($this->activityContinuationV2Selected()) {
-                    $continuationV2 = $this->speculateActivityContinuationV2($task, $result);
-                } else {
-                    $continuation = $this->speculateActivityContinuation($task, $result);
-                }
-            }
+            $continuationV2 = $carried !== null && $this->activityContinuationV2Selected()
+                ? $this->speculateActivityContinuationV2($task, $result) : null;
             // Only an accepted speculation writes its lines; nothing stays behind for another task.
             $this->replayer->takeWorkflowLogs();
             $activityCarrier = $continuationV2 === null ? null : $this->reserveContinuationActivityPoll($leaseOwner);
@@ -5119,7 +4932,7 @@ final class Worker
             /** @var array<string, mixed>|null $completion A committed completion found by a retry answers null. */
             $completion = $this->retryStorageAdmission(
                 'activity_complete',
-                function () use ($task, $taskId, $attemptId, $leaseOwner, $result, $preparedPayload, $carried, $activityCarrier, &$continuation, &$continuationV2): array {
+                function () use ($task, $taskId, $attemptId, $leaseOwner, $result, $preparedPayload, $carried, $activityCarrier, &$continuationV2): array {
                     try {
                         if ($carried !== null && $continuationV2 !== null) {
                             try {
@@ -5144,30 +4957,6 @@ final class Worker
                                 $continuationV2 = null;
                             }
                         }
-                        if ($carried !== null && $continuation !== null) {
-                            try {
-                                return $this->client->completeActivityTaskWithContinuation(
-                                    $taskId, $attemptId, $leaseOwner, $result, $carried->request, $continuation);
-                            } catch (WorkflowTaskCompletionTooLarge $tooLarge) {
-                                // .github#228: the proposed commands are only speculation, and the
-                                // refused request recorded nothing. Complete the activity alone;
-                                // the run's own workflow task then reports the size limit.
-                                $this->diagnostic('worker.activity_continuation_too_large', [
-                                    'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
-                                    'limit_bytes' => $tooLarge->limitBytes, 'size_bytes' => $tooLarge->sizeBytes,
-                                ], 'warning');
-                                $continuation = null;
-                            } catch (WorkflowTaskHistoryLimitExceeded $overBudget) {
-                                // The same for a continuation over the history budget: its
-                                // transaction rolled back, so complete the activity alone.
-                                $this->diagnostic('worker.activity_continuation_history_limit_exceeded', [
-                                    'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
-                                    'limit_kind' => $overBudget->limitKind, 'current_value' => $overBudget->currentValue,
-                                    'configured_limit' => $overBudget->configuredLimit,
-                                ], 'warning');
-                                $continuation = null;
-                            }
-                        }
 
                         return $this->client->completeActivityTask($taskId, $attemptId, $leaseOwner, $result, $carried?->request, $preparedPayload);
                     } catch (ServerException $error) {
@@ -5187,23 +4976,6 @@ final class Worker
             }
             if ($continuationV2 !== null && $completion !== null) {
                 $this->observeActivityContinuationV2($task, $continuationV2, $completion, $carried, $activityCarrier);
-            }
-            if ($continuation !== null) {
-                $outcome = is_array($completion['continuation'] ?? null) ? $completion['continuation'] : [];
-                if (($outcome['outcome'] ?? null) === 'accepted') {
-                    // The accepted speculation is this run's workflow task.
-                    $this->writeWorkflowLogs($this->speculativeWorkflowLogs);
-                    // The accepted commands may already have scheduled this run's next
-                    // activity. The server's cross-kind wake only reports work that
-                    // becomes ready during a held poll, so sweep the next tick without
-                    // waiting instead of holding a workflow poll first (Server #1129).
-                    $this->pollSweepRequested = true;
-                }
-                $this->diagnostic('worker.activity_continuation', [
-                    'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
-                    'outcome' => $outcome['outcome'] ?? null, 'reason' => $outcome['reason'] ?? null,
-                    'workflow_task_id' => $outcome['workflow_task_id'] ?? null,
-                ]);
             }
         } catch (Throwable $exception) {
             if (!$this->enableCooperativeCancellation || !$callbackStarted || $resultComputed || $callbackStopped) {
@@ -7042,8 +6814,7 @@ final class Worker
             'metrics' => $this->stickyCache->metrics(),
         ];
         // sticky_history_suffix v1 (server#1017): the Server sends the next suffix after exactly this sequence.
-        $last = $this->stickyHistorySuffixSupported
-            ? $this->stickyCache->lastSequence($claim['workflow_id'], $claim['run_id'], $claim['build_id']) : null;
+        $last = $this->stickyCache->lastSequence($claim['workflow_id'], $claim['run_id'], $claim['build_id']);
         if ($last !== null) {
             $claim['history_last_sequence'] = $last;
         }

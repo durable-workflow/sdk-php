@@ -212,62 +212,6 @@ final class WorkflowTaskCompletionTooLargeTest extends TestCase
         yield '500' => [500, ['message' => 'Server Error', 'retryable' => false]];
     }
 
-    public function testAnOversizedActivityContinuationCompletesTheActivityAlone(): void
-    {
-        $caps = ['activity_completion_workflow_poll' => true, 'activity_workflow_continuation' => ['version' => 1,
-            'history_endpoint' => '/worker/activity-tasks/{taskId}/continuation/history',
-            'complete_endpoint' => '/worker/activity-tasks/{taskId}/continuation/complete',
-            'supported_commands' => ['schedule_activity', 'start_timer', 'complete_workflow', 'record_version_marker'],
-            'max_history_events' => 256, 'max_commands' => 16]];
-        $activities = $workflows = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use ($caps, &$activities, &$workflows): array {
-            if (str_ends_with($uri, '/workflow-tasks/poll')) {
-                ++$workflows;
-
-                return ['task' => null, 'poll_status' => 'empty', 'server_capabilities' => $caps];
-            }
-            if (str_ends_with($uri, '/activity-tasks/poll')) {
-                return ++$activities === 1 ? ['task' => ['task_id' => 'activity', 'activity_attempt_id' => 'activity-attempt',
-                    'activity_execution_id' => 'execution-1', 'attempt_number' => 1, 'lease_owner' => 'worker',
-                    'activity_type' => 'test.activity', 'payload_codec' => 'avro'],
-                    'poll_status' => 'leased', 'server_capabilities' => $caps] : ['task' => null, 'poll_status' => 'empty'];
-            }
-            if (str_ends_with($uri, '/activity-tasks/activity/continuation/history')) {
-                return ['task_id' => 'activity', 'activity_attempt_id' => 'activity-attempt',
-                    'continuation' => ['version' => 1, 'eligible' => true, 'reason' => null],
-                    'workflow_id' => 'workflow-instance', 'run_id' => 'run', 'workflow_type' => 'test.workflow',
-                    'payload_codec' => 'avro', 'arguments' => (new AvroPayloadCodec())->envelope([]),
-                    'history_through_sequence' => 1, 'history_last_event_id' => 'event-1',
-                    'history_events' => [['id' => 'event-1', 'sequence' => 1, 'event_type' => 'ActivityScheduled',
-                        'payload' => ['sequence' => 1, 'activity_execution_id' => 'execution-1', 'activity_type' => 'test.activity',
-                            'activity' => ['type' => 'test.activity']],
-                        'recorded_at' => '2026-11-09T12:00:00.000000Z', 'workflow_task_id' => 'workflow-0', 'workflow_command_id' => null]]];
-            }
-            if (str_ends_with($uri, '/activity-tasks/activity/continuation/complete')) {
-                throw self::typedRefusal();
-            }
-            if (str_ends_with($uri, '/activity-tasks/activity/complete')) {
-                return ['task_id' => 'activity', 'recorded' => true, 'workflow_poll' => ['leased' => false]];
-            }
-            if (str_ends_with($uri, '/query-tasks/poll')) {
-                return ['task' => null, 'poll_status' => 'empty'];
-            }
-            self::fail('Unexpected request: '.$uri);
-        });
-        $worker = new Worker(new Client('https://continuation.invalid', transport: $transport), 'queue', workerId: 'worker',
-            enableActivityContinuation: true);
-        $worker->registerWorkflow('test.workflow', static fn (WorkflowContext $context): int => $context->activity('test.activity') + 1);
-        $worker->registerActivity('test.activity', static fn (ActivityContext $context): int => 7);
-
-        self::assertTrue($worker->tick(0));
-
-        self::assertCount(1, self::requests($transport, '/activity-tasks/activity/continuation/complete'));
-        $plain = self::requests($transport, '/activity-tasks/activity/complete');
-        self::assertCount(1, $plain);
-        self::assertArrayNotHasKey('continuation', $plain[0]['body']);
-        self::assertSame(7, (new AvroPayloadCodec())->decodeEnvelope($plain[0]['body']['result']));
-    }
-
     /** @param array<string, mixed> $events */
     private static function fanOutWorker(FakeTransport $transport, array &$events): Worker
     {

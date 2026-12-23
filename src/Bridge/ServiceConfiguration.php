@@ -19,8 +19,7 @@ final class ServiceConfiguration
     /**
      * @param list<string> $handlers
      * @param list<string> $interceptors ordered worker interceptor service names
-     * @param bool|null $activityContinuation the Worker's enableActivityContinuation; null uses v2 only
-     *     when the Server negotiates it, false keeps the ordinary activity completion
+     * @param bool|null $activityContinuation the Worker's enableActivityContinuation; only false turns it off
      * @param bool $avroJson both role clients' Avro JSON payload opt-in (server#1598); false keeps binary Avro
      * @param list<string> $sessionCapabilities the Worker's sessionCapabilities: what it offers worker sessions
      * @param int|null $maxConcurrentWorkerSessions the Worker's session limit; null sends Native's default, 10

@@ -27,7 +27,6 @@ final class ActivityContinuationV2Scenario
         $codec = new AvroPayloadCodec();
         $caps = ['workflow_task_completion_activity_poll' => true, 'activity_completion_workflow_poll' => true,
             'activity_workflow_continuation' => ['version' => 1,
-                'history_endpoint' => '/worker/activity-tasks/{taskId}/continuation/history',
                 'complete_endpoint' => '/worker/activity-tasks/{taskId}/continuation/complete',
                 'supported_commands' => self::COMMANDS, 'max_history_events' => 256, 'max_commands' => 16,
                 'supported_versions' => [1, 2],
@@ -160,8 +159,6 @@ final class ActivityContinuationV2Scenario
 
             return 7;
         });
-        // Registration is what learns the Server's sticky_history_suffix capability.
-        (new \ReflectionProperty($worker, 'stickyHistorySuffixSupported'))->setValue($worker, true);
         $worker->tick(0);
         $sideEffectsAfterActivity = $sideEffects;
         if ($withSideEffect) {

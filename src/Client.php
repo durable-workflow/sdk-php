@@ -151,7 +151,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private ?string $activityLeaseBootstrap = null;
     private ?ExecutionTelemetry $executionTelemetry = null;
     private bool $observabilityContextSupported = false;
-    private bool $claimedTaskReadyAgeSupported = false;
     /** @var \ArrayObject<string, true> */
     private readonly \ArrayObject $continueAsNewTargetWorkers;
     /** @var \ArrayObject<string, string> Worker ID to its negotiated task queue. */
@@ -538,13 +537,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     public function clusterInfo(bool $includeDiagnostics = false): ClusterInfo
     {
         $this->observabilityContextSupported = false;
-        $this->claimedTaskReadyAgeSupported = false;
         $path = $includeDiagnostics ? self::CLUSTER_INFO_PATH.'?include=diagnostics' : self::CLUSTER_INFO_PATH;
 
         $info = $this->control('GET', $path);
         $this->avroJsonState->observe($info);
         $this->observabilityContextSupported = TraceCarrier::supported($info);
-        $this->rememberClaimedTaskReadyAge($info['worker_protocol']['server_capabilities'] ?? null);
 
         return ClusterInfo::fromArray($info);
     }
@@ -699,25 +696,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     public function workerClusterInfo(): ClusterInfo
     {
         $this->observabilityContextSupported = false;
-        $this->claimedTaskReadyAgeSupported = false;
         $info = $this->worker('GET', self::CLUSTER_INFO_PATH);
         $this->avroJsonState->observe($info);
         $this->observabilityContextSupported = TraceCarrier::supported($info);
-        $this->rememberClaimedTaskReadyAge($info['worker_protocol']['server_capabilities'] ?? null);
 
         return ClusterInfo::fromArray($info);
-    }
-
-    /** @internal Read cached discovery without adding I/O to task dispatch. */
-    public function claimedTaskReadyAgeAvailable(): bool
-    {
-        return $this->claimedTaskReadyAgeSupported;
-    }
-
-    private function rememberClaimedTaskReadyAge(mixed $capabilities): void
-    {
-        $this->claimedTaskReadyAgeSupported = is_array($capabilities)
-            && ($capabilities['claimed_task_ready_age'] ?? null) === true;
     }
 
     /**
@@ -2899,9 +2882,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         // Server #1477: a producer sends causes only while the Server advertises version 1.
         $this->activityFailureCauseBounds = ActivityFailureCauses::descriptor($registration['server_capabilities'] ?? null);
-        if (array_key_exists('server_capabilities', $registration)) {
-            $this->rememberClaimedTaskReadyAge($registration['server_capabilities']);
-        }
         if (($registration['registered'] ?? null) === true
             && ($registration['worker_id'] ?? null) === $workerId
             && ($registration['namespace'] ?? null) === $this->namespace
@@ -2912,7 +2892,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $this->continueAsNewTargetWorkers[$workerId] = true;
         }
         // Low-level callers prove their leases the same way a Worker does.
-        $this->setLeaseRegistrationToken($workerId, self::advertisedLeaseToken($registration, $workerId));
+        $this->setLeaseRegistrationToken($workerId, self::leaseToken($registration, $workerId));
         // The token is kept only when the acknowledgement confirms the v2 Avro JSON registration.
         $this->avroJsonState->setToken($workerId,
             $avroJsonResponses ? AvroJsonPayloads::registrationToken($registration, $workerId) : null);
@@ -3023,15 +3003,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      *
      * @param array<array-key, mixed> $registration
      */
-    private static function advertisedLeaseToken(array $registration, string $workerId): ?string
+    private static function leaseToken(array $registration, string $workerId): ?string
     {
-        $lease = is_array($registration['server_capabilities'] ?? null)
-            ? ($registration['server_capabilities']['lease_registration_token'] ?? null) : null;
         $token = $registration['registration_token'] ?? null;
 
         return ($registration['registered'] ?? null) === true && ($registration['worker_id'] ?? null) === $workerId
-            && is_array($lease) && ($lease['supported'] ?? null) === true
-            && ($lease['field'] ?? null) === 'registration_token'
             && is_string($token) && preg_match('/^[a-f0-9]{32}$/D', $token) === 1 ? $token : null;
     }
 
@@ -3947,19 +3923,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
 
         return $this->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).self::TASK_COMPLETION_SUFFIX, $body,
             protocolOverride: $workflowPoll === null ? null : $this->workflowTaskProtocol($leaseOwner));
-    }
-
-    /**
-     * Server #1078: the run's history for computing an activity's continuation.
-     *
-     * @return array<string, mixed>
-     */
-    public function activityContinuationHistory(string $taskId, string $activityAttemptId, string $leaseOwner): array
-    {
-        return $this->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).'/continuation/history', [
-            'activity_attempt_id' => $activityAttemptId,
-            'lease_owner' => $leaseOwner,
-        ]);
     }
 
     /**

@@ -525,17 +525,14 @@ final class AvroJsonClientTest extends TestCase
         $client->workflowTaskHistory('wt-1', 'worker-1', 1, 'page-2');
         $client->completeWorkflowTask('wt-1', 'worker-1', 1, [['type' => 'complete_workflow', 'result' => self::codec()->envelope(1)]]);
         $client->completeActivityTask('at-1', 'attempt-1', 'worker-1', 1);
-        $client->activityContinuationHistory('at-1', 'attempt-1', 'worker-1');
         $client->pollQueryTaskResponse('worker-1', 'q', 0);
         foreach (['/worker/workflow-tasks/poll', '/worker/workflow-tasks/wt-1/history', '/worker/workflow-tasks/wt-1/complete',
-            '/worker/activity-tasks/at-1/complete', '/worker/activity-tasks/at-1/continuation/history', '/worker/query-tasks/poll'] as $path) {
+            '/worker/activity-tasks/at-1/complete', '/worker/query-tasks/poll'] as $path) {
             self::assertSame(self::TOKEN, $this->sent($path)[0]['body']['registration_token'] ?? null, $path);
         }
-        // Requests whose answers carry no workflow task never carry it, and other workers' requests neither.
-        $client->heartbeatActivityTask('at-1', 'attempt-1', 'worker-1', []);
+        // Polls whose answers carry no workflow task never carry it, and other workers' requests neither.
         $client->pollActivityTaskResponse('worker-1', 'q', 0);
         $client->pollWorkflowTaskResponse('worker-2', 'q', 0);
-        self::assertArrayNotHasKey('registration_token', $this->sent('/worker/activity-tasks/at-1/heartbeat')[0]['body']);
         self::assertArrayNotHasKey('registration_token', $this->sent('/worker/activity-tasks/poll')[0]['body']);
         self::assertArrayNotHasKey('registration_token', $this->sent('/worker/workflow-tasks/poll')[1]['body']);
     }
@@ -610,7 +607,7 @@ final class AvroJsonClientTest extends TestCase
             self::assertSame(self::TOKEN, AvroJsonPayloads::withRegistrationToken('POST', $path, ['worker_id' => 'worker-1'], $tokens)['registration_token'] ?? null, $path);
         }
         foreach (['/worker/workflow-tasks/t/history', '/worker/workflow-tasks/t/complete', '/worker/activity-tasks/t/complete',
-            '/worker/activity-tasks/t/continuation/complete', '/worker/activity-tasks/t/continuation/history'] as $path) {
+            '/worker/activity-tasks/t/continuation/complete'] as $path) {
             self::assertSame(self::TOKEN, AvroJsonPayloads::withRegistrationToken('POST', $path, ['lease_owner' => 'worker-1'], $tokens)['registration_token'] ?? null, $path);
         }
         foreach (['/worker/activity-tasks/poll', '/worker/activity-tasks/t/heartbeat', '/worker/activity-tasks/t/fail',

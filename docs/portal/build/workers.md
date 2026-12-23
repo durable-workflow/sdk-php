@@ -327,21 +327,12 @@ send the next workflow commands with the activity completion. The Server
 commits the result and the commands together when the run's history still
 matches, so a step needs one write instead of two.
 
-The `enableActivityContinuation` option of `Worker::create()` and the `Worker`
-constructor selects the behavior. Laravel and Symfony workers read it from
-`worker.activity_continuation`:
+This is on by default. The worker reports an activity on its own when the next
+step needs the Server first: a local activity, a race or a group, a cancellation
+scope, a message, or business time read after the result. Workers with
+interceptors or payload protection always report activities on their own.
 
-| Value | Server advertises v1 and v2 | Server advertises only v1 | Server without the capability |
-| --- | --- | --- | --- |
-| omitted (`null`, the default) | version 2 | ordinary completion | ordinary completion |
-| `true` | version 2 | version 1 | ordinary completion |
-| `false` | ordinary completion | ordinary completion | ordinary completion |
-
-With the option omitted, the worker uses version 2 only when the Server
-negotiates it, as described in
-[Activity continuation version 2](#activity-continuation-version-2). In every
-other case it completes activities the ordinary way and never sends a
-version 1 request. Set `false` to keep the ordinary completion everywhere:
+To turn it off, pass `enableActivityContinuation: false`:
 
 ```php
 $worker = Worker::create($client, 'orders', enableActivityContinuation: false);
@@ -351,98 +342,12 @@ In Laravel, set `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION=false` or
 `worker.activity_continuation` in `config/durable-workflow.php`. In Symfony, set
 `activity_continuation: false` under `durable_workflow.worker`.
 
-Set `true` only when you also want version 1 on a Server that does not
-advertise version 2. Version 1 raised batch wall time by 24–49% under load.
-[Version 1 benchmark](https://github.com/durable-workflow/server/issues/1078#issuecomment-6827690149)
+The setting doesn't change what the history records, so workers with different
+settings can serve one queue.
 
-In the published-artifact benchmark of 200 five-step workflows on MySQL with
-six workers, version 2 cut median batch wall time by 27–29% and median commits
-per workflow from about 26 to 12. Thirty sequential workflows finished 8–18%
-faster.
-[Version 2 benchmark](https://github.com/durable-workflow/server/issues/1181#issuecomment-7236357754)
-
-Continuations support sequential remote activities, timers, workflow
-completion and version markers. Local activities, parallel groups, selections,
-cancellation scopes, message cursors/waits and update/cancellation state keep
-ordinary execution. If workflow code reads business time at or after the
-speculative result, the worker abandons speculation because only the Server can
-assign that event's time. It does not repeat the activity callback. Workers
-with interceptors and workers with payload protection also keep the ordinary
-completion, whatever the option says.
-
-A continuation changes how the worker reports a step, not the history it
-records. Runs started with any setting replay with any other setting, and
-workers with different settings can serve one queue. A Server that does not
-implement version 2 refuses a version 2 request before writing anything, and
-the worker then sends the ordinary completion. You can upgrade or downgrade
-the Server while workers run with the default.
-
-### Activity continuation version 2
-
-A native Server that implements version 2 advertises it inside the same
-capability, as `supported_versions` containing `2` and a `v2` member. The
-worker uses version 2 when all of these hold:
-
-- `enableActivityContinuation` is not `false`;
-- the `v2` member is well formed, with `version` exactly `2` and the expected
-  `complete_endpoint`;
-- the registration negotiated sticky history suffixes;
-- no worker interceptors are configured;
-- the client has no payload protection;
-- the worker registers at least one activity.
-
-A malformed `v2` member turns off version 2 only. A Server refusal with
-`unsupported_continuation_version` turns off version 2 until the worker
-registers again. In both cases, and when version 2 is not advertised, the
-worker falls back to version 1 only when `enableActivityContinuation` is
-`true`. Otherwise it sends the ordinary completion.
-
-Version 2 speculates from the worker's sticky cache and never asks the Server
-for history:
-
-1. A workflow task completion with a cached boundary asks for
-   `continuation_tail`. The Server answers with the events it wrote after that
-   boundary. With a tail requested, the carried activity poll leases only an
-   activity this completion created.
-2. The worker appends the tail only when it continues the cache exactly. A tail
-   that does not continue the cache evicts the run's entry. An omitted tail
-   (over a Server budget, or `tail_unavailable` on a retry) keeps the old
-   boundary, and so does an empty tail at that boundary. Each appended tail
-   renews the entry's TTL, so a long chain of accepted steps keeps its cache.
-3. After an activity succeeds, the worker sends version 2 only when the cache
-   starts with `WorkflowStarted`, is contiguous, and ends in this attempt's
-   `ActivityStarted`. It also needs a reserved workflow poll slot, and the
-   replay with the result must pass the version 1 checks. Otherwise it sends
-   the ordinary completion, which costs nothing extra.
-4. An accepted answer returns the next tail and may carry the next activity,
-   which the worker runs in the same tick. After 16 such activities in one
-   tick, the request carries no activity poll, so the tick ends and query and
-   workflow polls get a turn.
-
-Answers follow the
-[contract](https://github.com/durable-workflow/server/blob/main/docs/contracts/activity-workflow-continuation-v2.md):
-
-- **Decline.** The result is recorded. The worker processes the carried
-  workflow poll answer. It evicts the cache entry for
-  `cache_identity_mismatch` and `run_not_open`, and keeps it for every other
-  reason.
-- **Refusal** (a 4xx, or 500 `invalid_continuation_receipt` or
-  `history_invariant_violated`). Nothing was written, so the worker sends the
-  ordinary activity completion with the same carried workflow poll. The two
-  500 reasons also evict the cache entry and log an error. 409 `stale_attempt`
-  and `conflicting_completion` mean that this attempt is already closed or has
-  another result. The worker logs them and sends nothing more.
-- **Unknown outcome** (another 5xx, or a transport failure). The worker resends
-  the identical request on the completion retry schedule, never an ordinary
-  completion. A retry that outlasts its attempts is logged as
-  `worker.outcome_unpublished`, and the Server re-delivers the attempt when
-  its lease ends.
-
-Diagnostics: `worker.activity_continuation` (with `version`, `outcome`,
-`reason` and `tail`), `worker.activity_continuation_skipped`,
-`worker.activity_continuation_refused`,
-`worker.activity_continuation_tail_rejected` and
-`worker.activity_continuation_tail_refused`.
+In a benchmark of 200 five-step workflows on MySQL with six workers, it cut the
+median batch time by 27–29% and the median commits per workflow from about 26 to
+12. [Benchmark](https://github.com/durable-workflow/server/issues/1181#issuecomment-7236357754)
 
 ### Poll timeouts and early disconnects
 

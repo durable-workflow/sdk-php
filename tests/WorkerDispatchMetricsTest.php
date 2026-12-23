@@ -44,7 +44,6 @@ final class WorkerDispatchMetricsTest extends TestCase
         self::assertSame([['method' => 'record', 'name' => self::METRIC, 'value' => (float) $age / 1000,
             'tags' => ['task_kind' => $kind, 'task_queue' => 'orders']]], $atDispatch);
         self::assertCount(1, self::samples($recorder));
-        self::assertCount(1, array_filter($transport->requests, static fn (array $r): bool => str_ends_with($r['uri'], '/cluster/info')));
         self::assertStringNotContainsString('private-', json_encode($recorder->events, JSON_THROW_ON_ERROR));
     }
 
@@ -82,22 +81,6 @@ final class WorkerDispatchMetricsTest extends TestCase
             'infinity' => [INF], 'nan' => [NAN], 'array' => [[]]];
     }
 
-    #[DataProvider('unsupportedCapabilities')]
-    public function testUnsupportedCapabilityNeverTrustsTaskMetadata(mixed $capability): void
-    {
-        $recorder = new RecordingMetricsRecorder();
-        [$worker, $client] = $this->worker($recorder, 'activity', ['ready_age_ms' => 1500], $capability);
-        $worker->registerActivity('orders.simple', static fn (ActivityContext $context): string => 'done');
-        self::assertTrue($worker->tick(0));
-        self::assertSame([], self::samples($recorder));
-    }
-
-    /** @return array<string, array{mixed}> */
-    public static function unsupportedCapabilities(): array
-    {
-        return ['absent' => [null], 'false' => [false], 'integer' => [1], 'text' => ['true'], 'array' => [[]]];
-    }
-
     public function testMissingAgeIsNotZero(): void
     {
         $recorder = new RecordingMetricsRecorder();
@@ -109,19 +92,10 @@ final class WorkerDispatchMetricsTest extends TestCase
         self::assertSame([], array_filter($diagnostics, static fn (array $r): bool => $r[0] === 'worker.metrics_invalid_ready_age'));
     }
 
-    public function testUndiscoveredCapabilityEmitsNothing(): void
+    public function testAManagedWorkerObservesTheAgeWithoutAnExtraRequest(): void
     {
         $recorder = new RecordingMetricsRecorder();
-        [$worker] = $this->worker($recorder, 'activity', ['ready_age_ms' => 1500], discover: false);
-        $worker->registerActivity('orders.simple', static fn (ActivityContext $context): string => 'done');
-        self::assertTrue($worker->tick(0));
-        self::assertSame([], self::samples($recorder));
-    }
-
-    public function testManagedRegistrationSuppliesCapabilityWithoutExtraDiscovery(): void
-    {
-        $recorder = new RecordingMetricsRecorder();
-        [$worker, , $transport] = $this->worker($recorder, 'workflow', ['ready_age_ms' => 1500], discover: false);
+        [$worker, , $transport] = $this->worker($recorder, 'workflow', ['ready_age_ms' => 1500]);
         $worker->registerWorkflow('orders.simple', static function (WorkflowContext $context) use ($worker): string {
             $worker->requestShutdown();
 
@@ -248,18 +222,18 @@ final class WorkerDispatchMetricsTest extends TestCase
      * @param list<array{string, array<string, mixed>}> $diagnostics
      * @return array{Worker, Client, FakeTransport}
      */
-    private function worker(MetricsRecorder $recorder, string $kind, array $metadata, mixed $capability = true, array &$diagnostics = [], bool $discover = true, ?\Closure $beforeRequest = null, bool $throwDiagnostic = false): array
+    private function worker(MetricsRecorder $recorder, string $kind, array $metadata, array &$diagnostics = [], ?\Closure $beforeRequest = null, bool $throwDiagnostic = false): array
     {
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, $metadata, $capability, $beforeRequest): ?array {
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, $metadata, $beforeRequest): ?array {
             $beforeRequest?->__invoke($method, $uri);
             if (str_ends_with($uri, '/register')) {
-                return ['registered' => true, 'server_capabilities' => ['claimed_task_ready_age' => $capability]];
+                return ['registered' => true, 'server_capabilities' => []];
             }
             if ($method === 'DELETE') {
                 return ['deregistered' => true];
             }
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.77.0', 'worker_protocol' => ['server_capabilities' => $capability === null ? [] : ['claimed_task_ready_age' => $capability]]];
+                return ['version' => '3.77.0'];
             }
             if (str_ends_with($uri, '/'.$kind.'-tasks/poll')) {
                 return ['task' => $metadata + ['task_id' => $kind.'-task', 'workflow_id' => 'private-workflow',
@@ -279,9 +253,6 @@ final class WorkerDispatchMetricsTest extends TestCase
             throw new \LogicException('Unexpected request '.$method.' '.$uri);
         });
         $client = new Client('https://server.example', transport: $transport, metrics: $recorder);
-        if ($discover) {
-            $client->workerClusterInfo();
-        }
         $logger = new class($diagnostics, $throwDiagnostic) extends AbstractLogger {
             public function __construct(private array &$events, private bool $throwDiagnostic) {}
             public function log($level, $message, array $context = []): void

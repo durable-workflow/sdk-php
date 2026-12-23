@@ -542,9 +542,8 @@ stopping worker waits for its running activity. The published configuration read
 
 `worker.activity_continuation` selects
 [activity continuations](/build/workers/#activity-continuations). The published
-configuration reads `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION`. Leave it unset to
-use version 2 when the Server negotiates it, or set it to `false` to keep the
-ordinary activity completion.
+configuration reads `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION`. They are on unless
+you set it to `false`.
 
 `worker.session_capabilities` lists what the worker offers
 [worker sessions](/build/workers/#run-a-series-of-activities-on-one-worker),
