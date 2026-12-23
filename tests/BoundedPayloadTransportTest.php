@@ -82,7 +82,7 @@ final class BoundedPayloadTransportTest extends TestCase
         self::assertTrue($http->getConfig('stream'));
     }
 
-    public function testLegacyBinaryAdapterCannotAdvertiseCooperativeSupport(): void
+    public function testATransportWithUnboundedPayloadsCannotServeActivityProcesses(): void
     {
         $transport = new class implements BoundedTransport, PayloadTransport, PayloadUploadTransport {
             public int $calls = 0;
@@ -96,7 +96,7 @@ final class BoundedPayloadTransportTest extends TestCase
             (new Client('https://runtime.test', transport: $transport))->withBoundedWorkerRequests();
             self::fail('Legacy binary I/O was accepted for a cooperative worker.');
         } catch (\InvalidArgumentException $exception) {
-            self::assertStringContainsString('bounded payload', $exception->getMessage());
+            self::assertStringContainsString('cut off a request', $exception->getMessage());
         }
         self::assertSame(0, $transport->calls);
     }

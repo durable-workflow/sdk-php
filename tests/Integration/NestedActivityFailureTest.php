@@ -35,7 +35,7 @@ final class NestedActivityFailureTest extends TestCase
         $client = new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
         $workerClient = new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker');
         $queue = 'nested-failure-'.bin2hex(random_bytes(8));
-        $worker = new Worker($workerClient, $queue, enableCooperativeCancellation: $cooperative);
+        $worker = new Worker($workerClient, $queue, activityProcesses: $cooperative);
         $worker->registerWorkflow('ledger.run', static function (WorkflowContext $context, bool $local): array {
             $options = ['retry_policy' => ['max_attempts' => 3, 'backoff_seconds' => [0]]];
             try {

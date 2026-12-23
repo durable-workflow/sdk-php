@@ -55,7 +55,7 @@ foreach (['diagnostics', 'start'] as $operation) {
 
 $registered = $deregistered = false;
 $workerId = 'published-discovery-'.bin2hex(random_bytes(8));
-$worker = new Worker($client, $workerId, workerId: $workerId, enableCooperativeCancellation: true,
+$worker = new Worker($client, $workerId, workerId: $workerId, activityProcesses: true,
     diagnosticListener: static function (string $event, array $details) use (&$worker, &$registered, &$deregistered): void {
         if ($event === 'worker.registered') {
             $registered = true;

@@ -307,7 +307,7 @@ final class NativeScopedAbandonTest extends TestCase
             // The workflow worker keeps its claims, which the replay fixtures replay.
             $transport = $role === 'workflows' ? new ObservedTransport($hold, ObservedTransport::claimRecorder($this->claims($queue))) : null;
             $worker = new Worker($this->connect($transport), $queue, workerId: $queue.'-'.$role.'-'.getmypid(),
-                enableCooperativeCancellation: true,
+                activityProcesses: true,
                 diagnosticListener: static function (string $event, array $context) use ($log): void {
                     if ($log !== null && in_array($event, ['worker.claim_aborted', 'worker.task_failed', 'worker.handler_failed'], true)) {
                         $exception = $context['exception'] ?? null;

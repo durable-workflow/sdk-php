@@ -18,13 +18,11 @@ use Throwable;
 /** A step that this worker can't do is never an error in the workflow: https://github.com/durable-workflow/sdk-php/issues/828 */
 final class RefusedStepTest extends TestCase
 {
-    /** @return iterable<string, array{callable(WorkflowContext): mixed, string, bool}> the last value: whether the worker can run scopes */
+    /** @return iterable<string, array{callable(WorkflowContext): mixed, string, bool}> the last value: whether the worker runs local activities */
     public static function refusals(): iterable
     {
         $inScope = static fn (callable $step): callable => static fn (WorkflowContext $c): mixed => $c->cancellationScope(static fn (): mixed => $step($c));
         $steps = [
-            'scope without support' => [static fn (WorkflowContext $c): mixed => $c->cancellationScope(static fn (): mixed => $c->activity('in scope')),
-                'cancellation_scope_execution_not_supported', false],
             'local activity on a worker without them' => [static fn (WorkflowContext $c): mixed => $c->localActivity('local'), 'explicitly refuses local activity', false],
             'local activity in a scope' => [$inScope(static fn (WorkflowContext $c): mixed => $c->localActivity('local')), 'cancellation_scope_local_activity_not_supported', true],
             'service operation in a scope' => [$inScope(static fn (WorkflowContext $c): mixed => $c->serviceOperation('endpoint', 'service', 'operation')),
@@ -95,7 +93,7 @@ final class RefusedStepTest extends TestCase
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, $input, 'queue',
             $task + ['workflow_type' => 'refused', 'workflow_id' => 'workflow', 'run_id' => 'run', 'cancel_requested' => false],
             $scopes ? static fn (): array => ['outcome' => 'completed', 'result' => 'local', 'attempts' => []] : null,
-            cancellationScopes: $scopes, argumentCheck: ArgumentCheck::off());
+            argumentCheck: ArgumentCheck::off());
     }
 
     /** @return list<array<string, mixed>> */

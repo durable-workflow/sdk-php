@@ -365,13 +365,6 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         } finally { self::assertSame([], $transport->fake->requests); }
     }
 
-    public function test_an_unbounded_client_cannot_negotiate_scope_receipt_proof(): void
-    {
-        $this->expectException(LogicException::class);
-        (new Client('https://server.example'))->cancellationScopeBoundaryOnClaim('task/one',self::runId(),self::workflowId(),'original-owner',4,
-            self::scopeId(),self::delivery(),'prepare',new RequestBudget(5));
-    }
-
     public function test_equivalent_timezone_representation_preserves_the_original_authority_instant(): void
     {
         $receipt=self::receipt(true); $receipt['authority_deadline_at']='2026-10-04T02:00:30.123456+02:00';

@@ -236,13 +236,6 @@ final class CancellationScopeOpeningReceiptTest extends TestCase
         return [[['payload' => []]], [['event_type' => 'SignalReceived', 'payload' => 'broken']]];
     }
 
-    public function test_an_unbounded_transport_cannot_open_a_canonical_scope(): void
-    {
-        $this->expectException(LogicException::class);
-        (new Client('https://server.example', transport: self::transport([])))
-            ->openCancellationScopeOnClaim('task/one', 'run-one', 'original-owner', 4, 1);
-    }
-
     private static function client(BoundedTransport $transport): Client
     {
         return (new Client('https://server.example', namespace: 'tenant', transport: $transport,

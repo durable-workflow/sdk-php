@@ -134,35 +134,24 @@ final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface,
         return $this->workflow($workflowId)->update($name, $arguments, $waitFor, $waitTimeoutSeconds, $requestId);
     }
 
-    public function cancel(string $workflowId, ?string $reason = null): void
+    public function cancel(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
+    {
+        return $this->cancellable($workflowId)->cancel($reason, $cleanupTimeoutSeconds);
+    }
+
+    public function terminate(string $workflowId, ?string $reason = null): void
+    {
+        $this->cancellable($workflowId)->terminate($reason);
+    }
+
+    private function cancellable(string $workflowId): CancellableWorkflowHandle
     {
         $handle = $this->workflow($workflowId);
         if (!$handle instanceof CancellableWorkflowHandle) {
             throw new LogicException('The configured Laravel workflow client does not provide cancellable workflow handles.');
         }
-        $handle->cancel($reason);
-    }
 
-    /**
-     * Cancel a run and let its workflow clean up first. Needs workers with cooperative cancellation;
-     * without them the run closes when the cleanup time is over.
-     *
-     * @return array<string, mixed>
-     */
-    public function requestCancellation(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
-    {
-        $handle = $this->workflow($workflowId);
-        if (!self::requestsCancellation($handle)) {
-            throw new LogicException('The configured Laravel workflow client does not provide handles that can request a cancellation.');
-        }
-
-        return $handle->requestCancellation($reason, $cleanupTimeoutSeconds);
-    }
-
-    /** The interface only documents the method, so an application's own handle may lack it. */
-    private static function requestsCancellation(object $handle): bool
-    {
-        return method_exists($handle, 'requestCancellation');
+        return $handle;
     }
 
     public function signalUrl(

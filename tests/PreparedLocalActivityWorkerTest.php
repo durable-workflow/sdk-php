@@ -491,7 +491,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     {
         return new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'original', clock: static fn (): float => 0,
-            enableCooperativeCancellation: true, enablePreparedLocalActivities: true);
+            activityProcesses: true, enablePreparedLocalActivities: true);
     }
 }
 
@@ -613,7 +613,7 @@ final class PreparedWorkerTransport implements BoundedTransport
             if (str_ends_with($uri, '/prepare')) {
                 $descriptor = $body['descriptor'];
                 if ($this->cancelOnSecondPreparation && count($this->attempts) === 1 && !isset($descriptor['cancellation_cleanup'])) {
-                    $this->requestCancellation();
+                    $this->cancel();
                     throw new \DurableWorkflow\Exception\ServerException('Cancellation fenced group admission.', 409, 'cancellation_requested');
                 }
                 $this->sequence = $body['sequence'];
@@ -676,7 +676,7 @@ final class PreparedWorkerTransport implements BoundedTransport
             $cancelFiles = $this->cancelAfterFiles !== [] ? $this->cancelAfterFiles : ($this->cancelAfterFile === null ? [] : [$this->cancelAfterFile]);
             $cancel = $cancelFiles !== [] && count(array_filter($cancelFiles, 'is_file')) === count($cancelFiles);
             if (($cancel || $this->cancellation !== null) && $attempt['cancellation_cleanup'] === null) {
-                $this->requestCancellation();
+                $this->cancel();
                 return [...$reply, 'active' => false, 'renewed' => false, 'stop_required' => true,
                     'heartbeat_recorded' => false, 'heartbeat_history_event_id' => null,
                     'reason' => 'cancellation_requested', 'cancellation_request' => $this->cancellation,

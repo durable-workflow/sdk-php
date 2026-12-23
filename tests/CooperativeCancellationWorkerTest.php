@@ -55,7 +55,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
             }
         };
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
-            logger: $logger, enableCooperativeCancellation: true, clock: static fn (): float => 1790812800.0);
+            logger: $logger, activityProcesses: true, clock: static fn (): float => 1790812800.0);
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context) use ($requested, $ending): string {
             try {
                 if ($requested) {
@@ -184,7 +184,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $transport = new CooperativeWorkerTransport();
         $client = new Client('https://server.example', transport: $transport,
             workerToken: 'worker-test');
-        $worker = new Worker($client, 'queue', workerId: 'worker-1', enableCooperativeCancellation: true,
+        $worker = new Worker($client, 'queue', workerId: 'worker-1', activityProcesses: true,
             clock: static fn (): float => 1790812800.0,
             diagnosticListener: static function (string $event, array $details) use (&$worker): void {
                 if ($event === 'worker.registered') {
@@ -211,7 +211,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
     {
         $transport = new CooperativeWorkerTransport();
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
-            enableCooperativeCancellation: true, clock: static fn (): float => 1790812800.0,
+            activityProcesses: true, clock: static fn (): float => 1790812800.0,
             diagnosticListener: static function (string $event) use (&$worker): void {
                 if ($event === 'worker.registered') {
                     $worker->requestShutdown();
@@ -320,7 +320,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertArrayNotHasKey('failure', $commands[0]);
     }
 
-    public function testAWorkerWithoutCooperativeCancellationNeverSendsTheMarker(): void
+    public function testAWorkflowsOwnTimeoutErrorIsNotTheMarker(): void
     {
         $transport = new CooperativeWorkerTransport();
         $transport->requestVisible = false;
@@ -338,55 +338,30 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertArrayNotHasKey('failure', $commands[0]);
     }
 
-    #[DataProvider('unsupportedChildPolicyProvider')]
-    public function testCooperativeChildPoliciesRequireTheWorkerOptIn(array $options): void
+    #[DataProvider('cancellationPolicyProvider')]
+    public function testADefaultWorkerSendsEveryCancellationPolicy(\DurableWorkflow\Worker\CancellationPolicy $policy): void
     {
         $transport = new CooperativeWorkerTransport();
         $transport->requestVisible = false;
         $transport->history = [$transport->history[0]];
-        $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'worker-1');
-        $worker->registerWorkflow('cancel', static fn (WorkflowContext $context) => $context->childWorkflow('child', [], $options));
-
-        self::assertTrue($worker->tick(0));
-        self::assertSame([], $transport->completions);
-        self::assertSame(WorkflowClaimAborted::class, $transport->failures[0]['failure']['type']);
-        self::assertStringContainsString('child_cancellation_policy_not_supported', $transport->failures[0]['failure']['message']);
-        self::assertStringContainsString('worker-1', $transport->failures[0]['failure']['message']);
-    }
-
-    public static function unsupportedChildPolicyProvider(): iterable
-    {
-        yield [['parent_close_policy' => \DurableWorkflow\Worker\ParentClosePolicy::RequestCancellation]];
-        yield [['cancellation_policy' => \DurableWorkflow\Worker\CancellationPolicy::TryCancel]];
-        yield [['cancellation_policy' => \DurableWorkflow\Worker\CancellationPolicy::WaitCancellationCompleted]];
-    }
-
-    #[DataProvider('unsupportedActivityPolicyProvider')]
-    public function testExplicitActivityPoliciesRequireTheWorkerOptIn(\DurableWorkflow\Worker\CancellationPolicy $policy): void
-    {
-        $transport = new CooperativeWorkerTransport();
-        $transport->requestVisible = false;
-        $transport->history = [$transport->history[0]];
-        $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'worker-1');
-        $worker->registerWorkflow('cancel', static fn (WorkflowContext $context) => $context->activity('work', [], [
-            'cancellation_policy' => $policy, 'schedule_to_close_timeout' => 60,
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1');
+        $worker->registerWorkflow('cancel', static fn (WorkflowContext $context) => $context->all([
+            $context->deferActivity('work', [], ['cancellation_policy' => $policy, 'schedule_to_close_timeout' => 60]),
+            $context->deferChildWorkflow('child', [], ['cancellation_policy' => $policy]),
         ]));
 
         self::assertTrue($worker->tick(0));
-        self::assertSame([], $transport->completions);
-        self::assertSame(WorkflowClaimAborted::class, $transport->failures[0]['failure']['type']);
-        self::assertStringContainsString('activity_cancellation_policy_not_supported', $transport->failures[0]['failure']['message']);
-        self::assertStringContainsString('worker-1', $transport->failures[0]['failure']['message']);
+        self::assertSame([], $transport->failures);
+        self::assertSame([$policy->value, $policy->value], array_column($transport->completions[0]['commands'], 'cancellation_policy'));
     }
 
-    public static function unsupportedActivityPolicyProvider(): iterable
+    public static function cancellationPolicyProvider(): iterable
     {
         foreach (\DurableWorkflow\Worker\CancellationPolicy::cases() as $policy) {
-            yield [$policy];
+            yield $policy->value => [$policy];
         }
     }
+
 
     public function testCapableWorkerTransmitsBothTypedChildPolicies(): void
     {
@@ -405,8 +380,8 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertSame('wait_cancellation_completed', $transport->completions[0]['commands'][0]['cancellation_policy']);
     }
 
-    #[DataProvider('legacyChildPolicyProvider')]
-    public function testLegacyChildPoliciesRemainAvailableWithoutCooperation(\DurableWorkflow\Worker\ParentClosePolicy $policy): void
+    #[DataProvider('childPolicyProvider')]
+    public function testADefaultWorkerSendsEveryChildPolicy(\DurableWorkflow\Worker\ParentClosePolicy $policy): void
     {
         $transport = new CooperativeWorkerTransport();
         $transport->requestVisible = false;
@@ -422,9 +397,9 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertSame($policy->value, $transport->completions[0]['commands'][0]['parent_close_policy']);
     }
 
-    public static function legacyChildPolicyProvider(): iterable
+    public static function childPolicyProvider(): iterable
     {
-        foreach ([\DurableWorkflow\Worker\ParentClosePolicy::Abandon, \DurableWorkflow\Worker\ParentClosePolicy::RequestCancel, \DurableWorkflow\Worker\ParentClosePolicy::Terminate] as $policy) {
+        foreach ([\DurableWorkflow\Worker\ParentClosePolicy::Abandon, \DurableWorkflow\Worker\ParentClosePolicy::RequestCancellation, \DurableWorkflow\Worker\ParentClosePolicy::Terminate] as $policy) {
             yield [$policy];
         }
     }
@@ -437,7 +412,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $parentHistory = $transport->history;
         $seen = null;
         $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'worker-1', enableCooperativeCancellation: true,
+            'queue', workerId: 'worker-1', activityProcesses: true,
             clock: static fn (): float => 1790812800.0);
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context) use (&$seen): string {
             try { $context->childWorkflow('child'); }
@@ -486,7 +461,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $transport->pendingDeliveries = 100;
         $seen = false;
         $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'worker-1', enableCooperativeCancellation: true,
+            'queue', workerId: 'worker-1', activityProcesses: true,
             clock: static fn (): float => 1790812861.0);
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context) use (&$seen): void {
             try { $context->childWorkflow('child'); }
@@ -596,16 +571,33 @@ final class CooperativeCancellationWorkerTest extends TestCase
         return [['missing request'], ['missing start'], ['malformed page'], ['malformed event'], ['malformed token'], ['repeated token']];
     }
 
-    public function testDefaultWorkerRejectsObservedRequestsWithoutExecutingCode(): void
+    #[\PHPUnit\Framework\Attributes\TestWith([true])]
+    #[\PHPUnit\Framework\Attributes\TestWith([false])]
+    public function testADefaultWorkerLetsACancelledWorkflowCleanUp(bool $bounded): void
     {
         $transport = new CooperativeWorkerTransport();
-        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1');
-        $called = false;
-        $worker->registerWorkflow('cancel', static function (WorkflowContext $context) use (&$called): void { $called = true; });
+        // An application's own transport may not be able to cut a request off.
+        $plain = new class($transport) implements \DurableWorkflow\Transport\Transport {
+            public function __construct(private readonly CooperativeWorkerTransport $inner) {}
+            public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
+            {
+                return $this->inner->send($method, $uri, $headers, $body);
+            }
+        };
+        $worker = new Worker(new Client('https://server.example', transport: $bounded ? $transport : $plain), 'queue', workerId: 'worker-1',
+            clock: static fn (): float => 1790812800.0);
+        $worker->registerWorkflow('cancel', static function (WorkflowContext $context): void {
+            try {
+                $context->sleep(10);
+            } catch (WorkflowCancelled $cancelled) {
+                $context->cancellationShield(static fn (): mixed => $context->activity('cleanup'));
+                throw $cancelled;
+            }
+        });
         $worker->tick(0);
-        self::assertFalse($called);
-        self::assertSame([], $transport->deliveries);
-        self::assertSame(WorkflowClaimAborted::class, $transport->failures[0]['failure']['type']);
+        self::assertSame([], $transport->failures);
+        self::assertCount(1, $transport->deliveries);
+        self::assertSame(['cleanup'], array_column($transport->completions[0]['commands'], 'activity_type'));
     }
 
     #[DataProvider('changedObservationProvider')]
@@ -1076,7 +1068,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
             throw TransportException::fromResponse(503, $response, json_encode($response, JSON_THROW_ON_ERROR));
         };
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue',
-            workerId: 'worker-1', enableCooperativeCancellation: true,
+            workerId: 'worker-1', activityProcesses: true,
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1000000; });
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context): string {
@@ -1095,7 +1087,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
     private function worker(CooperativeWorkerTransport $transport, ?\Closure $clock = null): Worker
     {
         return new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'worker-1', enableCooperativeCancellation: true,
+            'queue', workerId: 'worker-1', activityProcesses: true,
             clock: $clock ?? static fn (): float => 1790812800.0);
     }
 }

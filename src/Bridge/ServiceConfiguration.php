@@ -23,7 +23,7 @@ final class ServiceConfiguration
      * @param bool $avroJson both role clients' Avro JSON payload opt-in (server#1598); false keeps binary Avro
      * @param list<string> $sessionCapabilities the Worker's sessionCapabilities: what it offers worker sessions
      * @param int|null $maxConcurrentWorkerSessions the Worker's session limit; null sends Native's default, 10
-     * @param bool $cooperativeCancellation the Worker's enableCooperativeCancellation; needs Unix CLI with pcntl and posix
+     * @param bool $activityProcesses the Worker's activityProcesses; needs PHP on the command line of a Unix system, with pcntl and posix
      * @param float|null $shutdownTimeoutSeconds the Worker's shutdownTimeoutSeconds; null lets a running activity finish
      * @param float $refusedTokenTimeout the Worker's refusedTokenTimeout: how long it goes on while its token is refused
      * @param ChangedArguments $changedArguments the Worker's changedArguments: what it does when a replayed activity gets other arguments
@@ -46,7 +46,7 @@ final class ServiceConfiguration
         public readonly bool $avroJson = false,
         public readonly array $sessionCapabilities = [],
         public readonly ?int $maxConcurrentWorkerSessions = null,
-        public readonly bool $cooperativeCancellation = false,
+        public readonly bool $activityProcesses = false,
         public readonly ?float $shutdownTimeoutSeconds = null,
         public readonly float $refusedTokenTimeout = 300.0,
         public readonly ChangedArguments $changedArguments = ChangedArguments::Off,
@@ -99,9 +99,9 @@ final class ServiceConfiguration
             throw new InvalidArgumentException('Durable Workflow worker.max_concurrent_worker_sessions must be a positive integer or null.');
         }
 
-        $cooperativeCancellation = $worker['cooperative_cancellation'] ?? false;
-        if (!is_bool($cooperativeCancellation)) {
-            throw new InvalidArgumentException('Durable Workflow worker.cooperative_cancellation must be true or false.');
+        $activityProcesses = $worker['activity_processes'] ?? false;
+        if (!is_bool($activityProcesses)) {
+            throw new InvalidArgumentException('Durable Workflow worker.activity_processes must be true or false.');
         }
 
         $shutdownTimeout = $worker['shutdown_timeout_seconds'] ?? null;
@@ -157,7 +157,7 @@ final class ServiceConfiguration
             $avroJson,
             $sessionCapabilities,
             $sessionLimit,
-            $cooperativeCancellation,
+            $activityProcesses,
             $shutdownTimeout === null ? null : (float) $shutdownTimeout,
             (float) $refusedTokenTimeout,
             $changedArguments,

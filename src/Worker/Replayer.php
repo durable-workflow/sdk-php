@@ -275,7 +275,6 @@ final class Replayer
         bool $prepareLocalActivities = false,
         bool $prepareLocalActivityGroups = false,
         array $localActivityCancellationPolicies = [],
-        bool $cancellationScopes = true,
         ?array $stagedPatchIds = null,
         bool $allowNewSideEffects = true,
         ?DateTimeImmutable $now = null,
@@ -304,23 +303,20 @@ final class Replayer
         $patchReplay = $this->patchReplay = WorkflowPatchReplay::read($history, $task);
         $input = WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
         $this->validateParallelPolicyHistory($history);
-        $hasScopes = $this->assertCancellationScopeReplaySupported($history, $cancellationScopes, $task);
+        $hasScopes = $this->hasCancellationScopes($history, $task);
         $scopes = new CancellationScopeHistory($hasScopes ? $history : [], (string) ($task['run_id'] ?? ''));
         $scopeDeliveries = [];
-        $committedScopes = null;
-        if ($cancellationScopes) {
-            $committedScopes = new CommittedCancellationScopeHistory($history, (string) ($task['run_id'] ?? ''),
-                (string) ($task['workflow_id'] ?? ''), $scopes, requireCommittedDelivery: false,
-                inspectOperationProjections: true, allowPreparedLocalBoundary: $prepareLocalActivities);
-            $deliveredScopeIds = [];
-            foreach ($committedScopes->deliveries as $scopeSequence => $delivery) {
-                $states = $committedScopes->scopeStatesForDelivery($delivery);
-                if (array_intersect_key($deliveredScopeIds, $states) !== []) {
-                    throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker has not qualified overlapping subtree deliveries.');
-                }
-                $deliveredScopeIds += $states;
-                $scopeDeliveries[$scopeSequence] = [...$delivery, 'states' => $states];
+        $committedScopes = new CommittedCancellationScopeHistory($hasScopes ? $history : [], (string) ($task['run_id'] ?? ''),
+            (string) ($task['workflow_id'] ?? ''), $scopes, requireCommittedDelivery: false,
+            inspectOperationProjections: true, allowPreparedLocalBoundary: $prepareLocalActivities);
+        $deliveredScopeIds = [];
+        foreach ($committedScopes->deliveries as $scopeSequence => $delivery) {
+            $states = $committedScopes->scopeStatesForDelivery($delivery);
+            if (array_intersect_key($deliveredScopeIds, $states) !== []) {
+                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker has not qualified overlapping subtree deliveries.');
             }
+            $deliveredScopeIds += $states;
+            $scopeDeliveries[$scopeSequence] = [...$delivery, 'states' => $states];
         }
         $observation = $task['cancellation_request'] ?? null;
         if ($observation !== null && (!is_array($observation) || array_is_list($observation))) {
@@ -389,7 +385,7 @@ final class Replayer
 
             return ((int) $stepCursor).':'.$authored;
         };
-        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $cancellationScopes, $replaying, $allowNewSideEffects, &$context): mixed {
+        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $replaying, $allowNewSideEffects, &$context): mixed {
             $current = Fiber::getCurrent();
             if ($current === null) {
                 throw new LogicException('Workflow execution did not start inside its Fiber.');
@@ -408,7 +404,6 @@ final class Replayer
                 $prepareLocalActivities,
                 $prepareLocalActivityGroups,
                 $localActivityCancellationPolicies,
-                $cancellationScopes,
                 $scopes->openings !== [],
                 $businessReplayClock,
                 $messages,
@@ -563,55 +558,53 @@ final class Replayer
                     $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $delivered);
                     continue 2;
                 }
-                if ($cancellationScopes) {
-                    $pending = $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor,
-                        $nextSequence + ($suspended instanceof ParallelWorkflowCommand ? count($suspended->leafDescriptors($nextSequence)) : ($suspended instanceof WorkflowCommand ? 1 : 0)), $now);
-                    // A request this workflow authored is delivered only at an await after its own
-                    // sequence: the calls before it had already run when it was requested.
-                    if ($pending !== null && ($authoredScopeRequests[$pending['context']->requestId] ?? 0) >= $nextSequence) {
-                        $pending = null;
+                $pending = $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor,
+                    $nextSequence + ($suspended instanceof ParallelWorkflowCommand ? count($suspended->leafDescriptors($nextSequence)) : ($suspended instanceof WorkflowCommand ? 1 : 0)), $now);
+                // A request this workflow authored is delivered only at an await after its own
+                // sequence: the calls before it had already run when it was requested.
+                if ($pending !== null && ($authoredScopeRequests[$pending['context']->requestId] ?? 0) >= $nextSequence) {
+                    $pending = null;
+                }
+                if ($pending !== null) {
+                    $request = $pending['context'];
+                    $preparation = $committedScopes->preparations[$request->scopeId] ?? null;
+                    $original = $preparation['boundary'] ?? null;
+                    if ($original !== null && $original->sequence < $nextSequence) {
+                        throw new NonDeterministicWorkflow('Workflow passed its original prepared scope boundary.', $original->sequence,
+                            reason: 'cancellation_scope_boundary_mismatch');
                     }
-                    if ($pending !== null) {
-                        $request = $pending['context'];
-                        $preparation = $committedScopes->preparations[$request->scopeId] ?? null;
-                        $original = $preparation['boundary'] ?? null;
-                        if ($original !== null && $original->sequence < $nextSequence) {
-                            throw new NonDeterministicWorkflow('Workflow passed its original prepared scope boundary.', $original->sequence,
+                    $boundary = $this->cancellationBoundary($suspended, $nextSequence, $stepsBySequence, $request->requestId, $original);
+                    // A handle is a scope boundary only over members of the scope it is awaited in.
+                    if ($boundary?->callKind === 'selection_handle' && $original === null
+                        && !$this->handleBelongsToScope($suspended, $context->currentCancellationScopeId())) {
+                        $boundary = null;
+                    }
+                    $atOriginal = $original !== null && $original->sequence === $nextSequence;
+                    if ($atOriginal || ($original === null && $boundary !== null
+                        && CancellationHistory::rangeEligibleBefore($history, $pending['index'], $boundary->operationSequence ?? $boundary->sequence,
+                            $boundary->operationSequence === null ? $boundary->sequenceSpan : $boundary->operationSequenceSpan))) {
+                        if ($boundary === null || ($original !== null && $boundary != $original)) {
+                            throw new NonDeterministicWorkflow('Pending scope delivery changed its original prepared call.', $nextSequence,
                                 reason: 'cancellation_scope_boundary_mismatch');
                         }
-                        $boundary = $this->cancellationBoundary($suspended, $nextSequence, $stepsBySequence, $request->requestId, $original);
-                        // A handle is a scope boundary only over members of the scope it is awaited in.
-                        if ($boundary?->callKind === 'selection_handle' && $original === null
-                            && !$this->handleBelongsToScope($suspended, $context->currentCancellationScopeId())) {
-                            $boundary = null;
+                        $qualified = in_array($boundary->callKind, ['activity', 'timer', 'condition', 'child', 'parallel', 'selection_handle'], true)
+                            || ($boundary->callKind === 'local_activity' && $prepareLocalActivities);
+                        if (!$qualified) {
+                            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this pending operation kind is not qualified by this PHP worker.');
                         }
-                        $atOriginal = $original !== null && $original->sequence === $nextSequence;
-                        if ($atOriginal || ($original === null && $boundary !== null
-                            && CancellationHistory::rangeEligibleBefore($history, $pending['index'], $boundary->operationSequence ?? $boundary->sequence,
-                                $boundary->operationSequence === null ? $boundary->sequenceSpan : $boundary->operationSequenceSpan))) {
-                            if ($boundary === null || ($original !== null && $boundary != $original)) {
-                                throw new NonDeterministicWorkflow('Pending scope delivery changed its original prepared call.', $nextSequence,
-                                    reason: 'cancellation_scope_boundary_mismatch');
-                            }
-                            $qualified = in_array($boundary->callKind, ['activity', 'timer', 'condition', 'child', 'parallel', 'selection_handle'], true)
-                                || ($boundary->callKind === 'local_activity' && $prepareLocalActivities);
-                            if (!$qualified) {
-                                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this pending operation kind is not qualified by this PHP worker.');
-                            }
-                            $this->assertCancellationCallMatches($suspended, $boundary, $stepsBySequence, $context);
-                            if ($suspended instanceof ParallelWorkflowCommand) {
-                                $this->assertPendingScopeGroup($suspended, $boundary, $stepsBySequence, $context->currentCancellationScopeId());
-                            }
-                            if ($preparation !== null && !isset($committedScopes->scopeStatesForDelivery($preparation)[$context->currentCancellationScopeId()])) {
-                                throw new NonDeterministicWorkflow('Pending scope call is absent from its original frozen subtree.', $nextSequence,
-                                    reason: 'cancellation_scope_boundary_mismatch');
-                            }
+                        $this->assertCancellationCallMatches($suspended, $boundary, $stepsBySequence, $context);
+                        if ($suspended instanceof ParallelWorkflowCommand) {
+                            $this->assertPendingScopeGroup($suspended, $boundary, $stepsBySequence, $context->currentCancellationScopeId());
+                        }
+                        if ($preparation !== null && !isset($committedScopes->scopeStatesForDelivery($preparation)[$context->currentCancellationScopeId()])) {
+                            throw new NonDeterministicWorkflow('Pending scope call is absent from its original frozen subtree.', $nextSequence,
+                                reason: 'cancellation_scope_boundary_mismatch');
+                        }
 
-                            return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
-                                cancellationScopeDelivery: new CancellationScopeDeliveryIntent($request, $boundary,
-                                    $preparation['event']['id'] ?? null,
-                                    $preparation === null ? null : new DateTimeImmutable($preparation['event']['payload']['authority_deadline_at'])));
-                        }
+                        return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
+                            cancellationScopeDelivery: new CancellationScopeDeliveryIntent($request, $boundary,
+                                $preparation['event']['id'] ?? null,
+                                $preparation === null ? null : new DateTimeImmutable($preparation['event']['payload']['authority_deadline_at'])));
                     }
                 }
                 if ($cancellation->request !== null && !$cancellationConsumed) {
@@ -773,7 +766,7 @@ final class Replayer
                             }
                             if ($command->type === 'open_condition_wait') {
                                 $waitScope = $command->attributes['cancellation_scope_id'] ?? 'root';
-                                if ($waitScope === 'root' || $committedScopes?->pendingRequestForScope($waitScope, $scopes) === null) {
+                                if ($waitScope === 'root' || $committedScopes->pendingRequestForScope($waitScope, $scopes) === null) {
                                     $openConditions[$offset] = ['command' => $command, 'sequence' => $step['open_sequence'] ?? $step['sequence']];
                                     continue;
                                 }
@@ -1313,12 +1306,10 @@ final class Replayer
                     reason: 'cancellation_scope_boundary_mismatch');
             }
         }
-        if ($cancellationScopes) {
-            foreach ($committedScopes->preparations as $preparation) {
-                if (!isset($consumedScopeDeliveries[$preparation['boundary']->sequence])) {
-                    throw new NonDeterministicWorkflow('Workflow terminated without selecting its original prepared scope boundary.',
-                        $preparation['boundary']->sequence, reason: 'cancellation_scope_boundary_mismatch');
-                }
+        foreach ($committedScopes->preparations as $preparation) {
+            if (!isset($consumedScopeDeliveries[$preparation['boundary']->sequence])) {
+                throw new NonDeterministicWorkflow('Workflow terminated without selecting its original prepared scope boundary.',
+                    $preparation['boundary']->sequence, reason: 'cancellation_scope_boundary_mismatch');
             }
         }
         $this->assertNoRemainingSteps($steps, $stepCursor, 'complete_workflow');
@@ -2043,7 +2034,7 @@ final class Replayer
     /** @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
      */
-    private function assertCancellationScopeReplaySupported(array $history, bool $enabled, array $task): bool
+    private function hasCancellationScopes(array $history, array $task): bool
     {
         $hasScopes = false;
         $hasCancellation = ($task['cancellation_request'] ?? null) !== null || ($task['cancel_requested'] ?? false) === true;
@@ -2060,10 +2051,8 @@ final class Replayer
                     && $snapshot['cancellation_scope_id'] !== 'root');
             }
         }
-        if ($hasScopes && (!$enabled || ($hasCancellation && !$hasRunRequest))) {
-            throw new WorkflowClaimAborted($enabled
-                ? 'cancellation_scope_execution_not_supported: the history has cancellation scopes and a cancellation without its request.'
-                : 'cancellation_scope_execution_not_supported: the history has cancellation scopes. Set enableCooperativeCancellation on this worker.');
+        if ($hasScopes && $hasCancellation && !$hasRunRequest) {
+            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: the history has cancellation scopes and a cancellation without its request.');
         }
 
         return $hasScopes;
@@ -2217,6 +2206,10 @@ final class Replayer
             }
 
             if (in_array($type, ['ChildWorkflowScheduled', 'ChildRunStarted', 'ChildRunCompleted', 'ChildRunFailed', 'ChildRunCancelled', 'ChildRunTerminated'], true)) {
+                if (($payload['parent_close_policy'] ?? null) === 'request_cancel') {
+                    // Server 3.76.0 recorded it, and 3.77.0 cancels that child like this. Goes with Server 3.78.0.
+                    $payload['parent_close_policy'] = ParentClosePolicy::RequestCancellation->value;
+                }
                 try {
                     $incomingPolicies = WorkflowCommand::canonicalChildWorkflowPolicies($payload);
                 } catch (\InvalidArgumentException $error) {

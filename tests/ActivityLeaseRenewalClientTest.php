@@ -85,7 +85,7 @@ final class ActivityLeaseRenewalClientTest extends TestCase
             $client->renewActivityTaskLease('task', 'attempt', 'owner');
             self::fail('A transport without bounded I/O allowed renewal.');
         } catch (InvalidArgumentException $error) {
-            self::assertStringContainsString('bounded', $error->getMessage());
+            self::assertStringContainsString('cut off a request', $error->getMessage());
         }
         self::assertSame([], $transport->requests);
     }

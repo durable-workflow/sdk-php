@@ -236,7 +236,7 @@ final class NativeTimeoutCleanupHistoryBudgetTest extends TestCase
             try {
                 // The workflow worker keeps its claims, which the replay fixtures replay.
                 $transport = $role === 'workflows' ? new ObservedTransport(null, ObservedTransport::claimRecorder($this->claims($queue))) : null;
-                $worker = new Worker($this->connect($transport), $queue, workerId: $workerId, enableCooperativeCancellation: $cooperative);
+                $worker = new Worker($this->connect($transport), $queue, workerId: $workerId, activityProcesses: $cooperative);
                 if ($role === 'activities') {
                     $worker->registerActivity(Scenario::RELEASE,
                         static fn (ActivityContext $context, bool $timeout): string => $timeout ? 'released at the deadline' : 'released');

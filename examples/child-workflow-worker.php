@@ -27,7 +27,7 @@ final class ChildWorkflowExamples
 
         $policy = match ($mode) {
             'await', 'abandon' => ParentClosePolicy::Abandon,
-            'cancel' => ParentClosePolicy::RequestCancel,
+            'cancel' => ParentClosePolicy::RequestCancellation,
             'terminate' => ParentClosePolicy::Terminate,
             default => throw new InvalidArgumentException('Unknown child example mode.'),
         };

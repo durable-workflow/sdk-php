@@ -12,12 +12,8 @@ namespace DurableWorkflow;
  * declare them as methods, so existing application implementations keep
  * loading; PHPStan does not read these tags on an interface.
  *
- * Both handles also have requestCancellation(). The next major release declares it
- * here; until then an application's own implementation may lack it.
- *
  * @property-read string $workflowId The workflow ID the handle is bound to, including an ID the client generated at start.
  * @property-read string|null $selectedRunId The run selected when the handle was created, or null to follow the current run.
- * @method array<string, mixed> requestCancellation(?string $reason = null, ?int $cleanupTimeoutSeconds = null) Cancel the run and let its workflow clean up first. Needs workers with cooperative cancellation; without them the run closes when the cleanup time is over.
  */
 interface WorkflowHandleInterface
 {

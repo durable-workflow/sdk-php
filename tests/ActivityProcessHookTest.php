@@ -42,7 +42,7 @@ final class ActivityProcessHookTest extends TestCase
         $owner = ['remote' => 'owner', 'local' => 'worker-1', 'prepared local' => 'original'][$kind];
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue',
             workerId: $owner, clock: static fn (): float => $kind === 'local' ? 1790812800.0 : ($kind === 'remote' ? microtime(true) : 0.0),
-            enableCooperativeCancellation: $cooperative, enablePreparedLocalActivities: $kind === 'prepared local');
+            activityProcesses: $cooperative, enablePreparedLocalActivities: $kind === 'prepared local');
         $worker->onActivityProcess(static fn () => $note('hook'));
         $handler = static function (ActivityContext $context) use ($note): string {
             $note('handler');

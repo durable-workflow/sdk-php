@@ -251,7 +251,7 @@ final class DescendantScopeReplayTest extends TestCase
                                                 'cancellation_policy' => $change === 'activity-policy' ? 'abandon' : 'try_cancel', 'schedule_to_close_timeout' => 60]);
                                             $timer = $workflow->deferTimer($change === 'timer' ? 42 : 3600);
                                             $child = $workflow->deferChildWorkflow($change === 'child' ? 'changed' : 'original-child', [], [
-                                                'cancellation_policy' => $change === 'child-policy' ? 'abandon' : 'wait_cancellation_completed', 'parent_close_policy' => 'request_cancel']);
+                                                'cancellation_policy' => $change === 'child-policy' ? 'abandon' : 'wait_cancellation_completed', 'parent_close_policy' => 'request_cancellation']);
                                             $condition = $workflow->deferCondition([PopulatedScopeGroupReplayTest::class, 'condition'], 'ready', 30);
                                             $members = $change === 'layout' ? [$activity, $timer, $child, $condition]
                                                 : [$activity, new ParallelWorkflowCommand([$timer, $child]), $condition];

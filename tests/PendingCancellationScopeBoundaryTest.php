@@ -250,7 +250,7 @@ final class PendingCancellationScopeBoundaryTest extends TestCase
                                         $workflow->deferActivity('original-activity', [], ['cancellation_policy' => 'try_cancel', 'schedule_to_close_timeout' => 60]),
                                         new \DurableWorkflow\Worker\ParallelWorkflowCommand([
                                             $workflow->deferTimer(3600),
-                                            $workflow->deferChildWorkflow('original-child', [], ['cancellation_policy' => 'wait_cancellation_completed', 'parent_close_policy' => 'request_cancel']),
+                                            $workflow->deferChildWorkflow('original-child', [], ['cancellation_policy' => 'wait_cancellation_completed', 'parent_close_policy' => 'request_cancellation']),
                                         ]),
                                         $workflow->deferCondition([PopulatedScopeGroupReplayTest::class, 'condition'], 'ready', 30),
                                     ]);

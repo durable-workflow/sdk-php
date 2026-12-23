@@ -321,7 +321,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
                     $timer = $workflow->deferTimer($change === 'timer' ? 42 : 3600);
                     $child = $workflow->deferChildWorkflow($change === 'child-type' ? 'changed' : 'original-child', [], [
                         'cancellation_policy' => $change === 'child-policy' ? 'abandon' : 'wait_cancellation_completed',
-                        'parent_close_policy' => $change === 'parent-policy' ? 'abandon' : 'request_cancel']);
+                        'parent_close_policy' => $change === 'parent-policy' ? 'abandon' : 'request_cancellation']);
                     $condition = $workflow->deferCondition($change === 'condition-predicate' ? static fn () => false : [self::class, 'condition'],
                         $change === 'condition-key' ? 'changed' : 'ready', $change === 'condition-timeout' ? 42 : 30);
                     $nested = ($fixture['layout'] === 'nested') !== ($change === 'layout');

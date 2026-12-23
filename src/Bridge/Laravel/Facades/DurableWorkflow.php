@@ -25,8 +25,8 @@ use Illuminate\Support\Facades\Facade;
  * @method static void signal(string $workflowId, string $name, list<mixed> $arguments = [])
  * @method static mixed query(string $workflowId, string $name, list<mixed> $arguments = [])
  * @method static mixed update(string $workflowId, string $name, list<mixed> $arguments = [], string $waitFor = 'completed', ?int $waitTimeoutSeconds = null, ?string $requestId = null)
- * @method static void cancel(string $workflowId, ?string $reason = null) Close the run at once, without its cleanup. To let the workflow clean up first, use requestCancellation().
- * @method static array<string, mixed> requestCancellation(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null) Cancel a run and let its workflow clean up first.
+ * @method static array<string, mixed> cancel(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null) Cancel the run. Its workflow cleans up first.
+ * @method static void terminate(string $workflowId, ?string $reason = null) Close the run at once, without its cleanup.
  * @method static string signalUrl(string $workflowId, string $runId, string $signal, list<mixed> $arguments, \DateTimeInterface|\DateInterval|int $expires)
  * @method static bool signalUrlsSupported()
  */

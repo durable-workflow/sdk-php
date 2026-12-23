@@ -316,7 +316,7 @@ final class NativeCancellationScopeWaitTest extends TestCase
     private function work(string $queue, ?string $log): never
     {
         try {
-            $worker = new Worker($this->connect(), $queue, workerId: $queue.'-'.getmypid(), enableCooperativeCancellation: true,
+            $worker = new Worker($this->connect(), $queue, workerId: $queue.'-'.getmypid(), activityProcesses: true,
                 diagnosticListener: static function (string $event, array $context) use ($log): void {
                     if ($log !== null && in_array($event, ['worker.claim_aborted', 'worker.task_failed', 'worker.handler_failed'], true)) {
                         $exception = $context['exception'] ?? null;

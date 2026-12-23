@@ -292,9 +292,6 @@ final class Worker
 
     /** Whether the Server closed the ended activity's attempt, so it may wait to hear that the code has stopped. */
     private bool $endedActivityRefused = false;
-
-    /** Whether the Server refused that attempt's own result or failure, which tells it as well that the code has stopped. */
-    private bool $endedActivityReported = false;
     private ?WorkflowPollGrant $workflowPollGrant = null;
     private ?float $workflowPollStartedAt = null;
     private ?float $activityPollStartedAt = null;
@@ -354,10 +351,11 @@ final class Worker
         int $stickyCacheCapacity = 100,
         int $stickyCacheTtlSeconds = 300,
         /**
-         * Source opt-in. Activity callbacks run in a Unix child process. Open handler-owned
-         * connections there. Captured memory changes do not update the owning worker.
+         * Runs each activity in its own process, so that a cancellation can stop one that sends no heartbeat.
+         * It needs PHP on the command line of a Unix system, with pcntl and posix. Open connections inside the
+         * activity. What the activity changes in memory is gone when it ends.
          */
-        private readonly bool $enableCooperativeCancellation = false,
+        private readonly bool $activityProcesses = false,
         /** Source opt-in for durably admitted sequential local callbacks. */
         private readonly bool $enablePreparedLocalActivities = false,
         private readonly bool $requireQueryTaskAuthority = false,
@@ -394,7 +392,7 @@ final class Worker
         /** The most worker sessions this worker holds at once. Null sends Native's default, 10. */
         private readonly ?int $maxConcurrentWorkerSessions = null,
         /**
-         * How long a worker with cooperative cancellation lets its running activity go on after it was asked
+         * How long a worker with activity processes lets its running activity go on after it was asked
          * to stop. Then it ends the activity, and the retry policy applies. Null waits until the activity ends.
          */
         private readonly ?float $shutdownTimeoutSeconds = null,
@@ -422,18 +420,18 @@ final class Worker
             throw new \InvalidArgumentException('The worker session limit must be at least 1.');
         }
         $this->requestedParallelGroupPolicies = ParallelGroupPolicies::canonical($parallelGroupPolicies);
-        if ($enablePreparedLocalActivities && !$enableCooperativeCancellation) {
-            throw new \InvalidArgumentException('Prepared local activities require the cooperative worker opt-in.');
+        if ($enablePreparedLocalActivities && !$activityProcesses) {
+            throw new \InvalidArgumentException('enablePreparedLocalActivities needs activityProcesses: true.');
         }
-        if ($enableCooperativeCancellation && !CooperativeActivityExecutor::available()) {
-            throw new \InvalidArgumentException('Cooperative workers require Unix CLI with pcntl and posix.');
+        if ($activityProcesses && !CooperativeActivityExecutor::available()) {
+            throw new \InvalidArgumentException('activityProcesses needs PHP on the command line of a Unix system, with the pcntl and posix extensions.');
         }
         $this->logger = $logger ?? ($diagnosticListener === null ? ConsoleLogger::fallback() : new NullLogger());
         $this->diagnosticListener = $diagnosticListener === null
             ? null
             : \Closure::fromCallable($diagnosticListener);
         $workerClient = $telemetry === null ? $client : $client->withTelemetry($telemetry);
-        $workerClient = $enableCooperativeCancellation ? $workerClient->withBoundedWorkerRequests() : $workerClient;
+        $workerClient = $activityProcesses ? $workerClient->withBoundedWorkerRequests() : $workerClient;
         $this->client = $workerClient->withWorkerPayloadObserver($this->observeWorkerPayload(...))
             ->withWorkerPollCutoffObserver(fn (array $context) => $this->diagnostic('worker.poll_ended_early', $context, 'warning'))
             ->withActivityFailureCauseObserver(fn (ServerException $refusal) => $this->diagnostic(
@@ -499,7 +497,7 @@ final class Worker
      * @param bool|null $enableActivityContinuation Send the next workflow commands with an activity's completion. Only false turns it off.
      * @param list<string> $sessionCapabilities What this worker offers worker sessions; see the constructor.
      * @param int|null $maxConcurrentWorkerSessions The most worker sessions held at once; null sends Native's default, 10.
-     * @param bool $enableCooperativeCancellation Lets a cancelled workflow clean up; see the constructor.
+     * @param bool $activityProcesses Runs each activity in its own process; see the constructor.
      * @param float|null $shutdownTimeoutSeconds How long a stopping worker waits for its running activity; see the constructor.
      * @param float $refusedTokenTimeout How many seconds the worker goes on while its token is refused; see the constructor.
      * @param ChangedArguments $changedArguments What to do when a replayed activity gets other arguments; see the constructor.
@@ -522,7 +520,7 @@ final class Worker
         ?array $supportedPatchIds = null,
         array $sessionCapabilities = [],
         ?int $maxConcurrentWorkerSessions = null,
-        bool $enableCooperativeCancellation = false,
+        bool $activityProcesses = false,
         ?float $shutdownTimeoutSeconds = null,
         float $refusedTokenTimeout = 300.0,
         ChangedArguments $changedArguments = ChangedArguments::Off,
@@ -545,7 +543,7 @@ final class Worker
             supportedPatchIds: $supportedPatchIds,
             sessionCapabilities: $sessionCapabilities,
             maxConcurrentWorkerSessions: $maxConcurrentWorkerSessions,
-            enableCooperativeCancellation: $enableCooperativeCancellation,
+            activityProcesses: $activityProcesses,
             shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
             refusedTokenTimeout: $refusedTokenTimeout,
             changedArguments: $changedArguments,
@@ -1380,9 +1378,9 @@ final class Worker
                         // Server #1477: this worker replays and presents retained activity failure causes.
                         ...($this->workflows !== [] ? [ActivityFailureCauses::READER_CAPABILITY] : []),
                         ...($groupPolicies !== [] ? [ParallelGroupPolicies::CAPABILITY] : []),
-                        // Timeout cleanup is delivered through cooperative cancellation (server#1201).
-                        ...($this->enableCooperativeCancellation
-                            ? ['cooperative_cancellation', 'nexus_cooperative_cancellation', TimeoutCleanup::CAPABILITY] : []),
+                        'cooperative_cancellation', 'nexus_cooperative_cancellation',
+                        // The Server accepts a start with timeout cleanup as soon as one worker names it.
+                        ...($this->workflows !== [] ? [TimeoutCleanup::CAPABILITY] : []),
                         ...($this->enablePreparedLocalActivities ? ['prepared_local_activities', 'prepared_local_activity_groups',
                             'prepared_local_activity_cancellation_policies'] : []),
                         ...($this->updateValidationTasksEnabled ? [self::UPDATE_VALIDATION_TASKS_CAPABILITY] : []),
@@ -1423,20 +1421,18 @@ final class Worker
                                 'implementation' => 'durable_atomic_all_admission',
                             ],
                         ] : []),
-                        ...($this->enableCooperativeCancellation ? [
-                            'nexus_cooperative_cancellation' => [
-                                'supported' => true,
-                                'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
-                                'implementation' => 'owned_workflow_run_canonical_delivery',
-                                'binding_kinds' => ['workflow_run'],
-                            ],
-                            'cooperative_cancellation' => [
-                                'supported' => true,
-                                'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
-                                'implementation' => 'authored_call_canonical_delivery',
-                            ],
-                            TimeoutCleanup::CAPABILITY => TimeoutCleanup::manifestEntry(),
-                        ] : []),
+                        'nexus_cooperative_cancellation' => [
+                            'supported' => true,
+                            'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
+                            'implementation' => 'owned_workflow_run_canonical_delivery',
+                            'binding_kinds' => ['workflow_run'],
+                        ],
+                        'cooperative_cancellation' => [
+                            'supported' => true,
+                            'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
+                            'implementation' => 'authored_call_canonical_delivery',
+                        ],
+                        ...($this->workflows !== [] ? [TimeoutCleanup::CAPABILITY => TimeoutCleanup::manifestEntry()] : []),
                     ],
                     workflowDefinitionFingerprints: $this->workflowDefinitionFingerprints(),
                     supportedPatchIds: $this->supportedPatchIds,
@@ -1764,7 +1760,7 @@ final class Worker
 
     private function completionPipeliningAvailable(): bool
     {
-        return $this->enableCompletionPipelining && !$this->enableCooperativeCancellation
+        return $this->enableCompletionPipelining && !$this->activityProcesses
             && $this->telemetry === null && !$this->metricsObserver->enabled()
             && $this->client->supportsCompletionPipelining();
     }
@@ -2710,13 +2706,8 @@ final class Worker
                 }
                 if ($this->endedActivity !== null && $this->endedActivityRefused) {
                     // sdk-php#804: with wait_cancellation_completed, the workflow gets its cancellation only
-                    // after the Server knows that the activity's code stopped. It takes an acknowledgement from
-                    // a cooperative Worker only, and the attempt's own late outcome from any other.
-                    if ($this->enableCooperativeCancellation) {
-                        $this->acknowledgeStoppedRemoteActivity(...$this->endedActivity, onlyIfCancelled: true);
-                    } elseif (!$this->endedActivityReported) {
-                        $this->reportStoppedActivity(...$this->endedActivity);
-                    }
+                    // after the Server knows that the activity's code stopped.
+                    $this->acknowledgeStoppedRemoteActivity(...$this->endedActivity, onlyIfCancelled: true);
                 }
                 $this->endedActivity = null;
             } elseif ($taskKind === 'workflow') {
@@ -2846,7 +2837,7 @@ final class Worker
             'task_kind' => 'activity', 'reason' => 'stale_attempt',
             'message' => 'Discarded a late activity outcome after the Server fenced its original attempt.',
         ], 'warning');
-        $this->endedActivityRefused = $this->endedActivityReported = true;
+        $this->endedActivityRefused = true;
 
         return true;
     }
@@ -3005,7 +2996,6 @@ final class Worker
             $this->completionPipeline?->join();
             $this->assertPipelineAuthority();
             $commands = $this->client->sealWorkflowCommands($commands);
-            $this->assertCancellationPoliciesAvailable($commands);
             $stickyClaim = $this->stickyCacheClaim($task);
             // Server #1181: seed the cache for a v2 continuation of the activity this completion schedules.
             $continuationTail = $this->activityContinuationV2Selected() && isset($stickyClaim['history_last_sequence']);
@@ -3831,7 +3821,7 @@ final class Worker
                 }
                 $heartbeatBudget = $this->queryRequestBudget($queryAuthority) ?? $budget
                     ?? ($this->client->supportsBoundedWorkerRequests() ? new RequestBudget(5) : null);
-                if ($activity && $this->enableCooperativeCancellation && isset($task['lease_expires_at'])) {
+                if ($activity && $this->activityProcesses && isset($task['lease_expires_at'])) {
                     $this->assertPayloadDeadline($task['lease_expires_at']);
                     $heartbeatBudget?->restrictWallAuthorityDeadline(new \DateTimeImmutable($task['lease_expires_at']));
                 }
@@ -3852,7 +3842,7 @@ final class Worker
                     throw new TransportException('Payload loading waits for confirmed Worker presence.',
                         transientConnectionFailure: true);
                 }
-                if ($this->enableCooperativeCancellation) {
+                if ($this->activityProcesses) {
                     if ($activity && ($observedAt === null || $this->now() - $observedAt >= 1)) {
                         try {
                             $this->assertRemoteActivityClaimActive($task, $heartbeatBudget);
@@ -3955,8 +3945,8 @@ final class Worker
             return;
         }
         try {
-            if (!$this->enableCooperativeCancellation || !is_array($value) || array_is_list($value)) {
-                throw new \InvalidArgumentException('Payload cancellation was not negotiated or is malformed.');
+            if (!is_array($value) || array_is_list($value)) {
+                throw new \InvalidArgumentException('Payload cancellation is malformed.');
             }
             $request = CancellationRequest::fromObservation($value);
             if ($original !== null && ($original->requestId !== $request->requestId
@@ -3975,8 +3965,8 @@ final class Worker
 
     private function observeClaimCancellation(mixed $observation): CancellationRequest
     {
-        if (!$this->enableCooperativeCancellation || !is_array($observation) || array_is_list($observation)) {
-            throw new WorkflowClaimAborted('Workflow cancellation observation was not negotiated or is malformed.');
+        if (!is_array($observation) || array_is_list($observation)) {
+            throw new WorkflowClaimAborted('Workflow cancellation observation is malformed.');
         }
         try {
             $current = CancellationRequest::fromObservation($observation);
@@ -4120,9 +4110,6 @@ final class Worker
             $observation = $this->claimCancellation === null ? null : $this->claimCancellationObservation();
             $state = CancellationHistory::fromEvents($history, (string) ($task['run_id'] ?? ''),
                 $observation === null ? null : CancellationRequest::fromObservation($observation));
-            if ($state->request !== null && $state->delivery === null && !$this->enableCooperativeCancellation) {
-                throw new WorkflowClaimAborted('Pending cancellation requires a negotiated capable worker.');
-            }
             $this->claimDeliveredCancellationId = $state->delivery?->requestId;
             $task['cancellation_request'] = $observation;
             $this->notifyDeliveredWorkflowHistory('history', (string) ($task['task_id'] ?? ''), (int) ($task['workflow_task_attempt'] ?? 1), $history);
@@ -4132,7 +4119,7 @@ final class Worker
                     fn (string $activityType, array $arguments, array $options): array => $this->executeLocalActivity(
                         $task, $activityType, $arguments, $options,
                     ), $this->enablePreparedLocalActivities, $this->enablePreparedLocalActivities,
-                    $this->enablePreparedLocalActivities ? ['try_cancel', 'wait_cancellation_completed'] : [], cancellationScopes: $this->enableCooperativeCancellation,
+                    $this->enablePreparedLocalActivities ? ['try_cancel', 'wait_cancellation_completed'] : [],
                     stagedPatchIds: $this->supportedPatchIds,
                     now: new \DateTimeImmutable(),
                     argumentCheck: $this->argumentCheck($task));
@@ -4702,28 +4689,6 @@ final class Worker
         }
     }
 
-    /** @param list<array<string, mixed>> $commands */
-    private function assertCancellationPoliciesAvailable(array $commands): void
-    {
-        if ($this->enableCooperativeCancellation) {
-            return;
-        }
-        foreach ($commands as $command) {
-            if (($command['type'] ?? null) === 'schedule_activity' && array_key_exists('cancellation_policy', $command)) {
-                throw new WorkflowClaimAborted(
-                    "activity_cancellation_policy_not_supported: PHP worker {$this->workerId} must enable cooperative cancellation.",
-                );
-            }
-            if (($command['type'] ?? null) === 'start_child_workflow'
-                && (($command['parent_close_policy'] ?? null) === 'request_cancellation'
-                    || in_array($command['cancellation_policy'] ?? null, ['try_cancel', 'wait_cancellation_completed'], true))) {
-                throw new WorkflowClaimAborted(
-                    "child_cancellation_policy_not_supported: PHP worker {$this->workerId} must enable cooperative cancellation.",
-                );
-            }
-        }
-    }
-
     /** @param array<string, mixed> $response */
     private function matchesWorkflowTaskLeaseFence(
         array $response,
@@ -4785,7 +4750,7 @@ final class Worker
         $callbackStarted = false;
         $resultComputed = false;
         $this->endedActivity = null;
-        $this->endedActivityRefused = $this->endedActivityReported = false;
+        $this->endedActivityRefused = false;
         $this->continuationV2OutcomeUnknown = false;
         $heartbeatResume = $this->polledActivityHeartbeatResume ?? ActivityHeartbeatResume::unavailable();
         $this->polledActivityHeartbeatResume = null;
@@ -4814,7 +4779,7 @@ final class Worker
             $arguments = $this->decodeArguments($task['arguments'] ?? null, 'activity_input');
             $this->activityLeaseProcess?->check();
             $callbackStarted = true;
-            if ($this->enableCooperativeCancellation) {
+            if ($this->activityProcesses) {
                 $nextObservation = 0.0;
                 $unanswered = 0;
                 $authorityUntil = null;
@@ -4953,7 +4918,7 @@ final class Worker
                 $this->observeActivityContinuationV2($task, $continuationV2, $completion, $carried, $activityCarrier);
             }
         } catch (Throwable $exception) {
-            if (!$this->enableCooperativeCancellation || !$callbackStarted || $resultComputed || $callbackStopped) {
+            if (!$this->activityProcesses || !$callbackStarted || $resultComputed || $callbackStopped) {
                 // Not so for code in its own process that wasn't seen to stop.
                 $this->endedActivity = [$taskId, $attemptId, $leaseOwner];
             }
@@ -4985,12 +4950,12 @@ final class Worker
                 }
             }
             if ($exception instanceof WorkflowClaimRevoked
-                || ($this->enableCooperativeCancellation && $exception instanceof WorkflowClaimAborted)) {
+                || ($this->activityProcesses && $exception instanceof WorkflowClaimAborted)) {
                 if ($callbackStopped) {
                     $this->endedActivity = null;
                     $this->acknowledgeStoppedRemoteActivity($taskId, $attemptId, $leaseOwner);
                 } elseif ($exception instanceof WorkflowClaimRevoked
-                    && (!$callbackStarted || !$this->enableCooperativeCancellation)) {
+                    && (!$callbackStarted || !$this->activityProcesses)) {
                     // Execution has confirmed stopped: an inline callback has
                     // returned or thrown to reach here, or never started. An
                     // isolated callback that was not confirmed stopped is never
@@ -5071,37 +5036,14 @@ final class Worker
             || in_array($reason, ['activity_supervisor_conflict', 'worker_stopped', 'worker_shutdown'], true);
     }
 
-    /** Sends the late outcome of a cancelled attempt whose lease was gone before the activity ended. The Server refuses it, and learns of the stop. */
-    private function reportStoppedActivity(string $taskId, string $attemptId, string $leaseOwner): void
-    {
-        try {
-            $client = $this->client->supportsBoundedWorkerRequests() ? $this->client->withBoundedWorkerRequests() : $this->client;
-            $budget = $client === $this->client ? null : new RequestBudget(5);
-            $status = $client->activityTaskStatus($taskId, $attemptId, $leaseOwner, $budget);
-            if (($status['cancel_requested'] ?? null) !== true || ($status['can_continue'] ?? null) !== false) {
-                return; // the attempt was closed for another reason
-            }
-            $client->failActivityTask($taskId, $attemptId, $leaseOwner, 'The activity ended after its cancellation.',
-                ActivityCancelled::class, true, budget: $budget);
-        } catch (Throwable $error) {
-            if (!$error instanceof ServerException || $error->status !== 409) {
-                $this->diagnostic('worker.activity_cancellation_acknowledgement_failed', [
-                    'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
-                    'callback_stopped' => true, 'message' => $error->getMessage(),
-                ], 'warning');
-            }
-        }
-    }
-
     /** This is reached only after the activity's code ended, and after its relay joined if it ran in its own process. */
     private function acknowledgeStoppedRemoteActivity(string $taskId, string $attemptId, string $leaseOwner, bool $onlyIfCancelled = false): void
     {
         try {
             // This observation grants no callback or workflow execution authority. Until it's
             // answered, the end of the cleanup time isn't known: assume the Server's default.
-            $client = $this->client->supportsBoundedWorkerRequests() ? $this->client->withBoundedWorkerRequests() : $this->client;
             $status = $this->retryStoppedRemoteActivityReceiptRequest(
-                static fn (RequestBudget $budget): array => $client->activityTaskStatus($taskId, $attemptId, $leaseOwner, $budget),
+                fn (RequestBudget $budget): array => $this->client->activityTaskStatus($taskId, $attemptId, $leaseOwner, $budget),
                 hrtime(true) / 1e9 + self::DEFAULT_CLEANUP_SECONDS, $taskId,
             );
             $receipt = $status['cancellation_acknowledgement'] ?? null;
@@ -5142,7 +5084,7 @@ final class Worker
             // Never refresh the captured identity or deadline after an uncertain
             // response. Native's duplicate receipt retains the first history ID.
             $reply = $this->retryStoppedRemoteActivityReceiptRequest(
-                static fn (RequestBudget $budget): array => $client->acknowledgeActivityCancellation($taskId, $attemptId, $leaseOwner, $receipt['request_id'], $budget),
+                fn (RequestBudget $budget): array => $this->client->acknowledgeActivityCancellation($taskId, $attemptId, $leaseOwner, $receipt['request_id'], $budget),
                 hrtime(true) / 1e9 + (float) $cleanupDeadline->format('U.u') - microtime(true), $taskId,
             );
             if (($reply['task_id'] ?? null) !== $taskId
@@ -6097,7 +6039,7 @@ final class Worker
             $task,
         );
         // sdk-php#704: an update handler may cancel a scope in its completion.
-        $context->allowScopeRequests($this->enableCooperativeCancellation);
+        $context->allowScopeRequests();
         $bound = false;
         try {
             $arguments = $this->bindUpdateArguments(
@@ -6405,7 +6347,7 @@ final class Worker
             $heartbeats = [];
             $heartbeatCount = 0;
             try {
-                if ($this->enableCooperativeCancellation) {
+                if ($this->activityProcesses) {
                     $this->assertLocalWorkflowClaimActive($task);
                 }
                 if ($this->shutdownRequested || ($this->claimCancellation === null && (bool) ($task['cancel_requested'] ?? false))) {
@@ -6478,9 +6420,7 @@ final class Worker
                         (string) ($task['lease_owner'] ?? $this->workerId),
                         (int) ($task['workflow_task_attempt'] ?? 1),
                     );
-                    if ($this->enableCooperativeCancellation) {
-                        $this->assertLocalWorkflowClaimActive($task, renew: false);
-                    }
+                    $this->assertLocalWorkflowClaimActive($task, renew: false);
                     $lastHeartbeatAt = $now;
                     ++$heartbeatCount;
                     ++$totalHeartbeatCount;
@@ -6501,7 +6441,7 @@ final class Worker
                     localHeartbeat: $heartbeat,
                     taskMetadata: ['workflow_instance_id' => $task['workflow_id'] ?? null, 'workflow_run_id' => $task['run_id'] ?? null],
                 ), $arguments, ['activity_id' => null] + ExecutionTelemetry::taskFields($task, $this->client->namespace, $this->taskQueue), true);
-                if ($this->enableCooperativeCancellation) {
+                if ($this->activityProcesses) {
                     $nextRenewal = 0.0;
                     $check = function (bool $force) use ($task, &$nextRenewal, $attemptStartedAt,
                         $executionStartedAt, $startToClose, $scheduleToClose, $heartbeatTimeout, &$lastHeartbeatAt): void {
@@ -6546,7 +6486,7 @@ final class Worker
                 } else {
                     $result = $callback($localHeartbeat);
                 }
-                if ($this->enableCooperativeCancellation) {
+                if ($this->activityProcesses) {
                     // Check the lease and request before the result can be encoded or reported.
                     $this->assertLocalWorkflowClaimActive($task);
                 }
@@ -6665,7 +6605,7 @@ final class Worker
                 $attempts[] = $attempt;
                 if ($retry) {
                     if ($backoffSeconds > 0) {
-                        if ($this->enableCooperativeCancellation) {
+                        if ($this->activityProcesses) {
                             $until = hrtime(true) / 1e9 + $backoffSeconds;
                             while (hrtime(true) / 1e9 < $until) {
                                 $this->assertLocalWorkflowClaimActive($task);
@@ -7065,11 +7005,10 @@ final class Worker
         $outcome = 'released';
         $cause = null;
         try {
-            $client = $this->client->supportsBoundedWorkerRequests() ? $this->client->withBoundedWorkerRequests() : $this->client;
-            $client->failActivityTask($taskId, $attemptId, $leaseOwner,
+            $this->client->failActivityTask($taskId, $attemptId, $leaseOwner,
                 'The Worker could not maintain this activity attempt\'s lease ('.$reason.') and released it.',
                 ActivityFailed::WORKER_LOST_TYPE, details: ['reason' => ActivityFailed::WORKER_LOST_TYPE, 'cause' => $reason],
-                budget: $client === $this->client ? null : new RequestBudget(10), failureClass: ActivityFailed::WORKER_LOST_CLASS);
+                budget: new RequestBudget(10), failureClass: ActivityFailed::WORKER_LOST_CLASS);
         } catch (Throwable $error) {
             $outcome = 'release_refused';
             $cause = $error instanceof ServerException ? $error->reason : $error::class;
@@ -7300,8 +7239,7 @@ final class Worker
         }
 
         try {
-            $heartbeatClient = $budget === null ? $this->client : $this->client->withBoundedWorkerRequests();
-            $acknowledgement = $heartbeatClient->heartbeatWorker($this->workerId, [
+            $acknowledgement = $this->client->heartbeatWorker($this->workerId, [
                 'workflow_available' => $this->carriedWorkflowPoll === null && !($this->completionPipeline?->hasAhead() ?? false) ? 1 : 0,
                 'activity_available' => $this->carriedActivityPoll === null ? 1 : 0,
             ], $budget);
@@ -7806,7 +7744,7 @@ final class Worker
             $command['failed_activity_execution_id'] = $failedActivityExecutionId;
         }
         // Only a worker that advertised timeout_cleanup may send the marker.
-        $marker = $this->enableCooperativeCancellation ? TimeoutCleanup::failureMarker($exception, $runId) : null;
+        $marker = TimeoutCleanup::failureMarker($exception, $runId);
         if ($marker !== null) {
             $command['failure'] = $marker;
         }

@@ -56,10 +56,10 @@ final class BoundedWorkerTransportTest extends TestCase
         $transport = new FakeTransport();
         try {
             new Worker(new Client('https://server.example', transport: $transport),
-                'queue', enableCooperativeCancellation: true);
+                'queue', activityProcesses: true);
             self::fail('An unbounded adapter was accepted for cooperative work.');
         } catch (InvalidArgumentException $error) {
-            self::assertStringContainsString('bounded requests', $error->getMessage());
+            self::assertStringContainsString('cut off a request', $error->getMessage());
         }
         self::assertSame([], $transport->requests);
     }

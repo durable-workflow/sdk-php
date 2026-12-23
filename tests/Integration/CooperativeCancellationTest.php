@@ -131,7 +131,7 @@ final class CooperativeCancellationTest extends TestCase
             }
         };
         $client = $this->client($transport)->withBoundedWorkerRequests();
-        $definition = new Worker($client, $queue, workerId: $workerId, enableCooperativeCancellation: true);
+        $definition = new Worker($client, $queue, workerId: $workerId, activityProcesses: true);
         $definition->registerWorkflow('tests.php-cooperative', static fn (WorkflowContext $context): string => 'scope fixture');
         $client->registerWorker($workerId, $queue, ['tests.php-cooperative'], [],
             capabilities: ['query_tasks', 'workflow_updates', 'durable_history_replay', 'graceful_shutdown',
@@ -169,19 +169,9 @@ final class CooperativeCancellationTest extends TestCase
             self::assertTrue($nested->shieldParent);
             self::assertSame(2, count(array_filter($nested->history,
                 static fn (array $event): bool => $event['event_type'] === 'CancellationScopeOpened')));
-            $entered = false;
-            try {
-                (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                    $nested->history, [], $queue, $task, cancellationScopes: false);
-                self::fail('Canonical opening admission alone must not authorize scope execution.');
-            } catch (WorkflowClaimAborted $error) {
-                self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());
-                self::assertFalse($entered);
-            }
             file_put_contents($this->directory.'/scope-opening-proof.json', json_encode([
                 'original_claim' => $task, 'original_owner' => $workerId, 'lost_reply' => $loseOpeningReply, 'openings' => $transport->openings,
                 'canonical_history' => $nested->history, 'history_page_requests' => $transport->historyPages,
-                'scope_body_entered' => $entered,
             ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
         } finally {
             $handle->terminateSelectedRun('scope opening fixture complete');
@@ -223,7 +213,7 @@ final class CooperativeCancellationTest extends TestCase
         $sideEffectCalls = 0;
         $registeredOwners = [];
         $makeWorker = function (string $owner) use ($queue, $client, &$sideEffectCalls, &$registeredOwners): Worker {
-            $worker = new Worker($client, $queue, workerId: $owner, enableCooperativeCancellation: true);
+            $worker = new Worker($client, $queue, workerId: $owner, activityProcesses: true);
             $worker->registerWorkflow('tests.php-scope-authoring', static function (WorkflowContext $context) use (&$sideEffectCalls): array {
                 $context->sideEffect(static function () use (&$sideEffectCalls): string { ++$sideEffectCalls; return 'once'; });
                 $leaves = $context->cancellationScope(static function () use ($context): array {
@@ -331,7 +321,7 @@ final class CooperativeCancellationTest extends TestCase
             $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, [$kind]);
             if ($localWork) { $this->awaitMessage($messages, 'scoped-work-entered'); }
             else { $this->awaitEvent($client, $handle, 'TimerScheduled'); }
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 30);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 30);
             $root = $accepted['cancellation_request'];
             if ($localWork) {
                 $this->assertProcessStops((int) file_get_contents($this->directory.'/scoped-work-pid'));
@@ -359,7 +349,7 @@ final class CooperativeCancellationTest extends TestCase
                 self::assertNotContains('TimerFired', array_column($this->history($client, $handle), 'event_type'),
                     'The new worker must start before the timer fires.');
             }
-            $duplicate = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 300);
+            $duplicate = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 300);
             self::assertTrue($duplicate['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
                 self::assertSame($root[$field], $duplicate['cancellation_request'][$field]);
@@ -464,7 +454,7 @@ final class CooperativeCancellationTest extends TestCase
                 $pid = 0;
                 fclose($messages);
             }
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 60);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 60);
             if ($coldReplacement) {
                 [$pid, $messages] = $this->spawnWorker($queue);
                 $this->awaitMessage($messages, 'registered');
@@ -486,8 +476,8 @@ final class CooperativeCancellationTest extends TestCase
         $queue = $this->queue('before-claim');
         $client = $this->client();
         $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['timer']);
-        $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 60);
-        $repeated = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 300);
+        $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 60);
+        $repeated = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 300);
         self::assertFalse($accepted['duplicate']);
         self::assertTrue($repeated['duplicate']);
         foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
@@ -519,7 +509,7 @@ final class CooperativeCancellationTest extends TestCase
             $this->awaitMessage($messages, 'local-entered');
             $pids = json_decode((string) file_get_contents($this->directory.'/processes'), true, flags: JSON_THROW_ON_ERROR);
             $started = microtime(true);
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 60);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 60);
             $events = $this->assertCancelledCleanup($client, $handle, $accepted['cancellation_request']['request_id'], $messages);
             self::assertLessThan(10, microtime(true) - $started, 'Do not wait for the 60-second callback to return.');
             self::assertFileDoesNotExist($this->directory.'/late');
@@ -545,9 +535,9 @@ final class CooperativeCancellationTest extends TestCase
             $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['local']);
             $this->awaitMessage($messages, 'local-entered');
             $pids = json_decode((string) file_get_contents($this->directory.'/processes'), true, flags: JSON_THROW_ON_ERROR);
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 30);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 30);
             $request = $accepted['cancellation_request'];
-            $repeated = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 300);
+            $repeated = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 300);
             self::assertTrue($repeated['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
                 self::assertSame($request[$field], $repeated['cancellation_request'][$field]);
@@ -600,7 +590,7 @@ final class CooperativeCancellationTest extends TestCase
             $this->awaitMessage($messages, 'registered');
             $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['local']);
             $this->awaitMessage($messages, 'local-entered');
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 30);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 30);
             $request = $accepted['cancellation_request'];
             $this->awaitMessage($messages, 'cleanup-entered');
             $before = $this->history($client, $handle);
@@ -628,7 +618,7 @@ final class CooperativeCancellationTest extends TestCase
             $recovery = array_values(array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityRetryScheduled'));
             self::assertCount(1, $recovery);
             self::assertSame('unknown', $recovery[0]['payload']['local_recovery']['callback_stop_state']);
-            $repeated = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 300);
+            $repeated = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 300);
             self::assertTrue($repeated['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
                 self::assertSame($request[$field], $repeated['cancellation_request'][$field]);
@@ -694,7 +684,7 @@ final class CooperativeCancellationTest extends TestCase
             $grant = json_decode((string) file_get_contents($this->directory.'/rust-entered.json'), true, flags: JSON_THROW_ON_ERROR);
             $localGrant = json_decode((string) file_get_contents($this->directory.'/local-fence'), true, flags: JSON_THROW_ON_ERROR);
             $localPids = json_decode((string) file_get_contents($this->directory.'/processes'), true, flags: JSON_THROW_ON_ERROR);
-            $accepted = $parent->requestSelectedRunCancellation('mixed-language recovery qualification', 30);
+            $accepted = $parent->cancelSelectedRun('mixed-language recovery qualification', 30);
             $request = $accepted['cancellation_request'];
             self::assertEquals((new \DateTimeImmutable($request['requested_at']))->modify('+30 seconds'),
                 new \DateTimeImmutable($request['cleanup_deadline_at']));
@@ -804,7 +794,7 @@ final class CooperativeCancellationTest extends TestCase
                     }
                 }
             }
-            $duplicate = $parent->requestSelectedRunCancellation('must retain the original request', 300);
+            $duplicate = $parent->cancelSelectedRun('must retain the original request', 300);
             self::assertTrue($duplicate['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
                 self::assertSame($request[$field], $duplicate['cancellation_request'][$field]);
@@ -982,7 +972,7 @@ final class CooperativeCancellationTest extends TestCase
             foreach ([0, 1] as $index) {
                 $callbackPids = [...$callbackPids, ...json_decode((string) file_get_contents($this->directory.'/group-processes-'.$index), true, flags: JSON_THROW_ON_ERROR)];
             }
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 30);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 30);
             $request = $accepted['cancellation_request'];
             $originalDelivery = null;
             $cleanupDeliveryId = null;
@@ -1028,7 +1018,7 @@ final class CooperativeCancellationTest extends TestCase
             $recoveries = array_values(array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityRetryScheduled'));
             self::assertCount($killDuringCleanup ? 2 : 0, $recoveries);
             foreach ($recoveries as $event) { self::assertSame('unknown', $event['payload']['local_recovery']['callback_stop_state']); }
-            $repeated = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 300);
+            $repeated = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 300);
             self::assertTrue($repeated['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) { self::assertSame($request[$field], $repeated['cancellation_request'][$field]); }
             fwrite(STDOUT, 'Prepared group source cancellation: '.json_encode([
@@ -1066,7 +1056,7 @@ final class CooperativeCancellationTest extends TestCase
                 $scheduled['payload']['child_workflow_run_id']);
             $this->awaitEvent($client, $child, 'TimerScheduled');
 
-            $accepted = $parent->requestSelectedRunCancellation('connected child cleanup', 30);
+            $accepted = $parent->cancelSelectedRun('connected child cleanup', 30);
             $request = $accepted['cancellation_request'];
             $this->awaitMessage($messages, 'child-wait-released');
             $parentWaiting = $this->history($client, $parent);
@@ -1078,7 +1068,7 @@ final class CooperativeCancellationTest extends TestCase
             self::assertNotSame($request['request_id'], $propagation['payload']['child_request_id']);
             $diagnostics = $client->workflowDiagnostics($parent->workflowId, (string) $parent->selectedRunId);
             self::assertSame([], $diagnostics['pending_workflow_tasks'], 'The parent must surrender its waiting claim.');
-            $duplicate = $parent->requestSelectedRunCancellation('a later request cannot extend the budget', 300);
+            $duplicate = $parent->cancelSelectedRun('a later request cannot extend the budget', 300);
             self::assertTrue($duplicate['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
                 self::assertSame($request[$field], $duplicate['cancellation_request'][$field]);
@@ -1187,7 +1177,7 @@ final class CooperativeCancellationTest extends TestCase
                 file_put_contents($this->directory.'/pause-workflow-claim', 'armed');
             }
             $started = microtime(true);
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 60);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 60);
             file_put_contents($this->directory.'/remote-request.json', json_encode([
                 'application_heartbeat' => $userHeartbeat, 'cold_workflow' => $coldWorkflow,
                 'policy' => $policy?->value ?? CancellationPolicy::TryCancel->value,
@@ -1396,7 +1386,7 @@ final class CooperativeCancellationTest extends TestCase
             $ownerPid = 0;
             foreach ($pids as $pid) { $this->assertProcessStops($pid); }
             self::assertFileDoesNotExist($this->directory.'/late');
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 60);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 60);
             $this->assertCancelledCleanup($client, $handle, $accepted['cancellation_request']['request_id'], $workflowMessages);
         } finally {
             fclose($workflowMessages);
@@ -1518,7 +1508,7 @@ final class CooperativeCancellationTest extends TestCase
             self::assertSame($closed, $client->activityTaskStatus($original['task_id'], $original['activity_attempt_id'], $original['lease_owner']));
             self::assertSame($before, $this->history($client, $handle), 'Dead attempt changed canonical history.');
 
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 60);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 60);
             $events = $this->assertCancelledCleanup($client, $handle, $accepted['cancellation_request']['request_id'], $workflowMessages);
             self::assertSame(1, count(array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityCancelled')));
             self::assertFileDoesNotExist($this->directory.'/late');
@@ -1539,7 +1529,7 @@ final class CooperativeCancellationTest extends TestCase
         $queue = $this->queue('cleanup-cutoff');
         $client = $this->client();
         $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['timer']);
-        $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: $terminate ? 60 : 5);
+        $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: $terminate ? 60 : 5);
         [$pid, $messages] = $this->spawnWorker($queue, blockCleanup: true);
         try {
             $this->awaitMessage($messages, 'registered');
@@ -1615,8 +1605,8 @@ final class CooperativeCancellationTest extends TestCase
             $this->awaitOwnerHeartbeat($ownerMessages, $ownerPid, $queue.'-'.$ownerPid);
             $pids = json_decode((string) file_get_contents($this->directory.'/processes'), true, flags: JSON_THROW_ON_ERROR);
             $fence = json_decode((string) file_get_contents($this->directory.'/remote-fence'), true, flags: JSON_THROW_ON_ERROR);
-            $accepted = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 30);
-            $duplicate = $handle->requestSelectedRunCancellation(cleanupTimeoutSeconds: 300);
+            $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 30);
+            $duplicate = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 300);
             self::assertTrue($duplicate['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
                 self::assertSame($accepted['cancellation_request'][$field], $duplicate['cancellation_request'][$field]);
@@ -1726,7 +1716,7 @@ final class CooperativeCancellationTest extends TestCase
                             : ($scopes ? new ScopeDeliveryObservationTransport($this->directory) : null))));
                 $failureReported = false;
                 $worker = new Worker($this->client($transport, $namespace), $queue,
-                    workerId: $queue.'-'.getmypid(), enableCooperativeCancellation: true, enablePreparedLocalActivities: $preparedLocal,
+                    workerId: $queue.'-'.getmypid(), activityProcesses: true, enablePreparedLocalActivities: $preparedLocal,
                     shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
                     diagnosticListener: function (string $event, array $context) use ($notify, &$failureReported, $blockCleanup): void {
                         if (in_array($event, ['worker.claim_aborted', 'worker.claim_deferred',

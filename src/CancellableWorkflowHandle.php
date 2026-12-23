@@ -4,9 +4,16 @@ declare(strict_types=1);
 
 namespace DurableWorkflow;
 
-/** Optional capability exposed by workflow handles that can cancel their run. */
+/** A workflow handle that can cancel or terminate its run. */
 interface CancellableWorkflowHandle extends WorkflowHandleInterface
 {
-    /** Close the run at once, without its cleanup. To let the workflow clean up first, use requestCancellation(). */
-    public function cancel(?string $reason = null): void;
+    /**
+     * Cancel the run. Its workflow cleans up first. To close the run at once, use terminate().
+     *
+     * @return array<string, mixed>
+     */
+    public function cancel(?string $reason = null, ?int $cleanupTimeoutSeconds = null): array;
+
+    /** Close the run at once, without its cleanup. */
+    public function terminate(?string $reason = null): void;
 }

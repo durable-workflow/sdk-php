@@ -50,7 +50,7 @@ final class WorkerFactory
             stickyCacheCapacity: $this->configuration->stickyCacheCapacity,
             stickyCacheTtlSeconds: $this->configuration->stickyCacheTtlSeconds,
             telemetry: $this->telemetry,
-            enableCooperativeCancellation: $this->configuration->cooperativeCancellation,
+            activityProcesses: $this->configuration->activityProcesses,
             shutdownTimeoutSeconds: $this->configuration->shutdownTimeoutSeconds,
             refusedTokenTimeout: $this->configuration->refusedTokenTimeout,
             changedArguments: $this->configuration->changedArguments,

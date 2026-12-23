@@ -240,17 +240,17 @@ function assertWorkerSessionSettings(DurableWorkflow\Worker $worker, array $capa
     }
 }
 
-/** sdk-php#768: worker.cooperative_cancellation reaches the Worker; older SDKs have no such setting. */
-function cooperativeCancellationSettingSupported(): bool
+/** sdk-php#768: worker.activity_processes reaches the Worker; older SDKs have no such setting. */
+function activityProcessesSettingSupported(): bool
 {
-    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'cooperativeCancellation');
+    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'activityProcesses');
 }
 
-function assertWorkerCooperativeCancellation(DurableWorkflow\Worker $worker, bool $expected, string $bridge): void
+function assertWorkerActivityProcesses(DurableWorkflow\Worker $worker, bool $expected, string $bridge): void
 {
-    if (cooperativeCancellationSettingSupported()
-        && (new ReflectionProperty($worker, 'enableCooperativeCancellation'))->getValue($worker) !== $expected) {
-        throw new RuntimeException($bridge.' worker.cooperative_cancellation did not reach the worker.');
+    if (activityProcessesSettingSupported()
+        && (new ReflectionProperty($worker, 'activityProcesses'))->getValue($worker) !== $expected) {
+        throw new RuntimeException($bridge.' worker.activity_processes did not reach the worker.');
     }
 }
 
@@ -402,15 +402,15 @@ if (($clientAuthentication->headers(false)['Authorization'] ?? null) !== 'Bearer
 }
 $worker = $factory->make();
 assertWorkerActivityContinuation($worker, false, 'Laravel');
-assertWorkerCooperativeCancellation($worker, false, 'Laravel default');
-if (cooperativeCancellationSettingSupported()) {
+assertWorkerActivityProcesses($worker, false, 'Laravel default');
+if (activityProcessesSettingSupported()) {
     $cooperative = DurableWorkflow\Bridge\ServiceConfiguration::fromArray([
         'endpoint' => 'http://localhost:8080',
         'task_queue' => 'laravel-workers',
         'handlers' => [LaravelGreetingActivity::class],
-        'worker' => ['cooperative_cancellation' => true],
+        'worker' => ['activity_processes' => true],
     ]);
-    assertWorkerCooperativeCancellation(
+    assertWorkerActivityProcesses(
         (new WorkerFactory($app, $cooperative, $cooperative->workerClient(), $logger))->make(),
         true,
         'Laravel',
@@ -464,7 +464,7 @@ if ($worker->contracts()['workflows'] !== ['laravel.greeting', 'laravel.compensa
     throw new RuntimeException('Laravel container handlers were not registered.');
 }
 assertInheritedConnectionsAreSetAside();
-verifyFrameworkCooperativeCancellation(
+verifyFrameworkCancellation(
     static fn (DurableWorkflow\Bridge\ServiceConfiguration $configuration, Transport $transport): DurableWorkflow\Worker
         => (new WorkerFactory($app, $configuration, $configuration->workerClient($transport), new LaravelBridgeLogger()))->make(),
     'Laravel',
@@ -742,13 +742,13 @@ if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
     $fake->assertQueryRequested($id, 'status', []);
     $fake->assertUpdateRequested($id, 'revise', ['new-date']);
     $fake->assertCancellationRequested($id, 'reopened');
-    // Published SDKs before 3.65.0 don't have this call.
-    if ((new ReflectionClass($fake))->hasMethod('requestCancellation')) {
+    // Published SDKs before 3.70.0 have no terminate() here.
+    if ((new ReflectionClass($fake))->hasMethod('terminate')) {
         $order = DurableWorkflowFacade::start('billing.close_invoice', workflowId: 'invoice-cleanup');
-        $order->requestCancellation('reopened', cleanupTimeoutSeconds: 60);
-        DurableWorkflowFacade::requestCancellation('invoice-cleanup-2', 'reopened');
-        $fake->assertCancellationRequested('invoice-cleanup', withCleanup: true);
-        $fake->assertCancellationRequested('invoice-cleanup-2', withCleanup: true);
+        $order->cancel('reopened', cleanupTimeoutSeconds: 60);
+        DurableWorkflowFacade::terminate('invoice-stuck', 'stuck');
+        $fake->assertCancellationRequested('invoice-cleanup', 'reopened');
+        $fake->assertTerminated('invoice-stuck', 'stuck');
     }
 }
 

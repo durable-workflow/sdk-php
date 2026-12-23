@@ -100,20 +100,6 @@ final class CancellationScopeExecutionTest extends TestCase
         }
     }
 
-    public function test_a_worker_without_scope_authoring_refuses_the_scope(): void
-    {
-        $entered = false;
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use (&$entered): void {
-                $context->cancellationScope(static function () use (&$entered): void { $entered = true; });
-            }, [], [], 'php-workers', ['run_id' => 'run-one'], cancellationScopes: false);
-            self::fail('Scopes need cooperative cancellation.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringStartsWith('cancellation_scope_execution_not_supported:', $error->getMessage());
-            self::assertFalse($entered);
-        }
-    }
-
     public function test_scoped_members_carry_the_scope_and_waits_outside_it_stay_allowed(): void
     {
         $result = $this->replay(static function (WorkflowContext $context): array {

@@ -51,19 +51,14 @@ final class CancellationScopeDeliveryTransportTest extends TestCase
     }
 
     #[DataProvider('phases')]
-    public function test_original_budget_and_bounded_worker_transport_are_required(string $phase): void
+    public function test_an_original_budget_is_required(string $phase): void
     {
         $transport = self::transport();
-        foreach ([false, true] as $bounded) {
-            $client = self::client($transport);
-            if ($bounded) { $client = $client->withBoundedWorkerRequests(); }
-            try {
-                $client->cancellationScopeOperation('task', 'owner', 1, $phase, self::boundary(),
-                    $bounded ? null : new RequestBudget(5));
-                self::fail('Scope delivery cannot allocate fresh or unbounded authority.');
-            } catch (LogicException) {
-                self::assertSame([], $transport->requests);
-            }
+        try {
+            self::client($transport)->cancellationScopeOperation('task', 'owner', 1, $phase, self::boundary());
+            self::fail('Scope delivery cannot allocate fresh authority.');
+        } catch (LogicException) {
+            self::assertSame([], $transport->requests);
         }
     }
 

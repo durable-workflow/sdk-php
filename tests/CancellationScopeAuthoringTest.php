@@ -215,7 +215,7 @@ final class CancellationScopeAuthoringTest extends TestCase
     }
 
     #[DataProvider('unsupportedCancellationHistories')]
-    public function test_a_replay_without_scopes_refuses_them_before_workflow_entry(?string $eventKind, array $task): void
+    public function test_a_cancellation_without_its_request_stops_the_replay_before_workflow_entry(?string $eventKind, array $task): void
     {
         $history = [self::opening(1)];
         if ($eventKind !== null) {
@@ -224,10 +224,9 @@ final class CancellationScopeAuthoringTest extends TestCase
         $entered = false;
         try {
             (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                $history, [], 'php-workers', ['run_id' => 'run-one', ...$task], cancellationScopes: false);
-            self::fail('A history with scopes needs a worker that runs them.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());
+                $history, [], 'php-workers', ['run_id' => 'run-one', ...$task]);
+            self::fail('A cancellation without its request must not replay.');
+        } catch (NonDeterministicWorkflow|WorkflowClaimAborted|\InvalidArgumentException $error) {
             self::assertFalse($entered);
         }
     }
@@ -236,7 +235,6 @@ final class CancellationScopeAuthoringTest extends TestCase
     {
         return [
             'scope request' => ['CancellationScopeRequested', []], 'scope delivery' => ['CancellationScopeDelivered', []],
-            'scope conflict' => ['CancellationScopeRequestConflicted', []],
             'run request' => ['CooperativeCancellationRequested', []], 'run delivery' => ['CooperativeCancellationDelivered', []],
             'task terminal observation' => [null, ['cancel_requested' => true]],
             'task cooperative observation' => [null, ['cancellation_request' => []]],
@@ -362,7 +360,7 @@ final class CancellationScopeAuthoringTest extends TestCase
             }
         };
         $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true);
+            'queue', workerId: 'owner', activityProcesses: true);
         $entered = false;
         $effects = 0;
         $worker->registerWorkflow('scope-workflow', static function (WorkflowContext $context) use (&$entered, &$effects): void {

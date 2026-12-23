@@ -946,7 +946,6 @@ final class ReplayRegressionFixture
                 $localActivityExecutor,
                 in_array($workflowType, ['golden.prepared-local-cleanup', 'golden.prepared-local-group', 'golden.prepared-local-scoped-cleanup'], true),
                 $workflowType === 'golden.prepared-local-group',
-                cancellationScopes: $scopedCleanup,
             );
             $leaveTask = $workflowType === 'golden.telemetry-context'
                 ? (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->enterTask('workflow', $task, 'default', 'regression-corpus')

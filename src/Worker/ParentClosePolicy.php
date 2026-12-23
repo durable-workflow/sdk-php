@@ -7,13 +7,12 @@ namespace DurableWorkflow\Worker;
 /** What happens to an open child after its parent closes. */
 enum ParentClosePolicy: string
 {
+    /** The child runs on. */
     case Abandon = 'abandon';
 
-    /** Legacy terminal cancellation, without cooperative cleanup. */
-    case RequestCancel = 'request_cancel';
-
-    /** Request cooperative cleanup with the original lineage and deadline. */
+    /** Cancel the child. Its workflow cleans up first. */
     case RequestCancellation = 'request_cancellation';
 
+    /** Close the child at once, without its cleanup. */
     case Terminate = 'terminate';
 }

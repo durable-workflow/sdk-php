@@ -125,7 +125,7 @@ final class WorkerClusterInfoOutageTest extends TestCase
             new Client('https://runtime.test', transport: $transport, workerToken: 'w'),
             'orders',
             workerId: 'worker-1',
-            enableCooperativeCancellation: $cooperativeCancellation,
+            activityProcesses: $cooperativeCancellation,
             clock: static fn (): float => $server->now,
             sleeper: static function (int $microseconds) use ($server): void {
                 $server->now += $microseconds / 1_000_000;

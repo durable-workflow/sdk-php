@@ -157,7 +157,7 @@ final class AnsweredUpdatesTest extends TestCase
             }
         };
         $worker = $this->worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
-            enableCooperativeCancellation: true);
+            activityProcesses: true);
         $worker->registerWorkflow('answers', $workflow);
         $worker->registerUpdate('answers', 'set', static function (QueryContext $context, string $value): string {
             return $value === 'throw' ? throw new \RuntimeException('the handler threw') : 'set '.$value;

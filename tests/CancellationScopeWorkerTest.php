@@ -232,7 +232,7 @@ final class CancellationScopeWorkerTest extends TestCase
     {
         return new Worker(new Client('https://server.example', namespace: 'sdk-scope-fixture', workerToken: 'worker', controlToken: 'control',
             transport: $transport), 'default', workerId: 'replacement-owner',
-            enableCooperativeCancellation: true);
+            activityProcesses: true);
     }
 
     private static function handler(array &$seen, ScopeWorkerTransport $transport, bool $prefix = false): \Closure

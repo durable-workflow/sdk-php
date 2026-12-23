@@ -27,8 +27,10 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
     private array $queries = [];
     /** @var list<array{workflow_id: string, name: string, arguments: list<mixed>}> */
     private array $updates = [];
-    /** @var list<array{workflow_id: string, reason: string|null, cleanup: bool}> */
+    /** @var list<array{workflow_id: string, reason: string|null}> */
     private array $cancellations = [];
+    /** @var list<array{workflow_id: string, reason: string|null}> */
+    private array $terminations = [];
     /** @var array<string, array<string, string>> the first request by run */
     private array $cancellationRequests = [];
     /** @var list<string> */
@@ -329,18 +331,18 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
         return $this->workflowResults[$workflowId];
     }
 
-    public function cancel(string $workflowId, ?string $reason = null): void
+    public function terminate(string $workflowId, ?string $reason = null): void
     {
-        $this->cancellations[] = ['workflow_id' => $workflowId, 'reason' => $reason, 'cleanup' => false];
+        $this->terminations[] = ['workflow_id' => $workflowId, 'reason' => $reason];
     }
 
     /**
-     * Record a cancellation that lets the workflow clean up first. The answer has the form of the Server's:
-     * a repeated request keeps the identity and deadline of the first.
+     * Record a cancellation. The answer has the form of the Server's: a repeated request keeps the identity and
+     * deadline of the first.
      *
      * @return array<string, mixed>
      */
-    public function requestCancellation(
+    public function cancel(
         string $workflowId,
         ?string $reason = null,
         ?int $cleanupTimeoutSeconds = null,
@@ -349,7 +351,7 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
         if ($cleanupTimeoutSeconds !== null && ($cleanupTimeoutSeconds < 1 || $cleanupTimeoutSeconds > 3600)) {
             throw new InvalidArgumentException('Cleanup timeout must be between 1 and 3600 seconds.');
         }
-        $this->cancellations[] = ['workflow_id' => $workflowId, 'reason' => $reason, 'cleanup' => true];
+        $this->cancellations[] = ['workflow_id' => $workflowId, 'reason' => $reason];
         $runId ??= "{$workflowId}-run";
         $duplicate = isset($this->cancellationRequests[$runId]);
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
@@ -360,7 +362,8 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
             'history_refresh_page_token' => "{$runId}-history",
         ];
 
-        return ['accepted' => true, 'duplicate' => $duplicate, 'workflow_id' => $workflowId, 'run_id' => $runId,
+        return ['accepted' => true, 'duplicate' => $duplicate, 'outcome' => 'cancellation_requested',
+            'workflow_id' => $workflowId, 'run_id' => $runId, 'run_status' => 'running',
             'cancellation_request' => $this->cancellationRequests[$runId]];
     }
 
@@ -448,22 +451,28 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
         PassedCheck::count();
     }
 
-    /**
-     * @param bool|null $withCleanup true for requestCancellation(), false for cancel(), null for either
-     */
-    public function assertCancellationRequested(string $workflowId, ?string $reason = null, ?bool $withCleanup = null): void
+    public function assertCancellationRequested(string $workflowId, ?string $reason = null): void
     {
-        foreach ($this->cancellations as $cancellation) {
-            if ($cancellation['workflow_id'] === $workflowId
-                && ($reason === null || $cancellation['reason'] === $reason)
-                && ($withCleanup === null || $cancellation['cleanup'] === $withCleanup)) {
+        $this->assertEnded($this->cancellations, 'cancellation was requested', $workflowId, $reason);
+    }
+
+    public function assertTerminated(string $workflowId, ?string $reason = null): void
+    {
+        $this->assertEnded($this->terminations, 'termination was requested', $workflowId, $reason);
+    }
+
+    /** @param list<array{workflow_id: string, reason: string|null}> $requests */
+    private function assertEnded(array $requests, string $what, string $workflowId, ?string $reason): void
+    {
+        foreach ($requests as $request) {
+            if ($request['workflow_id'] === $workflowId && ($reason === null || $request['reason'] === $reason)) {
                 PassedCheck::count();
 
                 return;
             }
         }
 
-        throw new AssertionFailed("No cancellation was requested for workflow {$workflowId}.");
+        throw new AssertionFailed("No {$what} for workflow {$workflowId}.");
     }
 
     /**

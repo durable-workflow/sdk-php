@@ -44,14 +44,14 @@ final class CooperativeRemoteActivityTest extends TestCase
     /** @return iterable<string, array{bool, string, string}> */
     public static function endedActivities(): iterable
     {
-        foreach (['plain worker' => false, 'cooperative worker' => true] as $name => $cooperative) {
+        foreach (['in the worker' => false, 'in its own process' => true] as $name => $cooperative) {
             foreach (['returns', 'throws'] as $end) {
                 foreach (['cancelled', 'expired'] as $attempt) {
                     yield "{$name}, {$end}, {$attempt}" => [$cooperative, $end, $attempt];
                 }
             }
         }
-        yield 'plain worker, heartbeat, cancelled' => [false, 'heartbeat', 'cancelled'];
+        yield 'in the worker, heartbeat, cancelled' => [false, 'heartbeat', 'cancelled'];
     }
 
     /** sdk-php#804: with wait_cancellation_completed, the Server waits for this before it wakes the workflow. */
@@ -61,7 +61,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $transport = new RemoteOwnerTransport();
         $transport->closedAttempt = $attempt;
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue',
-            workerId: 'owner', enableCooperativeCancellation: $cooperative,
+            workerId: 'owner', activityProcesses: $cooperative,
             diagnosticListener: static function (string $event) use ($transport): void { $transport->events[] = $event; });
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($end, $transport): string {
             if ($end === 'heartbeat') {
@@ -76,8 +76,7 @@ final class CooperativeRemoteActivityTest extends TestCase
 
         self::assertCount($end === 'returns' ? 1 : 0, $transport->completions);
         self::assertCount($end === 'returns' ? 0 : 1, $transport->failures);
-        // Any other worker has told the Server with its refused outcome.
-        self::assertSame($cooperative && $attempt === 'cancelled' ? ['local-request'] : [], array_column($transport->acknowledgments, 'request_id'));
+        self::assertSame($attempt === 'cancelled' ? ['local-request'] : [], array_column($transport->acknowledgments, 'request_id'));
         self::assertNotContains('worker.activity_cancellation_acknowledgement_failed', $transport->events);
     }
 
@@ -284,7 +283,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $entered = $this->directory.'/entered';
         // An hour passes once the activity runs, so a worker heartbeat is due.
         $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true,
+            'queue', workerId: 'owner', activityProcesses: true,
             clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
             file_put_contents($entered, 'entered');
@@ -528,7 +527,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $slept = 0.0;
         $retries = [];
         $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true,
+            'queue', workerId: 'owner', activityProcesses: true,
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now, &$slept): void {
                 // Injected: simulated time only, the test never really sleeps.
@@ -696,7 +695,7 @@ final class CooperativeRemoteActivityTest extends TestCase
     private function worker(RemoteOwnerTransport $transport, array &$pids, ?float $shutdownTimeout = null): Worker
     {
         return new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true, shutdownTimeoutSeconds: $shutdownTimeout,
+            'queue', workerId: 'owner', activityProcesses: true, shutdownTimeoutSeconds: $shutdownTimeout,
             diagnosticListener: static function (string $event, array $context) use (&$pids, $transport): void {
                 $transport->events[] = $event;
                 $transport->diagnostics[] = ['event' => $event, 'context' => $context];

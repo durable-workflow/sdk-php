@@ -29,16 +29,16 @@ final class CompatCancelledWorkflow
 }
 
 /**
- * sdk-php#768: a run with a cancellation request, on the worker a bridge makes from its configuration.
+ * A cancelled run cleans up on the worker that a bridge makes from its configuration, with and without activity processes.
  *
  * @param Closure(ServiceConfiguration, Transport): Worker $makeWorker
  */
-function verifyFrameworkCooperativeCancellation(Closure $makeWorker, string $bridge): void
+function verifyFrameworkCancellation(Closure $makeWorker, string $bridge): void
 {
-    if (!property_exists(ServiceConfiguration::class, 'cooperativeCancellation')) {
-        return; // An older SDK has no such setting.
+    if (!property_exists(ServiceConfiguration::class, 'activityProcesses')) {
+        return; // An older SDK needs a setting for the cleanup.
     }
-    foreach ([false, true] as $enabled) {
+    foreach ([false, true] as $processes) {
         $transport = new CooperativeWorkerTransport();
         $transport->workflowType = 'compat.cancelled';
         $transport->observation['requested_at'] = gmdate('Y-m-d\TH:i:s\Z');
@@ -49,15 +49,14 @@ function verifyFrameworkCooperativeCancellation(Closure $makeWorker, string $bri
             'endpoint' => 'http://localhost:8080',
             'task_queue' => 'cancelled-runs',
             'handlers' => [CompatCancelledWorkflow::class],
-            'worker' => ['cooperative_cancellation' => $enabled],
+            'worker' => ['activity_processes' => $processes],
         ]), $transport);
         $transport->leaseOwner = (new ReflectionProperty($worker, 'workerId'))->getValue($worker);
         $worker->tick(0);
         $commands = array_map(static fn (array $completion): array => array_column($completion['commands'], 'activity_type'), $transport->completions);
-        if ($enabled ? count($transport->deliveries) !== 1 || $commands !== [['compat.cleanup']] || $transport->failures !== []
-            : $transport->deliveries !== [] || $transport->completions !== []) {
-            throw new RuntimeException("{$bridge} did not follow worker.cooperative_cancellation for a cancelled run: "
-                .json_encode([$enabled, $transport->deliveries, $commands, $transport->failures]));
+        if (count($transport->deliveries) !== 1 || $commands !== [['compat.cleanup']] || $transport->failures !== []) {
+            throw new RuntimeException("{$bridge}: a cancelled run did not clean up: "
+                .json_encode([$processes, $transport->deliveries, $commands, $transport->failures]));
         }
     }
 }

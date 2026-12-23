@@ -316,7 +316,6 @@ final class WorkflowContext
         private readonly bool $prepareLocalActivities = false,
         private readonly bool $prepareLocalActivityGroups = false,
         private readonly array $localActivityCancellationPolicies = [],
-        private readonly bool $cancellationScopes = false,
         private bool $hasAuthoredCancellationScopes = false,
         private readonly ?BusinessReplayClock $businessReplayClock = null,
         ?AppliedMessages $messages = null,
@@ -343,11 +342,6 @@ final class WorkflowContext
      * does a scope opened inside a {@see cancellationShield()} that began in the
      * same parent; its own cancel() still reaches it.
      *
-     * Needs a Server that advertises `cancellation_scopes` version 1 and a
-     * worker that enables cooperative cancellation. Otherwise the workflow
-     * task fails with `cancellation_scope_execution_not_supported` and nothing
-     * is recorded.
-     *
      * The scope's delivery leaves an Abandon activity running. Awaiting it returns
      * its outcome when history records that outcome before the delivery, and the
      * scope's next call raises the cancellation. Otherwise the await raises it.
@@ -360,10 +354,6 @@ final class WorkflowContext
     {
         $this->assertActiveFiber();
         $this->leaveToTheTask();
-        if (!$this->cancellationScopes) {
-            $this->refuse(new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need '
-                .'enableCooperativeCancellation on this worker.'));
-        }
         $this->raisePendingScopeCancellation();
         if ($this->isCapturing()) {
             $this->refuse(new WorkflowClaimAborted('cancellation_scope_opening_inside_group_not_supported: open the scope before capturing its operations.'));

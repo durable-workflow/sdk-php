@@ -184,7 +184,7 @@ final class PopulatedCancellationScopeReplayTest extends TestCase
                             'cancellation_policy' => $policy, 'schedule_to_close_timeout' => 60,
                         ]),
                         'child' => $workflow->childWorkflow($change === 'type' ? 'changed' : 'original-child', [], [
-                            'cancellation_policy' => $policy, 'parent_close_policy' => $change === 'parent-policy' ? 'abandon' : 'request_cancel',
+                            'cancellation_policy' => $policy, 'parent_close_policy' => $change === 'parent-policy' ? 'abandon' : 'request_cancellation',
                         ]),
                         'timer' => $workflow->sleep($change === 'delay' ? 42 : 3600),
                         'condition' => $workflow->waitCondition($change === 'predicate' ? static fn () => false : [self::class, 'condition'],

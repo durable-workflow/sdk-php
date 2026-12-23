@@ -455,20 +455,30 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $copy;
     }
 
-    /** @internal Isolate the cooperative worker's I/O policy from its caller's Client. */
+    /** @internal A copy for a Worker whose requests all have a short time limit. */
     public function withBoundedWorkerRequests(): self
     {
-        if (!$this->transport instanceof BoundedTransport || !$this->transport->supportsBoundedRequests()) {
-            throw new InvalidArgumentException('Cooperative workers require a transport that honors bounded requests.');
-        }
-        if (($this->transport instanceof PayloadTransport && !$this->transport instanceof BoundedPayloadTransport)
-            || ($this->transport instanceof PayloadUploadTransport && !$this->transport instanceof BoundedPayloadUploadTransport)) {
-            throw new InvalidArgumentException('Cooperative workers require bounded payload transfer capabilities.');
+        if (!$this->supportsBoundedPayloads()) {
+            throw new InvalidArgumentException('Activity processes need an HTTP transport that can cut off a request when its time is up. '
+                .'The SDK\'s own transport can.');
         }
         $copy = clone $this;
         $copy->boundedWorkerRequests = true;
 
         return $copy;
+    }
+
+    /** A request with a time budget is cut off at its end, if the transport can do that. Otherwise the transport's own limit applies. */
+    private function within(?RequestBudget $budget): self
+    {
+        return $budget !== null && $this->supportsBoundedPayloads() ? $this->withBoundedWorkerRequests() : $this;
+    }
+
+    private function supportsBoundedPayloads(): bool
+    {
+        return $this->supportsBoundedWorkerRequests()
+            && (!$this->transport instanceof PayloadTransport || $this->transport instanceof BoundedPayloadTransport)
+            && (!$this->transport instanceof PayloadUploadTransport || $this->transport instanceof BoundedPayloadUploadTransport);
     }
 
     /** @internal The longest time in seconds for each of the Worker's requests, while it stops; null for the usual one. */
@@ -1816,20 +1826,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
     }
 
-    /**
-     * Close the run at once, without its cleanup. To let the workflow clean up first, use requestWorkflowCancellation().
-     *
-     * @return array<string, mixed>
-     */
-    public function cancelWorkflow(string $workflowId, ?string $reason = null, ?string $runId = null): array
-    {
-        return $this->control(
-            'POST',
-            $this->workflowOperationPath($workflowId, $runId, 'cancel'),
-            $this->withObservabilityContext($this->withoutNulls(['reason' => $reason])),
-        );
-    }
-
     /** @param array<string, mixed> $body
      *  @return array<string, mixed>
      */
@@ -1847,17 +1843,21 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * Cancel a run and let its workflow clean up first. Needs workers with cooperative cancellation;
-     * without them the run closes when the cleanup time is over.
-     * Repeated requests retain the Server's original identity and deadline.
+     * Cancel a run. Its workflow cleans up first; if that takes longer than the cleanup time, the Server closes the run.
+     * To close it at once, use terminateWorkflow().
      *
+     * A repeated request changes nothing: the first one and its time limit stay. A standalone activity has nothing to
+     * clean up, so it closes at once and `cancellation_request` is null.
+     *
+     * @param string|null $reason at most 1000 characters
+     * @param int|null $cleanupTimeoutSeconds 1 to 3600; the Server's default is 600
      * @return array<string, mixed>
      */
-    public function requestWorkflowCancellation(
+    public function cancelWorkflow(
         string $workflowId,
         ?string $reason = null,
-        ?int $cleanupTimeoutSeconds = null,
         ?string $runId = null,
+        ?int $cleanupTimeoutSeconds = null,
     ): array {
         if (trim($workflowId) === '' || ($runId !== null && trim($runId) === '')) {
             throw new InvalidArgumentException('Workflow ID and any selected run ID must be non-empty.');
@@ -1866,8 +1866,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             throw new InvalidArgumentException('Cleanup timeout must be between 1 and 3600 seconds.');
         }
 
-        $result = $this->control('POST', $this->workflowOperationPath($workflowId, $runId, 'request-cancellation'),
-            $this->withoutNulls(['reason' => $reason, 'cleanup_timeout_seconds' => $cleanupTimeoutSeconds]),
+        $result = $this->control('POST', $this->workflowOperationPath($workflowId, $runId, 'cancel'),
+            $this->withObservabilityContext($this->withoutNulls([
+                'reason' => $reason, 'cleanup_timeout_seconds' => $cleanupTimeoutSeconds,
+            ])),
         );
         try {
             if (($result['accepted'] ?? null) !== true
@@ -1875,22 +1877,27 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 || ($result['workflow_id'] ?? null) !== $workflowId
                 || !is_string($result['run_id'] ?? null) || trim($result['run_id']) === ''
                 || ($runId !== null && $result['run_id'] !== $runId)
-                || !is_array($result['cancellation_request'] ?? null)
-                || array_is_list($result['cancellation_request'])) {
-                throw new InvalidArgumentException('Cancellation request response is not bound to the selected workflow/run.');
+                || !array_key_exists('cancellation_request', $result)) {
+                throw new InvalidArgumentException('The answer to a cancellation is not bound to the selected workflow or run.');
             }
-            CancellationRequest::fromObservation($result['cancellation_request']);
+            if ($result['cancellation_request'] !== null) {
+                CancellationRequest::fromObservation($result['cancellation_request']);
+            }
         } catch (InvalidArgumentException $error) {
             throw new ServerException(
-                'Invalid cooperative cancellation acknowledgment.', 200,
-                'invalid_cooperative_cancellation_response', previous: $error,
+                'The Server answered the cancellation in a form this SDK does not know.', 200,
+                'invalid_cancellation_response', previous: $error,
             );
         }
 
         return $result;
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * Close a run at once, without its cleanup.
+     *
+     * @return array<string, mixed>
+     */
     public function terminateWorkflow(string $workflowId, ?string $reason = null, ?string $runId = null): array
     {
         return $this->control(
@@ -2921,7 +2928,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             || !is_string($registrationToken) || preg_match('/\A[a-f0-9]{32}\z/', $registrationToken) !== 1) {
             throw new InvalidArgumentException('Settling a provisional activity delivery requires its fence and an acknowledged registration.');
         }
-        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $client = $this->within($budget);
         $receipt = $client->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).'/'.$operation, [
             'activity_attempt_id' => $activityAttemptId,
             'lease_owner' => $leaseOwner,
@@ -3064,10 +3071,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     public function heartbeatWorker(string $workerId, array $taskSlots = [], ?RequestBudget $budget = null,
         ?int $processId = null): array
     {
-        if ($budget !== null && !$this->boundedWorkerRequests) {
-            throw new \LogicException('A worker authority budget requires bounded worker requests.');
-        }
-        return $this->request('POST', '/worker/heartbeat', true, $this->withoutNulls([
+        return $this->within($budget)->request('POST', '/worker/heartbeat', true, $this->withoutNulls([
             'worker_id' => $workerId,
             'task_slots' => $taskSlots ?: null,
             'process_metrics' => [
@@ -3095,7 +3099,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         // A worker that proves its leases is released only through the fenced
         // route, which checks the token this client holds for it.
         $registrationToken ??= $this->leaseRegistrationTokens[$workerId] ?? null;
-        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $client = $this->within($budget);
         $path = '/worker/registrations/'.$this->segment($workerId);
         $response = $registrationToken === null
             ? $client->request('DELETE', $path, true, budget: $budget)
@@ -3191,7 +3195,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         string $nextPageToken,
         ?RequestBudget $budget = null,
     ): array {
-        return $this->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
+        return $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
             'lease_owner' => $leaseOwner,
             'workflow_task_attempt' => $attempt,
             'next_history_page_token' => $nextPageToken,
@@ -3217,7 +3221,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if (!is_string($taskId) || $taskId === '' || !is_string($owner) || $owner === '' || !is_int($attempt) || $attempt < 1) {
             throw new InvalidArgumentException('A tracked history read requires the exact workflow claim.');
         }
-        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $client = $this->within($budget);
         $path = '/worker/workflow-tasks/'.$this->segment($taskId).'/history';
 
         return TrackedWorkflowTaskHistory::read($claim, static fn (string $cursor): array => $client->request(
@@ -3247,9 +3251,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?RequestBudget $budget = null,
     ): array {
         $this->refuseProtectedBoundary();
-        if ($budget !== null && !$this->boundedWorkerRequests) {
-            throw new \LogicException('A prepared activity authority budget requires bounded worker requests.');
-        }
         $admission = in_array($operation, ['checkpoint', 'checkpoint-group', 'prepare', 'recover'], true);
         $existing = in_array($operation, ['control', 'heartbeat', 'outcome', 'acknowledge-cancellation'], true);
         if ((!$admission && !$existing) || trim($taskId) === '' || trim($leaseOwner) === '' || $attempt < 1
@@ -3261,7 +3262,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $path = '/worker/workflow-tasks/'.$this->segment($taskId).'/local-activities/'
             .($activityAttemptId === null ? '' : $this->segment($activityAttemptId).'/').$operation;
 
-        return $this->request('POST', $path, true, [
+        return $this->within($budget)->request('POST', $path, true, [
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, ...$body,
         ], budget: $budget);
     }
@@ -3283,9 +3284,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         array $body = [],
         ?RequestBudget $budget = null,
     ): array {
-        if ($budget !== null && !$this->boundedWorkerRequests) {
-            throw new \LogicException('A cancellation scope authority budget requires bounded worker requests.');
-        }
         if (!in_array($operation, ['open', 'checkpoint', 'prepare', 'deliver'], true) || trim($taskId) === '' || trim($leaseOwner) === ''
             || $attempt < 1 || array_key_exists('lease_owner', $body) || array_key_exists('workflow_task_attempt', $body)) {
             throw new InvalidArgumentException('Invalid cancellation scope operation or original claim authority.');
@@ -3303,12 +3301,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 }
             }
             CancellationDelivery::fromPayload([...$body, 'workflow_command_id' => $body['request_id']]);
-            if (!$this->boundedWorkerRequests || $budget === null) {
-                throw new \LogicException('Scope preparation and delivery require an explicit shared bounded authority budget.');
+            if ($budget === null) {
+                throw new \LogicException('Scope preparation and delivery require an explicit shared authority budget.');
             }
         }
 
-        return $this->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/cancellation-scopes/'.$operation, true, [
+        return $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/cancellation-scopes/'.$operation, true, [
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, ...$body,
         ], budget: $budget);
     }
@@ -3329,9 +3327,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         bool $shieldParent = false,
         ?RequestBudget $budget = null,
     ): CancellationScopeOpenReceipt {
-        if (!$this->boundedWorkerRequests) {
-            throw new \LogicException('Canonical scope opening requires bounded worker requests.');
-        }
         foreach ([$taskId, $runId, $leaseOwner, $parentScopeId] as $identity) {
             if (trim($identity) === '' || strlen($identity) > 255 || preg_match('//u', $identity) !== 1) {
                 throw new InvalidArgumentException('Scope opening needs bounded original claim, run and parent identities.');
@@ -3389,9 +3384,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?CancellationScopeDeliveryReceipt $preparation = null,
         bool $enforceAuthorityDeadline = false,
     ): CancellationScopeDeliveryReceipt {
-        if (!$this->boundedWorkerRequests) {
-            throw new \LogicException('Canonical scope boundaries require bounded worker requests.');
-        }
         foreach ([$taskId, $runId, $workflowId, $leaseOwner, $scopeId, $boundary->requestId] as $identity) {
             if (trim($identity) === '' || strlen($identity) > 255 || preg_match('//u', $identity) !== 1) {
                 throw new InvalidArgumentException('Scope boundaries require bounded original claim and cancellation identities.');
@@ -3476,7 +3468,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 throw new WorkflowClaimAborted('Scope history repeated its opaque cursor.');
             }
             $seen[$token] = true;
-            $page = $this->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
+            $page = $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
                 'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'next_history_page_token' => $token,
             ], budget: $budget);
             if (($page['task_id'] ?? null) !== $taskId || ($page['workflow_task_attempt'] ?? null) !== $attempt
@@ -3725,7 +3717,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             throw new InvalidArgumentException('Releasing an SDK behaviour flag requires the exact claim, turn and registration.');
         }
 
-        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $client = $this->within($budget);
         $receipt = $client->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/fail', [
             'lease_owner' => $leaseOwner,
             'workflow_task_attempt' => $attempt,
@@ -3771,7 +3763,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             throw new InvalidArgumentException('Releasing a staged workflow patch requires the exact claim and registration.');
         }
 
-        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $client = $this->within($budget);
         $receipt = $client->worker('POST', '/worker/'.$route.'/'.$this->segment($taskId).'/'.$operation, [
             'lease_owner' => $leaseOwner,
             $attemptKey => $attempt,
@@ -3797,7 +3789,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /** @return array<string, mixed> */
     public function heartbeatWorkflowTask(string $taskId, string $leaseOwner, int $attempt, ?RequestBudget $budget = null): array
     {
-        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $client = $this->within($budget);
 
         return $client->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/heartbeat', [
             'lease_owner' => $leaseOwner,
@@ -4117,7 +4109,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if ($preparedPayload !== null) {
             $this->assertProtectedOutbound($preparedPayload);
         }
-        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $client = $this->within($budget);
         $body = [
             'lease_owner' => $leaseOwner,
             'query_task_attempt' => $attempt,
@@ -4198,7 +4190,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         string $reason = 'query_rejected',
         ?RequestBudget $budget = null,
     ): array {
-        $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
+        $client = $this->within($budget);
         return $client->worker('POST', '/worker/query-tasks/'.$this->segment($taskId).'/fail', [
             'lease_owner' => $leaseOwner,
             'query_task_attempt' => $attempt,
@@ -4259,9 +4251,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $budget ??= new RequestBudget($this->workerRequestLimit);
             $budget->restrictRequestDuration($this->workerRequestLimit);
         }
-        if ($budget !== null && !$this->boundedWorkerRequests && !$governed && !$limited) {
-            throw new \LogicException('An activity receipt budget requires bounded worker requests.');
-        }
         if ($method === 'POST'
             && str_starts_with($path, '/worker/workflow-tasks/')
             && str_ends_with($path, '/complete')
@@ -4273,9 +4262,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         $started = hrtime(true) / 1e9;
-        $requestClient = $governed || $limited ? $this->withBoundedWorkerRequests() : $this;
         try {
-            $response = $requestClient->request($method, $path, true, $body, budget: $budget,
+            $response = $this->within($budget)->request($method, $path, true, $body, budget: $budget,
                 workerProtocolOverride: $protocolOverride);
         } catch (ServerException $error) {
             if ($governed && str_ends_with($path, '/heartbeat')

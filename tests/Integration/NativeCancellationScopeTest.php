@@ -146,7 +146,7 @@ final class NativeCancellationScopeTest extends TestCase
         }
         try {
             $worker = new Worker($this->connect(), $queue,
-                workerId: $queue.'-'.$role.'-'.getmypid(), enableCooperativeCancellation: true);
+                workerId: $queue.'-'.$role.'-'.getmypid(), activityProcesses: true);
             if ($role === 'workflows') {
                 $worker->registerWorkflow(NativeCancellationScopeScenario::PARENT, NativeCancellationScopeScenario::parent(...));
                 $worker->registerWorkflow(NativeCancellationScopeScenario::UPDATED, NativeCancellationScopeScenario::updated(...));

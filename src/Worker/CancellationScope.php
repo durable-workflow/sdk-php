@@ -35,8 +35,6 @@ final class CancellationScope
      *
      * @param string|null $reason at most 1000 characters
      * @param int|null $cleanupTimeoutSeconds 1 to 3600; the Server defaults to 30
-     * A Server without cancellation_scopes version 1 fails the workflow task with
-     * `cancellation_scope_execution_not_supported` before anything is recorded.
      *
      * @throws \InvalidArgumentException for a reason or timeout outside the contract
      */

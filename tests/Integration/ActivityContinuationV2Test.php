@@ -546,7 +546,7 @@ final class ActivityContinuationV2Test extends TestCase
         $run = $this->driveRun('cancellation', static function (array $request) use ($client, &$receipt): ?array {
             if ($receipt === null && str_ends_with($request['uri'], '/continuation/complete')) {
                 $cache = $request['body']['continuation']['sticky_cache'];
-                $receipt = $client->requestWorkflowCancellation($cache['workflow_id'], 'Continuation fixture', 10, $cache['run_id']);
+                $receipt = $client->cancelWorkflow($cache['workflow_id'], 'Continuation fixture', $cache['run_id'], 10);
             }
 
             return null;
