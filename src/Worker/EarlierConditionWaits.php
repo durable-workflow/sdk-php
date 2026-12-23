@@ -40,16 +40,17 @@ final class EarlierConditionWaits
     }
 
     /**
-     * Whether the await() of a condition that had lost its race returned at once, because the condition was true. It
-     * left nothing then: the workflow's next step was recorded before the condition's wait ended.
+     * Whether the workflow took its next step while the wait of a condition that had lost its race was still open. The
+     * wait ended later, for example with its cancellation scope. The next step is then the await() of the condition, or
+     * what follows it: until 3.70.0, an await() left nothing if the condition was true.
      *
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed>|null $lost the condition's step in the race
      * @param array<string, mixed>|null $next the next recorded step
      */
-    public static function awaitedWhileTrue(array $history, ?array $lost, ?array $next): bool
+    public static function awaitedWhileOpen(array $history, ?array $lost, ?array $next): bool
     {
-        if (($lost['occurrence_id'] ?? null) === null || $next === null) {
+        if (!isset($lost['resolution_order'], $next['sequence'])) {
             return false;
         }
         foreach (array_slice($history, 0, $lost['resolution_order']) as $event) {

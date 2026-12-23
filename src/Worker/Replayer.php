@@ -474,7 +474,8 @@ final class Replayer
                 }
                 if ($suspended instanceof DurableOperationHandle && ($cancelledCalls[$nextSequence] ?? null) !== 'selection_handle'
                     && $this->selectionCancellationForHandle($suspended, $selectionCancellations) === null
-                    && ($condition = $this->lostCondition($suspended, $stepsBySequence[$suspended->baseSequence] ?? null, $recordedStep, $history)) !== null) {
+                    && ($condition = $this->lostCondition($suspended, $stepsBySequence[$suspended->baseSequence] ?? null, $recordedStep, $history,
+                        ($cancelledCalls[$nextSequence] ?? null) === 'condition')) !== null) {
                     $this->assertDurableHandleExecutionIdentity($suspended, $context);
                     $suspended = $condition;
                 }
@@ -1424,13 +1425,14 @@ final class Replayer
      * @param array<string, mixed>|null $step the condition's step in the race
      * @param array<string, mixed>|null $next the next recorded step
      * @param list<array<string, mixed>> $history
+     * @param bool $cancelledHere whether a cancellation was delivered at the await() of a condition here
      */
-    private function lostCondition(DurableOperationHandle $handle, ?array $step, ?array $next, array $history): ?WorkflowCommand
+    private function lostCondition(DurableOperationHandle $handle, ?array $step, ?array $next, array $history, bool $cancelledHere): ?WorkflowCommand
     {
         $command = $handle->operation instanceof DeferredWorkflowOperation ? $handle->operation->command : null;
 
         return $command?->type === 'open_condition_wait'
-            && (($step['resolved'] ?? false) !== true || EarlierConditionWaits::awaitedWhileTrue($history, $step, $next)) ? $command : null;
+            && ($cancelledHere || ($step['resolved'] ?? false) !== true || EarlierConditionWaits::awaitedWhileOpen($history, $step, $next)) ? $command : null;
     }
 
     /**
