@@ -394,6 +394,26 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.forgotten-step') {
+            $codec = new AvroPayloadCodec();
+            $commands = [];
+            try {
+                $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
+                    static function (WorkflowContext $context, string $order): string {
+                        $context->activity('reserve', [$order]);
+                        $context->deferActivity('charge', [$order]);
+
+                        return 'done';
+                    }, $history, $workflow['input'], 'golden', ['workflow_type' => $workflowType, ...$workflow['task']])->commands);
+                $observed = ['command_sequence' => $commands];
+            } catch (\DurableWorkflow\Exception\StepNeverStarted $forgotten) {
+                $observed = ['type' => 'replay_error', 'reason' => $forgotten->reason];
+            }
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.awaited-lost-condition') {
             $codec = new AvroPayloadCodec();
             $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
