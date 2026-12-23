@@ -1,14 +1,15 @@
 main :is(h1,h2,h3,h4,h5,h6)[id] { scroll-margin-top: 24px; }
 .hero { max-width: 1200px; margin: auto; padding: 72px 24px 0; }
-.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 380px); gap: 48px; align-items: center; }
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 460px); gap: 48px; align-items: center; }
 .release-kicker, .eyebrow { font: 500 12px var(--mono); letter-spacing: .08em; color: var(--action); text-transform: uppercase; }
 .release-kicker { margin-bottom: 22px; }
-.hero h1 { font-size: clamp(48px, 5vw, 64px); line-height: 1; letter-spacing: -.03em; margin: 0; }
-.hero h1 em { font-style: normal; }
+.hero h1 { font-size: clamp(48px, 5vw, 64px); line-height: 1; letter-spacing: -.03em; margin: 0; text-wrap: balance; }
 .hero-copy { font-size: 19px; line-height: 1.55; color: var(--ink2); margin: 22px 0; max-width: 580px; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; }
-.hero-terminal { margin: 0; }
-.terminal-note { font-size: 13px; color: var(--muted); margin: 10px 0 0; }
+.hero-example .code-stage { margin: 0; } .hero-example .code-stage + .code-stage { margin-top: 12px; }
+.hero-example .code-stage pre { line-height: 1.65; } .hero-example .code-stage code { line-height: inherit; }
+.code-stage :is(code, pre) { font-variant-ligatures: none; }
+.code-comment { color: #9AA6A1; } .code-string { color: #9FD8B4; }
 .home-section { max-width: 1200px; margin: 88px auto 0; padding: 0 24px; }
 .home-section:last-child { margin-bottom: 96px; }
 .section-heading { margin-bottom: 24px; }
@@ -67,9 +68,9 @@ main :is(h1,h2,h3,h4,h5,h6)[id] { scroll-margin-top: 24px; }
 .next-links { border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 48px; padding-top: 24px; }
 .next-links a { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-radius: 8px; padding: 16px; text-decoration: none; font-size: 14px; }
 .next-links span { font: 400 12px var(--mono); text-transform: uppercase; color: var(--muted); }
-@media (max-width: 1000px) { .hero-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 32px; } .docs-shell { gap: 32px; grid-template-columns: 210px minmax(0, 1fr); } }
+@media (max-width: 1000px) { .hero-grid { grid-template-columns: 1fr; gap: 32px; } .docs-shell { gap: 32px; grid-template-columns: 210px minmax(0, 1fr); } }
 @media (max-width: 760px) {
-  .hero { padding-top: 48px; } .hero-grid { grid-template-columns: 1fr; gap: 32px; }
+  .hero { padding-top: 48px; }
   .hero h1 { font-size: 48px; max-width: 600px; } .hero-copy { font-size: 18px; }
   .path-grid { grid-template-columns: 1fr; } .home-section { margin-top: 56px; }
   .docs-shell { display: block; padding-top: 28px; }
@@ -78,6 +79,7 @@ main :is(h1,h2,h3,h4,h5,h6)[id] { scroll-margin-top: 24px; }
 }
 @media (max-width: 600px) {
   .hero, .home-section { padding-inline: 18px; } .hero h1 { font-size: 44px; }
+  .hero-example .code-stage :is(pre, .code-stage__bar) { padding-inline: 10px; } .hero-example .code-stage :is(code, pre) { font-size: min(13px, 2.6vw); }
   .section-heading h2 { font-size: 32px; }
   .deployment-grid, .choice-grid, .next-links { grid-template-columns: 1fr; }
   .docs-shell { padding-inline: 18px; } .guide-content h2 { font-size: 28px; }
