@@ -81,7 +81,6 @@ use DurableWorkflow\Transport\RuntimePayloads;
 use DurableWorkflow\Transport\RuntimePayloadUploads;
 use DurableWorkflow\Transport\RequestBudget;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
-use DurableWorkflow\Telemetry\TraceCarrier;
 use DurableWorkflow\Worker\PollResponse;
 use DurableWorkflow\Worker\CapabilityManifest;
 use DurableWorkflow\Worker\CancellationRequest;
@@ -93,7 +92,6 @@ use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\PromotedBuildUnavailable;
 use DurableWorkflow\Worker\ScopeRefusal;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
-use DurableWorkflow\Worker\WorkflowClaimDeferred;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityLeaseBinding;
@@ -150,9 +148,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private ActivityLeaseBinding $activityLeaseBinding;
     private ?string $activityLeaseBootstrap = null;
     private ?ExecutionTelemetry $executionTelemetry = null;
-    private bool $observabilityContextSupported = false;
-    /** @var \ArrayObject<string, true> */
-    private readonly \ArrayObject $continueAsNewTargetWorkers;
     /** @var \ArrayObject<string, string> Worker ID to its negotiated task queue. */
     private readonly \ArrayObject $stagedWorkflowWorkers;
     /** @var \ArrayObject<string, string> Worker ID to the task queue whose registration acknowledged the flag reader. */
@@ -217,7 +212,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * is read again (at most a minute later). A Worker on this client with
      * workflows also asks for Avro JSON workflow-task responses, but only
      * where discovery advertises `avro_json_workflow_task_responses_v2` with
-     * version 2 (Native 3.57.0 and later), which keeps maps in stored order
+     * version 2, which keeps maps in stored order
      * (server#1794). It never lists the v1 flag. Every Avro JSON payload in an
      * answer is converted back to binary, each map in the order its members
      * arrived, before the SDK reads it, so history and replay stay binary and
@@ -292,9 +287,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $this->payloadUploads = new RuntimePayloadUploads($this->transport, $this->baseUri);
         $this->failureReports = new FailureReportLimiter(new FailureReportLimits(), $this->transport);
         $this->activityLeaseBinding = new ActivityLeaseBinding();
-        /** @var \ArrayObject<string, true> $continueAsNewTargetWorkers */
-        $continueAsNewTargetWorkers = new \ArrayObject();
-        $this->continueAsNewTargetWorkers = $continueAsNewTargetWorkers;
         /** @var \ArrayObject<string, string> $stagedWorkflowWorkers */
         $stagedWorkflowWorkers = new \ArrayObject();
         $this->stagedWorkflowWorkers = $stagedWorkflowWorkers;
@@ -451,12 +443,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $copy;
     }
 
-    /** @internal Uses actual cached discovery; never performs optional I/O in a business command. */
-    public function observabilityContextAvailable(): bool
-    {
-        return $this->observabilityContextSupported;
-    }
-
     /**
      * @internal Keep Worker payload-transfer coordination on its own Client.
      * @param \Closure(string, array<string, mixed>|null, array<string, mixed>, RequestBudget|null): (?\Closure) $observer
@@ -536,12 +522,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
 
     public function clusterInfo(bool $includeDiagnostics = false): ClusterInfo
     {
-        $this->observabilityContextSupported = false;
         $path = $includeDiagnostics ? self::CLUSTER_INFO_PATH.'?include=diagnostics' : self::CLUSTER_INFO_PATH;
 
         $info = $this->control('GET', $path);
         $this->avroJsonState->observe($info);
-        $this->observabilityContextSupported = TraceCarrier::supported($info);
 
         return ClusterInfo::fromArray($info);
     }
@@ -670,21 +654,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             }
             $path .= '/'.$this->segment($id);
         }
-        $schema = 'durable-workflow.v2.service-catalog-read.contract';
-        $contract = $this->clusterInfo()->raw['service_catalog_read_contract'] ?? null;
-        if (!is_array($contract) || ($contract['schema'] ?? null) !== $schema || ($contract['version'] ?? null) !== 1) {
-            throw new ServerException(
-                'The connected backend does not advertise service catalog operator reads with contract version 1.',
-                501,
-                'backend_capability_unavailable',
-                [
-                    'capability' => 'service_catalog_reads',
-                    'required_contract' => $schema,
-                    'required_contract_version' => 1,
-                    'advertised_contract' => $contract,
-                ],
-            );
-        }
         if ($filters !== []) {
             $path .= '?'.http_build_query($filters, '', '&', PHP_QUERY_RFC3986);
         }
@@ -695,17 +664,15 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /** Discover ordinary runtime capabilities using the worker credential. */
     public function workerClusterInfo(): ClusterInfo
     {
-        $this->observabilityContextSupported = false;
         $info = $this->worker('GET', self::CLUSTER_INFO_PATH);
         $this->avroJsonState->observe($info);
-        $this->observabilityContextSupported = TraceCarrier::supported($info);
 
         return ClusterInfo::fromArray($info);
     }
 
     /**
      * `$timeoutCleanupSeconds` reserves that many seconds at the end of the run's execution or run
-     * timeout for workflow-authored cleanup (Native 3.30.0 and later). It is sent only when set, must be
+     * timeout for workflow-authored cleanup. It is sent only when set, must be
      * 1 to 86,400 and shorter than each timeout, and needs one of them. Native admits it only while a
      * live worker on the task queue advertises timeout cleanup, which a PHP worker does with
      * cooperative cancellation enabled; otherwise nothing starts and TimeoutCleanupNotSupported is
@@ -1868,7 +1835,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      */
     private function withObservabilityContext(array $body): array
     {
-        if (!$this->observabilityContextSupported || $this->executionTelemetry === null) {
+        if ($this->executionTelemetry === null) {
             return $body;
         }
         $carrier = $this->executionTelemetry->capture();
@@ -2348,10 +2315,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @param int|null $defaultActivityStartToCloseTimeoutSeconds The start-to-close timeout the Server
      *        records for a newly scheduled activity that sets no start-to-close, schedule-to-close or
      *        heartbeat timeout. Null keeps the Server default of 3,600 seconds.
-     * @param int|null $maxWorkflowExecutionTimeoutSeconds Native 3.51.0+: the namespace's maximum
+     * @param int|null $maxWorkflowExecutionTimeoutSeconds The namespace's maximum
      *        workflow execution timeout. A new start that omits the timeout gets it, and a larger
      *        request is clamped. Null sets no maximum.
-     * @param int|null $maxWorkflowRunTimeoutSeconds Native 3.51.0+: the same for the run timeout.
+     * @param int|null $maxWorkflowRunTimeoutSeconds The same for the run timeout.
      */
     public function createNamespace(
         string $name,
@@ -2383,11 +2350,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      *        activity deadline default unchanged, null restores the Server default of 3,600 seconds,
      *        and a positive integer sets it. It applies to activities scheduled after the update;
      *        already scheduled activities keep their recorded deadline.
-     * @param int|false|null $maxWorkflowExecutionTimeoutSeconds Native 3.51.0+: false leaves the
+     * @param int|false|null $maxWorkflowExecutionTimeoutSeconds False leaves the
      *        namespace's maximum workflow execution timeout unchanged, null clears it, and a positive
      *        integer sets it. It applies to workflows started after the update; existing runs keep
      *        their deadlines and retried starts keep their original decision.
-     * @param int|false|null $maxWorkflowRunTimeoutSeconds Native 3.51.0+: the same for the run timeout.
+     * @param int|false|null $maxWorkflowRunTimeoutSeconds The same for the run timeout.
      */
     public function updateNamespace(
         string $name,
@@ -2534,7 +2501,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /**
      * Read one page of worker registrations.
      *
-     * Native Server 3.13.0 and later return at most 100 registrations per page
+     * The Server returns at most 100 registrations per page
      * in worker id order and a `next_page_token` that is null on the last page.
      * Pass a non-null token back unchanged with the same namespace and filters
      * to read the next page. Older Servers return every registration in one
@@ -2818,25 +2785,18 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             }
         }
 
-        // server#1794: ask for Avro JSON workflow-task responses only under the v2 descriptor, which keeps
-        // maps in stored order. Never list v1: a Server that advertises only v1 (Native 3.56.0 or older)
-        // stored Avro JSON input with its maps sorted, and PHP arrays are ordered.
-        $capabilities = array_values(array_filter($capabilities,
-            static fn (string $capability): bool => $capability !== AvroJsonPayloads::WORKFLOW_TASK_RESPONSES_V1));
         $avroJsonResponses = $this->avroJsonResponsesRequested($workflowTypes);
         if ($avroJsonResponses && !in_array(AvroJsonPayloads::WORKFLOW_TASK_RESPONSES, $capabilities, true)) {
             $capabilities[] = AvroJsonPayloads::WORKFLOW_TASK_RESPONSES;
         }
-        // server#1598: Avro JSON activity arguments ride only on provisional deliveries, and only under v2.
-        $capabilities = array_values(array_filter($capabilities,
-            static fn (string $capability): bool => $capability !== AvroJsonPayloads::ACTIVITY_ARGUMENTS_V1));
+        // Avro JSON activity arguments ride only on provisional deliveries (server#1598).
         $offersActivityDelivery = in_array(ActivityDelivery::CAPABILITY, $capabilities, true);
         $avroJsonArguments = $offersActivityDelivery && $this->avroJsonArgumentsRequested($activityTypes);
         if ($avroJsonArguments && !in_array(AvroJsonPayloads::ACTIVITY_ARGUMENTS, $capabilities, true)) {
             $capabilities[] = AvroJsonPayloads::ACTIVITY_ARGUMENTS;
         }
-        unset($this->continueAsNewTargetWorkers[$workerId], $this->stagedWorkflowWorkers[$workerId],
-            $this->sdkBehaviorFlagReaders[$workerId], $this->activityDeliveryTokens[$workerId]);
+        unset($this->stagedWorkflowWorkers[$workerId], $this->sdkBehaviorFlagReaders[$workerId],
+            $this->activityDeliveryTokens[$workerId]);
         $this->avroJsonState->setToken($workerId, null);
         $this->avroJsonState->setArgumentToken($workerId, null);
         $registration = $this->worker('POST', '/worker/register', $this->withoutNulls([
@@ -2882,15 +2842,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         // Server #1477: a producer sends causes only while the Server advertises version 1.
         $this->activityFailureCauseBounds = ActivityFailureCauses::descriptor($registration['server_capabilities'] ?? null);
-        if (($registration['registered'] ?? null) === true
-            && ($registration['worker_id'] ?? null) === $workerId
-            && ($registration['namespace'] ?? null) === $this->namespace
-            && ($registration['task_queue'] ?? null) === $taskQueue
-            && is_array($registration['server_capabilities'] ?? null)
-            && ($registration['server_capabilities'][ContinueAsNewTargetBuild::CAPABILITY] ?? null) === true
-            && Version::supportsWorkerProtocol($registration['protocol_version'] ?? null, Version::CONTINUE_AS_NEW_TARGET_BUILD_PROTOCOL)) {
-            $this->continueAsNewTargetWorkers[$workerId] = true;
-        }
         // Low-level callers prove their leases the same way a Worker does.
         $this->setLeaseRegistrationToken($workerId, self::leaseToken($registration, $workerId));
         // The token is kept only when the acknowledgement confirms the v2 Avro JSON registration.
@@ -3067,12 +3018,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return isset($this->stagedWorkflowWorkers[$leaseOwner]) ? Version::TRACKED_WORKFLOW_TASK_PROTOCOL : null;
     }
 
-    /** @internal The current registration advertised support for this worker. */
-    public function supportsContinueAsNewTargetBuild(string $workerId): bool
-    {
-        return isset($this->continueAsNewTargetWorkers[$workerId]);
-    }
-
     private function withContinueAsNewTargetProtocol(): self
     {
         $copy = clone $this;
@@ -3134,7 +3079,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
 
     public function deregisterWorker(string $workerId): void
     {
-        unset($this->continueAsNewTargetWorkers[$workerId]);
         $this->control('DELETE', '/workers/'.$this->segment($workerId));
         unset($this->stagedWorkflowWorkers[$workerId], $this->sdkBehaviorFlagReaders[$workerId],
             $this->activityDeliveryTokens[$workerId]);
@@ -3151,7 +3095,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         // A worker that proves its leases is released only through the fenced
         // route, which checks the token this client holds for it.
         $registrationToken ??= $this->leaseRegistrationTokens[$workerId] ?? null;
-        unset($this->continueAsNewTargetWorkers[$workerId]);
         $client = $budget === null ? $this : $this->withBoundedWorkerRequests();
         $path = '/worker/registrations/'.$this->segment($workerId);
         $response = $registrationToken === null
@@ -3518,12 +3461,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             if ($delivering && $error instanceof ServerException && CancellationScopeChildCompletionPending::matches($error)) {
                 throw new CancellationScopeChildCompletionPending($error);
             }
-            // Native 3.58 and 3.59 deliver a scope's cancellation only at a single step (sdk-php#779).
-            throw new WorkflowClaimAborted(match (true) {
-                $error instanceof ServerException && $error->reason === 'cancellation_scope_delivery_unavailable' =>
-                    'cancellation_scope_execution_not_supported: this Server cannot deliver a scope\'s cancellation at this call. Upgrade the Server.',
-                default => ScopeRefusal::message('Scope boundary authority could not be proved on the original claim.', $error, $budget),
-            }, previous: $error);
+            throw new WorkflowClaimAborted(
+                ScopeRefusal::message('Scope boundary authority could not be proved on the original claim.', $error, $budget), previous: $error);
         }
     }
 
@@ -3670,7 +3609,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         $client = $this;
-        $supportsTarget = $this->supportsContinueAsNewTargetBuild($leaseOwner);
         foreach ($commands as $command) {
             $isContinuation = ($command['type'] ?? null) === 'continue_as_new';
             if (array_key_exists('target_build', $command)) {
@@ -3678,16 +3616,13 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 if (!$isContinuation || !is_string($target) || ContinueAsNewTargetBuild::tryFrom($target) === null) {
                     throw new InvalidArgumentException('invalid_target_build: use the exact inherited or promoted target on a continue-as-new command.');
                 }
-                if (!$supportsTarget) {
-                    throw new WorkflowClaimDeferred('unsupported_target_build: the Server did not advertise continue-as-new build selection for this worker session.');
-                }
             }
-            if ($isContinuation && $supportsTarget && $client === $this) {
+            if ($isContinuation && $client === $this) {
                 $client = $this->withContinueAsNewTargetProtocol();
             }
         }
 
-        if ($this->executionTelemetry !== null && $this->observabilityContextSupported) {
+        if ($this->executionTelemetry !== null) {
             foreach ($commands as &$command) {
                 if (in_array($command['type'] ?? null, ['start_child_workflow', 'continue_as_new'], true)) {
                     $command = $this->withObservabilityContext($command);
@@ -3729,9 +3664,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     ): array {
         $client = $this;
         if ($reason === PromotedBuildUnavailable::REASON) {
-            if (!$this->supportsContinueAsNewTargetBuild($leaseOwner)) {
-                throw new WorkflowClaimDeferred('unsupported_target_build: the Server did not advertise continue-as-new build selection for this worker session.');
-            }
             $client = $this->withContinueAsNewTargetProtocol();
         }
 
@@ -4979,7 +4911,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * Server 3.6.0 bounds these requests by its workflow-task completion limit, and
+     * The Server bounds these requests by its workflow-task completion limit, and
      * records each in one history transaction bounded by its history budget.
      */
     private static function isWorkflowCommandCompletion(string $path): bool

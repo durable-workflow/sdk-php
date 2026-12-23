@@ -61,24 +61,6 @@ final class WorkerCarriedWorkflowPollTest extends TestCase
         self::assertCount(1, self::requests($transport, '/query-tasks/poll'));
     }
 
-    #[DataProvider('noCapability')]
-    public function testOldServersKeepTheOriginalCompletionAndPollPath(mixed $capability): void
-    {
-        $transport = self::transport(static fn (): array => ['completed' => true], $capability);
-        $calls = [];
-        $worker = self::worker($transport, $calls);
-        self::assertTrue($worker->tick(0));
-        self::assertTrue($worker->tick(0));
-        self::assertArrayNotHasKey('workflow_poll', self::requests($transport, '/activity-tasks/activity/complete')[0]['body']);
-        self::assertCount(2, self::requests($transport, '/workflow-tasks/poll'));
-        self::assertSame(['activity', 'workflow'], $calls);
-    }
-
-    public static function noCapability(): iterable
-    {
-        foreach ([null, false, 'true', 1] as $value) yield [$value];
-    }
-
     public function testFlagOnlyAnswerRecoversUnderTheSameId(): void
     {
         $transport = self::transport(static fn (): array => ['workflow_poll' => ['leased' => true]]);

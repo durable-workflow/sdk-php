@@ -46,7 +46,7 @@ $receipt = $context->activity(
 `max_attempts` includes the first attempt. This example permits four retries,
 with the listed delays in seconds. When there are more retries than delays, the
 last delay repeats: `max_attempts: 5` with `backoff_seconds: [1, 2]` waits 1, 2,
-2 and 2 seconds. Local activities follow the same rule from SDK 3.13.0. Unsupported option or retry-policy field
+2 and 2 seconds. Local activities follow the same rule. Unsupported option or retry-policy field
 names throw `InvalidArgumentException` before an activity command is submitted.
 
 Use the order or activity identity as the payment provider's idempotency key. A retry policy cannot repair a non-idempotent downstream API.
@@ -90,12 +90,10 @@ short class name to use the fully qualified class name.
 
 Remote activities can attach any optional Avro Value as details. The worker omits details
 if they cannot be encoded or the namespace requires payload protection.
-Volatile local activities can also attach details when the Server advertises
-support. The worker selects one inline Avro envelope before workflow code catches
+Volatile local activities can also attach details. The worker selects one inline Avro envelope before workflow code catches
 the failure and keeps it unchanged on replay. Inspect it through
 `$failure->failure['exception']['details']`, as for remote failures. An
-unencodable value or an envelope outside the negotiated encoded limit, at most
-64 KiB, is omitted. Version 1 also bounds the Avro structure at 16,384 Values
+unencodable value or an envelope above 64 KiB is omitted. Version 1 also bounds the Avro structure at 16,384 Values
 and nesting depth 64, with the root at depth zero. Prepared local activities
 keep their existing report format.
 
@@ -211,8 +209,8 @@ then checks the allowance against the timeout it applies. `signalWithStart()`
 and `prepareSignalWithStart()` take the same argument for the run they start.
 The field is sent only when you set it.
 
-The Server admits the start only while a live worker on the task queue
-advertises timeout cleanup. A PHP worker does when it runs with
+The Server admits the start only while a worker that can do the cleanup is
+running on the task queue. A PHP worker can with
 `enableCooperativeCancellation: true`. Otherwise nothing is started and
 `TimeoutCleanupNotSupported`, a `ServerException` with status 422 and reason
 `timeout_cleanup_not_supported`, names the queue.

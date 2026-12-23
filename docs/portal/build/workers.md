@@ -155,11 +155,9 @@ $worker = Worker::create($client, 'orders', supportedPatchIds: ['shipping-rate']
 ```
 
 Use the same ID in the workflow, for example
-`$context->patched('shipping-rate')`. The worker negotiates tracked protocol
-1.24 with a supporting Native Server. A Server that does not offer the
-capability gets ordinary registration. On that Server a declared patch keeps
-the legacy branch and records no marker until the Server negotiates staged
-patches, as in the Go, Python and Rust SDKs. A run that already recorded a
+`$context->patched('shipping-rate')`. While workflow turn
+enrollment is off on the Server, a declared patch keeps the previous branch and
+records no marker, as in the Go, Python and Rust SDKs. A run that already recorded a
 decision replays it. A registered worker releases a tracked claim with an
 unknown recorded patch so a compatible worker can take it.
 
@@ -174,14 +172,8 @@ path and applies the result in the subsequent workflow claim.
 
 ## SDK behaviour flags
 
-A worker that negotiates tracked turns also reads SDK behaviour flags. When
-the Server advertises `sdk_behavior_flags_reader` at protocol 1.24, the
-worker offers it in its registration with `workflow_task_turns`. A
-registration that does not acknowledge the offer fails with
-`sdk_behavior_flags_reader_registration_mismatch`. Without
-`supportedPatchIds` the worker negotiates no tracked turns and is not a
-reader, so a Native Server keeps flagged runs away from it and it still takes
-ordinary work.
+A worker with `supportedPatchIds` also reads SDK behaviour flags. The Server
+gives runs with flags only to such workers.
 
 A flag recorded by one logical turn applies to every later turn of that run,
 and turns up to and including the recording turn replay without it. This
@@ -198,7 +190,7 @@ Python and Rust read flags the same way; see the
 
 ## Let the managed loop own the protocol
 
-`Worker::run()` registers, negotiates heartbeat cadence, polls workflow/activity/query tasks, renews workflow-task leases, and reports terminal outcomes. Typed transient poll pressure is retried with capped backoff while registration heartbeats and shutdown checks remain responsive.
+`Worker::run()` registers, polls workflow/activity/query tasks, renews workflow-task leases, and reports terminal outcomes. Typed transient poll pressure is retried with capped backoff while registration heartbeats and shutdown checks remain responsive.
 
 An untyped outage does not stop the Worker either. That covers a connection that is refused, reset or timed out; a 502/503/504 with no protocol body; a 503 `storage_unavailable` or `backend_unavailable`, for example while the Server's database warms up; and any 5xx or 429 with `retryable: true`. The Worker retries using the schedule all SDKs share: 0.25 s doubling to a 4 s cap, with full random jitter. This applies to polls, and to any request that fails a tick, such as a completion; the Server re-delivers a claimed task when its lease ends. When a poll gets a protocol refusal or an explicit `retryable: false`, the Worker stops. A 401 or 403 stops it only after a while, see [A refused token](#a-refused-token). It logs `worker.fatal_failure` before `run()` rethrows. An error that concerns a single task doesn't stop it, as the next section describes.
 
@@ -351,12 +343,12 @@ median batch time by 27–29% and the median commits per workflow from about 26 
 
 ### Poll timeouts and early disconnects
 
-With the default cURL transport, supporting Servers send progress during idle
+With the default cURL transport, the Server sends progress during idle
 worker polls. Progress keeps an idle connection active while the complete
 request remains bounded to the requested wait plus five seconds. Ordinary polls
 honor a shorter injected Guzzle timeout. Cooperative polls retain their explicit
-request budget. Older Servers continue returning ordinary JSON. Opaque PSR-18
-clients retain ordinary JSON and their configured policies.
+request budget. Opaque PSR-18
+clients get ordinary JSON and their configured policies.
 
 Keep proxy timeouts longer than the configured poll wait. A worker warning
 named `worker.poll_ended_early` reports the observed duration and configured
@@ -398,8 +390,7 @@ to bypass them.
 ### Query execution authority
 
 Query loading, preparation and result submission share the original query
-deadline. On protocol 1.20 runtimes that advertise `query_task_authority`, a
-bounded transport also observes the original claim without renewing its lease.
+deadline. A bounded transport also observes the original claim without renewing its lease.
 The worker checks ownership before entering the handler and discards a late
 result. Registration heartbeats do not extend query authority.
 
@@ -495,7 +486,7 @@ The worker can't log which run it held. Compare the time of the exit with the la
 
 ### How much memory a worker needs
 
-A worker loads the whole history of a run to continue it, so the longest history decides how much memory the process needs. Measured with SDK 3.64.1 on Server 3.74.0, for a run that received signals of a few bytes:
+A worker loads the whole history of a run to continue it, so the longest history decides how much memory the process needs. Measured for a run that received signals of a few bytes:
 
 | Events in the run's history | Highest memory use |
 | --- | --- |
@@ -511,7 +502,7 @@ The worker also keeps the histories of up to 100 recent runs for 5 minutes, so t
 What to set:
 
 - **`memory_limit`:** PHP's default of 128 MB fits runs of up to about 2,500 events. Use 256 MB for longer runs, and 512 MB if they carry large payloads or if one worker serves many of them.
-- **Shorter histories:** let a run continue as new long before 10,000 events. On Server 3.74.0, a run with more than 10,000 events can't take another step: it can only complete or continue as new. The Server recommends continuing as new at the same number, which can be too late. [Continue as new when the Server recommends it](/build/workflows-activities/#continue-as-new-when-the-server-recommends-it) shows how to make the recommendation come earlier.
+- **Shorter histories:** let a run continue as new long before 10,000 events. A run with more than 10,000 events can't take another step: it can only complete or continue as new. The Server recommends continuing as new at the same number, which can be too late. [Continue as new when the Server recommends it](/build/workflows-activities/#continue-as-new-when-the-server-recommends-it) shows how to make the recommendation come earlier.
 
 If one history needs more than the limit, every worker that picks up the run ends with `Allowed memory size of ... bytes exhausted`. The Server gives the task to a worker again after its lease ends, and that worker ends too. Raise `memory_limit` to let the run continue.
 

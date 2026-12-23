@@ -196,14 +196,6 @@ final class WorkerCompletionPipeliningTest extends TestCase
         self::assertSame([], array_filter($observed['requests'], static fn (array $request): bool => str_ends_with($request['path'], '/fail')));
     }
 
-    public function testAnOldRuntimeWithoutCarriedPollCapabilitiesStillUsesTheOptInOrdinaryProbe(): void
-    {
-        $observed = WorkerPipelineScenario::run(true, ['workflow_carrier' => false]);
-        if ($observed['error'] !== null) throw $observed['error'];
-        self::assertSame(['parent_sent', 'next_work', 'parent_answer', 'next_completion'], WorkerPipelineScenario::completionOrder($observed));
-        foreach ($observed['completions'] as $completion) self::assertArrayNotHasKey('workflow_poll', $completion);
-    }
-
     #[DataProvider('prefetchRefusals')]
     public function testAPreClaimRefusalWaitsAndUsesAFreshPollIdentityWithoutInventingALease(string $kind): void
     {

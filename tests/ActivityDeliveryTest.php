@@ -35,7 +35,6 @@ final class ActivityDeliveryTest extends TestCase
     private const TOKEN = '0123456789abcdef0123456789abcdef';
     private const DELIVERY = [ActivityDelivery::CAPABILITY => ['supported' => true, 'version' => 1, 'receipt_retention_seconds' => 600]];
     private const ARGUMENTS = [
-        AvroJsonPayloads::ACTIVITY_ARGUMENTS_V1 => ['supported' => true, 'version' => 1],
         AvroJsonPayloads::ACTIVITY_ARGUMENTS => ['supported' => true, 'version' => 2],
     ];
 
@@ -366,20 +365,17 @@ final class ActivityDeliveryTest extends TestCase
     {
         yield 'advertised and confirmed' => ['advertised and confirmed', true, true];
         yield 'not opted in' => ['not opted in', false, false];
-        yield 'only v1 advertised' => ['only v1 advertised', false, false];
         yield 'v2 advertised as version 1' => ['v2 advertised as version 1', false, false];
         yield 'no provisional delivery advertised' => ['no provisional delivery advertised', false, false];
         yield 'receipt withdraws arguments' => ['receipt withdraws arguments', true, false];
         yield 'receipt withdraws provisional delivery' => ['receipt withdraws provisional delivery', true, false];
         yield 'receipt does not list v2' => ['receipt does not list v2', true, false];
-        yield 'caller lists v1' => ['caller lists v1', true, true];
     }
 
     #[DataProvider('argumentCases')]
     public function testAvroJsonArgumentsNeedTheOptInV2AndAConfirmedProvisionalRegistration(string $case, bool $listed, bool $token): void
     {
         $this->capabilities = match ($case) {
-            'only v1 advertised' => self::DELIVERY + [AvroJsonPayloads::ACTIVITY_ARGUMENTS_V1 => ['supported' => true, 'version' => 1]],
             'v2 advertised as version 1' => self::DELIVERY + [AvroJsonPayloads::ACTIVITY_ARGUMENTS => ['supported' => true, 'version' => 1]],
             'no provisional delivery advertised' => self::ARGUMENTS,
             default => self::DELIVERY + self::ARGUMENTS,
@@ -393,11 +389,9 @@ final class ActivityDeliveryTest extends TestCase
             $this->receipt = ['capabilities' => [ActivityDelivery::CAPABILITY]];
         }
         $client = $this->client($case !== 'not opted in');
-        $client->registerWorker('worker-1', 'q', [], ['echo'], capabilities: $case === 'caller lists v1'
-            ? [ActivityDelivery::CAPABILITY, AvroJsonPayloads::ACTIVITY_ARGUMENTS_V1] : [ActivityDelivery::CAPABILITY]);
+        $client->registerWorker('worker-1', 'q', [], ['echo'], capabilities: [ActivityDelivery::CAPABILITY]);
         $capabilities = $this->sent('/worker/register')[0]['body']['capabilities'];
         self::assertSame($listed, in_array(AvroJsonPayloads::ACTIVITY_ARGUMENTS, $capabilities, true));
-        self::assertNotContains(AvroJsonPayloads::ACTIVITY_ARGUMENTS_V1, $capabilities);
         $client->pollActivityTaskResponse('worker-1', 'q', 0);
         $client->pollActivityTaskResponse('worker-2', 'q', 0);
         self::assertSame($token ? self::TOKEN : null, $this->sent('/worker/activity-tasks/poll')[0]['body']['registration_token'] ?? null);

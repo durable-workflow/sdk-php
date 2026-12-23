@@ -14,24 +14,6 @@ final class TraceCarrierTest extends TestCase
 {
     private const PARENT = '00-12345678901234567890123456789012-1234567890123456-01';
 
-    public function testExactNegotiationRejectsMissingUnknownAndCoercedCapabilityValues(): void
-    {
-        $capability = ['supported' => true, 'schema' => 'durable-workflow.trace-context', 'version' => 1,
-            'dispatch_schema' => 'durable-workflow.queue-trace', 'links_schema' => 'durable-workflow.trace-links',
-            'max_context_bytes' => 4096, 'max_links' => 32, 'max_links_bytes' => 4096];
-        $info = ['worker_protocol' => ['server_capabilities' => ['observability_context' => $capability]]];
-        self::assertTrue(TraceCarrier::supported($info));
-        foreach (array_keys($capability) as $key) {
-            foreach ([null, false, '1', 1.0, [], 'unknown'] as $invalid) {
-                $candidate = $info;
-                $candidate['worker_protocol']['server_capabilities']['observability_context'][$key] = $invalid;
-                self::assertFalse(TraceCarrier::supported($candidate));
-            }
-        }
-        self::assertFalse(TraceCarrier::supported(['version' => '999.0.0']));
-        self::assertFalse(TraceCarrier::supported(['worker_protocol' => ['server_capabilities' => ['observability_context' => true]]]));
-    }
-
     public function testNormalizationUsesW3cValidationAndNeverFallsBackToTheCaller(): void
     {
         $caller = TraceContextPropagator::getInstance()->extract(['traceparent' => self::PARENT], context: Context::getRoot());

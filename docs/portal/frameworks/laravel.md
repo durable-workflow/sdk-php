@@ -32,11 +32,8 @@ the November security fixes:
 
 The bare HTTP SDK continues to support PHP 8.1.
 
-SDK 3.10 removes Laravel 10 and 11 from service-mode framework support. Those
-majors are past their upstream end of life and have published advisories with
-no fixed release. Existing SDK 3.9.x applications keep their existing support
-contract while they upgrade PHP and Laravel. Upgrade the platform before
-adopting SDK 3.10. The SDK does not change an application's Laravel resolution
+Laravel 10 and 11 aren't supported. Both are past their end of life and have
+published advisories with no fixed release. The SDK does not change an application's Laravel resolution
 through a global Composer conflict.
 
 Auto-discovery checks the installed framework version and running PHP before

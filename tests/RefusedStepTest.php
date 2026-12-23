@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Worker\ArgumentCheck;
-use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\Saga;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -27,8 +26,6 @@ final class RefusedStepTest extends TestCase
             'scope without support' => [static fn (WorkflowContext $c): mixed => $c->cancellationScope(static fn (): mixed => $c->activity('in scope')),
                 'cancellation_scope_execution_not_supported', false],
             'local activity on a worker without them' => [static fn (WorkflowContext $c): mixed => $c->localActivity('local'), 'explicitly refuses local activity', false],
-            'target build without support' => [static fn (WorkflowContext $c): mixed => $c->continueAsNew(targetBuild: ContinueAsNewTargetBuild::Promoted),
-                'unsupported_target_build', false],
             'local activity in a scope' => [$inScope(static fn (WorkflowContext $c): mixed => $c->localActivity('local')), 'cancellation_scope_local_activity_not_supported', true],
             'service operation in a scope' => [$inScope(static fn (WorkflowContext $c): mixed => $c->serviceOperation('endpoint', 'service', 'operation')),
                 'service_operation_authoring_not_supported', true],

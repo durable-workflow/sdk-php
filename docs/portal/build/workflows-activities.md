@@ -66,7 +66,7 @@ For repeated ordered application input, open an
 [inbound Message Stream](/build/message-streams/) from `WorkflowContext`. Its
 durable cursor resumes after replay, worker replacement, and continue-as-new.
 
-Use `WorkflowContext::waitCondition()` when progress depends on workflow state rather than an external activity. Its deterministic predicate is re-evaluated when committed signals or updates produce another workflow task. A stable key identifies the wait across replay, and the optional timeout returns `false` instead of requiring an application timer loop. The timeout runs from the first time the wait opens: a signal or update that leaves the predicate false does not restart it. When the Server advertises `condition_wait_occurrence_deadline`, the Server also keeps that first open's wall-clock deadline for every reopen; see the [upgrade guide](/operate/upgrading/#condition-wait-occurrence-deadlines) for the rollout order.
+Use `WorkflowContext::waitCondition()` when progress depends on workflow state rather than an external activity. Its deterministic predicate is re-evaluated when committed signals or updates produce another workflow task. A stable key identifies the wait across replay, and the optional timeout returns `false` instead of requiring an application timer loop. The timeout runs from the first time the wait opens: a signal or update that leaves the predicate false does not restart it.
 
 Choose a distinct stable key for each logical wait, and preserve its predicate
 and timeout across replay. An already true condition, or a false condition with
@@ -226,8 +226,9 @@ See [failures and retries](/build/failures-retries/) for the retry policy fields
 With `try_cancel`, the default, the workflow doesn't wait for the activity to
 stop. With `wait_cancellation_completed`, it waits. With `abandon`, the activity
 keeps running. Run activities with `wait_cancellation_completed` on workers with
-`enableCooperativeCancellation: true`, because on Server 3.74.0 a cancelled run
-otherwise waits for them until its cleanup time is over.
+`enableCooperativeCancellation: true`. The activity then learns of the
+cancellation and can stop early. Without it, a cancelled run waits until the
+activity ends by itself.
 
 The sequence, type, and details of context operations are durable. Changing them while old histories are still running can raise `NonDeterministicWorkflow`. Deploy replay-compatible code or drain incompatible histories before removing an old branch.
 
@@ -318,8 +319,7 @@ Service operations currently run sequentially outside cancellation scopes and
 operation groups.
 
 With cooperative cancellation enabled, a completion-waiting call can deliver
-cancellation at its original service-call boundary. The runtime must advertise
-`nexus_cooperative_cancellation` for the `workflow_run` binding. The caller
+cancellation at its original service-call boundary. The caller
 keeps its original cleanup deadline while its owned target finishes cleanup.
 Admission-only calls do not gain this waiting boundary, and returning an
 existing workflow does not grant cancellation ownership over it.
@@ -374,9 +374,7 @@ Set `failurePolicy` on `all()` or `parallel()` to select an explicit policy.
   each leaf. Use `succeeded()` to distinguish a successful `null` from a
   failure. `result()` returns the value or throws the recorded failure.
 
-Configure the worker with `parallelGroupPolicies: ['cancel_remaining', 'settle']`
-and use a Server that advertises those policies. A worker sends an explicit
-policy only after its current registration acknowledges it. Set the same
+Configure the worker with `parallelGroupPolicies: ['cancel_remaining', 'settle']`. Set the same
 explicit policy on every nested barrier. These policies cover queued
 activities, child workflows, timers and supported condition waits.
 
@@ -434,8 +432,7 @@ The complete [worker](https://github.com/durable-workflow/sdk-php/blob/main/exam
 and [client](https://github.com/durable-workflow/sdk-php/blob/main/examples/child-workflow-client.php)
 use the quickstart's [bootstrap](https://github.com/durable-workflow/sdk-php/blob/main/examples/bootstrap.php).
 Copy those three files beside the `vendor/` directory of your Composer project.
-Use an SDK release containing `startChildWorkflow()` and a Server advertising
-`child_workflow_start_turn`. The same runtime URL and namespace must be available
+The same runtime URL and namespace must be available
 to both processes. Set `DURABLE_WORKFLOW_SERVER_URL`,
 `DURABLE_WORKFLOW_NAMESPACE`, and `DURABLE_WORKFLOW_TASK_QUEUE` in both terminals.
 Set `DURABLE_WORKFLOW_WORKER_TOKEN` in the worker terminal and
@@ -473,16 +470,13 @@ instance-oriented client operations target the child's current run unless the
 caller explicitly selects a run.
 
 `deferChildWorkflow()` prepares an operation without starting it or providing a
-child identity. Join it at an `all()` or `parallel()` barrier on a runtime that
-supports child members in those groups, as shown in the concurrency examples
-above. Native Server 3.2 supports a flat `all()` (or `parallel()`) barrier
-whose members are all deferred children. It refuses other child group shapes
+child identity. Join it at an `all()` or `parallel()` barrier, as shown in the
+concurrency examples above. The Server supports a flat `all()` (or `parallel()`)
+barrier whose members are all deferred children. It refuses other child group shapes
 with `development_parallel_group_unqualified`: `select()`, nested or mixed
 groups, groups inside a cancellation scope, and committed-start handles inside
-a barrier. Earlier Native Server releases refuse child members in groups.
-Native Server 3.67.0 adds three `select()` pairs: a child, or an `all()` group
+a barrier. Three `select()` pairs with a child or a timer are supported: a child, or an `all()` group
 of children, racing a timer, and a timer racing a condition wait. The Server
-lists every pair it admits in `server_capabilities.selection_member_pairs`, and
 refuses other shapes with `development_selection_shape_unqualified`. A timer
 that loses can be cancelled through its handle's `cancel()`; a child that loses
 keeps running, and its handle returns its result.
@@ -556,8 +550,8 @@ removal decision; this API returns no `safe_to_remove` authorization. The
 [shared v1 contract](https://github.com/durable-workflow/workflow/blob/c93cadad8a0104b6e7e5f38e022c3b06c26c86e6/docs/version-usage.md)
 defines the classification and live paging limits.
 
-A `waitCondition()` predicate is part of replay identity too. New waits use a
-`dwphp2:sha256:` fingerprint of the callable's tokens. Whitespace and comments
+A `waitCondition()` predicate is part of replay identity too. The history
+holds a fingerprint of the callable's tokens. Whitespace and comments
 outside literals, file locations and neighboring call-site arguments are
 excluded. Changing the predicate's tokens still raises
 `NonDeterministicWorkflow`, even for a wait that has already been satisfied.
@@ -568,21 +562,9 @@ Reflection can leave several same-line closures indistinguishable. Those
 closures share a combined candidate fingerprint, so changing either can affect
 both. Formatting that resolves that ambiguity can also change the candidate
 set. Put predicates on separate lines before starting runs when they need
-independent identities. If the callable cannot be isolated, or PHP lacks the
-tokenizer, the worker retains the v1 source-line fingerprint.
-Every worker that replays v2 waits needs PHP's tokenizer enabled.
-
-Waits first opened by older SDKs retain their exact v1 source-line check.
-Re-indenting those lines, changing a comment or editing neighboring code on
-the same lines can still fail legacy replay. A physical reopen echoes the
-first recorded fingerprint, so upgrading does not change an existing wait's
-identity. Upgrade the queue's workers together: older workers reject v2
-fingerprints, and cannot safely take over runs that already contain them.
+independent identities. Every worker needs PHP's tokenizer enabled.
 
 Deploy workflow code atomically and restart workers. The fingerprint reads the deployed source file. If files are replaced in place under any long-running worker that still has the old code loaded, the loaded code and the file on disk can disagree, and replay reports a mismatch until the worker restarts. `opcache.validate_timestamps=0` widens this window. Ship the PHP sources with the worker image; the fingerprint cannot be computed without them.
-
-The [upgrade guide](/operate/upgrading/) covers the queue-wide deployment and
-rollback boundary when both legacy and v2 condition histories exist.
 
 ## Put side effects in activities
 
@@ -649,11 +631,7 @@ $context->activity('order.notify', [$orderId]);
 - `cancellationShield()` inside a scope holds the scope's cancellation back until
   the shield ends. **Give the scope a cleanup time that is longer than the shield
   can take:** `$scope->cancel($reason, cleanupTimeoutSeconds: 600)`. The time counts
-  from the request, and the default is only 30 seconds. On Server 3.75.0 and
-  earlier, a run whose shield takes longer gets stuck. The worker then logs
-  `worker.handler_failed` with "Scope delivery authority could not be proved on
-  the original claim" for every attempt. End such a run with
-  `terminateWorkflow()`; its remaining cleanup doesn't run.
+  from the request, and the default is only 30 seconds.
 - A scope that is opened inside a shield can still be cancelled with its own
   `cancel()`. The shield holds back only what comes from outside it: the run's
   cancellation and that of a scope around the shield. Workers before 3.65.1 held
@@ -683,8 +661,7 @@ Scopes need a worker with `enableCooperativeCancellation: true`.
 scopes, give all workers on its task queue the same settings, with
 `enableCooperativeCancellation: true`. If a worker that can't run scopes takes the task that
 opens one, the task fails with `cancellation_scope_execution_not_supported`, and the run waits
-until a worker that can do it takes over. Before 3.65.2, the workflow got an error there. A saga
-then ran its compensation although nothing had failed.
+until a worker that can do it takes over.
 
 ### Condition waits in a scope
 
@@ -878,8 +855,6 @@ Session activity callbacks expose the field when their actual claim includes
 it; omission also produces null. The property is read-only and performs no
 additional runtime request.
 
-PHP SDK 3.6.0 introduced retry metadata on `ActivityContext`. Use 3.6.1 or later
-for the original owning workflow and run IDs from public activity claims.
 `$context->retryInfo` retains the original attempt number and retry policy,
 including unknown fields. `maxAttempts()` returns a positive configured limit
 when available. Use `isUnlimited()` to distinguish an explicit
@@ -940,8 +915,6 @@ function signalOwningRun(
 
 The client must use the same runtime and namespace with permission to signal.
 Keep the request ID stable to identify retries of the same business event.
-The published PHP Server 2.11.3 can still record another signal with the same
-key. Signal receipt retention remains tracked in [shared issue 216](https://github.com/durable-workflow/.github/issues/216).
 Make the receiving handler idempotent for the business event and reconcile an
 ambiguous response before retrying. A stable key alone does not establish
 once-only signal admission or external effects. Do not substitute a task or
@@ -985,17 +958,13 @@ Do not use PHP's process sleep, random-number functions, current wall-clock time
 
 ### Read replay-safe workflow time
 
-`$context->replayNow()` returns a UTC `DateTimeImmutable` that replays identically. At workflow entry it is the run's start, from the workflow task's `replay_clock` (Server 3.6.0 and later). After an activity, timer, child workflow or validated all-group of those, it is that step's recorded time. After `waitCondition()` returns `true`, it keeps the value it had before the wait, on the first execution and on replay. After a condition wait times out, it is the recorded time of the wait's fired timeout timer. An ordered-input wait and a zero timeout keep the value from before the wait. Repeated reads between durable steps return the same value, so a deadline loop around `sleep()` terminates and the difference between two reads after two durable steps is their recorded elapsed time.
+`$context->replayNow()` returns a UTC `DateTimeImmutable` that replays identically. At workflow entry it is the run's start, from the workflow task's `replay_clock`. After an activity, timer, child workflow or validated all-group of those, it is that step's recorded time. After `waitCondition()` returns `true`, it keeps the value it had before the wait, on the first execution and on replay. After a condition wait times out, it is the recorded time of the wait's fired timeout timer. An ordered-input wait and a zero timeout keep the value from before the wait. Repeated reads between durable steps return the same value, so a deadline loop around `sleep()` terminates and the difference between two reads after two durable steps is their recorded elapsed time.
 
 After `select()`, the clock reads the recorded selection decision. A later
 completion from another member leaves that read unchanged. The decision needs
 its own valid recorded timestamp.
 
 Where no recorded time is proved, it throws `ReplayClockUnavailable`, and an unhandled throw fails the workflow. That covers entry without a `replay_clock`; the steps after `sideEffect()`, version markers, local activities, memo or search-attribute upserts and any other command that is not a supported durable step (unavailable until the platform defines a persisted time for them); `waitCondition()` predicates and `parallel()`/`all()` builder closures; other group modes; a condition timeout without a matching timeout timer; query, update and validator handlers; and cancellation. Order emitted events by stream offset, outbox sequence or a workflow-local counter, not by this timestamp.
-
-Earlier releases reported entry as unavailable. A running workflow whose code branches on that takes the other branch after a worker upgrade, during a rolling deploy that mixes SDK versions, or after a Server upgrade to 3.6.0 or later, so version or drain such workflows first.
-
-Before SDK 3.37.0, a satisfied condition wait made the clock unavailable on the first execution and returned the `ConditionWaitSatisfied` time on replay. An in-flight run that reads the clock after a satisfied wait now replays the value from before the wait, so version that code or drain those runs before you upgrade.
 
 ### Read the schedule fire that started a run
 
@@ -1025,8 +994,7 @@ $context->upsertSearchAttributes(
 Declare every non-deleted attribute. Canonical types are `string`, `keyword`,
 `keyword_list`, `int`, `float`, `bool`, and `datetime`. Use `null` to delete a
 key. The runtime also checks declarations against the namespace's registered
-types. Search metadata uses the existing `typed_search_attributes` worker
-capability and protocol contract.
+types.
 
 An explicitly typed call refuses a changed value or a changed recorded type.
 Malformed recorded type maps also refuse replay. Histories written before type
@@ -1077,7 +1045,7 @@ The figures describe the history when the current workflow task began. By
 default, Native recommends continuing as new at 10,000 events, 5 MiB or a fan-out
 of 200, and warns from 8,000 events, 4 MiB or 160.
 
-**Lower the threshold on the Server.** On Server 3.74.0, a run with more than 10,000
+**Lower the threshold on the Server.** A run with more than 10,000
 events can't take another step, and the Server recommends continuing as new only at
 that number. Set these environment variables on the Server so that the recommendation
 comes in time:
@@ -1129,10 +1097,7 @@ $context->continueAsNew(
 
 The promoted build must accept the arguments you pass and serve the successor's
 workflow type on its task queue. The Server records the selected build in both
-runs. If the runtime advertises the capability and no eligible build is
-available, the current task reports the refusal and follows its normal retry
-path. If the runtime lacks the capability, the PHP worker reports
-`unsupported_target_build` in its diagnostics and leaves the claim without
-sending the command.
+runs. If no eligible build is available, the current task reports the refusal
+and is tried again.
 
 <div class="outcome"><strong>Design check</strong><p>If repeating a line after a process crash would be unsafe, that line belongs behind an idempotent activity or another durable command.</p></div>

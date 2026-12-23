@@ -45,7 +45,7 @@ final class ExecutionTelemetryTest extends TestCase
         $handler = new TestHandler();
         $logger = new Logger('application', [$handler], [new LogContext()]);
         try {
-            $result = $telemetry->task('activity', self::task(), 'tenant-a', 'orders', function () use ($telemetry, $provider, $logger): object {
+            $result = self::inTask($telemetry, 'activity', self::task(), 'tenant-a', 'orders', function () use ($telemetry, $provider, $logger): object {
                 $task = ExecutionTelemetry::current();
                 self::assertSame('run-1', $task['workflow_run_id']);
                 self::assertSame('logical-activity-1', $task['activity_id']);
@@ -98,7 +98,7 @@ final class ExecutionTelemetryTest extends TestCase
         $fibers = [];
         foreach (['run-a', 'run-b'] as $runId) {
             $fibers[] = new Fiber(function () use ($telemetry, $runId): void {
-                $telemetry->task('workflow', ['run_id' => $runId], 'tenant-a', 'orders', static function () use ($runId): void {
+                self::inTask($telemetry, 'workflow', ['run_id' => $runId], 'tenant-a', 'orders', static function () use ($runId): void {
                     self::assertSame($runId, ExecutionTelemetry::current()['workflow_run_id']);
                     $unbound = new Fiber(static fn (): array => ExecutionTelemetry::current());
                     $unbound->start();
@@ -127,7 +127,7 @@ final class ExecutionTelemetryTest extends TestCase
     {
         [$telemetry, , $exporter] = $this->instrumentation();
         $client = new Client('https://server.example');
-        $result = $telemetry->task('workflow', self::task(), 'tenant-a', 'orders',
+        $result = self::inTask($telemetry, 'workflow', self::task(), 'tenant-a', 'orders',
             static fn () => (new Replayer($client->payloadCodec()))->replay(
                 static function (WorkflowContext $context): string {
                     self::assertSame('run-1', ExecutionTelemetry::current()['workflow_run_id']);
@@ -197,8 +197,8 @@ final class ExecutionTelemetryTest extends TestCase
         [$telemetry, , $exporter] = $this->instrumentation();
         $failure = new RuntimeException('secret credential and customer payload');
         try {
-            $telemetry->task('activity', self::task() + ['arguments' => ['secret'], 'authorization' => 'secret'],
-                'tenant-a', 'orders', static function () use ($failure): never { throw $failure; });
+            self::inTask($telemetry, 'activity', self::task() + ['arguments' => ['secret'], 'authorization' => 'secret'], 'tenant-a', 'orders',
+                static fn (): mixed => $telemetry->activity(self::task(), static function () use ($failure): never { throw $failure; }));
             self::fail('Business failure was swallowed.');
         } catch (RuntimeException $caught) {
             self::assertSame($failure, $caught);
@@ -219,7 +219,7 @@ final class ExecutionTelemetryTest extends TestCase
         $calls = 0;
         $result = new \stdClass();
         foreach ([new ExecutionTelemetry($provider, enabled: false), new ExecutionTelemetry($provider)] as $telemetry) {
-            self::assertSame($result, $telemetry->task('activity', self::task(), 'tenant-a', 'orders',
+            self::assertSame($result, self::inTask($telemetry, 'activity', self::task(), 'tenant-a', 'orders',
                 static function () use (&$calls, $result): object { ++$calls; return $result; }));
             self::assertSame([], ExecutionTelemetry::current());
         }
@@ -306,7 +306,7 @@ final class ExecutionTelemetryTest extends TestCase
         $processor = new LogContext();
         $record = ['message' => 'message', 'context' => ['request_id' => 'application-request']];
         self::assertSame($record, $processor($record));
-        $actual = $telemetry->task('activity', self::task(), 'tenant-a', 'orders', static fn () => $processor($record));
+        $actual = self::inTask($telemetry, 'activity', self::task(), 'tenant-a', 'orders', static fn () => $processor($record));
         self::assertSame('application-request', $actual['context']['request_id']);
         self::assertSame('run-1', $actual['context']['workflow_run_id']);
         self::assertSame('logical-activity-1', $actual['context']['activity_id']);
@@ -336,7 +336,7 @@ final class ExecutionTelemetryTest extends TestCase
         });
         try {
             $codec = (new Client('https://server.example'))->payloadCodec();
-            $fields = $owner->task('activity', self::task(), 'tenant-a', 'orders',
+            $fields = self::inTask($owner, 'activity', self::task(), 'tenant-a', 'orders',
                 static fn () => (new CooperativeActivityExecutor($codec))->execute(
                     static fn (\Closure $heartbeat) => $telemetry->activity(
                         ExecutionTelemetry::taskFields(self::task(), 'tenant-a', 'orders'),
@@ -362,7 +362,7 @@ final class ExecutionTelemetryTest extends TestCase
         $codec = (new Client('https://server.example'))->payloadCodec();
         foreach ([null, static function (): never { throw new RuntimeException('child setup failed'); }] as $factory) {
             $telemetry = new ExecutionTelemetry($provider, childProviderFactory: $factory);
-            $actual = $owner->task('activity', self::task(), 'tenant-a', 'orders',
+            $actual = self::inTask($owner, 'activity', self::task(), 'tenant-a', 'orders',
                 static fn () => (new CooperativeActivityExecutor($codec))->execute(
                     static fn (\Closure $heartbeat) => $telemetry->activity(
                         ExecutionTelemetry::taskFields(self::task(), 'tenant-a', 'orders'), static function (): array {
@@ -394,10 +394,10 @@ final class ExecutionTelemetryTest extends TestCase
         $provider->method('getTracer')->willReturn($tracer);
         $telemetry = new ExecutionTelemetry($provider);
         $result = new \stdClass();
-        self::assertSame($result, $telemetry->task('activity', self::task(), 'tenant-a', 'orders', static fn () => $result));
+        self::assertSame($result, self::inTask($telemetry, 'activity', self::task(), 'tenant-a', 'orders', static fn () => $result));
         $failure = new RuntimeException('original business failure');
         try {
-            $telemetry->task('activity', self::task(), 'tenant-a', 'orders', static function () use ($failure): never { throw $failure; });
+            self::inTask($telemetry, 'activity', self::task(), 'tenant-a', 'orders', static function () use ($failure): never { throw $failure; });
             self::fail('Original failure was swallowed.');
         } catch (RuntimeException $caught) {
             self::assertSame($failure, $caught);
@@ -408,7 +408,7 @@ final class ExecutionTelemetryTest extends TestCase
     public function testUntrustedIdentityFieldsAreBoundedAndResumeMetadataIsNotAnActiveActivity(): void
     {
         [$telemetry, , $exporter] = $this->instrumentation();
-        $fields = $telemetry->task('workflow', array_replace(self::task(), [
+        $fields = self::inTask($telemetry, 'workflow', array_replace(self::task(), [
             'workflow_type' => "orders\nsecret", 'request_id' => str_repeat('r', 257),
             'run_id' => ['malformed'], 'attempt_number' => '2',
         ]), 'tenant-a', 'orders', static fn () => ExecutionTelemetry::current());
@@ -417,6 +417,17 @@ final class ExecutionTelemetryTest extends TestCase
             'activity_attempt_id', 'activity_attempt_number'] as $name) {
             self::assertArrayNotHasKey($name, $fields);
             self::assertArrayNotHasKey($name, $exporter->getSpans()[0]->getAttributes()->toArray());
+        }
+    }
+
+    /** @param array<string, mixed> $task */
+    private static function inTask(ExecutionTelemetry $telemetry, string $kind, array $task, string $namespace, string $queue, callable $operation): mixed
+    {
+        $leave = $telemetry->enterTask($kind, $task, $namespace, $queue);
+        try {
+            return $operation();
+        } finally {
+            $leave();
         }
     }
 

@@ -261,8 +261,7 @@ final class ReplayAheadOfTheTaskTest extends TestCase
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, $input, 'queue',
             ['workflow_type' => 'workflow', 'workflow_id' => 'workflow', 'run_id' => 'run', 'cancel_requested' => false],
             static fn (string $type): array => ['outcome' => 'completed', 'result' => "local {$type}", 'attempts' => []],
-            prepareLocalActivities: $prepared, prepareLocalActivityGroups: $prepared,
-            allowContinueAsNewTargetBuild: true)->commands;
+            prepareLocalActivities: $prepared, prepareLocalActivityGroups: $prepared)->commands;
     }
 
     /** @return list<array<string, mixed>> */

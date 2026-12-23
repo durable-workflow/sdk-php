@@ -109,6 +109,42 @@ final class AppliedMessagesTest extends TestCase
         ], $this->returned($workflow, $history));
     }
 
+    /**
+     * Until Server 3.78.0: 3.76.0 recorded the application when the task ended, so behind the scope that the workflow
+     * opened after it had seen the signal. Server 3.77.0 records it when it hands out the task, without the value.
+     */
+    public function testASignalThatTheReleaseBeforeRecordedBehindAScopeIsSeenBeforeIt(): void
+    {
+        $workflow = static function (WorkflowContext $context): array {
+            $context->activity('book');
+            $before = count($context->signals('approve'));
+            $context->cancellationScope(static fn (): mixed => $context->activity('charge'));
+
+            return [$before, count($context->signals('approve'))];
+        };
+        $applied = $this->applied('early');
+        foreach ([[true, [1, 1]], [false, [0, 1]]] as [$earlier, $expected]) {
+            if ($earlier) {
+                $applied['payload']['value'] = $this->codec->envelope(['early']);
+            } else {
+                unset($applied['payload']['value']);
+            }
+            $charge = $this->activity(3, 'charge');
+            $charge[0]['payload']['cancellation_scope_id'] = $charge[1]['payload']['cancellation_scope_id'] = 'scope-1';
+            $history = [['event_type' => 'WorkflowStarted', 'payload' => ['workflow_run_id' => 'run-1']],
+                $this->received('early'), ...$this->activity(1, 'book'),
+                ['event_type' => 'CancellationScopeOpened', 'payload' => ['schema' => 'durable-workflow.cancellation-scope/v1',
+                    'workflow_run_id' => 'run-1', 'sequence' => 2, 'scope_id' => 'scope-1', 'parent_scope_id' => 'root', 'shield_parent' => false]],
+                ['event_type' => 'MessageCursorAdvanced', 'payload' => ['previous_position' => 0, 'new_position' => 1]],
+                $applied, ...$charge];
+            foreach ($history as $index => $event) {
+                $history[$index] = ['id' => "event-{$index}", 'sequence' => $index + 1, 'namespace' => 'tenant'] + $event;
+            }
+
+            self::assertSame($expected, $this->returned($workflow, $history));
+        }
+    }
+
     private static function decision(): \Closure
     {
         return static function (WorkflowContext $context): array {

@@ -74,12 +74,6 @@ Browse registered endpoints, services and operations with
 `page` and `per_page`. Filter services by `endpoint_id`, operations by
 `endpoint_id` or `service_id`, and calls by those IDs or `operation_id`.
 
-The methods require the backend's advertised `service_catalog_read_contract`
-version 1. An absent or incompatible capability raises `ServerException` with
-`reason: backend_capability_unavailable` and the required/advertised contract.
-A discovery outage keeps its actual connection or backend failure. It does not
-become an unsupported-capability message.
-
 Foreign linked runs remain opaque references. Foreign input, output and failure
 payload references are null, with `payloads_in_observer_namespace: false`.
 Authorized payload references remain opaque runtime objects. A visible call

@@ -145,7 +145,6 @@ final class WorkerActivityContinuationV2Test extends TestCase
         $bound = (new \ReflectionClassConstant(Worker::class, 'CONTINUATION_V2_MAX_CHAINED_ACTIVITIES'))->getValue();
         self::assertSame(16, $bound);
         $reserve = new \ReflectionMethod($worker, 'reserveContinuationActivityPoll');
-        (new \ReflectionProperty($worker, 'workflowCompletionActivityPollSupported'))->setValue($worker, true);
         self::assertNotNull($reserve->invoke($worker, 'worker'));
         (new \ReflectionProperty($worker, 'continuationChainLength'))->setValue($worker, $bound);
         self::assertNull($reserve->invoke($worker, 'worker'), 'At the bound the v2 request carries no activity poll.');

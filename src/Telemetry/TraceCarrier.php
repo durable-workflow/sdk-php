@@ -17,29 +17,6 @@ final class TraceCarrier
 {
     private const SCHEMA = 'durable-workflow.trace-context';
     private const LIMITS = ['traceparent' => 256, 'tracestate' => 512, 'baggage' => 2048];
-    private const CAPABILITY = [
-        'supported' => true, 'schema' => self::SCHEMA, 'version' => 1,
-        'dispatch_schema' => 'durable-workflow.queue-trace', 'links_schema' => 'durable-workflow.trace-links',
-        'max_context_bytes' => 4096, 'max_links' => 32, 'max_links_bytes' => 4096,
-    ];
-
-    /** @param array<string, mixed> $clusterInfo */
-    public static function supported(array $clusterInfo): bool
-    {
-        $protocol = $clusterInfo['worker_protocol'] ?? null;
-        $capabilities = is_array($protocol) ? ($protocol['server_capabilities'] ?? null) : null;
-        $value = is_array($capabilities) ? ($capabilities['observability_context'] ?? null) : null;
-        if (!is_array($value)) {
-            return false;
-        }
-        foreach (self::CAPABILITY as $key => $expected) {
-            if (($value[$key] ?? null) !== $expected) {
-                return false;
-            }
-        }
-
-        return true;
-    }
 
     public static function identity(mixed $value): bool
     {

@@ -255,6 +255,6 @@ printf(
 );
 ```
 
-This SDK declares worker protocol `{{ release.workerProtocolVersion }}` and was tested with Server {{ release.serverVersion }}. Runtime discovery is authoritative for what a particular endpoint advertises.
+This SDK was tested with Server {{ release.serverVersion }}. A worker checks the Server's version when it starts, and ends with a message if the Server is too old.
 
 <div class="note"><strong>Connection rule</strong><p>Keep any path prefix added by your reverse proxy. The client normalizes that boundary and appends its own API paths.</p></div>

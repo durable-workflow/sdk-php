@@ -32,8 +32,6 @@ final class WorkflowTaskInterceptorContext
      *                        this task submits are still new; a retried task attempt
      *                        (`workflowTaskAttempt > 1`) can repeat them.
      * @param list<string> $updateIds the updates that this task answers
-     * @param bool $observabilitySupported whether the connected Server accepts worker
-     *                                     observability context for this task
      */
     public function __construct(
         public readonly string $workerId,
@@ -48,7 +46,6 @@ final class WorkflowTaskInterceptorContext
         public readonly int $historyLength,
         public readonly bool $replaying,
         public readonly array $updateIds = [],
-        public readonly bool $observabilitySupported = false,
     ) {
     }
 
@@ -69,7 +66,7 @@ final class WorkflowTaskInterceptorContext
      * @param array<string, mixed> $task
      * @param list<array<string, mixed>> $history
      */
-    public static function forTask(string $workerId, string $taskQueue, ?string $namespace, array $task, array $history, bool $observabilitySupported = false): self
+    public static function forTask(string $workerId, string $taskQueue, ?string $namespace, array $task, array $history): self
     {
         return new self(
             $workerId,
@@ -84,7 +81,6 @@ final class WorkflowTaskInterceptorContext
             count($history),
             self::replaysCommittedPrefix($history),
             array_map(static fn (array $update): string => (string) $update['update_id'], AppliedMessages::unanswered($history)),
-            $observabilitySupported,
         );
     }
 

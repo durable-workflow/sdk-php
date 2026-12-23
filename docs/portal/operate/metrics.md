@@ -68,9 +68,7 @@ a healthy process.
 ## Schedule-to-start timing
 
 The revision-2 dispatch histogram records only workflow and activity tasks that
-this worker actually dispatches. The runtime must explicitly advertise Boolean
-`claimed_task_ready_age: true` in discovery or registration capabilities and
-provide an integer `ready_age_ms` between `0` and `9007199254740991` on the claim.
+this worker actually dispatches. The Server sends `ready_age_ms` with the claim.
 The recorder receives that value divided by 1000, with only `task_kind` and
 `task_queue` tags. A real zero is recorded. There is no paired counter or
 outcome tag.
@@ -81,9 +79,7 @@ produces no sample. Malformed metadata produces no sample and a fixed diagnostic
 without its value. The worker never substitutes a local clock difference, an
 old creation time or zero for an unknown origin.
 
-Managed registration caches its capability response. When using `tick()` alone,
-discover with `$client->workerClusterInfo()` before constructing the worker.
-Dispatch adds no discovery request. Query work, empty or refused polls and HTTP
+Query work, empty or refused polls and HTTP
 retries produce no schedule-to-start sample. A replayed claim retains its
 original age; actually dispatching it again is another process observation,
 so this histogram does not establish exactly-once execution.

@@ -19,11 +19,16 @@ use Closure;
  * - A signal that ended a condition's wait has no `SignalApplied`. The end of the wait names it.
  *   Without that, the `workflow_sequence` of its `SignalReceived` shows that it was applied.
  * - An update was visible from its `UpdateAccepted` on, which has an `ordering_state` there.
+ * - The Server recorded a signal's application when the task ended, so behind the cancellation scopes that the workflow
+ *   had opened in that task after it saw the signal. Only this release recorded the signal's `value` with it.
  * - PHP SDK 3.69 recorded a version marker the first time a read left out an unapplied signal. The workflow doesn't
  *   author it.
  */
 final class AppliedMessages
 {
+    /** What 3.76.0 recorded between a scope that a task opened and the application of a signal of that task. */
+    private const BESIDE_A_SCOPE = ['CancellationScopeOpened', 'MessageCursorAdvanced', 'SignalApplied', 'SignalReceived', 'UpdateAccepted'];
+
     private const EARLIER_MARKER = 'durable-workflow.sdk-php.signals-applied-only';
 
     /** @var (Closure(): ?int)|null the history position of the next recorded step, null if none follows */
@@ -35,30 +40,38 @@ final class AppliedMessages
      * @param array<string, array<int, array<string, mixed>>> $signals each name's `SignalReceived` events by the
      *     history position of their application
      * @param array<string, array<int, array<string, mixed>>> $updates each name's `UpdateAccepted` events, the same way
+     * @param array<int, int> $behindScopes the position of the scope, by the position of a signal recorded behind it
      */
-    private function __construct(private readonly array $signals, private readonly array $updates)
+    private function __construct(private readonly array $signals, private readonly array $updates, private readonly array $behindScopes)
     {
     }
 
     /** @param list<array<string, mixed>> $history */
     public static function fromHistory(array $history): self
     {
-        $received = $signals = $accepted = $updates = $seen = [];
+        $received = $signals = $accepted = $updates = $seen = $behindScopes = $arrivals = [];
+        $scope = null;
         foreach ($history as $position => $event) {
+            $type = $event['event_type'] ?? $event['type'] ?? null;
+            $scope = in_array($type, self::BESIDE_A_SCOPE, true) ? $scope ?? ($type === 'CancellationScopeOpened' ? $position : null) : null;
             $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
             $signalId = (string) ($payload['signal_id'] ?? $payload['workflow_signal_id'] ?? '');
-            switch ($event['event_type'] ?? $event['type'] ?? null) {
+            switch ($type) {
                 case 'SignalReceived':
                     if ($signalId === '') {
                         $signals[$position] = $event;
                     } else {
                         $received[$signalId] = $event;
+                        $arrivals[$signalId] = $position;
                     }
                     break;
                 case 'SignalApplied':
                 case 'ConditionWaitSatisfied':
                     if (isset($received[$signalId])) {
                         $signals[$position] = $received[$signalId];
+                        if ($scope !== null && isset($payload['value']) && $arrivals[$signalId] < $scope) {
+                            $behindScopes[$position] = $scope;
+                        }
                         unset($received[$signalId]);
                     }
                     break;
@@ -86,7 +99,7 @@ final class AppliedMessages
             }
         }
 
-        return new self(self::byName($signals, 'signal_name'), self::byName($updates, 'update_name'));
+        return new self(self::byName($signals, 'signal_name'), self::byName($updates, 'update_name'), $behindScopes);
     }
 
     /** @param Closure(): ?int $nextStep the history position of the next recorded step, null if none follows */
@@ -172,8 +185,9 @@ final class AppliedMessages
     {
         $end = $this->live || $this->nextStep === null ? null : ($this->nextStep)();
 
-        return array_values($end === null ? $messages
-            : array_filter($messages, static fn (int $position): bool => $position < $end, ARRAY_FILTER_USE_KEY));
+        return array_values($end === null ? $messages : array_filter($messages,
+            fn (int $position): bool => isset($this->behindScopes[$position]) ? $this->behindScopes[$position] <= $end : $position < $end,
+            ARRAY_FILTER_USE_KEY));
     }
 
     /**

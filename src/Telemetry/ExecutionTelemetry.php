@@ -88,22 +88,6 @@ final class ExecutionTelemetry
             ? TraceCarrier::capture($this->baggageAllowlist) : null;
     }
 
-    /**
-     * Uses only existing poll identities. Durable wire carriers are not adopted here.
-     *
-     * @param array<string, mixed> $task
-     */
-    public function task(string $kind, array $task, string $namespace, string $queue, callable $operation): mixed
-    {
-        $fields = self::taskFields($task, $namespace, $queue);
-        if ($kind !== 'activity') {
-            // Workflow resume metadata may describe an earlier activity, not this callback.
-            unset($fields['activity_id'], $fields['activity_type'], $fields['activity_attempt_id'], $fields['activity_attempt_number']);
-        }
-
-        return $this->run('durable.'.$kind.'.task', $fields, $operation);
-    }
-
     /** @internal Call only after the existing claim/receipt gates have passed.
      * @param array<string, mixed> $task
      * @return Closure(): void

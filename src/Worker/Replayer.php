@@ -276,7 +276,6 @@ final class Replayer
         bool $prepareLocalActivityGroups = false,
         array $localActivityCancellationPolicies = [],
         bool $cancellationScopes = true,
-        bool $allowContinueAsNewTargetBuild = false,
         ?array $stagedPatchIds = null,
         bool $allowNewSideEffects = true,
         ?DateTimeImmutable $now = null,
@@ -376,7 +375,6 @@ final class Replayer
         $selectionCancellations = $this->selectionCancellations($history, $selectionCancellationOrders);
         $selectionOperationIdentities = $this->selectionOperationIdentities($history);
         [$completedHistory, $recordedContinueAsNew, $hasBuildTransition] = $this->terminalHistory($history);
-        $allowContinueAsNewTargetBuild = $allowContinueAsNewTargetBuild || $recordedContinueAsNew !== null;
         $context = null;
         $businessReplayClock = new BusinessReplayClock($history, (string) ($task['workflow_id'] ?? ''), (string) ($task['run_id'] ?? ''),
             WorkerReplayClock::fromTask($task['replay_clock'] ?? null, (string) ($task['run_id'] ?? '')));
@@ -391,7 +389,7 @@ final class Replayer
 
             return ((int) $stepCursor).':'.$authored;
         };
-        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $cancellationScopes, $allowContinueAsNewTargetBuild, $replaying, $allowNewSideEffects, &$context): mixed {
+        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $cancellationScopes, $replaying, $allowNewSideEffects, &$context): mixed {
             $current = Fiber::getCurrent();
             if ($current === null) {
                 throw new LogicException('Workflow execution did not start inside its Fiber.');
@@ -414,7 +412,6 @@ final class Replayer
                 $scopes->openings !== [],
                 $businessReplayClock,
                 $messages,
-                $allowContinueAsNewTargetBuild,
                 $this->payloadProtection,
                 $this->namespace,
                 HistoryBudget::fromTask($task, $history),

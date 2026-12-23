@@ -298,9 +298,6 @@ final class Worker
     private ?WorkflowPollGrant $workflowPollGrant = null;
     private ?float $workflowPollStartedAt = null;
     private ?float $activityPollStartedAt = null;
-    private bool $workflowCompletionActivityPollSupported = false;
-    private bool $activityCompletionWorkflowPollSupported = false;
-    private bool $workflowCompletionWorkflowPollSupported = false;
     private ?CarriedPoll $carriedWorkflowPoll = null;
     private bool $queryPollDeferredForCarriedWorkflow = false;
     /** @var array{supported_commands: list<string>, max_commands: int}|null What a continuation may hold (Server #1181). */
@@ -1451,7 +1448,7 @@ final class Worker
                 // outage (a Server warming up or down, a refused or reset
                 // connection, an empty reply, a bodiless 502/503/504 from a
                 // load balancer, #448) uses the shared jittered schedule.
-                // Registration is idempotent: Server 3.17.0 accepts the same
+                // Registration is idempotent: the Server accepts the same
                 // worker ID registering again, so repeating it after a lost
                 // reply is safe.
                 $untypedOutage = !$this->isTransientRegistrationFailure($exception)
@@ -1690,8 +1687,6 @@ final class Worker
                     $activityTask = null;
                 }
                 if ($activityTask !== null) {
-                    // Only the poll response carries server_capabilities; the claim alone cannot
-                    // distinguish an older Server from a supported claim without a checkpoint.
                     $this->polledActivityHeartbeatResume = ActivityHeartbeatResume::fromPoll(
                         $activityPoll, $this->client->namespace, $this->workerId, $this->taskQueue);
                     try {
@@ -1849,14 +1844,7 @@ final class Worker
     /** @param array<string, mixed> $response */
     private function rememberCarriedPollCapabilities(array $response): void
     {
-        $capabilities = $response['server_capabilities'] ?? null;
-        $this->workflowCompletionActivityPollSupported = is_array($capabilities)
-            && ($capabilities['workflow_task_completion_activity_poll'] ?? null) === true;
-        $this->activityCompletionWorkflowPollSupported = is_array($capabilities)
-            && ($capabilities['activity_completion_workflow_poll'] ?? null) === true;
-        $this->workflowCompletionWorkflowPollSupported = is_array($capabilities)
-            && ($capabilities['workflow_task_completion_workflow_poll'] ?? null) === true;
-        $continuation = $capabilities['activity_workflow_continuation']['v2'] ?? null;
+        $continuation = $response['server_capabilities']['activity_workflow_continuation']['v2'] ?? null;
         $this->activityContinuation = is_array($continuation) && is_array($continuation['supported_commands'] ?? null)
             && is_int($continuation['max_commands'] ?? null) ? $continuation : null;
     }
@@ -2711,13 +2699,7 @@ final class Worker
             ++$this->workflowTasksInFlight;
         }
         try {
-            if ($this->telemetry === null || $this->client->observabilityContextAvailable()) {
-                $this->executeTask($taskKind, $task);
-
-                return;
-            }
-            $this->telemetry->task($taskKind, $task, $this->client->namespace, $this->taskQueue,
-                fn () => $this->executeTask($taskKind, $task));
+            $this->executeTask($taskKind, $task);
         } finally {
             if ($taskKind === 'activity') {
                 --$this->activityTasksInFlight;
@@ -2959,14 +2941,11 @@ final class Worker
             if ($this->releaseUnsupportedBehaviorFlag($task, $taskId, $leaseOwner, $attempt, $history)) {
                 return;
             }
-            if ($this->client->observabilityContextAvailable()) {
-                $traceScope = $this->telemetry?->enterTask('workflow', $task, $this->client->namespace, $this->taskQueue);
-            }
+            $traceScope = $this->telemetry?->enterTask('workflow', $task, $this->client->namespace, $this->taskQueue);
             $workflowType = (string) ($task['workflow_type'] ?? '');
             $commands = $this->interceptors->workflowTask(
                 fn (): WorkflowTaskInterceptorContext => WorkflowTaskInterceptorContext::forTask(
-                    $this->workerId, $this->taskQueue, $this->client->namespace, $task, $history,
-                    $this->client->observabilityContextAvailable()),
+                    $this->workerId, $this->taskQueue, $this->client->namespace, $task, $history),
                 function () use ($task, $history, $workflowType, &$messageStreamCursors, &$messageStreamWaits, &$selectionChildAwait): array {
                     $handler = $this->workflows[$workflowType] ?? null;
                     if ($handler === null) {
@@ -3243,7 +3222,7 @@ final class Worker
 
     private function reserveActivityPoll(string $leaseOwner, bool $completing): ?CarriedPoll
     {
-        if (!$completing || !$this->workflowCompletionActivityPollSupported || $this->activities === []
+        if (!$completing || $this->activities === []
             || $leaseOwner !== $this->workerId || $this->shutdownRequested || $this->drainingCarriedLease
             || $this->activityTasksInFlight !== 0 || $this->carriedActivityPoll !== null) {
             return null;
@@ -3498,7 +3477,7 @@ final class Worker
     /** Server #1181: an activity poll for the activity an accepted v2 continuation's commands schedule. */
     private function reserveContinuationActivityPoll(string $leaseOwner): ?CarriedPoll
     {
-        if (!$this->workflowCompletionActivityPollSupported || $this->activities === []
+        if ($this->activities === []
             || $leaseOwner !== $this->workerId || $this->shutdownRequested || $this->drainingCarriedLease
             || $this->continuationActivityPoll !== null
             || $this->continuationChainLength >= self::CONTINUATION_V2_MAX_CHAINED_ACTIVITIES) {
@@ -3613,7 +3592,6 @@ final class Worker
         if (!is_array($completion)) {
             return;
         }
-        // An older Server ignores the request and records the old boundary, as for an omitted tail.
         $this->applyContinuationTail($task, $afterSequence, $completion['continuation_tail'] ?? null, missingIsOmitted: true);
         if (array_key_exists('run_status', $completion) && !in_array($completion['run_status'], ['running', 'waiting'], true)) {
             $this->forgetCachedRun($task);
@@ -3686,10 +3664,9 @@ final class Worker
 
     private function reserveWorkflowPoll(string $leaseOwner, bool $workflowCompletion = false): ?CarriedPoll
     {
-        $supported = $workflowCompletion ? $this->workflowCompletionWorkflowPollSupported : $this->activityCompletionWorkflowPollSupported;
         // The Server carries only workflow-only polls. A validator worker polls
         // both kinds itself, so update validation tasks keep their turn (#234).
-        if (!$supported || $this->workflows === [] || $this->updateValidationTasksEnabled
+        if ($this->workflows === [] || $this->updateValidationTasksEnabled
             || $leaseOwner !== $this->workerId || $this->shutdownRequested || $this->drainingCarriedLease
             || $this->queryPollDeferredForCarriedWorkflow
             || $this->workflowTasksInFlight !== ($workflowCompletion ? 1 : 0) || $this->carriedWorkflowPoll !== null
@@ -4157,7 +4134,6 @@ final class Worker
                         $task, $activityType, $arguments, $options,
                     ), $this->enablePreparedLocalActivities, $this->enablePreparedLocalActivities,
                     $this->enablePreparedLocalActivities ? ['try_cancel', 'wait_cancellation_completed'] : [], cancellationScopes: $this->enableCooperativeCancellation,
-                    allowContinueAsNewTargetBuild: $this->client->supportsContinueAsNewTargetBuild((string) ($task['lease_owner'] ?? $this->workerId)),
                     stagedPatchIds: $this->supportedPatchIds,
                     now: new \DateTimeImmutable(),
                     argumentCheck: $this->argumentCheck($task));
@@ -5446,9 +5422,7 @@ final class Worker
                 throw new WorkflowClaimRevoked('query_claim_changed', 'Loaded query identity differs from its original claim.');
             }
             $authority?->confirm();
-            if ($this->client->observabilityContextAvailable()) {
-                $traceScope = $this->telemetry?->enterTask('query', $task, $this->client->namespace, $this->taskQueue);
-            }
+            $traceScope = $this->telemetry?->enterTask('query', $task, $this->client->namespace, $this->taskQueue);
             $workflowType = (string) ($task['workflow_type'] ?? '');
             $queryName = (string) ($task['query_name'] ?? '');
             $handler = $this->queries[$workflowType][$queryName] ?? null;
@@ -5482,8 +5456,7 @@ final class Worker
             $handlerRunning = true;
             $result = $this->interceptors->queryTask(
                 new QueryTaskInterceptorContext($this->workerId, $this->taskQueue, $this->client->namespace, $task, $taskId,
-                    $workflowType, $queryName, $context->workflowId, $context->runId, $arguments, $context,
-                    $this->client->observabilityContextAvailable()),
+                    $workflowType, $queryName, $context->workflowId, $context->runId, $arguments, $context),
                 static fn (QueryTaskInterceptorContext $ctx): mixed => $handler($ctx->queryContext, ...$ctx->arguments),
             );
             $handlerRunning = false;
@@ -5684,8 +5657,7 @@ final class Worker
             $outcome = $this->interceptors->updateValidation(
                 fn (): UpdateValidationInterceptorContext => new UpdateValidationInterceptorContext(
                     $this->workerId, $this->taskQueue, $this->client->namespace, $task, $taskId, $workflowType,
-                    $updateName, $context->workflowId, $context->runId, $arguments, $context,
-                    $this->client->observabilityContextAvailable()),
+                    $updateName, $context->workflowId, $context->runId, $arguments, $context),
                 $core,
             );
         } catch (Throwable $exception) {
@@ -7761,8 +7733,7 @@ final class Worker
         if (!$this->interceptors->isEmpty()) {
             $intercepted = new ActivityInterceptorContext($this->workerId, $this->taskQueue, $this->client->namespace,
                 $local ? [] : ($authorizedTask ?? []), $context->activityType, $arguments, $context->attemptNumber,
-                $context->taskId, $context->activityAttemptId, $context->workflowId, $context->runId, $local, $context,
-                $this->client->observabilityContextAvailable());
+                $context->taskId, $context->activityAttemptId, $context->workflowId, $context->runId, $local, $context);
             $run = fn (): mixed => $this->interceptors->activity(
                 $intercepted, static fn (ActivityInterceptorContext $ctx): mixed => $invoke($ctx->activityContext, $ctx->arguments));
         }
@@ -7773,7 +7744,7 @@ final class Worker
         $fields['activity_attempt_id'] = $context->activityAttemptId;
         $fields['activity_attempt_number'] = $context->attemptNumber;
 
-        $scope = !$local && $authorizedTask !== null && $this->client->observabilityContextAvailable()
+        $scope = !$local && $authorizedTask !== null
             ? $this->telemetry->enterTask('activity', $authorizedTask, $this->client->namespace, $this->taskQueue) : null;
         try {
             return $this->telemetry->activity($fields, $run, $local);

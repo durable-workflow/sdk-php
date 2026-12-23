@@ -107,8 +107,8 @@ final class WorkerDeliveredHistoryObserverTest extends TestCase
     /**
      * Poll request IDs are random per request; every other request field is compared exactly.
      *
-     * @param array<string, mixed>|null $body
-     * @return array<string, mixed>|null
+     * @param array<array-key, mixed>|null $body
+     * @return array<array-key, mixed>|null
      */
     private static function withoutRequestIds(?array $body): ?array
     {
@@ -118,6 +118,8 @@ final class WorkerDeliveredHistoryObserverTest extends TestCase
         foreach ($body as $key => $value) {
             if (is_string($key) && str_ends_with($key, '_request_id') && is_string($value)) {
                 $body[$key] = '<request-id>';
+            } elseif (is_array($value)) {
+                $body[$key] = self::withoutRequestIds($value);
             }
         }
 
