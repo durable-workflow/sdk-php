@@ -341,6 +341,23 @@ existing workflow does not grant cancellation ownership over it.
 
 Use either a closure containing one `activity()`, `childWorkflow()`, or `sleep()` call, or the corresponding `deferActivity()`, `deferChildWorkflow()`, or `deferTimer()` value. The normal API never requires protocol command arrays or `yield`. Mixed and nested groups retain their input shape, and one outer group may contain at most `WorkflowContext::MAX_PARALLEL_OPERATIONS` (1,000) durable leaves. An empty top-level group returns `[]`; an empty nested barrier fails before transport because no history identity could prove that nested shape during replay.
 
+A `defer…()` method only prepares a step. `all()` or `select()` starts it. If a workflow returns
+while a prepared step was never started, its workflow task fails with `StepNeverStarted`, which names
+the line. The same happens when the code uses the prepared step as if it were the result, such as
+`$receipt['id']`. The run stays open and goes on when the code is corrected.
+
+If a workflow fails for another reason before it starts the step, for example because an activity
+failed, the run fails with that error. The worker's log names the step in `worker.steps_not_started`.
+
+To leave a step out on purpose, cancel it:
+
+```php
+$receipt = $context->deferActivity('order.receipt', [$orderId]);
+if (!$wantsReceipt) {
+    $receipt->cancel(); // never starts
+}
+```
+
 By default the barrier raises the first failure in durable history order as
 `ActivityFailed`, `ChildWorkflowFailed`, or `WorkflowCancelled`. Every sibling
 was already scheduled and keeps running under its cancellation and run-close

@@ -19,6 +19,25 @@ class ServerException extends DurableWorkflowException
         parent::__construct($message, $status, $previous);
     }
 
+    /**
+     * PHP prints this for an uncaught exception. The message of a missing Server or a refused token says what to do, so
+     * the printout has only that and the caller's own lines. getPrevious() and getTraceAsString() still have the rest.
+     */
+    public function __toString(): string
+    {
+        if (!$this->isTransientConnectionFailure() && !in_array($this->status, [401, 403], true)) {
+            return parent::__toString();
+        }
+        $lines = [];
+        foreach ($this->getTrace() as $call) {
+            if (isset($call['file']) && !str_starts_with($call['file'], dirname(__DIR__).DIRECTORY_SEPARATOR)) {
+                $lines[] = sprintf('#%d %s(%d)', count($lines), $call['file'], $call['line'] ?? 0);
+            }
+        }
+
+        return static::class.': '.$this->getMessage().($lines === [] ? '' : "\nCalled from:\n".implode("\n", $lines));
+    }
+
     public function isTransientConnectionFailure(): bool
     {
         $transport = $this->getPrevious();

@@ -272,7 +272,11 @@ composer init --name=acme/durable-php-quickstart --no-interaction
 composer require durable-workflow/sdk
 ```
 
-The package declares its supported Server baseline in Composer metadata.
+The package declares its supported Server baseline in Composer metadata. In its `composer.json`,
+`supported-server-release-baselines` under `extra.durable-workflow` maps each Server major to the
+first release that this SDK supports. A tool that reads the map should refuse it when a major is
+missing or a floor's major differs from its key. `supported-server-versions` holds the 2.x floor
+for tools that don't know the map.
 
 Contributors testing the current source branch can install it directly:
 

@@ -6,6 +6,34 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.69.0] - 2026-12-23
+
+**A step that a workflow prepares and forgets is no longer lost without a word.**
+
+- **Who is affected:** workflows that call `deferActivity()`, `deferChildWorkflow()`, `deferTimer()` or
+  `deferCondition()` and never pass the result to `all()` or `select()`. The step didn't run, and the
+  run completed as if it had.
+- **What happens now:** the workflow task fails, and the error names the method, the file and the line.
+  The run stays open and goes on when the code is corrected. This also applies to runs that are open
+  during the upgrade.
+- **What to do:** pass the step to `all()` or `select()`. If you leave it out on purpose, call `cancel()`
+  on it. An ordinary `$context->activity(…)` isn't affected: it waits by itself.
+
+### Added
+
+- `StepNeverStarted` names the forgotten steps. `cancel()` on a prepared step leaves it out. Runs that
+  already completed this way still replay (#864).
+- Code that uses a prepared step as if it were the result, such as `$receipt['id']`, no longer fails the
+  run for good. The error names the forgotten step first, and then what PHP reported.
+- A run that fails for another reason before it starts a prepared step, such as a failed activity, or that
+  was cancelled, ends as before. After a failure, the log names the step in `worker.steps_not_started`.
+- PHPStan reports a `defer…()` call whose result is unused.
+
+### Changed
+
+- When the Server isn't running or refuses the token, PHP prints the reason and your own lines for an uncaught
+  exception, not 60 lines of stack traces. `getPrevious()` and `getTraceAsString()` still have the rest.
+
 ### Fixed
 
 - `await()` on a condition that lost its race in `select()` returns `true` when the condition holds.
@@ -15,7 +43,14 @@ project follows [Semantic Versioning](https://semver.org/).
 - A connection that is lost while the worker reads a workflow's history or takes over an activity no
   longer holds the run up until the lease ends, about a minute. The worker sends the request again,
   up to 5 times (#863).
-- The console no longer says that a workflow failed when only the connection was lost.
+- The console no longer says that a workflow failed when only the connection was lost. When a workflow
+  task fails, it names the workflow's type instead of the task's ID.
+- The Symfony guide leads from a new project to a completed workflow in five steps.
+- The first-workflow guide starts a Server that only your own machine can reach. Until now, others on the
+  network could reach it too, and its token is public. If you followed the guide on a shared network, run
+  its step 2 again. Your workflows are kept.
+- A worker that stops without an answer to a finished activity's result no longer claims that the attempt
+  failed. The Server may have recorded the result.
 
 ## [3.68.0] - 2026-12-23
 
@@ -3878,7 +3913,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.68.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.69.0...HEAD
+[3.69.0]: https://github.com/durable-workflow/sdk-php/compare/3.68.0...3.69.0
 [3.68.0]: https://github.com/durable-workflow/sdk-php/compare/3.67.1...3.68.0
 [3.67.1]: https://github.com/durable-workflow/sdk-php/compare/3.67.0...3.67.1
 [3.67.0]: https://github.com/durable-workflow/sdk-php/compare/3.66.1...3.67.0

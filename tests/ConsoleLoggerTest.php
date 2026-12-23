@@ -50,7 +50,7 @@ final class ConsoleLoggerTest extends TestCase
             'workflow_id' => 'order-1', 'run_id' => 'run-1', 'attempt_number' => 2, 'exception' => new \RuntimeException('Connection timed out.')]);
         self::assertCount(1, $lines);
         self::assertStringContainsString(
-            " ERROR Activity \"charge\" finished, but its result couldn't be sent: Connection timed out. The Server counts the attempt as failed", $lines[0]);
+            " ERROR Activity \"charge\" finished, but the Server didn't confirm its result: Connection timed out. If it didn't arrive, the Server counts the attempt as failed", $lines[0]);
         self::assertStringContainsString('workflow order-1', $lines[0]);
     }
 

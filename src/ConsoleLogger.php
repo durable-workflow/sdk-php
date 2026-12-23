@@ -115,15 +115,20 @@ final class ConsoleLogger extends AbstractLogger
             case 'worker.outcome_unpublished':
                 $activity = self::text($context['activity_type'] ?? '');
                 $what = $activity === '' ? 'A workflow task' : "Activity \"{$activity}\"";
-                $next = ($context['task_kind'] ?? null) === 'workflow' ? 'A worker gets the workflow task again'.($activity === '' ? '.' : ', and the activity runs again.')
-                    : 'The Server counts the attempt as failed, and the retry policy decides whether the activity runs again.';
+                $next = ($context['task_kind'] ?? null) === 'workflow' ? 'If it didn\'t arrive, a worker gets the workflow task again'.($activity === '' ? '.' : ', and the activity runs again.')
+                    : 'If it didn\'t arrive, the Server counts the attempt as failed, and the retry policy decides whether the activity runs again.';
 
-                return "{$what} finished, but its result couldn't be sent: ".($error ?? 'unknown error')." {$next}".$this->ids($context);
+                return "{$what} finished, but the Server didn't confirm its result: ".($error ?? 'unknown error')." {$next}".$this->ids($context);
             case 'worker.task_unfinished':
                 $of = isset($context['activity_type']) ? 'activity "'.self::text($context['activity_type']).'"'
                     : 'workflow "'.self::text($context['workflow_type'] ?? '').'"';
 
                 return "The worker couldn't finish a task of {$of}: ".($error ?? 'unknown error').' The Server hands it out again.'.$this->ids($context);
+            case 'worker.steps_not_started':
+                $steps = is_array($context['steps'] ?? null) ? implode(', ', array_map(self::text(...), $context['steps'])) : '';
+
+                return 'Workflow "'.self::text($context['handler'] ?? '')."\" ended with that error before it started what it had prepared: {$steps}."
+                    .' If your code never starts it, await it with all() or select().'.$this->ids($context);
             case 'worker.limit_reached':
                 return 'The worker reached its limit '.self::text($context['limit'] ?? '').' and stops.';
             case 'worker.retrying':
@@ -134,7 +139,11 @@ final class ConsoleLogger extends AbstractLogger
         if (in_array($level, self::HIDDEN, true)) {
             return null;
         }
-        $handler = self::text(($context['handler_kind'] ?? null) === 'activity' ? $context['activity_type'] ?? $context['handler'] ?? '' : $context['handler'] ?? '');
+        $handler = self::text(match ($context['handler_kind'] ?? null) {
+            'activity' => $context['activity_type'] ?? $context['handler'] ?? '',
+            'workflow' => $context['workflow_type'] ?? $context['handler'] ?? '',
+            default => $context['handler'] ?? '',
+        });
         $what = $event === 'worker.handler_failed'
             ? ucfirst(self::text($context['handler_kind'] ?? 'task')).($handler === '' ? '' : " \"{$handler}\"").' failed'
             : $event;

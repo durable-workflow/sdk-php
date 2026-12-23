@@ -23,6 +23,7 @@ use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
 use DurableWorkflow\Exception\SagaCompensationFailed;
 use DurableWorkflow\Exception\ServerException;
+use DurableWorkflow\Exception\StepNeverStarted;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateArgumentDecodeFailed;
 use DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag;
@@ -3271,7 +3272,7 @@ final class Worker
                                 throw $replay->terminalFailure;
                             }
                             if ($replay->terminalFailure instanceof Throwable) {
-                                $this->handlerFailure('workflow', $workflowType, $replay->terminalFailure);
+                                $this->workflowEndedWithError($workflowType, $replay->terminalFailure);
                                 $commands[] = $this->workflowFailureCommand(
                                     $replay->terminalFailure,
                                     $replay->failedActivitySequence,
@@ -3281,13 +3282,13 @@ final class Worker
                             } else {
                                 $this->diagnoseWorkflowWait($task, $commands);
                             }
-                        } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|WorkflowClaimAborted|UnsupportedSdkBehaviorFlag $exception) {
+                        } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|StepNeverStarted|WorkflowClaimAborted|UnsupportedSdkBehaviorFlag $exception) {
                             throw $exception;
                         } catch (Throwable $exception) {
                             if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
                                 throw $exception;
                             }
-                            $this->handlerFailure('workflow', $workflowType, $exception);
+                            $this->workflowEndedWithError($workflowType, $exception);
                             $commands = [$this->workflowFailureCommand($exception,
                                 runId: is_string($task['run_id'] ?? null) ? $task['run_id'] : null)];
                         }
@@ -8372,6 +8373,16 @@ final class Worker
         );
     }
 
+    private function workflowEndedWithError(string $workflowType, Throwable $exception): void
+    {
+        $this->handlerFailure('workflow', $workflowType, $exception);
+        $steps = $this->replayer->takeStepsNotStarted();
+        if ($steps !== []) {
+            $this->diagnostic('worker.steps_not_started', ['worker_id' => $this->workerId, 'handler' => $workflowType, 'steps' => $steps]
+                + ($this->currentTask === [] ? [] : $this->taskContext('workflow', $this->currentTask)), 'warning');
+        }
+    }
+
     private function handlerFailure(string $kind, string $identity, Throwable $exception, ?string $message = null): void
     {
         ExecutionTelemetry::failure($exception);
@@ -8456,7 +8467,7 @@ final class Worker
     private static function workflowTaskFailureReason(Throwable $failure): ?string
     {
         return match (true) {
-            $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch => $failure->reason,
+            $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted => $failure->reason,
             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
             $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,

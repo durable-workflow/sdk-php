@@ -1,6 +1,6 @@
 name: First install
 
-# Follows the two first-install guides literally, with this SDK instead of the released one.
+# Follows the three first-install guides literally, with this SDK instead of the released one.
 on:
   pull_request:
   push:
@@ -29,6 +29,8 @@ jobs:
             page: getting-started/first-workflow
           - guide: laravel
             page: frameworks/laravel
+          - guide: symfony
+            page: frameworks/symfony
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:

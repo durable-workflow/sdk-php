@@ -262,7 +262,11 @@ assert.deepEqual(
   'Quickstart qualification must bind its workflow input to the published SDK version.',
 );
 assert(quickstart.includes(composerCommand), 'First-workflow install command must be rendered from the quickstart contract.');
-assert(quickstart.includes('/quickstart-contract.json'), 'First workflow must resolve its qualified Server image from the deployed contract.');
+assert(
+  // Pages published up to 3.68.0 read the image from the contract with a command.
+  quickstart.includes(quickstartContract.runtime_targets.server.image) || quickstart.includes('/quickstart-contract.json'),
+  'First workflow must start the Server image of the quickstart contract.',
+);
 const continuationUrls = (html) => {
   const continuation = html.match(/<nav class="next-links"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
   return [...continuation.matchAll(/<a href="([^"]+)"/g)].map((match) => match[1]);

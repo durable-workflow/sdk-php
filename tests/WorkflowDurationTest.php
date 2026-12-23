@@ -92,8 +92,11 @@ final class WorkflowDurationTest extends TestCase
     {
         $observed = [];
         $workflow = static function (WorkflowContext $context) use ($duration, &$observed): void {
-            $observed[] = $context->deferCondition(static fn (): bool => false, 'deferred', $duration)->command->attributes;
-            $observed[] = $context->deferCondition(static fn (): bool => false, 'deferred', 1800)->command->attributes;
+            foreach ([$duration, 1800] as $timeout) {
+                $wait = $context->deferCondition(static fn (): bool => false, 'deferred', $timeout);
+                $observed[] = $wait->command->attributes;
+                $wait->cancel();
+            }
         };
         self::commandsFor($workflow);
 

@@ -61,7 +61,7 @@ repeats the report of the work it has finished:
 
 If the Server doesn't come back in time, the result is lost. `run()` then throws
 `ActivityResultNotSent`, which names the activity, the workflow and the attempt, and the process
-ends with an error. The Server counts the attempt as failed, and the activity's retry policy
+ends with an error. If the result didn't arrive, the Server counts the attempt as failed, and the activity's retry policy
 decides whether it runs again. A finished workflow task isn't lost: a worker gets it
 again. Only a local activity in it runs a second time, so that ends with the error too.
 

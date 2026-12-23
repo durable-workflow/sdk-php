@@ -1,8 +1,8 @@
 ---
 layout: layout.njk
 title: Symfony
-description: Use the first-party Durable Workflow Symfony Bundle, attributed autowired handlers, Console worker, and testing helper with self-hosted Server.
-lead: "The SDK's Bundle keeps the Symfony experience native: environment-backed configuration, attribute autoconfiguration, autowired clients and handlers, one Console worker, PSR logging, and framework test support."
+description: Run your first Durable Workflow in a Symfony project, then see the bundle's settings, tests and production setup.
+lead: "Create a Symfony project, add a workflow and an activity, and start them with a console command. It takes about two minutes. Settings, tests and production come after that."
 previous:
   label: Laravel
   url: /frameworks/laravel/
@@ -10,190 +10,281 @@ next:
   label: Deployment
   url: /operate/deployment/
 ---
-## 1. Install and enable the Bundle
+You need PHP 8.2 or newer with the `pcntl` extension, Composer and Docker. The bundle works with Symfony 6.4, 7 and 8. On Windows, use WSL 2.
+
+## 1. Create the project
 
 ```bash
+composer create-project symfony/skeleton durable-greeting
+cd durable-greeting
 {{ release.composerCommand }}
 ```
 
-Register the Bundle in `config/bundles.php`:
+In a project that you already have, only the last command is needed.
+
+## 2. Start the Server
+
+The Server keeps the state of your workflows:
+
+```bash
+docker rm -f durable-workflow-server >/dev/null 2>&1 || true
+docker run -d --name durable-workflow-server \
+  -p 127.0.0.1:8080:8080 \
+  -v durable-workflow-quickstart:/app/database \
+  -e DW_AUTH_TOKEN=dev-token \
+  -e DW_WATERLINE_ENABLED=true \
+  -e DW_WATERLINE_COOKIE_SECURE=false \
+  {{ release.serverImage }} &&
+until curl -sf http://localhost:8080/api/ready >/dev/null; do sleep 1; done &&
+echo "The Server is ready."
+```
+
+If you did the [first workflow](/getting-started/first-workflow/) in plain PHP, this is the same Server.
+
+## 3. Turn on the bundle
+
+Add the second line to `config/bundles.php`. In a new project, the file then looks like this:
 
 ```php
+// config/bundles.php
 return [
-    // ...
+    Symfony\Bundle\FrameworkBundle\FrameworkBundle::class => ['all' => true],
     DurableWorkflow\Bridge\Symfony\DurableWorkflowBundle::class => ['all' => true],
 ];
 ```
 
-The package supports the Symfony versions declared by this SDK release. No third-party Bundle or raw callback command is required.
-
-## 2. Configure the runtime and roles
-
-Symfony uses the shared `default` queue when `durable_workflow.task_queue` is
-omitted. Set it to `php-workers` to keep the previous default for existing
-deployments. The Console command shows the chosen queue and handler types as
-it starts.
+Tell the bundle where the Server is:
 
 ```yaml
 # config/packages/durable_workflow.yaml
 durable_workflow:
   endpoint: '%env(DURABLE_WORKFLOW_SERVER_URL)%'
-  namespace: '%env(DURABLE_WORKFLOW_NAMESPACE)%'
-  task_queue: '%env(DURABLE_WORKFLOW_TASK_QUEUE)%'
   credentials:
-    control_token: '%env(default::DURABLE_WORKFLOW_CLIENT_TOKEN)%'
-    worker_token: '%env(default::DURABLE_WORKFLOW_WORKER_TOKEN)%'
+    token: '%env(DURABLE_WORKFLOW_AUTH_TOKEN)%'
 ```
 
-Use a bare self-hosted Server origin. For a Server with one token, set only `credentials.token: '%env(DURABLE_WORKFLOW_AUTH_TOKEN)%'` instead of the two. These are the canonical names every first-party SDK reads; the Bundle uses whatever values this configuration passes it.
+Both values come from the environment. These are for the Server that you've just started:
 
-Set optional `durable_workflow.request_timeout_seconds: 5.0` for the application
-control client. Omitting it uses the SDK's 60-second total HTTP request deadline.
-Set optional `durable_workflow.worker_request_timeout_seconds` for the Console
-worker's registration, heartbeat, task completion/failure and deregistration
-requests; omitting it uses a separate 60-second deadline. Worker polling and
-payload-transfer clocks remain separate. See [client
-setup](/getting-started/client-setup/#bound-ordinary-http-requests) for timeout
-errors, injected-client policy and ambiguous mutation outcomes.
+```bash
+cat >> .env <<'ENV'
 
-The Console worker's process-local history cache defaults to 100 histories and
-300 seconds. Optional `worker.sticky_cache.capacity` and
-`worker.sticky_cache.ttl_seconds` settings require positive integers; TTL cannot
-exceed 3600 seconds. Cache hits still replay the workflow. Expiry, eviction and
-worker replacement fall back to authoritative history and full replay.
+DURABLE_WORKFLOW_SERVER_URL=http://localhost:8080
+DURABLE_WORKFLOW_AUTH_TOKEN=dev-token
+ENV
+```
 
-`worker.cooperative_cancellation: true` lets a cancelled workflow run its
-cleanup. The default is `false`. Run at least two worker processes with it. Each
-activity then runs in a child process with its own Doctrine connections. Read
-[Let a cancelled workflow clean up](/build/workers/#let-a-cancelled-workflow-clean-up)
-before you turn it on.
+## 4. Save three files
 
-`worker.shutdown_timeout_seconds` works together with it: the number of seconds that a
-stopping worker waits for its running activity. Leave it unset to wait until the activity
-ends. Read [Graceful shutdown](/operate/graceful-shutdown/).
-
-`worker.activity_continuation` selects
-[activity continuations](/build/workers/#activity-continuations). Leave it unset
-to use version 2 when the Server negotiates it, or set it to `false` to keep the
-ordinary activity completion.
-
-`worker.session_capabilities` lists what the worker offers
-[worker sessions](/build/workers/#run-a-series-of-activities-on-one-worker),
-such as `[gpu:nvidia-l4]`, and `worker.max_concurrent_worker_sessions` caps how
-many it holds at once. Left out, the worker offers no session capabilities and
-sends Native's default of 10.
-
-## 3. Let attributes autoconfigure handlers
-
-Symfony's normal autoconfigured `src/` import recognizes the SDK attributes. This is the primary path; do not also list the same services under `durable_workflow.handlers`.
+The workflow, `src/Workflow/GreetingWorkflow.php`, decides what happens, step by step:
 
 ```php
+<?php
+
 namespace App\Workflow;
 
-use DurableWorkflow\Attribute\Signal;
 use DurableWorkflow\Attribute\Workflow;
 use DurableWorkflow\Worker\WorkflowContext;
 
-final class FulfillOrderWorkflow
+final class GreetingWorkflow
 {
-    public function __construct(private InventoryGateway $inventory) {}
-
-    #[Workflow('orders.fulfill')]
-    public function run(WorkflowContext $context, string $orderId): mixed
+    #[Workflow('app.greeting')]
+    public function run(WorkflowContext $context, string $name): string
     {
-        $released = $context->waitCondition(
-            static fn (): bool => $context->signals('orders.release') !== [],
-            key: 'inventory-release',
-            timeout: 300,
-        );
-        if (!$released) {
-            return ['status' => 'timed_out'];
-        }
-
-        return $context->activity('orders.reserve', [$orderId], [
-            'start_to_close_timeout' => 30, // seconds for one attempt
+        return $context->activity('app.greet', [$name], [
+            'start_to_close_timeout' => 10, // seconds for one attempt
             'retry_policy' => ['max_attempts' => 3],
         ]);
-    }
-
-    #[Signal('orders.release')]
-    public function release(): void
-    {
-        // The Fiber re-evaluates the predicate from committed signal history.
     }
 }
 ```
 
-Add an autowired activity service with `#[Activity('orders.reserve')]`. The Bundle tags both services during container compilation, and the worker resolves their ordinary constructor dependencies. Use the explicit `handlers` list only for classes outside Symfony's autoconfigured imports.
-
-Attributed workflow services are non-shared. Every workflow replay, query and
-update constructs a fresh handler while injected collaborators keep their
-configured lifetimes. Keep workflow constructors free of external side effects.
-When constructing `WorkerFactory` manually, supply a `WorkflowFactory` for a
-workflow with custom dependencies instead of passing a prebuilt workflow object.
-
-Autowired workflow services use the same ordered barrier for concurrent work:
+The activity, `src/Activity/GreetingActivity.php`, does the real work, such as sending a mail or calling another service:
 
 ```php
-[$reservation, $pricing] = $context->parallel([
-    static fn () => $context->activity('orders.reserve', [$orderId]),
-    static fn () => $context->childWorkflow('orders.price', [$orderId]),
-]);
+<?php
 
-return compact('reservation', 'pricing');
+namespace App\Activity;
+
+use DurableWorkflow\Attribute\Activity;
+use DurableWorkflow\Worker\ActivityContext;
+
+final class GreetingActivity
+{
+    #[Activity('app.greet')]
+    public function greet(ActivityContext $context, string $name): string
+    {
+        return "Hello, {$name}!";
+    }
+}
 ```
 
-Both leaves are scheduled before the Fiber suspends. Symfony's container continues to resolve handler dependencies, while PSR logs and `WorkerDiagnosticEvent` report failures and the durable group/path identity through the normal Bundle integration.
+Give every activity both options: `start_to_close_timeout` says how long one attempt may take, and `retry_policy` how often it's tried. Without them, an activity whose worker is killed fails after 5 minutes and isn't tried again.
 
-### Upgrade an autowired workflow safely
-
-Version decisions remain ordinary `WorkflowContext` calls inside the autowired service:
+The command, `src/Command/GreetCommand.php`, starts the workflow and waits for its result:
 
 ```php
-$version = $context->getVersion('symfony-inventory-reservation', -1, 1);
+<?php
 
-return $version === -1
-    ? $context->activity('orders.reserve-legacy', [$orderId])
-    : $context->activity('orders.reserve', [$orderId]);
+namespace App\Command;
+
+use DurableWorkflow\WorkflowClientInterface;
+use Symfony\Component\Console\Attribute\AsCommand;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\InputArgument;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\OutputInterface;
+
+#[AsCommand('app:greet')]
+final class GreetCommand extends Command
+{
+    public function __construct(private readonly WorkflowClientInterface $workflows)
+    {
+        parent::__construct();
+    }
+
+    protected function configure(): void
+    {
+        $this->addArgument('name', InputArgument::REQUIRED);
+    }
+
+    protected function execute(InputInterface $input, OutputInterface $output): int
+    {
+        $handle = $this->workflows->startWorkflow(
+            workflowType: 'app.greeting',
+            workflowId: 'greeting-'.bin2hex(random_bytes(4)),
+            taskQueue: 'default',
+            input: [$input->getArgument('name')],
+        );
+        $output->writeln($handle->result(15));
+
+        return Command::SUCCESS;
+    }
+}
 ```
 
-Deploy the bridge branch first, then raise the maximum in a later worker build. Each run keeps its recorded decision across process replacement and cold replay. `patched()` provides the same `-1` legacy / `1` patched rollout as a boolean, and `deprecatePatch()` keeps that marker in place after removing the conditional. Compatible numeric and patch helpers share the frozen decision for the same change ID. Every call must support that version, and `patched()` returns whether it equals `1`. Keep the change ID stable.
+## 5. Run it
 
-## 4. Inspect, then run the Console worker
+Start the worker. It finds the two classes by their attributes, and keeps this terminal:
 
 ```bash
-php bin/console debug:container DurableWorkflow\\WorkflowClientInterface
-php bin/console debug:container --tag=durable_workflow.handler
-
 php bin/console durable-workflow:worker
 ```
 
-<div class="outcome"><strong>Framework checkpoint</strong><p>The container lists attributed handler services, and the command reports the configured task queue before it polls. The command requires <code>ext-pcntl</code> so signals always enter the managed shutdown path.</p></div>
+When it prints `Registered and polling`, start the workflow in a second terminal:
 
-## Supervise the built-in command
+```bash
+cd durable-greeting
+php bin/console app:greet Ada
+```
+
+It prints `Hello, Ada!`. Every step of the run is in Waterline, at `http://localhost:8080/waterline/`. Sign in with `dev-token`.
+
+- **Restart the worker after you change a workflow or an activity.** It keeps the old code until then.
+- **The worker does one task at a time.** Start the command a second time as soon as an activity takes longer than others may wait. See [When you need a second worker process](/build/workers/#when-you-need-a-second-worker-process).
+- **Messenger doesn't run workflows.** You need this worker next to `messenger:consume`. A message handler can start a workflow, but don't run the worker in one.
+
+## If something doesn't work
+
+| What you see | What to do |
+| --- | --- |
+| `Environment variable not found` | Add the two variables to `.env`. |
+| `There is no extension able to load the configuration for "durable_workflow"` | Add the bundle to `config/bundles.php`. |
+| `no worker polls the task queue "default" yet` | Start the worker. |
+| `refused the token of this client request (HTTP 401)` | `DURABLE_WORKFLOW_AUTH_TOKEN` must be the Server's `DW_AUTH_TOKEN`. |
+| The worker doesn't name your class when it starts | `php bin/console debug:container --tag=durable_workflow.handler` lists the classes that the bundle found. They must be under `src/` and have the attribute. |
+
+## Use your services
+
+Type `WorkflowClientInterface` in a constructor, as the command above does, wherever you want to start a workflow, send it a signal or ask for its state.
+
+An activity is an ordinary service. Its constructor can take your mailer, repositories and HTTP clients.
+
+A workflow can take services too, but its code runs again from the beginning after a restart, each time in a new object. So call only services that always give the same answer, and leave everything else to activities. [Keep workflow code deterministic](/build/workflows-activities/#keep-workflow-code-deterministic) has the rules.
+
+If a workflow or activity isn't under `src/`, add its service to the list `durable_workflow.handlers`.
+
+## Test it
+
+```bash
+composer require --dev symfony/test-pack
+```
+
+Save this test as `tests/GreetingTest.php`. It needs no Server:
+
+```php
+<?php
+
+namespace App\Tests;
+
+use DurableWorkflow\Bridge\Symfony\WorkerFactory;
+use DurableWorkflow\Testing\WorkerTestHarness;
+use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+
+final class GreetingTest extends KernelTestCase
+{
+    public function testTheWorkflowStartsTheActivity(): void
+    {
+        $workers = self::getContainer()->get(WorkerFactory::class);
+        $harness = new WorkerTestHarness($workers->make());
+
+        self::assertSame('Hello, Ada!', $harness->runActivity('app.greet', ['Ada']));
+
+        $commands = $harness->runWorkflow('app.greeting', ['Ada'])->commands;
+        self::assertSame('app.greet', $commands[0]['activity_type']);
+    }
+}
+```
+
+```bash
+php bin/phpunit
+```
+
+To test code that starts workflows, add the trait `InteractsWithDurableWorkflow` to the test. Its `fakeDurableWorkflow()` puts a fake client into the container and returns it. [Testing](/build/testing/#test-code-that-starts-workflows) shows what the fake can do.
+
+## Settings
+
+All of them are under `durable_workflow` in the file from step 3:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `endpoint` | `http://localhost:8080` | The Server's address, without `/api` |
+| `namespace` | `default` | The namespace of the workflows |
+| `task_queue` | `default` | The queue that the worker takes tasks from. `--queue` changes it for one worker |
+| `credentials.token` | | One token for everything |
+| `credentials.control_token`, `credentials.worker_token` | | [Separate tokens](#run-it-in-production) for the application and the worker |
+| `request_timeout_seconds` | 60 | How long a request of the application may take |
+| `worker_request_timeout_seconds` | 60 | The same for the worker's requests. Waiting for tasks has its own limit, `poll_timeout_seconds` |
+| `worker.cooperative_cancellation` | `false` | [A cancelled workflow can clean up](/build/workers/#let-a-cancelled-workflow-clean-up). Run at least two workers with it |
+| `worker.shutdown_timeout_seconds` | no limit | How long a stopping worker waits for its activity. See [Graceful shutdown](/operate/graceful-shutdown/) |
+| `worker.refused_token_timeout` | 300 | How long the worker goes on [when its token is refused](/build/workers/#a-refused-token) |
+| `worker.changed_arguments` | `off` | What happens when [changed code gives a finished activity other arguments](/build/workers/#changed-arguments) |
+| `worker.session_capabilities`, `worker.max_concurrent_worker_sessions` | none, 10 | [A series of activities on one worker](/build/workers/#run-a-series-of-activities-on-one-worker) |
+| `worker.sticky_cache.capacity`, `worker.sticky_cache.ttl_seconds` | 100, 300 | How many histories the worker keeps in memory, and for how many seconds |
+
+## Run it in production
+
+Let a supervisor restart the worker, here with [Supervisor](http://supervisord.org/):
 
 ```ini
-[program:durable-workflow-orders]
+[program:durable-workflow]
 command=php /srv/app/bin/console durable-workflow:worker
 directory=/srv/app
+process_name=%(program_name)s_%(process_num)02d
+numprocs=4
 autostart=true
 autorestart=true
-stopasgroup=true
-killasgroup=true
 stopsignal=TERM
 stopwaitsecs=45
 ```
 
-**Separate tokens in production.** Give the web application only `DURABLE_WORKFLOW_CLIENT_TOKEN` and the worker process only `DURABLE_WORKFLOW_WORKER_TOKEN`, each in the environment of its own process. Each token can then do only what its process needs. Read [Authentication](/operate/authentication/#separate-client-and-worker-credentials).
+- **Separate tokens:** the web application and the worker each get a token that can do only what they need. Set the first variable only for the web application and the second only for the worker. [Authentication](/operate/authentication/#separate-client-and-worker-credentials) shows how the Server gets them.
 
-With `autorestart=true`, the worker can also [stop by itself](/build/workers/#let-a-worker-stop-by-itself) after a number of tasks (`--max-tasks`), after a time (`--max-time`) or at a memory limit (`--memory`).
+  ```yaml
+  # config/packages/durable_workflow.yaml, instead of token
+    credentials:
+      control_token: '%env(default::DURABLE_WORKFLOW_CLIENT_TOKEN)%'
+      worker_token: '%env(default::DURABLE_WORKFLOW_WORKER_TOKEN)%'
+  ```
 
-Use Messenger for ingress that calls `WorkflowClientInterface`; do not put the worker's polling loop inside a Messenger message. PSR logs and `WorkerDiagnosticEvent` expose lifecycle, retry, handler failure, and shutdown diagnostics.
-
-## Test through the Symfony helper
-
-In a `KernelTestCase`, use `InteractsWithDurableWorkflow::fakeDurableWorkflow()` to replace the autowired interface with `WorkflowClientFake`, arrange results, and assert workflow interactions without a network runtime.
-
-The Symfony fake continues to cover application starts and handles. For the workflow handler itself, resolve the worker through the test container and use `WorkerTestHarness::runWorkflow()` to assert that every parallel leaf is emitted in one command sequence. Replay recorded mixed-order or partial group history to exercise ordered results and restart behavior without starting a Server.
-
-<div class="note"><strong>Role boundary</strong><p>Application code receives the public control client. The worker factory owns a private worker client, so a scoped credential is not accidentally reused across roles.</p></div>
+- **Deploys:** restart the workers after each deploy, and read [Evolve workflow code](/build/workflows-activities/#evolve-workflow-code-with-version-markers) before you change a workflow that has open runs.
+- **Memory:** `--max-tasks`, `--max-time` and `--memory` let a worker [stop by itself](/build/workers/#let-a-worker-stop-by-itself), so that the supervisor starts a fresh one.

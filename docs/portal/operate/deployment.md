@@ -15,8 +15,7 @@ next:
 Use the Server image qualified by this SDK release:
 
 ```bash
-{{ release.serverImageCommand | safe }}
-docker pull "$DW_SERVER_IMAGE"
+docker pull {{ release.serverImage }}
 ```
 
 Production Server deployment also needs durable database storage, explicit authentication, bootstrap/migrations, readiness checks, queue-processing roles, TLS at the ingress boundary, backups, and retention policy. Follow the [self-hosted Server guide](https://durable-workflow.com/docs/polyglot/server/) rather than copying the single-container development topology into production.
