@@ -4503,10 +4503,6 @@ final class Worker
 
     private static function undeliveredCancellation(?Throwable $error): string
     {
-        if ($error instanceof ServerException && $error->reason === 'cancellation_delivery_boundary_not_available') {
-            return 'This Server can\'t cancel a workflow that waits for a condition or a child workflow in all() or select(). '
-                .'The run closes without its cleanup when its cleanup time is over.';
-        }
         $message = 'The history doesn\'t show that the cancellation arrived.';
 
         return $error === null ? $message : ScopeRefusal::message($message, $error);
