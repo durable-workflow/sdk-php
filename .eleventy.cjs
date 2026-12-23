@@ -111,7 +111,9 @@ module.exports = function configure(eleventyConfig) {
 
   // The part of an example between its homepage:start and homepage:end lines.
   eleventyConfig.addShortcode('homepageExample', function homepageExample(file) {
-    const source = fs.readFileSync(path.join(sourceDirectory, 'docs/examples', file), 'utf8');
+    // A staged presentation brings its own example: an older source doesn't have the file.
+    const source = fs.readFileSync([path.join(portalDirectory, '../docs/examples', file), path.join(sourceDirectory, 'docs/examples', file)]
+      .find((candidate) => fs.existsSync(candidate)), 'utf8');
     const excerpt = /^\/\/ homepage:start\n(.*)^\/\/ homepage:end$/ms.exec(source)?.[1].trimEnd();
     if (!excerpt) throw new Error(`No homepage lines in docs/examples/${file}`);
     const code = escapeHtml(excerpt)
