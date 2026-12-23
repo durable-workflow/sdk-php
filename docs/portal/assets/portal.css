@@ -48,6 +48,7 @@ main :is(h1,h2,h3,h4,h5,h6)[id] { scroll-margin-top: 24px; }
 .guide-content table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; margin: 24px 0; font-size: 14px; }
 .guide-content th, .guide-content td { border-bottom: 1px solid var(--line); padding: 12px; text-align: left; vertical-align: top; }
 .guide-content td { color: var(--ink2); }
+@media (min-width: 701px) { .guide-content table code:not(pre code) { overflow-wrap: break-word; } }
 .guide-content blockquote { border: 1px solid var(--line); border-radius: 8px; padding: 4px 20px; margin: 24px 0; background: var(--surface); }
 .guide-content pre { background: var(--code-bg); border-radius: 8px; max-width: 100%; overflow-x: auto; padding: 16px; color: var(--code-ink); }
 .guide-content pre code { font: 400 13px/1.7 var(--mono); color: var(--code-ink); }
