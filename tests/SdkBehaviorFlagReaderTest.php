@@ -756,7 +756,7 @@ final class SdkBehaviorFlagReaderTest extends TestCase
      */
     private static function discovery(array $capabilities): array
     {
-        return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+        return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
     }
 
     /** @return array<string, mixed> */

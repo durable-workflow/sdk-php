@@ -29,7 +29,7 @@ final class WorkerAuthoringTest extends TestCase
 {
     public function testClassHandlersAreDiscoveredAndExercisedThroughThePublicHarness(): void
     {
-        $worker = Worker::create(new Client('https://server.example', transport: new FakeTransport()), 'php-workers')
+        $worker = Worker::create(new Client('https://server.example', transport: FakeTransport::forWorker()), 'php-workers')
             ->register(GreetingWorkflow::class, GreetingActivities::class);
 
         self::assertSame(['greeter'], $worker->contracts()['workflows']);
@@ -57,7 +57,7 @@ final class WorkerAuthoringTest extends TestCase
 
     public function testInvalidAttributedContractExplainsTheRemediationBeforePolling(): void
     {
-        $transport = new FakeTransport();
+        $transport = FakeTransport::forWorker();
         $worker = Worker::create(new Client('https://server.example', transport: $transport), 'php-workers');
 
         try {
@@ -73,7 +73,7 @@ final class WorkerAuthoringTest extends TestCase
 
     public function testConstructorDependenciesRequireAndUseTheNarrowPsrContainerContract(): void
     {
-        $client = new Client('https://server.example', transport: new FakeTransport());
+        $client = new Client('https://server.example', transport: FakeTransport::forWorker());
 
         $this->expectException(InvalidWorkerDefinition::class);
         $this->expectExceptionMessage('Pass a PSR-11 container');
@@ -99,7 +99,7 @@ final class WorkerAuthoringTest extends TestCase
             }
         };
         $worker = Worker::create(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'php-workers',
             $container,
         )->register(DependentActivities::class);
@@ -114,7 +114,7 @@ final class WorkerAuthoringTest extends TestCase
         $logger = new RecordingLogger();
         $events = [];
         $worker = Worker::create(
-            new Client('https://server.example', transport: new FakeTransport([
+            new Client('https://server.example', transport: FakeTransport::forWorker([
                 ['registered' => true, 'heartbeat_interval_seconds' => 10],
                 ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
             ])),
@@ -137,7 +137,7 @@ final class WorkerAuthoringTest extends TestCase
 
     public function testHighLevelWorkerAdvertisesTheCompleteManagedCapabilitySet(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
@@ -221,7 +221,7 @@ final class WorkerAuthoringTest extends TestCase
         $fingerprints = [];
 
         for ($index = 0; $index < 2; ++$index) {
-            $transport = new FakeTransport([
+            $transport = FakeTransport::forWorker([
                 ['registered' => true],
                 ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
             ]);
@@ -249,7 +249,7 @@ final class WorkerAuthoringTest extends TestCase
     public function testExplicitShutdownDeregistersTheWorker(): void
     {
         $worker = null;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -288,7 +288,7 @@ final class WorkerAuthoringTest extends TestCase
     public function testHandlerFailuresReachTheStandardLogger(): void
     {
         $logger = new RecordingLogger();
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true],
             ['task' => null, 'poll_status' => 'empty'],
             ['poll_status' => 'leased', 'task' => [

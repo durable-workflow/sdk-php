@@ -30,7 +30,7 @@ $options = $state['options'] ?? [];
 $caps = ['workflow_task_completion_workflow_poll' => ($options['workflow_carrier'] ?? false) === true];
 $envelope = static fn (array $reply): array => $reply + ['protocol_version' => '1.20', 'server_capabilities' => $caps];
 if ($path === '/api/cluster/info') {
-    $reply = ['namespace' => ['external_payload_storage' => ['status' => 'disabled']],
+    $reply = ['version' => '3.77.0', 'namespace' => ['external_payload_storage' => ['status' => 'disabled']],
         'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => ($options['mode'] ?? null) === 'cooperative']]];
     if ($options['oversized_parent_result'] ?? false) $reply['limits'] = ['max_payload_bytes' => 1024];
 } elseif ($path === '/api/worker/register') {

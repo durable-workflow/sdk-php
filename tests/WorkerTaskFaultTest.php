@@ -332,7 +332,7 @@ final class WorkerTaskFaultTest extends TestCase
                 'worker_deregistration_fencing' => ['schema' => 'durable-workflow.v2.worker-deregistration.v1', 'supported' => true,
                     'endpoint' => '/worker/registrations/{workerId}/deregister', 'receipt_retention_seconds' => 600]];
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
             }
             if ($path === '/register') {
                 return ['registered' => true, 'worker_id' => 'worker-1', 'namespace' => 'default', 'task_queue' => 'orders',

@@ -175,6 +175,9 @@ final class DeferredChildAllDuplicateTest extends TestCase
             if (str_ends_with($uri, '/parent-task/heartbeat')) {
                 return ['task_id' => 'parent-task', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker', 'renewed' => true];
             }
+            if (str_ends_with($uri, '/cluster/info')) {
+                return ['version' => '3.77.0'];
+            }
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'worker_id' => 'worker', 'registration_token' => str_repeat('a', 32), 'heartbeat_interval_seconds' => 30,
                     'server_capabilities' => $capabilities + ['worker_deregistration_fencing' => [

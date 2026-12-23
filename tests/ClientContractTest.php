@@ -59,7 +59,7 @@ final class ClientContractTest extends TestCase
     public function testWorkerDiscoveryDoesNotRequireOrUseAControlCredential(): void
     {
         foreach ([null, 'control-test'] as $controlToken) {
-            $transport = new FakeTransport([['worker_protocol' => ['version' => '1.20']]]);
+            $transport = new FakeTransport([['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20']]]);
             $client = new Client('https://server.example', namespace: 'tenant-a', transport: $transport,
                 workerToken: 'worker-test', controlToken: $controlToken, workerProtocolVersion: '1.20');
 

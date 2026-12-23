@@ -225,9 +225,9 @@ final class EntryBusinessReplayClockTest extends TestCase
         // Update tasks run the handler against a history snapshot. They never
         // re-run the workflow body, so its entry read cannot diverge there.
         $completedCommand = null;
-        $codecClient = new Client('https://server.example', transport: new FakeTransport());
+        $codecClient = new Client('https://server.example', transport: FakeTransport::forWorker());
         $arguments = $codecClient->payloadCodec()->envelope([41]);
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,

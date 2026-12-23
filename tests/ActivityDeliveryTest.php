@@ -80,7 +80,7 @@ final class ActivityDeliveryTest extends TestCase
             $wire = $body === null ? null : json_decode(JsonDocument::encode($body), true, 512, JSON_THROW_ON_ERROR);
             $this->requests[] = ['method' => $method, 'path' => $path, 'body' => $wire];
             if ($method === 'GET' && $path === '/cluster/info') {
-                return ['capabilities' => [], 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->capabilities]];
+                return ['version' => '3.77.0', 'capabilities' => [], 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->capabilities]];
             }
             if ($path === '/worker/register') {
                 return $this->receipt + ['registered' => true, 'worker_id' => $wire['worker_id'], 'namespace' => 'default',

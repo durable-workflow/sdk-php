@@ -154,7 +154,7 @@ final class WorkerRunLimitsTest extends TestCase
                 'lease_expires_at' => self::time('+30 seconds')]];
         $empty = ['task' => null, 'poll_status' => 'empty', 'server_capabilities' => self::CARRY];
         $activities = 0;
-        $transport = new FakeTransport(handler: function (string $method, string $uri, array $headers, ?array $body) use ($busy, $activity, $task, $empty, &$activities): array {
+        $transport = FakeTransport::forWorker(handler: function (string $method, string $uri, array $headers, ?array $body) use ($busy, $activity, $task, $empty, &$activities): array {
             $path = (string) parse_url($uri, PHP_URL_PATH);
 
             return match (true) {

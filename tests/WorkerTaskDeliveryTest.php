@@ -26,7 +26,7 @@ final class WorkerTaskDeliveryTest extends TestCase
         if ($invalidFirst) {
             unset($first['task']['task_kind']);
         }
-        $transport = new FakeTransport([self::registration(), self::offer('workflow'), $first, self::claimed('workflow')]);
+        $transport = FakeTransport::forWorker([self::registration(), self::offer('workflow'), $first, self::claimed('workflow')]);
         $recorder = new RecordingMetricsRecorder();
         $observed = 0;
         $client = (new Client('https://server.example', transport: $transport, metrics: $recorder))->withWorkerPayloadObserver(
@@ -58,7 +58,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     #[DataProvider('kinds')]
     public function testOnlyPositiveAcceptanceReturnsAnExecutableTask(string $kind): void
     {
-        $transport = new FakeTransport([self::registration(), self::offer($kind), self::claimed($kind)]);
+        $transport = FakeTransport::forWorker([self::registration(), self::offer($kind), self::claimed($kind)]);
         $observed = [];
         $client = (new Client('https://server.example', transport: $transport))->withWorkerPayloadObserver(
             static function (string $path, ?array $body, array $response) use (&$observed): ?\Closure {
@@ -87,7 +87,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     #[DataProvider('uncertainOutcomes')]
     public function testUncertainRepliesRetryOnlyTheFirstSelectedPacket(TransportException|array|null $outcome): void
     {
-        $transport = new FakeTransport([self::registration(), self::offer('workflow'), $outcome, self::claimed('workflow')]);
+        $transport = FakeTransport::forWorker([self::registration(), self::offer('workflow'), $outcome, self::claimed('workflow')]);
         $client = new Client('https://server.example', transport: $transport);
         $client->registerWorker('worker', 'orders', [], []);
         try {
@@ -127,7 +127,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     public function testOverlappingPollsHaveOnlyOneAcceptanceOwner(string $kind, bool $clone, string $pauseAt): void
     {
         $offers = $acceptances = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, $pauseAt, &$offers, &$acceptances): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, $pauseAt, &$offers, &$acceptances): array {
             if (str_ends_with($uri, '/worker/register')) { return self::registration(); }
             if (isset($body['task_offer_token'])) {
                 if (++$acceptances === 1 && $pauseAt === 'accept') { \Fiber::suspend('accept'); }
@@ -155,7 +155,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     public function testUncertainAcceptanceOwnerReleasesTheGateWithoutReplacingItsPacket(string $kind, bool $clone): void
     {
         $offers = $acceptances = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, &$offers, &$acceptances): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, &$offers, &$acceptances): array {
             if (str_ends_with($uri, '/worker/register')) { return self::registration(); }
             if (!isset($body['task_offer_token'])) { return self::offer($kind, 'packet-'.++$offers); }
             if (++$acceptances === 1) {
@@ -197,7 +197,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     {
         $acceptances = 0;
         $idField = $kind === 'query' ? 'query_task_id' : 'task_id';
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, $idField, &$acceptances): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, $idField, &$acceptances): array {
             if (str_ends_with($uri, '/worker/register')) { return self::registration(); }
             if (!isset($body['task_offer_token'])) {
                 $response = self::offer($kind);
@@ -231,7 +231,7 @@ final class WorkerTaskDeliveryTest extends TestCase
 
     public function testAnOlderNodeCannotDowngradeASelectedPacket(): void
     {
-        $transport = new FakeTransport([self::registration(), self::offer('activity'), new TransportException('Not found.', 404),
+        $transport = FakeTransport::forWorker([self::registration(), self::offer('activity'), new TransportException('Not found.', 404),
             self::claimed('activity')]);
         $client = new Client('https://server.example', transport: $transport);
         $client->registerWorker('worker', 'orders', [], []);
@@ -247,7 +247,7 @@ final class WorkerTaskDeliveryTest extends TestCase
 
     public function testAnOlderNodeBeforeSelectionSelectsLegacyPolling(): void
     {
-        $transport = new FakeTransport([self::registration(), new TransportException('Not found.', 404), ['task' => null]]);
+        $transport = FakeTransport::forWorker([self::registration(), new TransportException('Not found.', 404), ['task' => null]]);
         $client = new Client('https://server.example', transport: $transport);
         $client->registerWorker('worker', 'orders', [], []);
         // No packet was selected, so nothing can have been accepted: the same poll continues on the legacy route.
@@ -266,7 +266,7 @@ final class WorkerTaskDeliveryTest extends TestCase
 
     public function testAConfirmedExpiryReleasesTheSelectedPacket(): void
     {
-        $transport = new FakeTransport([self::registration(), self::offer('workflow'),
+        $transport = FakeTransport::forWorker([self::registration(), self::offer('workflow'),
             self::refusal('task_offer_expired', 'task_offer_expired'),
             self::offer('workflow', 'second-packet'), self::claimed('workflow')]);
         $client = new Client('https://server.example', transport: $transport);
@@ -279,7 +279,7 @@ final class WorkerTaskDeliveryTest extends TestCase
 
     public function testRegistrationCannotDowngradeAnUnresolvedAcceptance(): void
     {
-        $transport = new FakeTransport([self::registration(), self::offer('workflow'),
+        $transport = FakeTransport::forWorker([self::registration(), self::offer('workflow'),
             new TransportException('Gateway timeout.', 504), ['registered' => true], self::claimed('workflow')]);
         $client = new Client('https://server.example', transport: $transport);
         $client->registerWorker('worker', 'orders', [], []);
@@ -294,7 +294,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     public function testAnAuthoritativeDiscoveryWorkerStopNeedsNoAcceptance(): void
     {
         $terminal = ['task' => null, 'poll_status' => 'draining', 'reason' => 'worker_draining'];
-        $transport = new FakeTransport([self::registration(),
+        $transport = FakeTransport::forWorker([self::registration(),
             new TransportException('Worker is draining.', 409, $terminal)]);
         $client = new Client('https://server.example', transport: $transport);
         $client->registerWorker('worker', 'orders', [], []);
@@ -308,7 +308,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     {
         $replacement = self::registration();
         $replacement['registration_token'] = str_repeat('b', 32);
-        $transport = new FakeTransport([self::registration(), self::offer('activity'),
+        $transport = FakeTransport::forWorker([self::registration(), self::offer('activity'),
             new TransportException('Gateway timeout.', 504), $replacement, self::offer('activity', 'replacement-packet'), self::claimed('activity')]);
         $client = new Client('https://server.example', transport: $transport);
         $client->registerWorker('worker', 'orders', [], []);
@@ -324,7 +324,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     #[DataProvider('legacyRegistrations')]
     public function testLegacyDeliveryIsChosenOnlyAtRegistration(array $registration, string $protocol, ?array $capabilities): void
     {
-        $transport = new FakeTransport([$registration, ['task' => null]]);
+        $transport = FakeTransport::forWorker([$registration, ['task' => null]]);
         $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: $protocol);
         if ($capabilities === null) {
             $client->registerWorker('worker', 'orders', [], []);
@@ -349,7 +349,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     public function testAContradictoryOfferCannotReachPayloadOrExecutionObservers(): void
     {
         $contradictory = self::claimed('workflow') + ['task_offer' => self::offer('workflow')['task_offer']];
-        $transport = new FakeTransport([self::registration(), $contradictory]);
+        $transport = FakeTransport::forWorker([self::registration(), $contradictory]);
         $claims = 0;
         $client = (new Client('https://server.example', transport: $transport))->withWorkerPayloadObserver(
             static function (string $path, ?array $body, array $response) use (&$claims): ?\Closure {
@@ -371,7 +371,7 @@ final class WorkerTaskDeliveryTest extends TestCase
     {
         $now = 0.0;
         $retries = [];
-        $transport = new FakeTransport([self::registration(), self::offer('workflow'),
+        $transport = FakeTransport::forWorker([self::registration(), self::offer('workflow'),
             new TransportException('Not found.', 404),
             self::refusal('stale_worker_registration', 'worker_registration_lost_authority')]);
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'orders', workerId: 'worker',

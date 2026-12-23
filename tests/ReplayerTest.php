@@ -506,7 +506,7 @@ final class ReplayerTest extends TestCase
 
         self::assertNull($replay->terminalFailure);
         self::assertCount(1, $replay->commands);
-        $transport = new FakeTransport([['recorded' => true]]);
+        $transport = FakeTransport::forWorker([['recorded' => true]]);
         $client = new Client('https://runtime.test', namespace: 'tenant', transport: $transport,
             payloadProtection: new PayloadProtection($keys, 'new'));
         $sealed = $client->sealWorkflowCommands($replay->commands);
@@ -1075,7 +1075,8 @@ final class ReplayerTest extends TestCase
         ];
         $decided = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
 
-        self::assertSame([['type' => 'resolve_condition_wait', 'sequence' => 1]], $decided->commands);
+        self::assertSame(['type' => 'resolve_condition_wait', 'sequence' => 1], $decided->commands[0]);
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($decided->commands, 'type'), 'It goes on in the same task.');
 
         $satisfied = [
             'sequence' => 1,

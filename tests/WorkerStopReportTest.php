@@ -58,7 +58,7 @@ final class WorkerStopReportTest extends TestCase
             }
             self::fail("Unexpected worker request: {$method} {$uri}");
         };
-        $worker = new Worker(new Client('https://server.example', transport: new FakeTransport(handler: $handler)), 'orders', workerId: 'worker-1',
+        $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)), 'orders', workerId: 'worker-1',
             clock: fn (): float => $this->now,
             sleeper: function (int $microseconds): void { $this->now += $microseconds / 1_000_000; },
             diagnosticListener: function (string $event, array $context): void { $this->events[] = [$event, $context]; },

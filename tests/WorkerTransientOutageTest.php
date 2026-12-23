@@ -32,7 +32,7 @@ final class WorkerTransientOutageTest extends TestCase
         $events = [];
         $state = new class { public float $slept = 0.0; public int $calls = 0; };
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport(handler: $handler)),
+            new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)),
             'orders',
             workerId: 'worker-1',
             clock: static function () use (&$now): float {
@@ -134,7 +134,7 @@ final class WorkerTransientOutageTest extends TestCase
         };
         $events = [];
         $now = 0.0;
-        $worker = new Worker(new Client('https://server.example', transport: new FakeTransport(handler: $handler)), 'orders',
+        $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)), 'orders',
             workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1_000_000; },
@@ -181,7 +181,7 @@ final class WorkerTransientOutageTest extends TestCase
             self::fail("Unexpected worker request: {$method} {$uri}");
         };
         $events = [];
-        $worker = new Worker(new Client('https://server.example', transport: new FakeTransport(handler: $handler)), 'orders',
+        $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)), 'orders',
             workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1_000_000; },
@@ -286,7 +286,7 @@ final class WorkerTransientOutageTest extends TestCase
             self::fail("Unexpected worker request: {$method} {$uri}");
         };
         $errors = [];
-        $worker = new Worker(new Client('https://server.example', transport: new FakeTransport(handler: $handler)), 'orders',
+        $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)), 'orders',
             workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1_000_000; },
@@ -341,7 +341,7 @@ final class WorkerTransientOutageTest extends TestCase
             self::fail("Unexpected worker request: {$method} {$uri}");
         };
         $events = [];
-        $worker = new Worker(new Client('https://server.example', transport: new FakeTransport(handler: $handler)), 'orders',
+        $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)), 'orders',
             workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1_000_000; },
@@ -394,7 +394,7 @@ final class WorkerTransientOutageTest extends TestCase
             self::fail("Unexpected worker request: {$method} {$uri}");
         };
         $events = [];
-        $worker = new Worker(new Client('https://server.example', transport: new FakeTransport(handler: $handler)), 'orders',
+        $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)), 'orders',
             workerId: 'worker-1', sleeper: static function (int $microseconds): void {},
             diagnosticListener: static function (string $event, array $context) use (&$events): void { $events[] = $event; });
         $worker->registerActivity('orders.charge', static fn (ActivityContext $context): string => 'charged');
@@ -495,7 +495,7 @@ final class WorkerTransientOutageTest extends TestCase
             throw $failure;
         };
         $events = [];
-        $worker = new Worker(new Client('https://server.example', transport: new FakeTransport(handler: $handler)), 'orders',
+        $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)), 'orders',
             workerId: 'worker-1', sleeper: static function (int $microseconds): void {},
             diagnosticListener: static function (string $event, array $context) use (&$events): void {
                 $events[] = [$event, $context['status'] ?? null, $context['reason'] ?? null];

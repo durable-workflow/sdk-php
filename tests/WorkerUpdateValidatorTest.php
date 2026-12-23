@@ -168,27 +168,9 @@ final class WorkerUpdateValidatorTest extends TestCase
         self::assertSame(['workflow', 'update_validation'], $this->request('/api/worker/workflow-tasks/poll')['task_kinds']);
     }
 
-    public function testRegistrationIsRefusedWithoutServerValidationSupport(): void
-    {
-        [$worker] = $this->validatingWorker(
-            [],
-            static fn (QueryContext $context, int $amount): int => $amount,
-            static fn (QueryContext $context, int $amount): mixed => null,
-            capable: false,
-        );
-
-        try {
-            $worker->run(0);
-            self::fail('A validator-bearing worker must refuse an incapable Server.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringContainsString('update_validation_tasks_unavailable', $error->getMessage());
-        }
-        self::assertNull($this->request('/api/worker/register'));
-    }
-
     public function testWorkersWithoutValidatorsKeepTheirPollShape(): void
     {
-        $transport = new FakeTransport(handler: function (string $method, string $uri, array $headers, ?array $body): array {
+        $transport = FakeTransport::forWorker(handler: function (string $method, string $uri, array $headers, ?array $body): array {
             $this->requests[] = [$method, $uri, $body];
 
             return str_ends_with($uri, '/register') ? ['registered' => true]
@@ -239,7 +221,7 @@ final class WorkerUpdateValidatorTest extends TestCase
         $transport = new FakeTransport(handler: function (string $method, string $uri, array $headers, ?array $body) use (&$polls): ?array {
             $this->requests[] = [$method, $uri, $body];
             if (str_ends_with($uri, '/api/cluster/info')) {
-                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::capabilities()]];
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::capabilities()]];
             }
             if (str_ends_with($uri, '/api/worker/register')) {
                 return ['registered' => true];
@@ -316,15 +298,14 @@ final class WorkerUpdateValidatorTest extends TestCase
         array $tasks,
         callable $handler,
         callable $validator,
-        bool $capable = true,
         ?ServerException $fence = null,
     ): array {
         $transport = new FakeTransport(handler: function (string $method, string $uri, array $headers, ?array $body) use (
-            &$tasks, $capable, $fence,
+            &$tasks, $fence,
         ): ?array {
             $this->requests[] = [$method, $uri, $body];
             if (str_ends_with($uri, '/api/cluster/info')) {
-                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capable ? self::capabilities() : []]];
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::capabilities()]];
             }
             if (str_ends_with($uri, '/api/worker/register')) {
                 return ['registered' => true];

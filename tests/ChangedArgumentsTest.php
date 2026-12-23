@@ -137,7 +137,7 @@ final class ChangedArgumentsTest extends TestCase
 
     public function testTheTestHarnessComparesToo(): void
     {
-        $worker = new Worker(new Client('http://server.test', transport: new FakeTransport()), 'orders');
+        $worker = new Worker(new Client('http://server.test', transport: FakeTransport::forWorker()), 'orders');
         $worker->registerWorkflow('order', self::charge(0));
         $harness = new WorkerTestHarness($worker);
         $history = $this->history(['order' => 'o-1', 'amount' => 4200]);
@@ -161,7 +161,7 @@ final class ChangedArgumentsTest extends TestCase
         $reports = [];
         $worker = null;
         $history = $this->history(['order' => 'o-1', 'amount' => 4200]);
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls, &$reports, &$worker, $history): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls, &$reports, &$worker, $history): array {
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
                 if (++$polls > 2) {
                     $worker?->requestShutdown();

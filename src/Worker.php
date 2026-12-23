@@ -151,6 +151,8 @@ final class Worker
     /** The longest pause before asking again whether a running activity may continue. */
     private const ACTIVITY_OBSERVATION_RETRY_SECONDS = 5.0;
     private const WORKFLOW_HISTORY_PAGE_SIZE = 500;
+    /** The oldest Server that this SDK works with. */
+    private const MINIMUM_SERVER_VERSION = '3.77.0';
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
     private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
     private const PROTECTED_UPDATE_TASKS_CAPABILITY = 'protected_update_tasks_v1';
@@ -342,9 +344,6 @@ final class Worker
     private ?CancellationRequest $claimCancellation = null;
     private ?string $claimDeliveredCancellationId = null;
     private ?TrackedWorkflowTaskHistory $trackedWorkflowHistory = null;
-    private bool $preparedLocalActivityGroupsSupported = false;
-    /** @var list<string> */
-    private array $preparedLocalActivityCancellationPolicies = [];
     /** Server cancellation_scopes v1, for a cooperative registration on protocol 1.20 (sdk-php#702). */
     private ?CancellationScopeCapability $cancellationScopeCapability = null;
     /** @var (\Closure(string, array<string, mixed>): void)|null */
@@ -895,6 +894,9 @@ final class Worker
         $this->installSignalHandlers();
         $runFailure = null;
         try {
+            if (!$this->assertServerVersion()) {
+                return;
+            }
             $registration = $this->registerWithRetry();
             if ($registration === null) {
                 return;
@@ -1020,7 +1022,6 @@ final class Worker
         $this->cancellationScopeCapability = $this->enableCooperativeCancellation
             && Version::supportsCooperativeCancellation($this->client->workerProtocolVersion)
             ? CancellationScopeCapability::fromServerCapabilities($registration['server_capabilities'] ?? null) : null;
-        $this->assertServerVersion($registration);
         $this->queryTaskAuthoritySupported = $this->client->workerProtocolVersion === '1.20'
             && ($registration['server_capabilities']['query_task_authority'] ?? null) === true
             && $this->client->supportsSupervisedQueryRequests();
@@ -1092,14 +1093,28 @@ final class Worker
         $this->startCompletionPipeline();
     }
 
-    /** @param array<string, mixed> $registration */
-    private function assertServerVersion(array $registration): void
+    /** The one check of what the Server can do. A worker makes it once, when it starts. */
+    private function assertServerVersion(): bool
     {
-        $commands = $registration['server_capabilities']['supported_workflow_task_commands'] ?? null;
-        if (is_array($commands) && !in_array('resolve_condition_wait', $commands, true)) {
-            throw new \RuntimeException('This SDK needs Durable Workflow Server 3.77.0 or later. The Server at '
-                .$this->client->displayUrl().' is '.($this->client->workerClusterInfo()->version ?? 'an earlier one').'.');
+        try {
+            $version = $this->retryUntypedOutage('cluster_info', fn (): ?string => $this->client->workerClusterInfo()->version);
+        } catch (ServerException|TransportException $exception) {
+            if (!$this->shutdownRequested) {
+                throw $exception;
+            }
+
+            return false;
         }
+        if ($version === '0.0.0') {
+            return true; // a Server built from source
+        }
+        $found = preg_match('/^\d+\.\d+/', (string) $version) === 1 ? "is {$version}" : "didn't say which version it is";
+        if ($found !== "is {$version}" || version_compare($version, self::MINIMUM_SERVER_VERSION, '<')) {
+            throw new \RuntimeException('This SDK needs Durable Workflow Server '.self::MINIMUM_SERVER_VERSION
+                .' or later. The Server at '.$this->client->displayUrl()." {$found}.");
+        }
+
+        return true;
     }
 
     /**
@@ -1399,61 +1414,19 @@ final class Worker
     /** @return array<string, mixed>|null */
     private function registerWithRetry(): ?array
     {
-        $this->replayer->useParallelGroupPolicies([]);
-        $groupPolicies = $this->discoverParallelGroupPolicies();
-        if ($this->requireQueryTaskAuthority) {
-            if ($this->client->workerProtocolVersion !== '1.20' || !$this->client->supportsSupervisedQueryRequests()) {
-                throw new WorkflowClaimAborted('Query authority requires protocol 1.20 and bounded Worker transport.');
-            }
-            $protocol = $this->retryUntypedOutage('cluster_info',
-                fn (): array => $this->client->withBoundedWorkerRequests()->workerClusterInfo()->raw)['worker_protocol'] ?? null;
-            if (!is_array($protocol) || ($protocol['server_capabilities']['query_task_authority'] ?? null) !== true) {
-                throw new WorkflowClaimAborted('The runtime does not advertise query task authority.');
-            }
+        $groupPolicies = $this->requestedParallelGroupPolicies;
+        $this->replayer->useParallelGroupPolicies($groupPolicies);
+        if ($this->requireQueryTaskAuthority
+            && ($this->client->workerProtocolVersion !== '1.20' || !$this->client->supportsSupervisedQueryRequests())) {
+            throw new WorkflowClaimAborted('Query authority requires protocol 1.20 and bounded Worker transport.');
         }
-        if ($this->enableCooperativeCancellation) {
-            $protocol = $this->retryUntypedOutage('cluster_info',
-                fn (): array => $this->client->workerClusterInfo()->raw)['worker_protocol'] ?? null;
-            if (!is_array($protocol) || !is_string($protocol['version'] ?? null)
-                || !Version::supportsCooperativeCancellation($protocol['version'])
-                || ($protocol['server_capabilities']['cooperative_cancellation'] ?? null) !== true) {
-                throw new WorkflowClaimAborted('Cooperative cancellation requires explicit compatible runtime discovery.');
-            }
-            if ($this->enablePreparedLocalActivities
-                && ($protocol['server_capabilities']['prepared_local_activities'] ?? null) !== true) {
-                throw new WorkflowClaimAborted('prepared_local_activity_not_supported: the Server must advertise the installed prepared-local bridge.');
-            }
-            $this->preparedLocalActivityGroupsSupported = $this->enablePreparedLocalActivities
-                && ($protocol['server_capabilities']['prepared_local_activity_groups'] ?? null) === true;
-            $policies = $protocol['server_capabilities']['prepared_local_activity_cancellation_policies'] ?? null;
-            $this->preparedLocalActivityCancellationPolicies = $this->enablePreparedLocalActivities && is_array($policies)
-                ? array_values(array_filter(['try_cancel', 'wait_cancellation_completed'], static fn (string $policy): bool => in_array($policy, $policies, true)))
-                : [];
-        }
-        $this->updateValidationTasksEnabled = false;
         $protection = $this->client->payloadProtection();
         if ($protection !== null && !$protection->canWrite()) {
             throw new PayloadProtectionException('payload_key_unavailable');
         }
-        $protectedUpdates = false;
-        $protectedSignals = false;
-        $hasValidators = $this->hasUpdateValidators();
-        if ($hasValidators || ($protection !== null && ($this->updates !== [] || $this->signals !== []))) {
-            $protocol = $this->retryUntypedOutage('cluster_info',
-                fn (): array => $this->client->workerClusterInfo()->raw)['worker_protocol'] ?? null;
-            $supportsValidation = self::serverSupportsUpdateValidationTasks($protocol);
-            if ($hasValidators && !$supportsValidation) {
-                throw new WorkflowClaimAborted('update_validation_tasks_unavailable: this worker declares update '
-                    .'validators, but the Server does not advertise synchronous pre-accept update validation with '
-                    .'multiplexed workflow/update-validation polling. Registration is refused so validated updates '
-                    .'are never accepted without validator approval.');
-            }
-            $protectedUpdates = $protection !== null && $supportsValidation
-                && ($protocol['server_capabilities'][self::PROTECTED_UPDATE_TASKS_CAPABILITY] ?? null) === true;
-            $protectedSignals = $protection !== null && $supportsValidation && $this->signals !== []
-                && ($protocol['server_capabilities'][self::PROTECTED_SIGNAL_VALIDATION_CAPABILITY] ?? null) === true;
-            $this->updateValidationTasksEnabled = $hasValidators || $protectedUpdates || $protectedSignals;
-        }
+        $protectedUpdates = $protection !== null && ($this->updates !== [] || $this->signals !== []);
+        $protectedSignals = $protection !== null && $this->signals !== [];
+        $this->updateValidationTasksEnabled = $protectedUpdates || $this->hasUpdateValidators();
         $attempt = 0;
         while (!$this->shutdownRequested) {
             try {
@@ -1492,9 +1465,8 @@ final class Worker
                         // Timeout cleanup is delivered through cooperative cancellation (server#1201).
                         ...($this->enableCooperativeCancellation
                             ? ['cooperative_cancellation', 'nexus_cooperative_cancellation', TimeoutCleanup::CAPABILITY] : []),
-                        ...($this->enablePreparedLocalActivities ? ['prepared_local_activities'] : []),
-                        ...($this->preparedLocalActivityGroupsSupported ? ['prepared_local_activity_groups'] : []),
-                        ...($this->preparedLocalActivityCancellationPolicies !== [] ? ['prepared_local_activity_cancellation_policies'] : []),
+                        ...($this->enablePreparedLocalActivities ? ['prepared_local_activities', 'prepared_local_activity_groups',
+                            'prepared_local_activity_cancellation_policies'] : []),
                         ...($this->updateValidationTasksEnabled ? [self::UPDATE_VALIDATION_TASKS_CAPABILITY] : []),
                         // sdk-php#755: what this worker offers sessions, matched against their requirements.
                         ...$this->sessionCapabilities,
@@ -1512,7 +1484,7 @@ final class Worker
                         ],
                         // Server #1017: a suffix is accepted only when it continues the cached prefix exactly.
                         'sticky_history_suffix' => ['supported' => true, 'minimum_protocol_version' => '1.18', 'version' => 1],
-                        ...($this->preparedLocalActivityCancellationPolicies !== [] ? [
+                        ...($this->enablePreparedLocalActivities ? [
                             'prepared_local_activity_cancellation_policies' => [
                                 'supported' => true,
                                 'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
@@ -1526,7 +1498,7 @@ final class Worker
                                 'implementation' => 'durable_sequential_admission',
                             ],
                         ] : []),
-                        ...($this->preparedLocalActivityGroupsSupported ? [
+                        ...($this->enablePreparedLocalActivities ? [
                             'prepared_local_activity_groups' => [
                                 'supported' => true,
                                 'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
@@ -1552,11 +1524,6 @@ final class Worker
                     supportedPatchIds: $this->supportedPatchIds,
                     maxConcurrentWorkerSessions: $this->maxConcurrentWorkerSessions ?? self::DEFAULT_MAX_CONCURRENT_WORKER_SESSIONS,
                 );
-                if ($groupPolicies !== []) {
-                    $this->confirmParallelGroupPolicies($registration, $groupPolicies);
-                    $this->replayer->useParallelGroupPolicies($groupPolicies);
-                }
-
                 return $registration;
             } catch (ServerException $exception) {
                 // A typed registration refusal keeps its protocol backoff. An
@@ -1596,54 +1563,6 @@ final class Worker
         }
 
         return null;
-    }
-
-    /** @return list<string> */
-    private function discoverParallelGroupPolicies(): array
-    {
-        if ($this->requestedParallelGroupPolicies === []) {
-            return [];
-        }
-
-        $info = $this->retryUntypedOutage('cluster_info', fn (): array => $this->client->workerClusterInfo()->raw);
-        $protocol = $info['worker_protocol'] ?? null;
-        $capabilities = is_array($protocol) ? ($protocol['server_capabilities'] ?? null) : null;
-        if (!is_array($capabilities) || !array_key_exists(ParallelGroupPolicies::CAPABILITY, $capabilities)) {
-            return [];
-        }
-
-        try {
-            $offered = ParallelGroupPolicies::readDescriptor($capabilities[ParallelGroupPolicies::CAPABILITY]);
-        } catch (\InvalidArgumentException $error) {
-            throw new WorkflowClaimAborted($error->getMessage(), previous: $error);
-        }
-
-        return array_values(array_intersect($this->requestedParallelGroupPolicies, $offered));
-    }
-
-    /**
-     * @param array<string, mixed> $registration
-     * @param non-empty-list<string> $expected
-     */
-    private function confirmParallelGroupPolicies(array $registration, array $expected): void
-    {
-        $manifest = $registration['capability_manifest'] ?? null;
-        $flags = $registration['capabilities'] ?? null;
-        try {
-            if (($registration['registered'] ?? null) === true
-                && ($registration['worker_id'] ?? null) === $this->workerId
-                && ($registration['task_queue'] ?? null) === $this->taskQueue
-                && ($registration['namespace'] ?? null) === $this->client->namespace
-                && is_array($flags) && array_is_list($flags) && in_array(ParallelGroupPolicies::CAPABILITY, $flags, true)
-                && is_array($manifest)
-                && ParallelGroupPolicies::readDescriptor($manifest[ParallelGroupPolicies::CAPABILITY] ?? null) === $expected) {
-                return;
-            }
-        } catch (\InvalidArgumentException $error) {
-            throw new WorkflowClaimAborted('Server did not acknowledge the negotiated parallel group policies.', previous: $error);
-        }
-
-        throw new WorkflowClaimAborted('Server did not acknowledge the negotiated parallel group policies.');
     }
 
     /**
@@ -4482,8 +4401,8 @@ final class Worker
                 $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, $task,
                     fn (string $activityType, array $arguments, array $options): array => $this->executeLocalActivity(
                         $task, $activityType, $arguments, $options,
-                    ), $this->enablePreparedLocalActivities, $this->preparedLocalActivityGroupsSupported,
-                    $this->preparedLocalActivityCancellationPolicies, allowCancellationScopeAuthoring: $this->cancellationScopesEnabled(),
+                    ), $this->enablePreparedLocalActivities, $this->enablePreparedLocalActivities,
+                    $this->enablePreparedLocalActivities ? ['try_cancel', 'wait_cancellation_completed'] : [], allowCancellationScopeAuthoring: $this->cancellationScopesEnabled(),
                     replayCommittedCancellationScopes: $this->cancellationScopesEnabled(),
                     prepareCancellationScopeDelivery: $this->cancellationScopesEnabled(),
                     allowScopedPreparedLocalActivities: $this->enableCancellationScopes && $this->enablePreparedLocalActivities,
@@ -4728,7 +4647,7 @@ final class Worker
     private function executePreparedLocalActivityGroup(array $task, array $history, ReplayResult $replay): array
     {
         $group = $replay->preparedLocalActivityGroup ?? throw new \LogicException('Missing prepared local group.');
-        if (!$this->preparedLocalActivityGroupsSupported) {
+        if (!$this->enablePreparedLocalActivities) {
             throw new WorkflowClaimAborted('Prepared local group execution lacks its negotiated capability.');
         }
         $taskId = (string) $task['task_id'];
@@ -8173,34 +8092,6 @@ final class Worker
         }
 
         return false;
-    }
-
-    /**
-     * The Server's synchronous update validation contract, as sdk-python checks it.
-     */
-    private static function serverSupportsUpdateValidationTasks(mixed $protocol): bool
-    {
-        $capabilities = is_array($protocol) ? ($protocol['server_capabilities'] ?? null) : null;
-        if (!is_array($capabilities) || ($capabilities[self::UPDATE_VALIDATION_TASKS_CAPABILITY] ?? null) !== true) {
-            return false;
-        }
-        $semantics = $capabilities['synchronous_update_validation'] ?? null;
-        $poll = is_array($semantics) ? ($semantics['task_poll'] ?? null) : null;
-        $kinds = is_array($poll) ? ($poll['task_kinds'] ?? null) : null;
-
-        return is_array($semantics)
-            && ($semantics['supported'] ?? null) === true
-            && ($semantics['acceptance_boundary'] ?? null) === 'validator_approved'
-            && ($semantics['worker_capability'] ?? null) === self::UPDATE_VALIDATION_TASKS_CAPABILITY
-            && ($semantics['workflow_contract_field'] ?? null) === 'update_validators'
-            && is_array($poll)
-            && ($poll['strategy'] ?? null) === 'multiplexed'
-            && ($poll['endpoint'] ?? null) === '/worker/workflow-tasks/poll'
-            && ($poll['request_field'] ?? null) === 'task_kinds'
-            && ($poll['response_discriminator'] ?? null) === 'task.task_kind'
-            && is_array($kinds)
-            && in_array('workflow', $kinds, true)
-            && in_array('update_validation', $kinds, true);
     }
 
     private function assertSignalNameIsNotRuntimeReserved(string $signalName): void

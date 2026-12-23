@@ -129,7 +129,7 @@ final class WorkerDispatchMetricsTest extends TestCase
         });
         $worker->run(0);
         self::assertCount(1, self::samples($recorder));
-        self::assertSame([], array_filter($transport->requests, static fn (array $r): bool => str_ends_with($r['uri'], '/cluster/info')));
+        self::assertCount(1, array_filter($transport->requests, static fn (array $r): bool => str_ends_with($r['uri'], '/cluster/info')), 'Only the start check.');
     }
 
     public function testQueryDispatchHasNoScheduleToStartObservation(): void
@@ -259,7 +259,7 @@ final class WorkerDispatchMetricsTest extends TestCase
                 return ['deregistered' => true];
             }
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['worker_protocol' => ['server_capabilities' => $capability === null ? [] : ['claimed_task_ready_age' => $capability]]];
+                return ['version' => '3.77.0', 'worker_protocol' => ['server_capabilities' => $capability === null ? [] : ['claimed_task_ready_age' => $capability]]];
             }
             if (str_ends_with($uri, '/'.$kind.'-tasks/poll')) {
                 return ['task' => $metadata + ['task_id' => $kind.'-task', 'workflow_id' => 'private-workflow',

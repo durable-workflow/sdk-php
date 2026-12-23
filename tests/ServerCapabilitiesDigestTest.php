@@ -184,7 +184,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
         $http = $this->http([
             [200, [], json_encode(['outcome' => 'completed', 'recorded' => true, 'next' => 'kept',
                 'server_capabilities' => 'sha256:'.str_repeat('e', 64)], JSON_THROW_ON_ERROR)],
-            [200, [], json_encode(['worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::CAPABILITIES]], JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::CAPABILITIES]], JSON_THROW_ON_ERROR)],
         ]);
         $answer = (new Psr18Transport(client: $http))->send('POST', 'https://runtime.test/api/worker/workflow-tasks/t/complete',
             ['X-Durable-Workflow-Protocol-Version' => '1.20', 'Authorization' => 'Bearer w'], ['commands' => []]);
@@ -203,7 +203,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
     {
         $full = self::CAPABILITIES + ['workflow_task_turns' => ['supported' => true, 'minimum_protocol_version' => '1.24']];
 
-        return ['worker_protocol' => ['version' => '1.24', 'server_capabilities' => $full,
+        return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.24', 'server_capabilities' => $full,
             'answer_capabilities' => self::CAPABILITIES, 'answer_capabilities_digest' => $digest]];
     }
 
@@ -269,7 +269,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
             'server_capabilities' => 'sha256:'.str_repeat('b', 64)];
         $http = $this->http([
             [200, [], json_encode($reply, JSON_THROW_ON_ERROR)],
-            [200, [], json_encode(['worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::CAPABILITIES]], JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::CAPABILITIES]], JSON_THROW_ON_ERROR)],
         ]);
         $answer = (new Psr18Transport(client: $http))->send('POST', 'https://runtime.test/api/worker/workflow-tasks/offers',
             ['X-Durable-Workflow-Protocol-Version' => '1.20'], ['task_offer_token' => 'fixture-offer']);
@@ -304,6 +304,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
                         'server_capabilities' => ++$this->polls === 1 && $request->hasHeader(ServerCapabilitiesDigest::HEADER)
                             ? $garbled : ['query_tasks' => true]],
                     str_ends_with($path, '/query-tasks/poll') => ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
+                    str_ends_with($path, '/cluster/info') => ['version' => '3.77.0'],
                     default => ['task' => null, 'poll_status' => 'empty'],
                 };
 
@@ -353,7 +354,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
                 $answer = $this->answer;
                 $body = match (true) {
                     str_ends_with($path, '/worker/register') => ['registered' => true],
-                    str_ends_with($path, '/cluster/info') => ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->caps]],
+                    str_ends_with($path, '/cluster/info') => ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->caps]],
                     str_ends_with($path, '/workflow-tasks/poll') && ++$this->workflowPolls === 1 => $answer(['task_id' => 'workflow-task',
                         'workflow_task_attempt' => 1, 'workflow_id' => 'workflow', 'run_id' => 'run', 'workflow_type' => 'carry',
                         'history_events' => []], $this->caps),

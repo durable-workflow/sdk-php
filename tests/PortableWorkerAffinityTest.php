@@ -268,7 +268,7 @@ final class PortableWorkerAffinityTest extends TestCase
     {
         $calls = 0;
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'php-workers',
         );
         $worker->registerActivity('unsafe-thrown-failure', static function (
@@ -364,7 +364,7 @@ final class PortableWorkerAffinityTest extends TestCase
     {
         $calls = 0;
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'php-workers',
         );
         $worker->registerActivity('overlong-thrown-failure', static function (
@@ -706,7 +706,7 @@ final class PortableWorkerAffinityTest extends TestCase
     {
         $calls = 0;
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'php-workers',
         );
         $worker->registerActivity('charge-card', static function (ActivityContext $_context) use (&$calls): string {
@@ -762,7 +762,7 @@ final class PortableWorkerAffinityTest extends TestCase
     public function testLocalActivityHeartbeatReportBoundaryIsEnforced(): void
     {
         foreach ([1000, 1001] as $reportCount) {
-            $transport = new FakeTransport(handler: static function (
+            $transport = FakeTransport::forWorker(handler: static function (
                 string $method,
                 string $uri,
                 array $_headers,
@@ -820,7 +820,7 @@ final class PortableWorkerAffinityTest extends TestCase
 
     public function testUnencodableLocalActivityHeartbeatBecomesRecordedNonRetryableFailure(): void
     {
-        $transport = new FakeTransport();
+        $transport = FakeTransport::forWorker();
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'php-workers',
@@ -867,7 +867,7 @@ final class PortableWorkerAffinityTest extends TestCase
 
     public function testJsonUnsafeLocalActivityHeartbeatBecomesRecordedNonRetryableFailure(): void
     {
-        $transport = new FakeTransport();
+        $transport = FakeTransport::forWorker();
         $unsafeDetails = ['binary' => AvroBinaryValue::fromBytes("\xff")];
         self::assertNotSame('', (new AvroPayloadCodec())->encode($unsafeDetails));
         $handlerCalls = 0;
@@ -920,7 +920,7 @@ final class PortableWorkerAffinityTest extends TestCase
 
     public function testLocalActivityHeartbeatLimitAppliesAcrossRetryAttempts(): void
     {
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $_headers,
@@ -1033,7 +1033,7 @@ final class PortableWorkerAffinityTest extends TestCase
 
     public function testWorkerRejectsAnOversizedStickyCacheTtlBeforePolling(): void
     {
-        $transport = new FakeTransport(handler: static function (): array {
+        $transport = FakeTransport::forWorker(handler: static function (): array {
             self::fail('An invalid sticky cache TTL must be rejected before polling.');
         });
 
@@ -1126,7 +1126,7 @@ final class PortableWorkerAffinityTest extends TestCase
     public function testWorkerRejectsEmptyAuthoritativeHistoryWithoutCompletionOrCachePromotion(): void
     {
         $handlerCalls = 0;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $_headers,
@@ -1281,7 +1281,7 @@ final class PortableWorkerAffinityTest extends TestCase
         $now = 0.0;
         $calls = 0;
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'php-workers',
             clock: static function () use (&$now): float {
                 return $now;
@@ -1327,7 +1327,7 @@ final class PortableWorkerAffinityTest extends TestCase
         $now = 0.0;
         $calls = 0;
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'php-workers',
             clock: static function () use (&$now): float {
                 return $now;
@@ -1402,7 +1402,7 @@ final class PortableWorkerAffinityTest extends TestCase
     public function testMissingLocalActivityHandlerStillReportsOneAuthoritativeAttempt(): void
     {
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'php-workers',
         );
 
@@ -1546,7 +1546,7 @@ final class PortableWorkerAffinityTest extends TestCase
 
     public function testTypedWorkerSessionLifecycleIsIdempotentAndSupportsReacquisition(): void
     {
-        $holderTransport = new FakeTransport([
+        $holderTransport = FakeTransport::forWorker([
             ['outcome' => 'created', 'session' => ['lease_owner' => 'php-holder-1']],
             ['outcome' => 'heartbeat_recorded', 'session' => ['lease_owner' => 'php-holder-1']],
             ['outcome' => 'closed', 'session' => ['lease_owner' => 'php-holder-1', 'status' => 'closed']],
@@ -1586,7 +1586,7 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertCount(3, $holderTransport->requests, 'Duplicate graceful close must not repeat the request.');
         self::assertSame(180, $holderTransport->requests[1]['body']['lease_seconds']);
 
-        $replacementTransport = new FakeTransport([[
+        $replacementTransport = FakeTransport::forWorker([[
             'outcome' => 'reacquired',
             'session' => ['lease_owner' => 'php-holder-2', 'status' => 'active'],
         ]]);
@@ -1603,7 +1603,7 @@ final class PortableWorkerAffinityTest extends TestCase
 
     public function testWorkerSessionIdIsCanonicalAcrossTheCompleteLifecycle(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['outcome' => 'created'],
             ['outcome' => 'heartbeat_recorded'],
             ['outcome' => 'closed'],
@@ -1666,7 +1666,7 @@ final class PortableWorkerAffinityTest extends TestCase
     ): array {
         $commands = null;
         $polled = false;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $_headers,
@@ -1868,7 +1868,7 @@ final class PortableWorkerAffinityTest extends TestCase
         $commands = [];
         $historyFetches = 0;
         $factoryTtlSeconds = $scenario === 'expiry' ? 1 : 37;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $_headers,

@@ -19,7 +19,7 @@ final class WorkerTransientPollRetryTest extends TestCase
     {
         $now = 0.0;
         $observedRetries = [];
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             self::registrationLockPressure(),
             ['registered' => true, 'heartbeat_interval_seconds' => 10],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
@@ -72,7 +72,7 @@ final class WorkerTransientPollRetryTest extends TestCase
     {
         $sleepCalls = 0;
         $observedRetries = 0;
-        $transport = new FakeTransport([$failure]);
+        $transport = FakeTransport::forWorker([$failure]);
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'orders',
@@ -143,7 +143,7 @@ final class WorkerTransientPollRetryTest extends TestCase
     ): void {
         $now = 0.0;
         $observedRetries = [];
-        $transport = new FakeTransport($responses);
+        $transport = FakeTransport::forWorker($responses);
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'orders',
@@ -227,7 +227,7 @@ final class WorkerTransientPollRetryTest extends TestCase
             'reason' => 'service_temporarily_unavailable',
             'retryable' => true,
         ];
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             self::failure(503, $response),
             ['task' => null, 'poll_status' => 'empty'],
             ['task' => null, 'poll_status' => 'empty'],
@@ -264,7 +264,7 @@ final class WorkerTransientPollRetryTest extends TestCase
         $activityPolls = [];
         $handlerCalls = 0;
         $completions = 0;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -348,7 +348,7 @@ final class WorkerTransientPollRetryTest extends TestCase
         $now = 0.0;
         $workflowPollTimes = [];
         $heartbeatTimes = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -405,7 +405,7 @@ final class WorkerTransientPollRetryTest extends TestCase
         $now = 0.0;
         $sleepCalls = 0;
         $worker = null;
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true, 'heartbeat_interval_seconds' => 1],
             self::lockPressure(5),
         ]);
@@ -441,7 +441,7 @@ final class WorkerTransientPollRetryTest extends TestCase
         $responses[] = ['task' => null, 'poll_status' => 'empty'];
         $responses[] = ['task' => null, 'poll_status' => 'empty'];
         $responses[] = ['task' => null, 'poll_status' => 'empty'];
-        $transport = new FakeTransport($responses);
+        $transport = FakeTransport::forWorker($responses);
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'orders',
@@ -479,7 +479,7 @@ final class WorkerTransientPollRetryTest extends TestCase
         $sleepCalls = 0;
         $observedRetries = 0;
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport([$failure])),
+            new Client('https://server.example', transport: FakeTransport::forWorker([$failure])),
             'orders',
             sleeper: static function (int $microseconds) use (&$sleepCalls): void {
                 ++$sleepCalls;
@@ -544,7 +544,7 @@ final class WorkerTransientPollRetryTest extends TestCase
             'reason' => 'worker_draining',
         ];
         $retries = 0;
-        $transport = new FakeTransport([self::failure(409, $response)]);
+        $transport = FakeTransport::forWorker([self::failure(409, $response)]);
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'orders',

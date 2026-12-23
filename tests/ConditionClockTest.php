@@ -16,8 +16,8 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * replayNow() after a condition wait. A satisfied wait resumes the workflow at the time its workflow task began, which
- * the Server records as resolved_at. A time limit that ended resumes it at the time its timer fired. A race resumes it
- * when the Server records the winner.
+ * the Server records as resolved_at. A time limit that ended resumes it at the time its timer fired. A race that
+ * something else won resumes it when the Server records the winner.
  */
 final class ConditionClockTest extends TestCase
 {
@@ -45,13 +45,11 @@ final class ConditionClockTest extends TestCase
         $history = $this->opened($handler, $shape);
         $live = $this->replay($handler, $history, true);
         self::assertSame(['type' => 'resolve_condition_wait', 'sequence' => 1], $live->commands[0]);
-        if ($shape !== 'select') {
-            self::assertSame([true, self::BEGAN], self::completed($live));
-        }
+        self::assertSame([true, self::BEGAN], self::completed($live));
 
         $history[] = self::event('ConditionWaitSatisfied', self::RECORDED, [...self::condition($history), 'resolved_at' => self::BEGAN]);
         $history = [...$history, ...self::decided($history, $shape, 'ConditionWaitSatisfied')];
-        self::assertSame([true, $shape === 'select' ? self::RECORDED : self::BEGAN], self::completed($this->replay($handler, $history, true)));
+        self::assertSame([true, self::BEGAN], self::completed($this->replay($handler, $history, true)));
     }
 
     #[TestWith(['alone'])]

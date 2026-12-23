@@ -66,7 +66,7 @@ while (microtime(true) < $until) {
     } elseif (str_ends_with($path, '/register')) {
         $reply = ['registered' => true];
     } elseif (str_ends_with($path, '/cluster/info')) {
-        $reply = ['limits' => ['max_payload_bytes' => 1048576]];
+        $reply = ['version' => '3.77.0', 'limits' => ['max_payload_bytes' => 1048576]];
     } elseif (str_ends_with($path, '/'.$kind.'-tasks/poll')) {
         $number = ++$polls[$kind];
         $reply = ['poll_status' => 'leased', 'task' => [

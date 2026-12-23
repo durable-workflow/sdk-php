@@ -24,7 +24,7 @@ final class WorkerPollTest extends TestCase
     {
         foreach (['uncaught', 'translated', 'handled', 'timed_out'] as $outcome) {
             $commands = null;
-            $transport = new FakeTransport(handler: static function (
+            $transport = FakeTransport::forWorker(handler: static function (
                 string $method,
                 string $uri,
                 array $headers,
@@ -120,7 +120,7 @@ final class WorkerPollTest extends TestCase
     public function testMemoUpdateRequiresAndUsesAdvertisedRuntimeCapability(): void
     {
         $commands = null;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -188,7 +188,7 @@ final class WorkerPollTest extends TestCase
     {
         $completed = false;
         $failureMessage = null;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -255,7 +255,7 @@ final class WorkerPollTest extends TestCase
         $codec = new AvroPayloadCodec();
         $commands = null;
         $diagnostics = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -380,7 +380,7 @@ final class WorkerPollTest extends TestCase
     {
         $commands = null;
         $diagnostics = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -456,7 +456,7 @@ final class WorkerPollTest extends TestCase
 
     public function testRunAdvertisesHandlerDerivedContractsForEveryWorkflow(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
@@ -598,7 +598,7 @@ final class WorkerPollTest extends TestCase
     public function testDuplicateSignalDeclarationsFailLocally(): void
     {
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'queue',
         );
         $worker->declareSignal('orders.process', 'approve');
@@ -612,7 +612,7 @@ final class WorkerPollTest extends TestCase
     public function testRuntimeMessageStreamTransportCannotBeDeclaredAsAUserSignal(): void
     {
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'queue',
         );
 
@@ -629,7 +629,7 @@ final class WorkerPollTest extends TestCase
         string $expectedKind,
     ): void {
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'queue',
         );
 
@@ -651,9 +651,9 @@ final class WorkerPollTest extends TestCase
     public function testRegisteredUpdateHandlerCompletesAWorkerUpdateTask(): void
     {
         $completedCommand = null;
-        $codecClient = new Client('https://server.example', transport: new FakeTransport());
+        $codecClient = new Client('https://server.example', transport: FakeTransport::forWorker());
         $arguments = $codecClient->payloadCodec()->envelope([41]);
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -755,7 +755,7 @@ final class WorkerPollTest extends TestCase
     #[DataProvider('stalePollResponses')]
     public function testStalePollStopsEveryTaskKind(array $responses, int $expectedRequestCount): void
     {
-        $transport = new FakeTransport($responses);
+        $transport = FakeTransport::forWorker($responses);
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'queue',
@@ -792,7 +792,7 @@ final class WorkerPollTest extends TestCase
             'reason' => 'worker_draining',
             'worker_status' => 'draining',
         ];
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             TransportException::fromResponse(409, $response, json_encode($response, JSON_THROW_ON_ERROR)),
         ]);
         $worker = new Worker(
@@ -807,7 +807,7 @@ final class WorkerPollTest extends TestCase
 
     public function testOrdinaryEmptyPollsRemainIdle(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['task' => null, 'poll_status' => 'timeout'],
             ['task' => null, 'poll_status' => 'empty'],
             ['task' => null, 'poll_status' => 'workflow_task_pending'],
@@ -835,7 +835,7 @@ final class WorkerPollTest extends TestCase
         $workDelivered = false;
         $workCompleted = false;
 
-        $transport = new FakeTransport(handler: function (
+        $transport = FakeTransport::forWorker(handler: function (
             string $method,
             string $uri,
             array $headers,
@@ -938,7 +938,7 @@ final class WorkerPollTest extends TestCase
 
     public function testManagedLongPollLeavesTimeToHeartbeatBeforeTheNegotiatedCadence(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true, 'heartbeat_interval_seconds' => 10],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
@@ -961,7 +961,7 @@ final class WorkerPollTest extends TestCase
     {
         $now = 0.0;
         $heartbeatTimes = [];
-        $transport = new FakeTransport(handler: function (
+        $transport = FakeTransport::forWorker(handler: function (
             string $method,
             string $uri,
             array $headers,
@@ -1022,7 +1022,7 @@ final class WorkerPollTest extends TestCase
 
     public function testStoppedPollResponseStopsTheWorker(): void
     {
-        $transport = new FakeTransport([[
+        $transport = FakeTransport::forWorker([[
             'task' => null,
             'poll_status' => 'stopped',
             'reason' => 'worker_stopped',

@@ -29,7 +29,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         $registrations = 0;
         $completions = [];
         $activityPolls = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$registrations, &$completions, &$activityPolls): mixed {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$registrations, &$completions, &$activityPolls): mixed {
             if (str_ends_with($uri, '/api/worker/register')) {
                 ++$registrations;
 
@@ -87,7 +87,7 @@ final class WorkerStaleRegistrationTest extends TestCase
 
     public function testAStalePollReregistersInsteadOfStopping(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true, 'heartbeat_interval_seconds' => 30, 'registration_token' => null],
             ['task' => null, 'poll_status' => 'stale_worker_registration', 'reason' => 'stale_worker_registration'],
             ['registered' => true, 'heartbeat_interval_seconds' => 30],
@@ -113,7 +113,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         $now = 0.0;
         $recoveries = 0;
         $registeredAt = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, &$recoveries, &$registeredAt): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$recoveries, &$registeredAt): array {
             if (str_ends_with($uri, '/api/worker/register')) {
                 $registeredAt[] = $now;
 
@@ -154,7 +154,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         $now = 0.0;
         $registrations = 0;
         $events = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, &$registrations, $refused, $status): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$registrations, $refused, $status): array {
             $now += 1.0;
             if (str_ends_with($uri, '/api/worker/register')) {
                 ++$registrations;
@@ -202,7 +202,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         $registrations = 0;
         $requests = [];
         $lines = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$registrations, &$requests, $route, $reason): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$registrations, &$requests, $route, $reason): array {
             $requests[] = $path = (string) parse_url($uri, PHP_URL_PATH);
             if (str_ends_with($path, '/register')) {
                 ++$registrations;
@@ -251,7 +251,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         foreach ([[self::STOPPED, 1], [['task' => null, 'poll_status' => 'stale_worker_registration'], 2]] as [$next, $expected]) {
             $registrations = 0;
             $queryPolled = false;
-            $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$registrations, &$queryPolled, $next): array {
+            $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$registrations, &$queryPolled, $next): array {
                 if (str_ends_with($uri, '/api/worker/register')) {
                     ++$registrations;
 
@@ -277,7 +277,7 @@ final class WorkerStaleRegistrationTest extends TestCase
     {
         $now = 0.0;
         $polls = ['workflow' => 0, 'query' => 0];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers = [], ?array $body = null) use (&$now, &$polls): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers = [], ?array $body = null) use (&$now, &$polls): array {
             if (str_ends_with($uri, '/api/worker/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 3600];
             }
@@ -308,7 +308,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         $registeredAt = [];
         $staleAt = [];
         $polls = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, &$registeredAt, &$staleAt, &$polls): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$registeredAt, &$staleAt, &$polls): array {
             if (str_ends_with($uri, '/api/worker/register')) {
                 $registeredAt[] = $now;
 
@@ -350,7 +350,7 @@ final class WorkerStaleRegistrationTest extends TestCase
 
     public function testStopOnStaleRegistrationKeepsThePreviousStopBehavior(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true, 'heartbeat_interval_seconds' => 30],
             ['task' => null, 'poll_status' => 'stale_worker_registration'],
         ]);
@@ -369,7 +369,7 @@ final class WorkerStaleRegistrationTest extends TestCase
 
     public function testStopOnStaleRegistrationStillFailsOnAFencedCompletion(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true, 'heartbeat_interval_seconds' => 30],
             self::EMPTY,
             self::activityTask('fenced-task'),
@@ -394,7 +394,7 @@ final class WorkerStaleRegistrationTest extends TestCase
 
     public function testPublicTickNeverReregisters(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['task' => null, 'poll_status' => 'stale_worker_registration'],
         ]);
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1');

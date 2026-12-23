@@ -226,7 +226,7 @@ final class WorkflowLoggerTest extends TestCase
         ];
         $tasks[0]['workflow_type'] = 'broken';
         $tasks[0]['arguments'] = $codec->envelope([]);
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$tasks): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$tasks): array {
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true];
             }
@@ -340,7 +340,7 @@ final class WorkflowLoggerTest extends TestCase
 
         // Two Worker instances: the second task runs after a worker restart.
         foreach ($tasks as $task) {
-            $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$task): array {
+            $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$task): array {
                 if (str_ends_with($uri, '/register')) {
                     return ['registered' => true];
                 }

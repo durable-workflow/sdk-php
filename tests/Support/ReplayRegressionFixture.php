@@ -70,7 +70,7 @@ final class ReplayRegressionFixture
                 $capabilities = ['workflow_task_turns' => $descriptor, 'staged_workflow_patches' => $descriptor];
                 $protocol = $headers['X-Durable-Workflow-Protocol-Version'] ?? null;
                 if (str_ends_with($uri, '/cluster/info')) {
-                    return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+                    return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
                 }
                 if (str_ends_with($uri, '/worker/register')) {
                     return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
@@ -1144,7 +1144,7 @@ final class ReplayRegressionFixture
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
             use ($workflowType, &$claims, &$commands, $turns): array {
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['workflow_task_turns' => $turns]]];
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['workflow_task_turns' => $turns]]];
             }
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',

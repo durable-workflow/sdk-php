@@ -75,7 +75,7 @@ final class ContinueAsNewTargetBuildTest extends TestCase
             'protocol_version' => $version,
             'server_capabilities' => ['continue_as_new_target_build' => $flag],
         ];
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             $registration('1.20', true),
             $registration('1.21', 'true'),
             $registration('1.21', true, 'different-namespace'),
@@ -129,7 +129,7 @@ final class ContinueAsNewTargetBuildTest extends TestCase
     {
         $polls = 0;
         $diagnostics = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use ($supported, &$polls): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use ($supported, &$polls): array {
             if (str_ends_with($uri, '/worker/register')) {
                 return [
                     'registered' => true, 'worker_id' => 'worker', 'namespace' => 'default', 'task_queue' => 'queue',

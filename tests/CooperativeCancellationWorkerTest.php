@@ -635,27 +635,6 @@ final class CooperativeCancellationWorkerTest extends TestCase
             ['cleanup_deadline_at', '2026-10-01T00:02:00Z']];
     }
 
-    #[DataProvider('incapableRuntimeProvider')]
-    public function testRegistrationRequiresExplicitRuntimeCapabilityBeforeAdvertising(mixed $version, mixed $capability): void
-    {
-        $transport = new CooperativeWorkerTransport();
-        $transport->serverVersion = $version;
-        $transport->serverCapability = $capability;
-        try {
-            $this->worker($transport)->run(0);
-            self::fail('Registration must fail before advertising an unsupported capability.');
-        } catch (WorkflowClaimAborted) {
-            self::assertCount(1, $transport->requests);
-            self::assertSame('https://server.example/api/cluster/info', $transport->requests[0]['uri']);
-            self::assertSame('1.20', $transport->requests[0]['headers']['X-Durable-Workflow-Protocol-Version']);
-        }
-    }
-
-    public static function incapableRuntimeProvider(): array
-    {
-        return [['1.19', true], ['1.20', false], ['1.20', 'true'], ['1.20', null], ['2.0', true], [null, true]];
-    }
-
     public function testWorkerCannotEnableCancellationWithPreviousClientProtocol(): void
     {
         $this->expectException(\InvalidArgumentException::class);

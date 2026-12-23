@@ -770,7 +770,7 @@ final class RemoteOwnerTransport implements BoundedTransport
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
+            return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
         if (str_ends_with($uri, '/worker/register')) { return ['registered' => true]; }
         if (str_ends_with($uri, '/activity-tasks/poll')) {

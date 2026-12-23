@@ -21,7 +21,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
         $empty = ['task' => null, 'poll_status' => 'empty'];
         $responses = [$empty, $empty, $empty];
         array_splice($responses, $position, 0, [self::disconnected(), self::disconnected()]);
-        $transport = new FakeTransport($responses);
+        $transport = FakeTransport::forWorker($responses);
         $now = 0.0;
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
@@ -50,7 +50,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
         $now = 0.0;
         $heartbeats = [];
         $retries = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, &$heartbeats): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$heartbeats): array {
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 1];
             }
@@ -98,7 +98,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
         $lastServerHeartbeat = 0.0;
         $firstPoll = true;
         $recovered = false;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (
             &$now, &$lastServerHeartbeat, &$firstPoll, &$recovered,
         ): array {
             if (str_ends_with($uri, '/register')) {
@@ -151,7 +151,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
     {
         $now = 0.0;
         $worker = null;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now): array {
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 10];
             }
@@ -186,7 +186,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
     {
         $now = 0.0;
         $heartbeatCount = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, &$heartbeatCount): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$heartbeatCount): array {
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 10];
             }
@@ -230,7 +230,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
         $calls = 0;
         $heartbeatCount = 0;
         $completed = false;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (
             &$now, &$heartbeatCount, &$completed,
         ): array {
             if (str_ends_with($uri, '/register')) {
@@ -291,7 +291,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
     {
         $now = 0.0;
         $worker = null;
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true, 'heartbeat_interval_seconds' => 1],
             self::disconnected(),
             self::disconnected(),
@@ -318,7 +318,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
     public function testHeartbeatErrorsOtherThanClassifiedConnectionLossRemainFatal(TransportException $failure): void
     {
         $now = 0.0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, $failure): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, $failure): array {
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 1];
             }
@@ -362,7 +362,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
      */
     public function testRegistrationAfterALostConnectionIsRepeatedWithItsIdentity(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             self::disconnected(),
             ['registered' => true],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
@@ -379,7 +379,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
 
     public function testAnActivityCompletionConnectionFailureDoesNotRepeatTheHandler(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['task' => null, 'poll_status' => 'empty'],
             ['task' => [
                 'task_id' => 'activity-1',
@@ -412,7 +412,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
         $now = 0.0;
         $heartbeats = 0;
         $delays = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, &$heartbeats): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$heartbeats): array {
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 1];
             }
@@ -449,7 +449,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
     public function testUnclassifiedPollFailureIsNotEvenRetriedByTheClient(): void
     {
         $failure = new TransportException('Invalid JSON.');
-        $transport = new FakeTransport([$failure]);
+        $transport = FakeTransport::forWorker([$failure]);
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'orders');
 
         try {

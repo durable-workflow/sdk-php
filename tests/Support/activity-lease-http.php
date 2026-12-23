@@ -38,7 +38,7 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
     $status = 401;
     $response = ['reason' => 'wrong_credential'];
 } elseif ($path === '/api/cluster/info') {
-    $response = ['worker_protocol' => ['server_capabilities' => ['activity_lease_renewal' => true]]];
+    $response = ['version' => '3.77.0', 'worker_protocol' => ['server_capabilities' => ['activity_lease_renewal' => true]]];
 } elseif ($path === '/api/worker/heartbeat' && ($state['registration_superseded'] ?? false)) {
     // Another worker took over this worker's workflow tasks.
     $status = 409;

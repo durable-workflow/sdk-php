@@ -152,7 +152,7 @@ final class AnsweredUpdatesTest extends TestCase
                 }
 
                 return str_ends_with($uri, '/cluster/info')
-                    ? ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]]
+                    ? ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]]
                     : ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
             }
         };

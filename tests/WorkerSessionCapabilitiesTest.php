@@ -156,7 +156,7 @@ final class WorkerSessionCapabilitiesTest extends TestCase
 
     private static function client(?FakeTransport &$transport = null): Client
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);

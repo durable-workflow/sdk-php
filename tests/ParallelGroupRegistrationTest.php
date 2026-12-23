@@ -16,22 +16,16 @@ use PHPUnit\Framework\TestCase;
 final class ParallelGroupRegistrationTest extends TestCase
 {
     #[DataProvider('registrationCases')]
-    public function testParallelPoliciesRequireTheCurrentRegistrationAcknowledgement(string $case): void
+    public function testAWorkerRegistersItsParallelPoliciesAndSendsThem(string $case): void
     {
         $worker = null;
         $registration = null;
         $commands = null;
         $polls = 0;
-        $descriptor = ['supported' => true, 'version' => 1, 'policies' => ['settle']];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (
-            $case, $descriptor, &$worker, &$registration, &$commands, &$polls,
+        $descriptor = ['supported' => true, 'version' => 1, 'policies' => ['cancel_remaining', 'settle']];
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (
+            $case, &$worker, &$registration, &$commands, &$polls,
         ): array {
-            if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.31.6', 'worker_protocol' => [
-                    'version' => '1.20',
-                    'server_capabilities' => $case === 'unadvertised' ? [] : ['parallel_group_policies' => $descriptor],
-                ]];
-            }
             if (str_ends_with($uri, '/worker/register')) {
                 $registration = $body;
                 return [
@@ -40,9 +34,7 @@ final class ParallelGroupRegistrationTest extends TestCase
                     'task_queue' => 'queue',
                     'namespace' => 'default',
                     'capabilities' => $body['capabilities'],
-                    'capability_manifest' => $case === 'changed' ? [
-                        'parallel_group_policies' => [...$descriptor, 'policies' => ['propagate']],
-                    ] : $body['capability_manifest'],
+                    'capability_manifest' => $body['capability_manifest'],
                 ];
             }
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
@@ -83,38 +75,18 @@ final class ParallelGroupRegistrationTest extends TestCase
         $worker->registerWorkflow('grouped', static fn (WorkflowContext $context): array =>
             $context->all([$context->deferTimer(5)], failurePolicy: 'settle'));
 
-        try {
-            $worker->run();
-            self::assertNotSame('changed', $case, 'The mismatched acknowledgement must abort registration.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertSame('changed', $case);
-            self::assertStringContainsString('did not acknowledge', $error->getMessage());
-        }
-
-        if ($case === 'unadvertised') {
-            self::assertNotContains('parallel_group_policies', $registration['capabilities']);
-            self::assertArrayNotHasKey('parallel_group_policies', $registration['capability_manifest']);
-            self::assertNull($commands);
-            return;
-        }
+        $worker->run();
 
         self::assertContains('parallel_group_policies', $registration['capabilities']);
         self::assertSame($descriptor, $registration['capability_manifest']['parallel_group_policies']);
-        if ($case === 'changed') {
-            self::assertSame(0, $polls);
-            self::assertNull($commands);
-        } else {
-            self::assertSame(['start_timer'], array_column($commands, 'type'));
-            self::assertSame('settle', $commands[0]['parallel_group_policy']);
-        }
+        self::assertSame(['start_timer'], array_column($commands, 'type'));
+        self::assertSame('settle', $commands[0]['parallel_group_policy']);
     }
 
     /** @return iterable<string, array{string}> */
     public static function registrationCases(): iterable
     {
-        yield 'acknowledged subset' => ['accepted'];
-        yield 'changed capability' => ['changed'];
-        yield 'unadvertised capability' => ['unadvertised'];
+        yield 'recorded' => ['accepted'];
         yield 'unrecorded completion refusal' => ['refused'];
     }
 }

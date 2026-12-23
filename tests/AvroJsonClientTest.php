@@ -82,6 +82,7 @@ final class AvroJsonClientTest extends TestCase
             }
             if ($method === 'GET' && $path === '/cluster/info') {
                 return [
+                    'version' => '3.77.0',
                     'capabilities' => array_fill_keys($this->members, self::ADVERTISED) + ['signal_with_start' => true],
                     'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->responses],
                     'limits' => ['max_payload_bytes' => $this->payloadLimit],

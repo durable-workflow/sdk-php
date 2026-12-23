@@ -78,7 +78,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
         $now = 0.0;
         $retries = [];
         $offers = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($reason, &$offers): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($reason, &$offers): array {
             if (str_ends_with($uri, '/worker/register')) { return self::workerRegistration(); }
             if (isset($body['task_offer_token'])) { throw self::wireRefusal($reason, $reason); }
             // The second logical poll ends the run through the ordinary terminal contract.
@@ -112,7 +112,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
     public function testEnvelopedRefusalRemainsUncertainUntilTheBoundedWindow(): void
     {
         $monotonic = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body): array {
             if (str_ends_with($uri, '/worker/register')) { return self::registration(); }
             if (!isset($body['task_offer_token'])) { return self::offer('workflow'); }
             $reply = ['task' => null, 'poll_status' => 'task_offer_unclaimable', 'reason' => 'task_offer_unclaimable',
@@ -137,7 +137,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
     public function testUncertainAcceptanceIsReleasedAfterThePacketDeadlineAndGrace(int $expiresAtMs, int $releaseAfterMs): void
     {
         $monotonic = 1_000_000;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($expiresAtMs): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($expiresAtMs): array {
             if (str_ends_with($uri, '/worker/register')) { return self::registration(); }
             if (!isset($body['task_offer_token'])) { return self::offer('workflow', $expiresAtMs); }
             throw new TransportException('Gateway timeout.', 504);
@@ -176,7 +176,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
         $now = 0.0;
         $retries = [];
         $offers = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$offers): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$offers): array {
             if (str_ends_with($uri, '/worker/register')) { return self::workerRegistration(); }
             if (str_ends_with($uri, '/heartbeat')) { return ['worker_id' => 'worker', 'acknowledged' => true]; }
             if (isset($body['task_offer_token'])) { throw new TransportException('Gateway timeout.', 504); }
@@ -250,7 +250,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
         $now = 0.0;
         $retries = [];
         $acceptances = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$acceptances): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$acceptances): array {
             if (str_ends_with($uri, '/worker/register')) { return self::workerRegistration(); }
             if (!isset($body['task_offer_token'])) { return self::offer('workflow'); }
             if (++$acceptances <= 2) {
@@ -280,7 +280,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
     public function testPersistentReadKeyOutageIsReleasedOnlyAfterTheBoundedWindow(): void
     {
         $monotonic = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body): array {
             if (str_ends_with($uri, '/worker/register')) { return self::registration(); }
             if (!isset($body['task_offer_token'])) { return self::offer('workflow', 2_000); }
             throw new TransportException('Task acceptance is not confirmed.', 503,
@@ -306,7 +306,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
     public function testMissingOfferRouteBeforeSelectionFallsBackToLegacyPolling(int $status): void
     {
         $registrations = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($status, &$registrations): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($status, &$registrations): array {
             if (str_ends_with($uri, '/worker/register')) { return self::registration(str_repeat(++$registrations === 1 ? 'a' : 'b', 32)); }
             if (str_ends_with($uri, '/offers')) {
                 if (!isset($body['task_offer_token']) && $registrations === 1) { throw new TransportException('Not found.', $status, ['message' => 'Not Found']); }
@@ -344,7 +344,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
         $now = 0.0;
         $retries = [];
         $offers = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$offers): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$offers): array {
             if (str_ends_with($uri, '/worker/register')) { return self::workerRegistration(); }
             if (++$offers <= 2) {
                 throw new TransportException('Unavailable.', 503, ['reason' => TaskDelivery::ISSUANCE_UNAVAILABLE_REASON,
@@ -368,7 +368,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
     /** A lease carried by a completion is bound to the legacy poll identity on the Server. */
     public function testCompletionCarriedPollsRecoverThroughTheLegacyRoute(): void
     {
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body): array {
             if (str_ends_with($uri, '/worker/register')) { return self::registration(); }
             if (str_ends_with($uri, '/complete')) { throw new TransportException('Connection reset.', transientConnectionFailure: true); }
             if (str_ends_with($uri, '/offers')) { return ['task' => null, 'poll_status' => 'empty']; }
@@ -427,7 +427,7 @@ final class WorkerTaskDeliveryRecoveryTest extends TestCase
         $carriedId = null;
         $commands = null;
         $activityOffers = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (
             $workflow, $caps, &$carriedId, &$commands, &$activityOffers,
         ): ?array {
             if (str_ends_with($uri, '/worker/register')) { return self::workerRegistration(); }

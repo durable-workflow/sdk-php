@@ -149,7 +149,7 @@ final class WorkerNumericNamesTest extends TestCase
     #[DataProvider('mapNames')]
     public function testDirectRegistrationEncodesKeyedMetadataAsObjects(array $names): void
     {
-        $transport = new FakeTransport([['registered' => true]]);
+        $transport = FakeTransport::forWorker([['registered' => true]]);
         $client = new Client('https://server.example', transport: $transport);
         $contracts = [];
         $fingerprints = [];
@@ -171,7 +171,7 @@ final class WorkerNumericNamesTest extends TestCase
 
     private function transport(): FakeTransport
     {
-        return new FakeTransport([
+        return FakeTransport::forWorker([
             ['registered' => true],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
@@ -179,7 +179,7 @@ final class WorkerNumericNamesTest extends TestCase
 
     private function worker(?FakeTransport $transport = null): Worker
     {
-        return Worker::create(new Client('https://server.example', transport: $transport ?? new FakeTransport()), 'numeric');
+        return Worker::create(new Client('https://server.example', transport: $transport ?? FakeTransport::forWorker()), 'numeric');
     }
 }
 

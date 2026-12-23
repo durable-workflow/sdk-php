@@ -26,7 +26,7 @@ final class WorkerTerminalTaskRaceTest extends TestCase
         $workflowPolls = 0;
         $fallbackAcknowledgements = 0;
         $nextWorkflowCompleted = false;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -141,7 +141,7 @@ final class WorkerTerminalTaskRaceTest extends TestCase
         $activityPolls = 0;
         $fallbackAcknowledgements = 0;
         $nextActivityCompleted = false;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -256,7 +256,7 @@ final class WorkerTerminalTaskRaceTest extends TestCase
         $failures = 0;
         $nextActivityCompleted = false;
         $diagnostics = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -377,7 +377,7 @@ final class WorkerTerminalTaskRaceTest extends TestCase
         $queryPolls = 0;
         $fallbackAcknowledgements = 0;
         $nextQueryCompleted = false;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -464,7 +464,7 @@ final class WorkerTerminalTaskRaceTest extends TestCase
     ): void
     {
         $fallbackAcknowledged = false;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -571,7 +571,7 @@ final class WorkerTerminalTaskRaceTest extends TestCase
 
     public function testLowLevelCompletionStillExposesTheTerminalTimeoutRejection(): void
     {
-        $transport = new FakeTransport([self::workflowTimeoutConflict('closed-task')]);
+        $transport = FakeTransport::forWorker([self::workflowTimeoutConflict('closed-task')]);
         $client = new Client('https://server.example', transport: $transport);
 
         try {

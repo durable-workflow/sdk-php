@@ -19,7 +19,7 @@ final class WorkerDatabaseUnavailableTest extends TestCase
     {
         $now = 0.0;
         $polls = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
         ) use ($kind, &$polls): array {
             if (str_ends_with($uri, "/{$kind}-tasks/poll")) {
@@ -50,7 +50,7 @@ final class WorkerDatabaseUnavailableTest extends TestCase
     {
         $now = 0.0;
         $registrations = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
         ) use (&$registrations): array {
             if (str_ends_with($uri, '/register')) {
@@ -77,7 +77,7 @@ final class WorkerDatabaseUnavailableTest extends TestCase
         $now = 0.0;
         $heartbeatTimes = [];
         $pollIds = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
         ) use (&$now, &$heartbeatTimes, &$pollIds): array {
             if (str_ends_with($uri, '/register')) {
@@ -115,7 +115,7 @@ final class WorkerDatabaseUnavailableTest extends TestCase
     public function testMalformedOutageResponseDoesNotRetry(array $overrides): void
     {
         $now = 0.0;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
         ) use ($overrides): array {
             throw self::unavailable('poll_workflow_task', $body, $overrides);
