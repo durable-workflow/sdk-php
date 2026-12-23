@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use Closure;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\DurableOperationCancelled;
+use DurableWorkflow\Worker\AppliedSignals;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -125,6 +126,39 @@ final class DecidedSelectionTest extends TestCase
             $this->replay($workflow, $history)->commands[1]['result']));
     }
 
+    /** The Server delivers the signal in the next workflow task, so the race waits for that one. */
+    public function testASelectionStartsNothingWhenASignalThatIsNotAppliedYetDecidesIt(): void
+    {
+        $workflow = static function (WorkflowContext $context): array {
+            $key = $context->select(['timer' => $context->deferTimer(20),
+                'signal' => $context->deferCondition(static fn (): bool => $context->signals('go') !== [])])->key;
+
+            return [$key, count($context->signals('go'))];
+        };
+        $received = self::received('go', 's1');
+        self::assertSame(['record_version_marker'], array_column($this->replay($workflow, [$received])->commands, 'type'));
+
+        $history = [$received, ['id' => 'm', 'event_type' => 'VersionMarkerRecorded', 'payload' => ['sequence' => 1,
+            'change_id' => AppliedSignals::CHANGE_ID, 'version' => 1, 'min_supported' => -1, 'max_supported' => 1]]];
+        self::assertSame([], $this->replay($workflow, $history)->commands);
+
+        $history[] = ['id' => 'a', 'event_type' => 'SignalApplied', 'payload' => ['signal_id' => 's1', 'signal_name' => 'go']];
+        self::assertSame(['signal', 1], self::completed($this->replay($workflow, $history)));
+    }
+
+    public function testAReceivedSignalThatDoesNotDecideTheSelectionDoesNotDelayIt(): void
+    {
+        $workflow = static fn (WorkflowContext $context): string => $context->select(['timer' => $context->deferTimer(20),
+            'signals' => $context->deferCondition(static fn (): bool => count($context->signals('go')) > 1)])->key;
+
+        self::assertSame(['start_timer', 'open_condition_wait'],
+            array_column($this->replay($workflow, [self::received('other', 's1')])->commands, 'type'));
+        self::assertSame(['record_version_marker', 'start_timer', 'open_condition_wait'],
+            array_column($this->replay($workflow, [self::received('go', 's1')])->commands, 'type'));
+        self::assertSame(['record_version_marker'],
+            array_column($this->replay($workflow, [self::received('go', 's1'), self::received('go', 's2')])->commands, 'type'));
+    }
+
     /** @return iterable<string, array{string, string, list<string>}> Each history stops at every point after the race opened. */
     public static function recordedRaces(): iterable
     {
@@ -179,6 +213,13 @@ final class DecidedSelectionTest extends TestCase
             'workflow_id' => 'race', 'workflow_type' => 'race', 'run_id' => 'run-1',
             'condition_wait_resolution_clock_authoring' => true, 'condition_wait_occurrence_deadline' => true,
         ]);
+    }
+
+    /** @return array<string, mixed> a signal that the Server accepted and hasn't applied */
+    private static function received(string $name, string $id): array
+    {
+        return ['id' => $id, 'event_type' => 'SignalReceived', 'payload' => ['signal_id' => $id, 'signal_name' => $name,
+            'value' => (new AvroPayloadCodec())->envelope(['x'])]];
     }
 
     private static function completed(ReplayResult $result): mixed

@@ -37,14 +37,22 @@ accept it with `acceptChangedArguments: ['charge']`. Running workers behave as b
 - Changed arguments of a signal to another workflow are compared by the same rules. Before, a number
   that became a float with the same value stopped the run.
 
+### Fixed
+
+- `select()` starts nothing when a signal that the Server has received, but not applied yet, is about
+  to decide it. That's the case when `select()` is the first step of a run that was started together
+  with the signal, and when a signal arrives just before the race begins. Before, the signal won, but
+  the other member had started. The workflow task ends, and the race is decided in the next one.
+  ([.github#942](https://github.com/durable-workflow/.github/issues/942))
+
 ## [3.66.1] - 2026-12-23
 
 **`select()` no longer misses a signal that arrived before it.**
 
 - **Who is affected:** every version up to 3.66.0 with `select()`. A workflow races a condition
-  against a timer, a child or an activity, and the signal or update that makes the condition true
-  arrives before the race begins, for example during the activity before it. `waitCondition()`,
-  with or without a `timeout`, and `all()` were right.
+  against a timer or a child, and the signal or update that makes the condition true arrives
+  before the race begins, for example during the activity before it. `waitCondition()`, with or
+  without a `timeout`, and `all()` were right.
 - **How to recognize it:** the workflow reports that the time is up although the signal came in
   time, or it waits for the child. The run's history shows `SignalReceived` before
   `ConditionWaitOpened`, and no `ConditionWaitSatisfied` after it.
@@ -57,6 +65,9 @@ accept it with `acceptChangedArguments: ['charge']`. Running workers behave as b
 - A condition that is already true when `select()` begins wins at once, the first in the list if
   there are several. `select()` then starts no other member. Awaiting the handle of such a member
   starts it, and `cancel()` does nothing. A run whose history has the opened race replays as before.
+  If `select()` is the first step of a run that was started together with the signal, the signal
+  still wins, but the other member starts as well. The workflow sees a signal only after its first task.
+  3.67.0 fixes this.
   An update counts once a worker has applied it. An update that's applied after the race began still
   doesn't wake the race ([Server #2133](https://github.com/durable-workflow/server/issues/2133)).
   ([.github#942](https://github.com/durable-workflow/.github/issues/942))

@@ -601,6 +601,7 @@ final class ReplayRegressionConsumer
             'golden.ahead-of-the-task',
             'golden.cancelled-scope-step',
             'golden.decided-selection',
+            'golden.first-step-selection',
             'golden.reopened-scope-wait',
             'golden.step-cancellation',
             'golden.native-selection-pair',

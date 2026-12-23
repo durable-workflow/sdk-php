@@ -366,6 +366,16 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.first-step-selection') {
+            $commands = (new Replayer(new AvroPayloadCodec()))->replay(
+                static fn (WorkflowContext $context): string => $context->select(['timeout' => $context->deferTimer(5),
+                    'signal' => $context->deferCondition(static fn (): bool => $context->signals('go') !== [], 'signal')])->key,
+                $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']],
+            )->commands;
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
         if ($workflowType === 'golden.decided-selection') {
             $codec = new AvroPayloadCodec();
             $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
