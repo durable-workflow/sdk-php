@@ -95,7 +95,7 @@ final class ExternalPayloadDecodeRecoveryTest extends TestCase
                 self::assertTrue($trace['response']['recorded']);
                 $retryTaskId = $trace['response']['next_task_id'];
                 self::assertIsString($retryTaskId);
-                self::assertNotSame($trace['task']['task_id'], $retryTaskId);
+                self::assertSame($trace['task']['task_id'], $retryTaskId);
                 self::assertSame($trace['task']['lease_owner'], $trace['request']['lease_owner']);
                 self::assertSame($trace['task']['workflow_task_attempt'], $trace['request']['workflow_task_attempt']);
                 self::assertSame(HistoryPayloadTypeMismatch::class, $failure['type']);

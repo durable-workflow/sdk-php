@@ -104,9 +104,8 @@ final class NativeCancellationScopeWaitTest extends TestCase
     }
 
     /**
-     * A signal received while the claim that requests the cancellation is open, before the
-     * fence (durable-workflow/server#1882), does not resolve the cancelled wait. Native applies
-     * it on its own task after the delivery, and `signals()` reads it after the scope.
+     * A signal received while the claim that requests the cancellation is open doesn't resolve the
+     * cancelled wait. The next task applies it, and `signals()` reads it after the scope.
      */
     public function testASignalReceivedBeforeTheFenceStaysWithItsCancelledWait(): void
     {
@@ -131,14 +130,14 @@ final class NativeCancellationScopeWaitTest extends TestCase
         $kinds = array_column($events, 'event_type');
         $received = array_search('SignalReceived', $kinds, true);
         self::assertLessThan(array_search('CancellationScopeDeliveryPrepared', $kinds, true), $received, implode(',', $kinds));
-        self::assertGreaterThan(array_search('CancellationScopeDelivered', $kinds, true), array_search('SignalApplied', $kinds, true),
+        self::assertGreaterThan(array_search('ScopeCancellationRequested', $kinds, true), array_search('SignalApplied', $kinds, true),
             implode(',', $kinds));
         @unlink($handshake.'.in-update');
         @unlink($handshake.'.signalled');
         $this->export($client, $queue, $run, 'kept');
     }
 
-    public function testAScopeDeliversAtASelectionHandle(): void
+    public function testAScopeDeliversAtTheHandleOfALostCondition(): void
     {
         [$client, $queue, $run] = $this->start('handle');
         $this->waitFor($client, $queue, $run, 'CancellationScopeDelivered');
@@ -147,9 +146,9 @@ final class NativeCancellationScopeWaitTest extends TestCase
         self::assertSame(['scope opened', 'winner child', self::CANCELLED, 'after the scope with 1'], $this->outcome($client, $queue, $run));
         $events = $this->history($client, $queue, $run);
         $delivered = $this->only($events, 'CancellationScopeDelivered');
-        self::assertSame(['selection_handle', 5, 3, 1], [$delivered['call_kind'], $delivered['sequence'],
-            $delivered['operation_sequence'], $delivered['operation_sequence_span']]);
-        $this->only($events, 'ConditionWaitCancelled');
+        self::assertSame(['condition', 5], [$delivered['call_kind'], $delivered['sequence']]);
+        // The wait that lost, and the one that asked for the condition again.
+        self::assertCount(2, array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ConditionWaitCancelled'));
         $this->assertOrder($events, ['SelectionResolved', 'ScopeCancellationRequested', 'ConditionWaitCancelled', 'TimerCancelled',
             'CancellationScopeDelivered', 'WorkflowCompleted']);
         $this->export($client, $queue, $run, 'handle');

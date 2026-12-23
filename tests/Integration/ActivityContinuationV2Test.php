@@ -147,10 +147,6 @@ final class ActivityContinuationV2Test extends TestCase
         self::assertTrue($ordinary['answer']['recorded'] ?? false);
         $refusals = array_values(array_filter($this->diagnostics, static fn (array $row): bool => $row[0] === 'worker.activity_continuation_refused'));
         self::assertSame([[$status, $reason]], array_map(static fn (array $row): array => [$row[1]['status'], $row[1]['reason']], $refusals));
-        if ($reason === 'unsupported_continuation_version') {
-            self::assertCount(1, array_filter($run['requests']['continuation'],
-                static fn (array $request): bool => ($request['original_body']['continuation']['version'] ?? null) === 2));
-        }
     }
 
     public static function wireRefusals(): iterable

@@ -172,7 +172,7 @@ final class CooperativeCancellationTest extends TestCase
             $entered = false;
             try {
                 (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                    $nested->history, [], $queue, $task);
+                    $nested->history, [], $queue, $task, cancellationScopes: false);
                 self::fail('Canonical opening admission alone must not authorize scope execution.');
             } catch (WorkflowClaimAborted $error) {
                 self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());

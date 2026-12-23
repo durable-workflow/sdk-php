@@ -1,33 +1,34 @@
 #!/usr/bin/env bash
-# Run the live tests against the development Server of a released dw.
+# Run the live tests against a Server image with a new SQLite database.
 #
-#   scripts/ci/live-tests.sh DW [phpunit arguments]
+#   scripts/ci/live-tests.sh IMAGE [phpunit arguments]
 #
-# DW is the program. Tests that need a specially prepared Server skip themselves.
+# Tests that need a specially prepared Server skip themselves.
 # With SDK_PHP_CI_IMAGE, which setup-php-container.sh sets, PHP runs in that image.
 set -euo pipefail
 
-dw="$1"; shift
-url=http://127.0.0.1:8080
+image="$1"; shift
+port="${LIVE_TESTS_PORT:-8080}"
+url="http://127.0.0.1:$port"
 work="$(mktemp -d)"
-printf 'test-token\n' > "$work/token"
-chmod 600 "$work/token"
+mkdir "$work/payloads"
 
 # SQLITE_TMPDIR: on a busy disk, SQLite's temporary files stop all writes for
 # seconds (durable-workflow/server#2102). The two history limits are the ones that
-# NativeTimeoutCleanupHistoryBudgetTest needs.
-SQLITE_TMPDIR=/dev/shm DW_WORKFLOW_TASK_TIMEOUT=10 \
-  DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 \
-  "$dw" server:start-dev --port=8080 --data-dir="$work/data" --token-file="$work/token" > "$work/server.log" 2>&1 &
-server=$!
-trap 'kill "$server" 2>/dev/null || true; tail -n 60 "$work/server.log"; rm -rf "$work"' EXIT
+# NativeTimeoutCleanupHistoryBudgetTest needs. The payload tests change stored files,
+# so the Server and the tests see them under the same path.
+server="$(docker run --detach --rm --init --memory 2g --user "$(id -u):$(id -g)" --publish "127.0.0.1:$port:8080" \
+  --tmpfs /data:mode=1777 --volume "$work/payloads:$work/payloads" \
+  --env DB_CONNECTION=sqlite --env DB_DATABASE=/data/server.sqlite --env SQLITE_TMPDIR=/dev/shm \
+  --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN=test-token --env DW_WORKFLOW_TASK_TIMEOUT=10 \
+  --env DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 --env DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 "$image")"
+trap 'docker logs --tail 60 "$server" || true; docker stop "$server" >/dev/null || true; rm -rf "$work"' EXIT
 for _ in $(seq 1 60); do
   if curl --fail --silent "$url/api/ready" > /dev/null; then break; fi
   sleep 1
 done
 curl --fail --silent --show-error "$url/api/ready" > /dev/null
 
-mkdir "$work/payloads"
 export DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT="$work/payloads"
 for name in RUNTIME SERVER SCOPED_ABANDON SCOPES SCOPE_WAITS SELECTION_PAIRS SESSION_CAPABILITIES TIMEOUT_CLEANUP; do
   export "DURABLE_WORKFLOW_${name}_URL=$url"
