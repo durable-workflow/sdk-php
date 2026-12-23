@@ -6510,6 +6510,11 @@ final class Worker
 
             return;
         }
+        if ($this->managedRun && !$applicationFailure && $this->recoversFromLostRegistration($taskFailure)) {
+            // Nothing is wrong with the task. run() registers again, and the Server hands the task out again.
+            $this->taskObservation?->outcome('aborted');
+            throw $taskFailure;
+        }
         $this->taskObservation?->outcome('failed');
         $this->handlerFailure($taskKind, $taskId, $taskFailure);
         // The handler's own exception is its outcome, even when it is a refusal

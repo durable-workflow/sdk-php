@@ -148,7 +148,6 @@ final class WorkerStaleRegistrationTest extends TestCase
         }
     }
 
-    /** @param array{string, int} $refused the request that the Server refuses, and the status */
     #[\PHPUnit\Framework\Attributes\DataProvider('requestsOfAnUnknownWorker')]
     public function testAWorkerThatTheServerNoLongerKnowsRegistersAgain(string $refused, int $status, bool $stopOnStale): void
     {
@@ -195,6 +194,56 @@ final class WorkerStaleRegistrationTest extends TestCase
         yield 'activity poll' => ['/activity-tasks/poll', 409, false];
         yield 'heartbeat' => ['/api/worker/heartbeat', 404, false];
         yield 'nobody else holds the ID, so the stop option does not apply' => ['/workflow-tasks/poll', 409, true];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('registrationRefusals')]
+    public function testAWorkflowTaskOfAnUnknownWorkerIsDroppedWithOneLine(string $route, string $reason): void
+    {
+        $registrations = 0;
+        $requests = [];
+        $lines = [];
+        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$registrations, &$requests, $route, $reason): array {
+            $requests[] = $path = (string) parse_url($uri, PHP_URL_PATH);
+            if (str_ends_with($path, '/register')) {
+                ++$registrations;
+
+                return ['registered' => true, 'heartbeat_interval_seconds' => 3600];
+            }
+            if (str_ends_with($path, '/workflow-tasks/poll') && $registrations === 1 && !in_array("/api/worker/workflow-tasks/task-1/{$route}", $requests, true)) {
+                return ['poll_status' => 'leased', 'task' => ['task_id' => 'task-1', 'workflow_id' => 'order-1', 'run_id' => 'run-1',
+                    'workflow_type' => 'order', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'payload_codec' => 'avro',
+                    'history_events' => [], 'next_history_page_token' => $route === 'history' ? 'more' : null]];
+            }
+            if (str_ends_with($path, "/workflow-tasks/task-1/{$route}")) {
+                throw new TransportException('Worker not registered.', 409, ['reason' => $reason, 'error' => 'Worker not registered.']);
+            }
+            if (str_ends_with($path, '/task-1/heartbeat')) {
+                return ['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];
+            }
+
+            return $registrations > 1 ? self::STOPPED : self::EMPTY;
+        });
+        $console = new \DurableWorkflow\ConsoleLogger(static function (string $line) use (&$lines): void { $lines[] = $line; });
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
+            clock: static fn (): float => 0.0, logger: $console);
+        $worker->registerWorkflow('order', static fn (\DurableWorkflow\Worker\WorkflowContext $context): string => 'done');
+
+        $worker->run(0);
+
+        self::assertSame(2, $registrations);
+        $aboutTheTask = array_values(preg_grep('#/task-1/#', $requests) ?: []);
+        self::assertSame("/api/worker/workflow-tasks/task-1/{$route}", end($aboutTheTask), 'Nothing more is sent about the task.');
+        self::assertCount(1, preg_grep('/WARNING|ERROR/', array_filter($lines, static fn (string $line): bool => !str_contains($line, 'stopped_by_server'))) ?: [],
+            implode("\n", $lines));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function registrationRefusals(): iterable
+    {
+        foreach (['heartbeat', 'history', 'complete'] as $route) {
+            yield "{$route} without a record of the worker" => [$route, 'worker_not_registered'];
+            yield "{$route} of an older registration" => [$route, 'stale_worker_registration'];
+        }
     }
 
     public function testAQueryPollAloneDoesNotDecideThatTheRegistrationIsStale(): void

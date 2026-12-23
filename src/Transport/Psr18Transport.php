@@ -854,7 +854,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
         // A successful status can arrive before the claim or payload is complete.
         // The managed worker retries with the original poll identity in either case.
         $incompleteResponse = ($hasPollRequestIdentity || $supervisedPayloadDownload)
-            && $timedOut && $transfer?->getResponse()?->getStatusCode() === 200;
+            && $timedOut && $transfer->getResponse()?->getStatusCode() === 200;
         $message = 'HTTP request failed: '.$exception->getMessage();
         if ($incompleteResponse) {
             $message = $hasPollRequestIdentity ? 'The worker poll response timed out before completion.'
