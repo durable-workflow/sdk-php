@@ -605,7 +605,7 @@ final class AvroJsonClientTest extends TestCase
     public function testTokensGoOnlyToTheRequestsTheContractLists(): void
     {
         $tokens = ['worker-1' => self::TOKEN];
-        foreach (['/worker/workflow-tasks/poll', '/worker/workflow-tasks/offers', '/worker/query-tasks/poll',
+        foreach (['/worker/workflow-tasks/poll', '/worker/query-tasks/poll',
             '/worker/update-validation-tasks/poll'] as $path) {
             self::assertSame(self::TOKEN, AvroJsonPayloads::withRegistrationToken('POST', $path, ['worker_id' => 'worker-1'], $tokens)['registration_token'] ?? null, $path);
         }

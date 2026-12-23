@@ -134,7 +134,7 @@ final class Worker
         'protected_signal_validation_v1', 'durable_history_replay', 'lease_registration_token', 'grouped_condition_wait_replay',
         'graceful_shutdown', 'message_streams', 'memo_upserts', 'typed_search_attributes', 'durable_selection',
         'local_activities', 'sticky_execution', 'cross_kind_poll_wake', 'sticky_history_suffix',
-        'parallel_group_policies', 'task_delivery_offers', 'cooperative_cancellation',
+        'parallel_group_policies', 'cooperative_cancellation',
         'nexus_cooperative_cancellation', 'timeout_cleanup', 'update_validation_tasks',
         'continue_as_new_target_build', 'staged_workflow_patches',
     ];
@@ -1453,7 +1453,6 @@ final class Worker
                         // Server #1477: this worker replays and presents retained activity failure causes.
                         ...($this->workflows !== [] ? [ActivityFailureCauses::READER_CAPABILITY] : []),
                         ...($groupPolicies !== [] ? [ParallelGroupPolicies::CAPABILITY] : []),
-                        ...($this->client->workerProtocolVersion === '1.20' ? [\DurableWorkflow\Worker\TaskDelivery::CAPABILITY] : []),
                         // Timeout cleanup is delivered through cooperative cancellation (server#1201).
                         ...($this->enableCooperativeCancellation
                             ? ['cooperative_cancellation', 'nexus_cooperative_cancellation', TimeoutCleanup::CAPABILITY] : []),
@@ -2173,14 +2172,6 @@ final class Worker
     /** @return array{retry: bool, retain: bool} */
     private function pollFailurePolicy(string $kind, string $requestId, ServerException $error): array
     {
-        if ($error instanceof \DurableWorkflow\Exception\TaskDeliveryUncertain) {
-            return ['retry' => true, 'retain' => true];
-        }
-        if (\DurableWorkflow\Worker\TaskDelivery::isIssuanceUnavailable($error)) {
-            // An offer request selects nothing; retry after backoff while the Server renews its window.
-            return ['retry' => true, 'retain' => false];
-        }
-
         $database = $this->isTransientDatabaseFailure($error, "poll_{$kind}_task", $requestId);
         $storage = $error->isStorageAdmissionFailure($requestId);
         $normalization = $kind === 'workflow' && PollResponse::isNormalizationPendingFailure($error, $requestId);

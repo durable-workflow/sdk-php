@@ -123,8 +123,8 @@ final class AvroJsonPayloads
     private const CONTINUATION = '~\A/worker/activity-tasks/[^/]+/continuation/complete\z~';
     private const QUERY_COMPLETE = '~\A/worker/query-tasks/[^/]+/complete\z~';
 
-    /** Requests that carry the Avro JSON registration's token (W2): polls and offers, and lease requests whose answer can carry a workflow task or history. */
-    private const RESPONSE_POLLS = '~\A/worker/(?:workflow|query|update-validation)-tasks/(?:poll|offers)\z~';
+    /** Requests that carry the Avro JSON registration's token (W2): polls, and lease requests whose answer can carry a workflow task or history. */
+    private const RESPONSE_POLLS = '~\A/worker/(?:workflow|query|update-validation)-tasks/poll\z~';
     /** The poll that carries the Avro JSON arguments registration's token. */
     private const ARGUMENT_POLL = '/worker/activity-tasks/poll';
     private const RESPONSE_LEASE_REQUESTS = '~\A/worker/(?:workflow-tasks/[^/]+/(?:history|complete)'

@@ -119,7 +119,6 @@ final class ClientContractTest extends TestCase
                     'memo_upserts',
                     'typed_search_attributes',
                     'durable_selection',
-                    'task_delivery_offers',
                 ],
                 'capability_manifest' => [
                     'local_activities' => [

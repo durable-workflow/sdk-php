@@ -111,13 +111,12 @@ final class LaravelWorkflowClientTest extends TestCase
     public function testTheLaravelClientRequestsACancellationWithCleanup(): void
     {
         $answer = (new WorkflowClientFake())->requestCancellation('invoice 1', runId: 'run-1');
-        $transport = new FakeTransport([['worker_protocol' => ['version' => '1.20',
-            'server_capabilities' => ['cooperative_cancellation' => true]]], $answer]);
+        $transport = new FakeTransport([$answer]);
         $client = new LaravelWorkflowClient(new Client('http://localhost:8080', transport: $transport), $this->configuration([]));
 
         self::assertSame($answer, $client->requestCancellation('invoice 1', 'invoice reopened', 90));
-        self::assertStringEndsWith('/workflows/invoice%201/request-cancellation', $transport->requests[1]['uri']);
-        self::assertSame(['reason' => 'invoice reopened', 'cleanup_timeout_seconds' => 90], $transport->requests[1]['body']);
+        self::assertStringEndsWith('/workflows/invoice%201/request-cancellation', $transport->requests[0]['uri']);
+        self::assertSame(['reason' => 'invoice reopened', 'cleanup_timeout_seconds' => 90], $transport->requests[0]['body']);
     }
 
     public function testAnOwnHandleWithoutTheMethodStillLoadsAndIsNamedInTheError(): void

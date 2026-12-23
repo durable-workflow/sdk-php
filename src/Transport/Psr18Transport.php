@@ -125,7 +125,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
         $status = $response->getStatusCode();
         if ($status < 200 || $status >= 300) {
             $decoded = json_decode($rawBody, true);
-            throw $this->responseFailure($status, is_array($decoded) ? $decoded : null, $rawBody, [], false, null);
+            throw TransportException::fromResponse($status, is_array($decoded) ? $decoded : null, $rawBody);
         }
 
         return $rawBody;
@@ -328,15 +328,12 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
                 // The transport inflates the body itself, within its size limit.
                 $request = $request->withHeader('Accept-Encoding', 'gzip');
             }
-            $acceptance = PollTransport::taskKind($method, $uri) !== null
-                && str_ends_with((string) parse_url($uri, PHP_URL_PATH), '/offers')
-                && is_string($body['task_offer_token'] ?? null) && $body['task_offer_token'] !== '';
-            $send = function (RequestInterface $request, ?array $captured) use ($timeoutSeconds, $controlTimeout, $poll, $hasPollRequestIdentity, $acceptance): ?array {
+            $send = function (RequestInterface $request, ?array $captured) use ($timeoutSeconds, $controlTimeout, $poll, $hasPollRequestIdentity): ?array {
                 $response = $this->sendRequest($request, timeoutSeconds: $timeoutSeconds ?? $controlTimeout, controlTimeout: $controlTimeout,
                     hasPollRequestIdentity: $hasPollRequestIdentity);
                 $this->responseStatus = $response->getStatusCode();
 
-                return $this->decodeJsonResponse($response, $poll, $captured, $acceptance);
+                return $this->decodeJsonResponse($response, $poll, $captured);
             };
             if ($control) {
                 return $send($request, null);
@@ -349,7 +346,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
                 // The answer named capabilities this worker does not hold.
                 // Forget the held pair; the next request asks for a tagged copy.
                 $this->capabilitiesDigest->forget();
-                if (!$acceptance && PollTransport::taskKind($method, $uri) !== null) {
+                if (PollTransport::taskKind($method, $uri) !== null) {
                     // A task poll is safe to repeat: ask again without the header.
                     return $send($request->withoutHeader(ServerCapabilitiesDigest::HEADER), [null, null]);
                 }
@@ -397,7 +394,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
      * @param array{0: ?string, 1: array<string, mixed>|null}|null $captured The digest pair a worker request was sent with.
      * @return array<string, mixed>|list<mixed>|null
      */
-    private function decodeJsonResponse(ResponseInterface $response, bool $poll = false, ?array $captured = null, bool $acceptance = false): ?array
+    private function decodeJsonResponse(ResponseInterface $response, bool $poll = false, ?array $captured = null): ?array
     {
         $rawBody = (string) $response->getBody();
         if (str_starts_with($rawBody, "\x1f\x8b") && function_exists('inflate_init')
@@ -409,9 +406,8 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
         $status = $response->getStatusCode();
         $mediaType = strtolower(trim(explode(';', $response->getHeaderLine('Content-Type'), 2)[0]));
         $framed = $poll && $mediaType === PollTransport::MEDIA_TYPE;
-        $proof = $acceptance ? TaskDeliveryRefusal::fromJson($status, $rawBody, $framed) : null;
         if ($framed) {
-            return $this->decodePollResponse($rawBody, $status, $captured, $acceptance, $proof);
+            return $this->decodePollResponse($rawBody, $status, $captured);
         }
         if ($status < 200 || $status >= 300) {
             // An upstream proxy can return HTML or an empty body. Preserve
@@ -424,7 +420,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             $retryAfter = trim($response->getHeaderLine('Retry-After'));
             $headers = $retryAfter !== '' && strlen($retryAfter) <= 64 && preg_match('/[\r\n]/', $retryAfter) !== 1
                 ? ['retry-after' => $retryAfter] : [];
-            throw $this->responseFailure($status, is_array($decoded) ? $decoded : null, $rawBody, $headers, $acceptance, $proof);
+            throw TransportException::fromResponse($status, is_array($decoded) ? $decoded : null, $rawBody, $headers);
         }
 
         $decoded = $rawBody === '' ? null : json_decode($rawBody, true, 512, JSON_THROW_ON_ERROR);
@@ -442,12 +438,12 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
      * @param array{0: ?string, 1: array<string, mixed>|null}|null $captured
      * @return array<string, mixed>
      */
-    private function decodePollResponse(string $rawBody, int $status, ?array $captured, bool $acceptance, ?TaskDeliveryRefusal $proof): array
+    private function decodePollResponse(string $rawBody, int $status, ?array $captured): array
     {
         $frame = PollTransport::decode($rawBody, $status);
         $this->restoreReportedCapabilities($frame['body'], $captured, $frame['status']);
         if ($frame['status'] >= 300) {
-            throw $this->responseFailure($frame['status'], $frame['body'], $rawBody, $frame['headers'], $acceptance, $proof);
+            throw TransportException::fromResponse($frame['status'], $frame['body'], $rawBody, $frame['headers']);
         }
 
         return $frame['body'];
@@ -473,17 +469,6 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             $this->capabilitiesDigest->forget();
             unset($body['server_capabilities']);
         }
-    }
-
-    /**
-     * @param array<string, mixed>|list<mixed>|null $body
-     * @param array<string, string> $headers
-     */
-    private function responseFailure(int $status, ?array $body, string $raw, array $headers, bool $acceptance, ?TaskDeliveryRefusal $proof): TransportException
-    {
-        return $acceptance
-            ? new TransportException('Task acceptance is not confirmed.', $status, $body, headers: $headers, taskDeliveryRefusal: $proof)
-            : TransportException::fromResponse($status, $body, $raw, $headers);
     }
 
     /**
