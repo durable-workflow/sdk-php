@@ -31,6 +31,12 @@ ACTIVITY_OPTIONS = (
     "queue", "local_activity", "retry_policy", "cancellation_policy", "start_to_close_timeout",
     "schedule_to_start_timeout", "schedule_to_close_timeout", "heartbeat_timeout",
 )
+# What Server 3.77.0 records for an activity that names no retry policy. Older Servers record nothing.
+DEFAULT_RETRY_POLICY = {
+    "snapshot_version": 1, "max_attempts": None, "backoff_seconds": [1, 2, 4, 8, 16, 32, 64, 100],
+    "non_retryable_error_types": [], "start_to_close_timeout": None, "schedule_to_start_timeout": None,
+    "schedule_to_close_timeout": None, "heartbeat_timeout": None,
+}
 
 
 @dataclass(frozen=True)
@@ -359,14 +365,18 @@ def decision_record(export, binary, env):
 
 
 def authored(record):
-    """What the workflow decided, in its order: two Servers place the same decisions at different events."""
+    """What the workflow decided, in its order, without what depends on the Server: the decisions' place in history,
+    a wait's own fields and the default retry policy."""
+    def decided(command):
+        chosen = command["authored"].get("options", {})
+        if command["command_type"] == "open_condition_wait":
+            chosen = options(chosen, ("timeout_seconds",))
+        elif command["command_type"] == "schedule_activity" and chosen.get("retry_policy") == DEFAULT_RETRY_POLICY:
+            chosen = {name: value for name, value in chosen.items() if name != "retry_policy"}
+        return {**command, "authored": {**command["authored"], "options": chosen}}
+
     return {
-        "commands": [
-            {**command, "authored": {**command["authored"], **({"options": options(
-                command["authored"]["options"], ("timeout_seconds",),
-            )} if command["command_type"] == "open_condition_wait" else {})}}
-            for decision in record["decisions"] for command in decision["commands"]
-        ],
+        "commands": [decided(command) for decision in record["decisions"] for command in decision["commands"]],
         "terminal": record["terminal"],
     }
 

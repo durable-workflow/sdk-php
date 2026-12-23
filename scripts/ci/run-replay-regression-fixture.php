@@ -603,6 +603,7 @@ final class ReplayRegressionConsumer
             'golden.limited-condition-race',
             'golden.lost-race-condition',
             'golden.race-then-scope',
+            'golden.recorded-waits',
             'golden.reopened-scope-wait',
             'golden.step-cancellation',
             'golden.native-selection-pair',

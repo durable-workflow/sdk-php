@@ -103,6 +103,14 @@ class QualificationTest(unittest.TestCase):
         self.assertEqual(run.authored(record(4, condition_wait_occurrence_id="0")), run.authored(record(9)))
         self.assertNotEqual(run.authored(record(4, timeout_seconds=1)), run.authored(record(4)))
 
+    def test_only_the_servers_default_retry_policy_is_no_decision(self):
+        def record(**chosen):
+            return {"terminal": None, "decisions": [{"commands": [{"sequence": 1, "command_type": "schedule_activity",
+                "authored": {"activity_type": "a", "arguments": None, "options": {"queue": "q", **chosen}}}]}]}
+
+        self.assertEqual(run.authored(record()), run.authored(record(retry_policy=run.DEFAULT_RETRY_POLICY)))
+        self.assertNotEqual(run.authored(record()), run.authored(record(retry_policy={**run.DEFAULT_RETRY_POLICY, "max_attempts": 3})))
+
     def test_worker_and_offline_replay_use_neutral_container_paths(self):
         consumer = run.Consumer(Path("/home/build/package/vendor/autoload.php"), "sha256:" + "a" * 64)
         environment = {
