@@ -371,6 +371,7 @@ def authored(record):
         chosen = command["authored"].get("options", {})
         if command["command_type"] == "open_condition_wait":
             chosen = options(chosen, ("timeout_seconds",))
+        # Server 3.77.0 writes down its default retry policy where 3.76.0 wrote nothing. The workflow decided nothing else.
         elif command["command_type"] == "schedule_activity" and chosen.get("retry_policy") == DEFAULT_RETRY_POLICY:
             chosen = {name: value for name, value in chosen.items() if name != "retry_policy"}
         return {**command, "authored": {**command["authored"], "options": chosen}}
