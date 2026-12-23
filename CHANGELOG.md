@@ -6,6 +6,18 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Exported history files with an empty map are accepted. The SDK refused them with "Portable history checksum
+  verification failed", although nobody had changed them.
+  - **Who is affected:** anyone who replays an exported history with `Replayer::replayPortableHistory()`. It happens
+    with the files of every Server from 3.0 to 3.76.0, if they hold an empty map (`{}`), for example in an argument
+    or in a memo.
+  - **Why:** those Servers compute the checksum over a form of the file in which an empty map is `[]`. The SDK accepts
+    the checksum over that form and over the file as it is, which is what Server 3.77.0 uses. A changed file still
+    fails.
+  - **What to do:** update the SDK and use the same file again. It needs no new export.
+
 ## [3.69.1] - 2026-12-23
 
 **A condition's time limit in `select()` or `all()` no longer starts again with every signal.**

@@ -69,8 +69,10 @@ final class PortableReplayHistory
         $integrity = $envelope->integrity;
         unset($envelope->integrity);
         try {
-            $canonical = json_encode(self::ordered($envelope),
-                JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+            $canonical = self::canonical(self::ordered($envelope));
+            if (hash('sha256', $canonical) !== ($integrity->checksum ?? null)) {
+                $canonical = self::canonical(self::orderedArrays($envelope));
+            }
         } catch (JsonException $error) {
             throw new UnexpectedValueException('Could not canonicalize portable history.', previous: $error);
         }
@@ -206,6 +208,28 @@ final class PortableReplayHistory
         }
 
         return $value;
+    }
+
+    private static function canonical(mixed $value): string
+    {
+        return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * The form that Servers 3.0 to 3.76 compute the checksum over: each object is an array, so an empty one is a
+     * list, although the file says {}.
+     */
+    private static function orderedArrays(mixed $value): mixed
+    {
+        $value = $value instanceof stdClass ? get_object_vars($value) : $value;
+        if (!is_array($value)) {
+            return $value;
+        }
+        if (!array_is_list($value)) {
+            ksort($value, SORT_STRING);
+        }
+
+        return array_map(self::orderedArrays(...), $value);
     }
 
     private static function ordered(mixed $value): mixed
