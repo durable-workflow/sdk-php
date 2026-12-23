@@ -19,6 +19,7 @@ use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\DurableOperationCancelled;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\PayloadProtectionException;
+use DurableWorkflow\Exception\StepNeverStarted;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
@@ -107,6 +108,9 @@ final class Replayer
 
     /** @var list<array{level: mixed, message: string, context: array<array-key, mixed>, progress: string}> */
     private array $workflowLogRecords = [];
+
+    /** @var list<string> */
+    private array $stepsNotStarted = [];
 
     /** @var (Closure(): string)|null the current replay's durable progress */
     private ?Closure $durableProgress = null;
@@ -371,6 +375,7 @@ final class Replayer
         if ($allowScopedPreparedLocalActivities && (!$prepareLocalActivities || !$prepareCancellationScopeDelivery)) {
             throw new LogicException('Scoped local callbacks require prepared admission and canonical scope delivery.');
         }
+        $this->stepsNotStarted = [];
         $this->workflowLogRecords = [];
         $this->durableProgress = null;
         $this->lastSuspended = null;
@@ -545,7 +550,7 @@ final class Replayer
         try {
             $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke($execution->start(...)));
         } catch (Throwable $failure) {
-            throw self::historyPayloadFault($context) ?? $failure;
+            throw self::historyPayloadFault($context) ?? $this->forgottenStepBehind($failure, $execution, $context, $history) ?? $failure;
         }
         $cancellationConsumed = false;
         $consumedScopeDeliveries = [];
@@ -1200,6 +1205,7 @@ final class Replayer
                         throw new NonDeterministicWorkflow('A completed workflow cannot replay as a continuation.',
                             $nextSequence, reason: 'continue_as_new_target_changed');
                     }
+                    $this->assertNoForgottenSteps($context, $history);
                     if (($encodingFailure = $this->appendWorkflowCommand(
                         $commands,
                         $suspended,
@@ -1410,6 +1416,8 @@ final class Replayer
                                 && is_string($activityId)
                                 && $activityId !== ''
                             ) {
+                                $this->forgottenStepBehind($failure, $execution, $context, $history);
+
                                 return $this->result($commands, $context, $failure, $step['sequence'], $activityId);
                             }
 
@@ -1455,6 +1463,10 @@ final class Replayer
                             $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->localResult);
                         }
                     } catch (Throwable $failure) {
+                        if ($this->forgottenStepBehind($failure, $execution, $context, $history) !== null) {
+                            throw $failure;
+                        }
+
                         return $this->result($commands, $context, $failure);
                     }
                     continue;
@@ -1480,6 +1492,11 @@ final class Replayer
                 return $this->result($commands, $context);
             }
         } catch (CodecException $failure) {
+            $forgotten = $this->forgottenStepBehind($failure, $execution, $context, $history);
+            if ($forgotten !== null) {
+                throw $forgotten;
+            }
+
             return $this->payloadEncodingFailure($commands, $context, $failure);
         } catch (NonDeterministicWorkflow $mismatch) {
             $source = WorkflowFiberSuspension::workflowSource($execution);
@@ -1489,7 +1506,7 @@ final class Replayer
 
             throw self::historyPayloadFault($context) ?? $mismatch;
         } catch (Throwable $failure) {
-            throw self::historyPayloadFault($context) ?? $failure;
+            throw self::historyPayloadFault($context) ?? $this->forgottenStepBehind($failure, $execution, $context, $history) ?? $failure;
         }
         // Workflow code that caught the fault and then ended early must not look like a history mismatch.
         $fault = self::historyPayloadFault($context);
@@ -1521,10 +1538,7 @@ final class Replayer
         if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
             return $encodingFailure;
         }
-        if (!$completedHistory) {
-            // A run that already completed this way still replays.
-            $context?->assertNoForgottenSteps();
-        }
+        $this->assertNoForgottenSteps($context, $history);
         $result = $execution->getReturn();
         if ($result instanceof \Generator) {
             throw new LogicException(
@@ -1536,6 +1550,59 @@ final class Replayer
         }
 
         return $this->result($commands, $context);
+    }
+
+    /** @param list<array<string, mixed>> $history */
+    private function assertNoForgottenSteps(?WorkflowContext $context, array $history): void
+    {
+        $forgotten = self::endedInHistory($history) ? null : $context?->forgottenSteps();
+        if ($forgotten !== null) {
+            throw $forgotten;
+        }
+    }
+
+    /**
+     * Code that uses a prepared step as if it were the result gets an `Error`, or a value that can't be encoded. That
+     * would fail the run for good, so the forgotten step fails the workflow task instead, and the run can go on with
+     * corrected code. Any other exception stays the result: a workflow may prepare a step and then fail before it
+     * starts the step, for example because an activity failed. The worker logs the step that didn't start.
+     *
+     * @param Fiber<mixed, mixed, mixed, mixed> $execution
+     * @param list<array<string, mixed>> $history
+     */
+    private function forgottenStepBehind(Throwable $failure, Fiber $execution, ?WorkflowContext $context, array $history): ?StepNeverStarted
+    {
+        $forgotten = $execution->isTerminated() && !self::endedInHistory($history) ? $context?->forgottenSteps($failure) : null;
+        if ($failure instanceof \Error
+            || ($failure instanceof CodecException && str_starts_with($failure->getMessage(), 'avro_value_encode_failed'))) {
+            return $forgotten;
+        }
+        $this->stepsNotStarted = $forgotten->steps ?? [];
+
+        return null;
+    }
+
+    /**
+     * @internal The steps that the last replay's workflow had prepared and not started when it threw its exception.
+     *
+     * @return list<string>
+     */
+    public function takeStepsNotStarted(): array
+    {
+        [$steps, $this->stepsNotStarted] = [$this->stepsNotStarted, []];
+
+        return $steps;
+    }
+
+    /**
+     * A run that already ended with a forgotten step still replays.
+     *
+     * @param list<array<string, mixed>> $history
+     */
+    private static function endedInHistory(array $history): bool
+    {
+        return array_intersect(['WorkflowCompleted', 'WorkflowFailed', 'WorkflowCancelled', 'WorkflowContinuedAsNew'],
+            array_map(static fn (array $event): mixed => $event['event_type'] ?? $event['type'] ?? null, $history)) !== [];
     }
 
     /**

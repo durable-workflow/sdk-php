@@ -3272,7 +3272,7 @@ final class Worker
                                 throw $replay->terminalFailure;
                             }
                             if ($replay->terminalFailure instanceof Throwable) {
-                                $this->handlerFailure('workflow', $workflowType, $replay->terminalFailure);
+                                $this->workflowEndedWithError($workflowType, $replay->terminalFailure);
                                 $commands[] = $this->workflowFailureCommand(
                                     $replay->terminalFailure,
                                     $replay->failedActivitySequence,
@@ -3288,7 +3288,7 @@ final class Worker
                             if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
                                 throw $exception;
                             }
-                            $this->handlerFailure('workflow', $workflowType, $exception);
+                            $this->workflowEndedWithError($workflowType, $exception);
                             $commands = [$this->workflowFailureCommand($exception,
                                 runId: is_string($task['run_id'] ?? null) ? $task['run_id'] : null)];
                         }
@@ -8371,6 +8371,16 @@ final class Worker
             $contract,
             "Make the first handler parameter {$contextClass}.",
         );
+    }
+
+    private function workflowEndedWithError(string $workflowType, Throwable $exception): void
+    {
+        $this->handlerFailure('workflow', $workflowType, $exception);
+        $steps = $this->replayer->takeStepsNotStarted();
+        if ($steps !== []) {
+            $this->diagnostic('worker.steps_not_started', ['worker_id' => $this->workerId, 'handler' => $workflowType, 'steps' => $steps]
+                + ($this->currentTask === [] ? [] : $this->taskContext('workflow', $this->currentTask)), 'warning');
+        }
     }
 
     private function handlerFailure(string $kind, string $identity, Throwable $exception, ?string $message = null): void

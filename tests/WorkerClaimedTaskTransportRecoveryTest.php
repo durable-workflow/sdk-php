@@ -25,7 +25,13 @@ final class WorkerClaimedTaskTransportRecoveryTest extends TestCase
                 $now = 0.0;
                 $worker = new Worker(new Client($url), 'orders', workerId: 'worker-1',
                     clock: static function () use (&$now): float { return $now; },
-                    sleeper: static function (int $us) use (&$now): void { $now += $us / 1_000_000; },
+                    sleeper: static function (int $us) use (&$now): void {
+                        $now += $us / 1_000_000;
+                        // Real time doesn't pass here, so without its test server the worker would retry forever.
+                        if ($now > 60) {
+                            throw new \LogicException('The test server is gone.');
+                        }
+                    },
                     diagnosticListener: static function (string $event) use (&$events): void { $events[] = $event; });
                 $worker->registerWorkflow('test.workflow', static function (WorkflowContext $context) use (&$calls): string {
                     ++$calls;

@@ -124,6 +124,11 @@ final class ConsoleLogger extends AbstractLogger
                     : 'workflow "'.self::text($context['workflow_type'] ?? '').'"';
 
                 return "The worker couldn't finish a task of {$of}: ".($error ?? 'unknown error').' The Server hands it out again.'.$this->ids($context);
+            case 'worker.steps_not_started':
+                $steps = is_array($context['steps'] ?? null) ? implode(', ', array_map(self::text(...), $context['steps'])) : '';
+
+                return 'Workflow "'.self::text($context['handler'] ?? '')."\" ended with that error before it started what it had prepared: {$steps}."
+                    .' If your code never starts it, await it with all() or select().'.$this->ids($context);
             case 'worker.limit_reached':
                 return 'The worker reached its limit '.self::text($context['limit'] ?? '').' and stops.';
             case 'worker.retrying':

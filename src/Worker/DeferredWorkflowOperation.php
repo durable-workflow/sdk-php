@@ -11,17 +11,17 @@ namespace DurableWorkflow\Worker;
  */
 final class DeferredWorkflowOperation
 {
+    private bool $cancelled = false;
+
     /** @internal */
     public function __construct(public readonly WorkflowCommand $command)
     {
     }
 
-    private bool $cancelled = false;
-
     /**
      * Leave this step out on purpose. It never starts, and the history records nothing.
      *
-     * Without this, a workflow that returns before the step was started fails its workflow task with
+     * Without this, a workflow that ends before the step was started fails its workflow task with
      * {@see \DurableWorkflow\Exception\StepNeverStarted}, because the step was probably forgotten.
      */
     public function cancel(): void

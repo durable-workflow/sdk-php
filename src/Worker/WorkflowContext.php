@@ -26,6 +26,7 @@ use Closure;
 use DateTimeImmutable;
 use Fiber;
 use LogicException;
+use Throwable;
 use WeakReference;
 
 /** Straight-line deterministic operations available while a workflow Fiber is replayed. */
@@ -1741,17 +1742,18 @@ final class WorkflowContext
     }
 
     /**
-     * @internal The workflow returned: a step that it prepared and never started would be lost without a word.
+     * @internal The workflow ended: a step that it prepared and never started would be lost without a word.
      * A cancellation can end a workflow between the two, so a cancelled run or scope forgets nothing.
      */
-    public function assertNoForgottenSteps(): void
+    public function forgottenSteps(?Throwable $thrown = null): ?StepNeverStarted
     {
-        $forgotten = $this->deliveredCancellationRequestId !== null ? [] : array_filter($this->unusedSteps,
-            fn (array $step): bool => !$step[0]->isCancelled()
-                && !isset($this->deliveredScopeCancellations[$step[0]->command->attributes['cancellation_scope_id'] ?? 'root']));
-        if ($forgotten !== []) {
-            throw new StepNeverStarted(array_map(self::describeStep(...), array_values($forgotten)));
+        if ($this->cancellationRequested || $this->deliveredCancellationRequestId !== null) {
+            return null;
         }
+        $forgotten = array_filter($this->unusedSteps, fn (array $step): bool => !$step[0]->isCancelled()
+            && !isset($this->deliveredScopeCancellations[$step[0]->command->attributes['cancellation_scope_id'] ?? 'root']));
+
+        return $forgotten === [] ? null : new StepNeverStarted(array_map(self::describeStep(...), array_values($forgotten)), $thrown);
     }
 
     /** @param array{DeferredWorkflowOperation, array{function?: string, file?: string, line?: int}} $step */
