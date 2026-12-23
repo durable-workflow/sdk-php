@@ -302,7 +302,7 @@ for (const reference of Object.values(quickstartContract.sources)) {
   execFileSync('php', ['-l', source], {stdio: 'pipe'});
 }
 
-const socialCard = fs.readFileSync(path.join(siteDirectory, 'assets/social-card.png'));
+const socialCard = fs.readFileSync(path.join(siteDirectory, 'assets/php-share.png'));
 assert(socialCard.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), 'Social share image must be a valid PNG.');
 assert.equal(socialCard.readUInt32BE(16), 1200, 'Social share image must be 1200 pixels wide.');
 assert.equal(socialCard.readUInt32BE(20), 630, 'Social share image must be 630 pixels high.');
