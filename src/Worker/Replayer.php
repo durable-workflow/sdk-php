@@ -883,9 +883,9 @@ final class Replayer
                                 ...$metadata,
                                 'parallel_group_path' => $path,
                             ]);
-                            if ($suspended->mode === 'select' && $command->type === 'open_condition_wait'
-                                && $authorOrderedConditions) {
-                                $command = $this->anchorNewConditionChain($command, true);
+                            if ($command->type === 'open_condition_wait') {
+                                $command = $this->anchorNewConditionChain($command,
+                                    $authorOrderedConditions && $suspended->mode === 'select');
                             }
                             if (($encodingFailure = $this->appendWorkflowCommand(
                                 $commands,
@@ -957,7 +957,11 @@ final class Replayer
                                 }
 
                                 $metadata = $path[array_key_last($path)] ?? [];
-                                // Grouped reopens keep the authored timeout and group position.
+                                if (($step['deadline_policy'] ?? null) !== null) {
+                                    // The Server keeps the first open's deadline. Without one, as in a group
+                                    // that 3.69.0 opened, it accepts only the authored time.
+                                    $command = $this->conditionReopen($command, $step, $history, $task);
+                                }
                                 $command = $command->withAttributes([
                                     ...$metadata,
                                     'parallel_group_path' => $path,
@@ -2654,17 +2658,16 @@ final class Replayer
     }
 
     /**
-     * A new top-level chain opts in only when the Server advertises the
-     * capability and the call has an occurrence id and a timeout. The budget is
-     * the authored timeout; timeout_seconds stays the replay input (#269).
-     * Grouped waits keep their authored per-open timeout.
+     * A new chain opts in only when the Server advertises the capability and
+     * the call has an occurrence id and a timeout. The budget is the authored
+     * timeout; timeout_seconds stays the replay input (#269). This holds for a
+     * member of all() or select() too (#873).
      */
     private function anchorNewConditionChain(WorkflowCommand $command, bool $authorOrderedConditions): WorkflowCommand
     {
         $timeout = $command->attributes['timeout_seconds'] ?? null;
         if (!$this->conditionOccurrenceDeadline || !is_int($timeout)
-            || !is_string($command->attributes['condition_wait_occurrence_id'] ?? null)
-            || (!$authorOrderedConditions && array_key_exists('parallel_group_path', $command->attributes))) {
+            || !is_string($command->attributes['condition_wait_occurrence_id'] ?? null)) {
             return $command;
         }
 

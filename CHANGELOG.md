@@ -6,8 +6,21 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.69.1] - 2026-12-23
+
+**A condition's time limit in `select()` or `all()` no longer starts again with every signal.**
+
+- **Who is affected:** workflows that call `deferCondition()` with a time limit in `select()` or `all()`, and
+  get a signal that leaves the condition false. A limit of two days started again with each such signal, so
+  the wait could go on for much longer, or never end. `waitCondition()` on its own always kept its limit.
+- **What happens now:** the limit counts from the moment the wait began, whatever arrives.
+- **Runs that are open during the upgrade** go on. A wait that 3.69.0 opened keeps the old behavior until it ends.
+- **Update all workers of a task queue together.** A worker with 3.69.0 can't continue a wait that 3.69.1 opened. It
+  logs `condition_wait_occurrence_mismatch`, and the run waits for a worker with 3.69.1.
+
 ### Fixed
 
+- A condition in `select()` or `all()` keeps its time limit after a signal that leaves it false (#873).
 - The worker asks for the delivery of a run's cancellation also when a signal has left every condition of an
   `all()`, or the condition behind an `await()`, false. Until now it waited without a word (#865). The Server
   refuses this delivery, so for now, use the way in the guide "Let a cancelled workflow clean up".
@@ -3920,7 +3933,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.69.0...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.69.1...HEAD
+[3.69.1]: https://github.com/durable-workflow/sdk-php/compare/3.69.0...3.69.1
 [3.69.0]: https://github.com/durable-workflow/sdk-php/compare/3.68.0...3.69.0
 [3.68.0]: https://github.com/durable-workflow/sdk-php/compare/3.67.1...3.68.0
 [3.67.1]: https://github.com/durable-workflow/sdk-php/compare/3.67.0...3.67.1

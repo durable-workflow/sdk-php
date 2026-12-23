@@ -209,26 +209,82 @@ final class ConditionWaitOccurrenceDeadlineTest extends TestCase
         ]);
     }
 
-    /** Grouped condition waits keep their authored timeout without the policy until grouped reopens are qualified (#278). */
-    public function testGroupedWaitsDoNotOptIn(): void
+    /** A condition in all() or select() keeps its deadline like one that stands alone (#873). */
+    #[DataProvider('groupModes')]
+    public function testAGroupedWaitKeepsItsDeadlineAfterAFalseWake(string $mode): void
+    {
+        [$first] = $this->replayGroup($mode, []);
+        self::assertSame(['open_condition_wait', 30, 'occurrence', 30], [$first['type'], $first['timeout_seconds'] ?? null,
+            $first['deadline_policy'] ?? null, $first['condition_wait_timeout_budget_seconds'] ?? null]);
+
+        [$again] = $this->replayGroup($mode, [$first]);
+        self::assertSame(['open_condition_wait', 18, 'occurrence', 30], [$again['type'], $again['timeout_seconds'] ?? null,
+            $again['deadline_policy'] ?? null, $again['condition_wait_timeout_budget_seconds'] ?? null]);
+        self::assertSame([$first['parallel_group_path'], $first['condition_wait_occurrence_id']],
+            [$again['parallel_group_path'], $again['condition_wait_occurrence_id']]);
+
+        // The second false wake still counts from the first open.
+        [$third] = $this->replayGroup($mode, [$first, $again]);
+        self::assertSame([6, 30], [$third['timeout_seconds'], $third['condition_wait_timeout_budget_seconds']]);
+    }
+
+    /** The Server accepts only the full time for a group's wait that an earlier release opened. */
+    #[DataProvider('groupModes')]
+    public function testAGroupedWaitOfAnEarlierReleaseOpensAgainAsRecorded(string $mode): void
+    {
+        [$first] = $this->replayGroup($mode, []);
+        unset($first['deadline_policy'], $first['condition_wait_timeout_budget_seconds']);
+        [$again] = $this->replayGroup($mode, [$first]);
+        self::assertSame(30, $again['timeout_seconds']);
+        self::assertArrayNotHasKey('deadline_policy', $again);
+        self::assertArrayNotHasKey('condition_wait_timeout_budget_seconds', $again);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function groupModes(): iterable
+    {
+        yield 'all()' => ['all'];
+        yield 'select()' => ['select'];
+    }
+
+    /**
+     * The commands of a group of a condition and a timer after the given opens,
+     * each ended by a signal 12 seconds after the one before.
+     *
+     * @param list<array<string, mixed>> $opens
+     * @return list<array<string, mixed>>
+     */
+    private function replayGroup(string $mode, array $opens): array
     {
         $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): array {
-            return $context->all([
-                $context->deferCondition(static fn (): bool => false, key: 'a', timeout: 30),
-                $context->deferCondition(static fn (): bool => false, key: 'b', timeout: 40),
-            ]);
+        $workflow = static function (WorkflowContext $context) use ($mode): mixed {
+            $members = ['approved' => $context->deferCondition(static fn (): bool => false, key: 'approved', timeout: 30),
+                'late' => $context->deferTimer(60)];
+
+            return $mode === 'all' ? $context->all($members) : $context->select($members);
         };
+        $history = [];
+        $timer = $opens === [] ? null : $this->replayGroup($mode, [])[1];
+        foreach ($opens as $index => $open) {
+            $at = static fn (int $seconds): string => sprintf('2026-11-04T02:36:%02d.000000+00:00', $seconds);
+            // The timer is step 2, so later opens follow it.
+            $sequence = $index === 0 ? 1 : $index + 2;
+            $wait = ['sequence' => $sequence, 'condition_wait_id' => "wait-{$index}"];
+            $history[] = ['ConditionWaitOpened', $at($index * 12), [...$open, ...$wait]];
+            if ($index === 0) {
+                $history[] = ['TimerScheduled', $at(0), [...$timer, 'sequence' => 2, 'timer_id' => 'timer']];
+            }
+            $history[] = ['SignalReceived', $at(($index + 1) * 12), ['signal_name' => 'reject', 'arguments' => ['no'], 'signal_id' => "signal-{$index}"]];
+            $history[] = ['ConditionWaitSatisfied', $at(($index + 1) * 12), [...$open, ...$wait, 'condition_wait_reopened' => true]];
+        }
+        if ($opens !== []) {
+            // Only the last one is still to be opened again.
+            array_pop($history);
+        }
         $replayer = new Replayer($codec);
         $replayer->useConditionOccurrenceDeadline(true);
-        $commands = $replayer->replay($workflow, [], [], 'php-workers')->commands;
 
-        self::assertCount(2, $commands);
-        foreach ($commands as $command) {
-            self::assertSame('open_condition_wait', $command['type']);
-            self::assertArrayHasKey('parallel_group_path', $command);
-            self::assertArrayNotHasKey('deadline_policy', $command);
-        }
+        return $replayer->replay($workflow, self::history($codec, $history), [], 'php-workers')->commands;
     }
 
     /**
