@@ -46,6 +46,8 @@ If you did the [first workflow](/getting-started/first-workflow/) in plain PHP, 
 Add the second line to `config/bundles.php`. In a new project, the file then looks like this:
 
 ```php
+<?php
+
 // config/bundles.php
 return [
     Symfony\Bundle\FrameworkBundle\FrameworkBundle::class => ['all' => true],

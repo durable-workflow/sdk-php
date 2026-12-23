@@ -97,10 +97,10 @@ class Reader:
 
     def save(self, code):
         name = re.search(r"^namespace (App[\\\w]*);.*?^final class (\w+)", code, re.S | re.M)
-        named = re.match(r"(?://|#) (config/[\w/]+\.(php|yaml))\n", code)
+        named = re.match(r"(?:<\?php\n\n)?(?://|#) (config/[\w/]+\.(?:php|yaml))\n", code)
         if named:
             path = self.directory / named[1]
-            path.write_text("<?php\n\n" + code if named[2] == "php" else code)
+            path.write_text(code)
             self.say(f"saved {named[1]}")
         elif name:
             source = "app" if (self.directory / "artisan").exists() else "src"
