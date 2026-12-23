@@ -40,6 +40,8 @@ project follows [Semantic Versioning](https://semver.org/).
   up to 5 times (#863).
 - The console no longer says that a workflow failed when only the connection was lost. When a workflow
   task fails, it names the workflow's type instead of the task's ID.
+- A worker that stops without an answer to a finished activity's result no longer claims that the attempt
+  failed. The Server may have recorded the result.
 
 ## [3.68.0] - 2026-12-23
 

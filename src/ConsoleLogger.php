@@ -115,10 +115,10 @@ final class ConsoleLogger extends AbstractLogger
             case 'worker.outcome_unpublished':
                 $activity = self::text($context['activity_type'] ?? '');
                 $what = $activity === '' ? 'A workflow task' : "Activity \"{$activity}\"";
-                $next = ($context['task_kind'] ?? null) === 'workflow' ? 'A worker gets the workflow task again'.($activity === '' ? '.' : ', and the activity runs again.')
-                    : 'The Server counts the attempt as failed, and the retry policy decides whether the activity runs again.';
+                $next = ($context['task_kind'] ?? null) === 'workflow' ? 'If it didn\'t arrive, a worker gets the workflow task again'.($activity === '' ? '.' : ', and the activity runs again.')
+                    : 'If it didn\'t arrive, the Server counts the attempt as failed, and the retry policy decides whether the activity runs again.';
 
-                return "{$what} finished, but its result couldn't be sent: ".($error ?? 'unknown error')." {$next}".$this->ids($context);
+                return "{$what} finished, but the Server didn't confirm its result: ".($error ?? 'unknown error')." {$next}".$this->ids($context);
             case 'worker.task_unfinished':
                 $of = isset($context['activity_type']) ? 'activity "'.self::text($context['activity_type']).'"'
                     : 'workflow "'.self::text($context['workflow_type'] ?? '').'"';

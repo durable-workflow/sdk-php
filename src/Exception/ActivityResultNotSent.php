@@ -22,9 +22,9 @@ final class ActivityResultNotSent extends DurableWorkflowException
         Throwable $previous,
     ) {
         $workflow = $workflowId === '' ? '' : " of workflow \"{$workflowId}\"";
-        parent::__construct("The worker stopped before it could send the result of ".($local ? 'local ' : '')."activity \"{$activityType}\"{$workflow}"
-            .($local ? '. Another worker repeats the workflow task, and the activity runs again.'
-                : ", attempt {$attempt}. The Server counts the attempt as failed, and the retry policy decides whether the activity runs again.")
+        parent::__construct("The worker stopped before the Server confirmed the result of ".($local ? 'local ' : '')."activity \"{$activityType}\"{$workflow}"
+            .($local ? '. If it didn't arrive, another worker repeats the workflow task, and the activity runs again.'
+                : ", attempt {$attempt}. If it didn't arrive, the Server counts the attempt as failed, and the retry policy decides whether the activity runs again.")
             .' Last failure: '.$previous->getMessage(), previous: $previous);
     }
 }
