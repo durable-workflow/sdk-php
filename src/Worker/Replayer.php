@@ -593,6 +593,21 @@ final class Replayer
                 if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
                     return $encodingFailure;
                 }
+                if ($suspended instanceof DurableOperationHandle
+                    && $this->selectionCancellationForHandle($suspended, $selectionCancellations) === null) {
+                    $delivery = $cancellationConsumed ? null : $cancellation->delivery;
+                    $delivery = $delivery?->sequence === $nextSequence ? $delivery : ($scopeDeliveries[$nextSequence]['boundary'] ?? null);
+                    $held = $this->awaitedConditionHeld($suspended, $stepsBySequence[$suspended->baseSequence] ?? null,
+                        $steps[$stepCursor] ?? null, isset($consumedScopeDeliveries[$nextSequence]) ? null : $delivery, $history, $appliedSignals);
+                    if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
+                        return $encodingFailure;
+                    }
+                    if ($held) {
+                        $this->assertDurableHandleExecutionIdentity($suspended, $context);
+                        $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, true);
+                        continue;
+                    }
+                }
                 if ($suspended instanceof ParallelWorkflowCommand) {
                     // A cancellation due here is delivered to the complete group, as its span records.
                     $cancelled = ($recordedStep['sequence'] ?? null) !== $nextSequence
@@ -1551,6 +1566,58 @@ final class Replayer
         }
 
         return ($command->attributes['timeout_seconds'] ?? null) === 0 ? false : null;
+    }
+
+    /**
+     * Whether await() on a condition that lost its race returns true although no event says so (#859). A signal
+     * closes only the newest open wait, so an earlier one stays open while its condition holds.
+     *
+     * Nothing records that such an await() returned, but what the workflow did next is recorded. If that is older
+     * than the wait's own outcome, the await() was over by then. Otherwise the condition decides now.
+     *
+     * @param ?array<string, mixed> $wait the condition's own step
+     * @param ?array<string, mixed> $next the first step recorded after the await()
+     * @param ?CancellationDelivery $delivery a cancellation recorded where the await() stands
+     * @param list<array<string, mixed>> $history
+     */
+    private function awaitedConditionHeld(
+        DurableOperationHandle $handle,
+        ?array $wait,
+        ?array $next,
+        ?CancellationDelivery $delivery,
+        array $history,
+        AppliedSignals $appliedSignals,
+    ): bool {
+        $command = $handle->operation instanceof DeferredWorkflowOperation ? $handle->operation->command : null;
+        if ($command?->type !== 'open_condition_wait' || $wait === null) {
+            return false;
+        }
+        if ($delivery !== null) {
+            // The cancellation reached this await(), or a later call.
+            return $delivery->operationSequence !== $handle->baseSequence
+                && !($wait['resolved'] && $wait['resolution_order'] < $this->firstOrder($history, $delivery->sequence));
+        }
+        if ($next !== null) {
+            return !$wait['resolved'] || $wait['resolution_order'] > $this->firstOrder($history, $next['sequence']);
+        }
+
+        return !$wait['resolved'] && $appliedSignals->live(static fn (): bool => $command->conditionSatisfied());
+    }
+
+    /**
+     * The position in the history of the first event of a workflow sequence.
+     *
+     * @param list<array<string, mixed>> $history
+     */
+    private function firstOrder(array $history, int $sequence): int
+    {
+        foreach ($history as $order => $event) {
+            if (($event['payload']['sequence'] ?? null) === $sequence) {
+                return $order;
+            }
+        }
+
+        return PHP_INT_MAX;
     }
 
     /**
