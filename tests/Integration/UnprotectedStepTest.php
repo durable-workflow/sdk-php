@@ -65,7 +65,59 @@ final class UnprotectedStepTest extends TestCase
         yield 'signal' => ['signal', "Payload protection doesn't cover signals to other workflows, so this workflow can't send one while protection is on."];
         yield 'Nexus operation' => ['nexus', $nexus];
         yield 'Nexus operation in a scope' => ['nexus-in-scope', $nexus];
+        yield 'message stream' => ['read', "Payload protection doesn't cover message streams, so this workflow can't read from one while protection is on."];
         yield 'stream' => ['stream', "Payload protection doesn't cover workflow streams, so this workflow can't write to one while protection is on."];
+    }
+
+    /**
+     * A run that read a message stream before protection was turned on goes on, also with a worker that has only its history.
+     * A stream that it never read before ends it.
+     */
+    #[DataProvider('readers')]
+    public function testARunThatReadAMessageStreamGoesOnWithProtection(string $workflow, int $readBefore, ?string $message): void
+    {
+        $plain = $this->client(false);
+        $queue = 'php-stream-reader-'.bin2hex(random_bytes(4));
+        $run = $plain->startWorkflow($workflow, $queue, $queue)->selectedRunId;
+        $this->startWorker($queue, false);
+        for ($position = 1; $position <= 3; ++$position) {
+            // The wait for this message is in history before the message is.
+            $this->eventsUntilCount($plain, $queue, $run, 'ConditionWaitOpened', $position);
+            if ($position > $readBefore) {
+                $this->stopWorker();
+                $this->startWorker($queue);
+            }
+            $plain->appendMessageStream($queue, 'orders', "message-{$position}", [$position]);
+        }
+
+        $events = $this->eventsOnceClosed($plain, $queue, $run);
+        if ($message !== null) {
+            $closed = $events[array_key_last($events)];
+            self::assertSame($message, $closed['payload']['message'] ?? null, json_encode($closed, JSON_THROW_ON_ERROR));
+
+            return;
+        }
+        self::assertSame([[1], [2], [3]], $this->client(true)->workflowHandle($queue, $run)->result(timeoutSeconds: 10));
+        self::assertNotSame([], array_filter($this->completions(), static fn (array $body): bool => isset($body['message_stream_cursors'])));
+    }
+
+    /** @return iterable<string, array{string, int, ?string}> */
+    public static function readers(): iterable
+    {
+        yield 'waited for its first message' => ['read', 0, null];
+        yield 'read one message' => ['read', 1, null];
+        yield 'reads another stream' => ['read-another', 1,
+            "Payload protection doesn't cover message streams, so this workflow can't read from one while protection is on."];
+    }
+
+    private function eventsUntilCount(Client $client, string $workflowId, string $run, string $kind, int $count): void
+    {
+        $deadline = microtime(true) + 30;
+        do {
+            usleep(200_000);
+            $kinds = array_column($client->workflowHistory($workflowId, $run, 500)['events'], 'event_type');
+        } while (count(array_keys($kinds, $kind, true)) < $count && microtime(true) < $deadline);
+        self::assertCount($count, array_keys($kinds, $kind, true), implode(', ', $kinds));
     }
 
     /** The worker sends what comes before a scope in a request of its own. */
@@ -125,7 +177,7 @@ final class UnprotectedStepTest extends TestCase
         yield 'without protection' => [false];
     }
 
-    private function client(bool $protected = true, ?ObservedTransport $transport = null): Client
+    private function client(bool $protected = true, ?ObservedTransport $transport = null, bool $allowPlaintext = false): Client
     {
         $url = getenv('DURABLE_WORKFLOW_SCOPES_URL');
         if (!is_string($url) || $url === '') {
@@ -137,7 +189,7 @@ final class UnprotectedStepTest extends TestCase
         $token = getenv('DURABLE_WORKFLOW_AUTH_TOKEN');
 
         return new Client($url, token: is_string($token) && $token !== '' ? $token : 'test-token', transport: $transport,
-            payloadProtection: $protected ? new PayloadProtection(['live' => str_repeat('k', 32)], 'live') : null);
+            payloadProtection: $protected ? new PayloadProtection(['live' => str_repeat('k', 32)], 'live', allowPlaintext: $allowPlaintext) : null);
     }
 
     private function startWorker(string $queue, bool $protected = true): void
@@ -158,7 +210,8 @@ final class UnprotectedStepTest extends TestCase
                 file_put_contents($file, json_encode($line, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n", FILE_APPEND | LOCK_EX);
             };
             $transport = new ObservedTransport(before: static fn (string $uri, ?array $body) => $write(['uri' => $uri, 'body' => $body]));
-            $worker = new Worker($this->client($protected, $transport), $queue,
+            // It also has to read what was written before protection was turned on.
+            $worker = new Worker($this->client($protected, $transport, allowPlaintext: true), $queue,
                 diagnosticListener: static fn (string $event) => $write(['logged' => $event]));
             $worker->registerWorkflow('local', static fn (WorkflowContext $context, string $text): mixed => $context->localActivity(
                 'charge', [$text], ['start_to_close_timeout' => 5]));
@@ -166,6 +219,11 @@ final class UnprotectedStepTest extends TestCase
                 'another', 'paid', [$text]));
             $worker->registerWorkflow('nexus', static fn (WorkflowContext $context, string $text): mixed => $context->serviceOperation(
                 'billing', 'cards', 'charge', $text));
+            $worker->registerWorkflow('read', self::readsTwice(...));
+            $worker->registerWorkflow('read-another', static function (WorkflowContext $context): void {
+                self::readsTwice($context);
+                $context->messageStream('invoices')->receiveOne();
+            });
             $worker->registerWorkflow('stream', static function (WorkflowContext $context, string $text): void {
                 $context->appendWorkflowStream('progress', [new WorkflowStreamAppendItem($text)]);
             });
@@ -187,6 +245,14 @@ final class UnprotectedStepTest extends TestCase
         } finally {
             posix_kill((int) getmypid(), SIGKILL);
         }
+    }
+
+    /** @return list<list<mixed>> */
+    private static function readsTwice(WorkflowContext $context): array
+    {
+        $stream = $context->messageStream('orders');
+
+        return [$stream->receiveOne()->arguments, $stream->receiveOne()->arguments, $stream->receiveOne()->arguments];
     }
 
     /** @return array{live: string, replayed: string} */

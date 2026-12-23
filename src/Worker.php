@@ -40,6 +40,7 @@ use DurableWorkflow\Worker\ActivityLeaseMaintainer;
 use DurableWorkflow\Worker\ActivityLeaseAuthority;
 use DurableWorkflow\Worker\ActivityLeaseMaintenanceException;
 use DurableWorkflow\Worker\ActivityResultKind;
+use DurableWorkflow\Worker\MessageStream;
 use DurableWorkflow\Worker\TaskFaults;
 use DurableWorkflow\Worker\RefusedTokens;
 use DurableWorkflow\Worker\TransientFailure;
@@ -2947,6 +2948,7 @@ final class Worker
                             $input,
                             $task,
                         );
+                        $this->refuseNewMessageStreams($replay->messageStreamWaits, $history);
                         $commands = $replay->commands;
                         $messageStreamCursors = $replay->messageStreamCursors;
                         $messageStreamWaits = $replay->messageStreamWaits;
@@ -6090,6 +6092,31 @@ final class Worker
         return WorkflowEntryArguments::validate(
             $handler, $this->decodeArguments($raw, 'update_input'), "{$workflowType}.{$updateName}",
         );
+    }
+
+    /**
+     * Protection doesn't cover message streams. A run that read one before protection was turned on goes on, so its stream
+     * is in history: with a message, and then the wait names a later position, or with a wait for the first one.
+     *
+     * @param list<array{stream_name: string, after_position: int}> $waits
+     * @param list<array<string, mixed>> $history
+     */
+    private function refuseNewMessageStreams(array $waits, array $history): void
+    {
+        if ($this->client->payloadProtection() === null) {
+            return;
+        }
+        $opened = [];
+        foreach ($history as $event) {
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'ConditionWaitOpened') {
+                $opened[$event['payload']['condition_key'] ?? ''] = true;
+            }
+        }
+        foreach ($waits as $wait) {
+            if ($wait['after_position'] === 0 && !isset($opened[MessageStream::waitKey($wait['stream_name'], 0)])) {
+                throw PayloadProtectionException::uncoveredStep('message_stream');
+            }
+        }
     }
 
     /**

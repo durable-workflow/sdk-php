@@ -333,6 +333,9 @@ final class ClientPayloadProtectionTest extends TestCase
         yield 'Nexus operation' => [
             static fn (WorkflowContext $context): mixed => $context->serviceOperation('billing', 'cards', 'charge', 'private'),
             "Payload protection doesn't cover Nexus operations, so this workflow can't start one while protection is on."];
+        yield 'message stream' => [
+            static fn (WorkflowContext $context): mixed => $context->messageStream('orders')->receive(),
+            "Payload protection doesn't cover message streams, so this workflow can't read from one while protection is on."];
         yield 'workflow stream' => [
             static fn (WorkflowContext $context): mixed => $context->appendWorkflowStream('progress', [new WorkflowStreamAppendItem('private')]),
             "Payload protection doesn't cover workflow streams, so this workflow can't write to one while protection is on."];
@@ -436,6 +439,40 @@ final class ClientPayloadProtectionTest extends TestCase
             self::assertSame('payload_authentication_failed', $error->getMessage());
             self::assertCount(2, $transport->requests);
         }
+    }
+
+    public function testOnlyAStreamsNameAndPositionLeaveTheWorker(): void
+    {
+        $transport = new FakeTransport(handler: static fn (): array => ['outcome' => 'completed']);
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $send = static fn (array $cursors, array $waits): array => $client->completeWorkflowTask(
+            'claim', 'worker-1', 1, [['type' => 'start_timer', 'delay_seconds' => 1]], messageStreamCursors: $cursors, messageStreamWaits: $waits);
+        $send([['stream_name' => 'orders', 'through_position' => 3]], [['stream_name' => 'orders', 'after_position' => 0]]);
+        self::assertSame([['stream_name' => 'orders', 'through_position' => 3]], $transport->requests[0]['body']['message_stream_cursors']);
+        self::assertSame([['stream_name' => 'orders', 'after_position' => 0]], $transport->requests[0]['body']['message_stream_waits']);
+
+        foreach (['negative' => -1, 'fractional' => 1.5, 'too large for a whole number' => 1e30, 'text' => '3', 'missing' => null] as $case => $position) {
+            foreach (['through_position', 'after_position'] as $field) {
+                $wrong = [['stream_name' => 'orders', $field => $position]];
+                self::assertRefusesStream($send, $field, $wrong, $case);
+                self::assertRefusesStream($send, $field, [['stream_name' => 'orders', $field => 1, 'note' => 'private']], 'a further field');
+                self::assertRefusesStream($send, $field, [['stream_name' => 7, $field => 1]], 'a name that is no text');
+            }
+        }
+        self::assertCount(1, $transport->requests);
+    }
+
+    /** @param list<mixed> $wrong */
+    private static function assertRefusesStream(\Closure $send, string $field, array $wrong, string $case): void
+    {
+        try {
+            $field === 'through_position' ? $send($wrong, []) : $send([], $wrong);
+        } catch (PayloadProtectionException $refused) {
+            self::assertSame('payload_envelope_unsupported', $refused->getMessage());
+
+            return;
+        }
+        self::fail("{$field}: {$case} left the worker.");
     }
 
     /** @param array<string, mixed> $changes */

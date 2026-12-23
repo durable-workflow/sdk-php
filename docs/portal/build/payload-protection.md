@@ -154,6 +154,10 @@ query payloads. Child workflows and continue-as-new inherit protection.
 An external payload storage driver receives ciphertext. Operator tools can
 display a protected value and its public key ID.
 
+The encryption guarantees that nobody without a key can read or change a value, or use it in another namespace or as
+another kind of value, such as a query result as an update result. It doesn't tie a value to one workflow: whoever can
+write to the Server's database could put an encrypted result from one workflow in the place of another's.
+
 ### Steps that end the workflow
 
 Protection doesn't cover these steps. While it's on, a workflow that reaches one of them fails there, with an error that
@@ -162,6 +166,7 @@ names the step:
 - `localActivity()`: use `activity()`, whose input and result are encrypted.
 - `signalExternalWorkflow()`: signal the other workflow from an activity, through a client with the key ring.
 - `serviceOperation()` (Nexus).
+- `messageStream()`: a run that read a stream before you turned protection on goes on with that stream.
 - `appendWorkflowStream()`, `closeWorkflowStream()` and `errorWorkflowStream()`.
 
 A client with a key ring refuses Nexus calls and streams too. If the data may be readable, use a client without one in an

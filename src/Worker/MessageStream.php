@@ -34,7 +34,7 @@ final class MessageStream
             $this->context->recordMessageStreamWait($this->name, $cursor);
             $this->context->waitCondition(
                 fn (): bool => $this->context->hasPendingMessageStreamMessages($this->name),
-                sprintf('message-stream:%s:%d', $this->name, $cursor),
+                self::waitKey($this->name, $cursor),
             );
         } while (!$this->context->hasPendingMessageStreamMessages($this->name));
 
@@ -44,5 +44,11 @@ final class MessageStream
     public function receiveOne(): MessageStreamMessage
     {
         return $this->receive(1)[0];
+    }
+
+    /** @internal The key of the condition that waits for the message after this position. */
+    public static function waitKey(string $name, int $afterPosition): string
+    {
+        return sprintf('message-stream:%s:%d', $name, $afterPosition);
     }
 }

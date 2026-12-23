@@ -3628,6 +3628,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             unset($command);
         }
 
+        $this->assertOnlyPositions($messageStreamCursors, 'through_position');
+        $this->assertOnlyPositions($messageStreamWaits, 'after_position');
+
         return $client->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).self::TASK_COMPLETION_SUFFIX, array_filter([
             'lease_owner' => $leaseOwner,
             'workflow_task_attempt' => $attempt,
@@ -5086,6 +5089,24 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if ($this->payloadProtection !== null && array_key_exists('namespace', $body)
             && $body['namespace'] !== $this->namespace) {
             throw new PayloadProtectionException('payload_authentication_failed');
+        }
+    }
+
+    /**
+     * With protection, a stream's name and a position in it may leave the worker, and nothing beside them.
+     *
+     * @param array<mixed> $streams
+     */
+    private function assertOnlyPositions(array $streams, string $position): void
+    {
+        if ($this->payloadProtection === null) {
+            return;
+        }
+        foreach ($streams as $stream) {
+            if (!is_array($stream) || !self::hasExactKeys($stream, ['stream_name', $position])
+                || !is_string($stream['stream_name']) || !is_int($stream[$position]) || $stream[$position] < 0) {
+                throw new PayloadProtectionException('payload_envelope_unsupported');
+            }
         }
     }
 

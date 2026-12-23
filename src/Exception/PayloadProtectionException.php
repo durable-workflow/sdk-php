@@ -12,6 +12,7 @@ final class PayloadProtectionException extends DurableWorkflowException
         'signal_external_workflow' => ['signals to other workflows', 'send one'],
         'start_service_operation' => ['Nexus operations', 'start one'],
         'workflow_stream' => ['workflow streams', 'write to one'],
+        'message_stream' => ['message streams', 'read from one'],
     ];
 
     private bool $namesStep = false;
