@@ -302,7 +302,11 @@ for (const reference of Object.values(quickstartContract.sources)) {
   execFileSync('php', ['-l', source], {stdio: 'pipe'});
 }
 
-const socialCard = fs.readFileSync(path.join(siteDirectory, 'assets/php-share.png'));
+// Older sources name another picture, so check the one that the start page names.
+const socialCardName = fs.readFileSync(path.join(siteDirectory, 'index.html'), 'utf8')
+  .match(/<meta property="og:image" content="https:\/\/php\.durable-workflow\.com\/(assets\/[a-z-]+\.png)"/)?.[1];
+assert(socialCardName, 'The start page must name a share picture in assets/.');
+const socialCard = fs.readFileSync(path.join(siteDirectory, socialCardName));
 assert(socialCard.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), 'Social share image must be a valid PNG.');
 assert.equal(socialCard.readUInt32BE(16), 1200, 'Social share image must be 1200 pixels wide.');
 assert.equal(socialCard.readUInt32BE(20), 630, 'Social share image must be 630 pixels high.');
