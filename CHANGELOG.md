@@ -6,6 +6,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The worker asks for the delivery of a run's cancellation also when a signal has left every condition of an
+  `all()`, or the condition behind an `await()`, false. Until now it waited without a word (#865). The Server
+  refuses this delivery, so for now, use the way in the guide "Let a cancelled workflow clean up".
+- When the Server can't deliver a cancellation, the log says so and what follows from it.
+
 ## [3.69.0] - 2026-12-23
 
 **A step that a workflow prepares and forgets is no longer lost without a word.**

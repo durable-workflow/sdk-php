@@ -4727,10 +4727,21 @@ final class Worker
             $committed = CancellationHistory::fromEvents($history, (string) ($task['run_id'] ?? ''),
                 CancellationRequest::fromObservation($this->claimCancellationObservation()));
             if ($committed->delivery != $intent) {
-                throw new WorkflowClaimAborted('Cancellation delivery was not proved by matching canonical history.', previous: $deliveryError);
+                throw new WorkflowClaimAborted(self::undeliveredCancellation($deliveryError), previous: $deliveryError);
             }
         }
 
+    }
+
+    private static function undeliveredCancellation(?Throwable $error): string
+    {
+        if ($error instanceof ServerException && $error->reason === 'cancellation_delivery_boundary_not_available') {
+            return 'This Server can\'t cancel a workflow that waits for a condition or a child workflow in all() or select(). '
+                .'The run closes without its cleanup when its cleanup time is over.';
+        }
+        $message = 'The history doesn\'t show that the cancellation arrived.';
+
+        return $error === null ? $message : ScopeRefusal::message($message, $error);
     }
 
     /**

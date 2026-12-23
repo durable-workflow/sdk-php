@@ -132,6 +132,8 @@ final class CancellationHistory
         $resolved = [];
         $failed = [];
         $selected = [];
+        $firstOpened = [];
+        $waits = [];
         foreach ($events as $index => $event) {
             if ($index >= $requestIndex) {
                 break;
@@ -156,7 +158,17 @@ final class CancellationHistory
                 }
             }
             $sequence = $payload['sequence'] ?? null;
-            if (is_int($sequence) && $sequence > 0 && in_array($kind, self::RESOLUTION_EVENTS, true)) {
+            $occurrence = $payload['condition_wait_occurrence_id'] ?? null;
+            if ($kind === 'ConditionWaitOpened' && is_int($sequence) && is_string($occurrence)
+                && ($payload['parallel_group_path'] ?? []) !== []) {
+                // A signal that leaves a group's condition false ends its wait, and the wait opens again at a
+                // sequence outside the group. The group's member is then still open (#865).
+                $firstOpened[$occurrence] ??= $sequence;
+                $waits[$sequence] = $firstOpened[$occurrence];
+                unset($resolved[$firstOpened[$occurrence]]);
+            }
+            $sequence = is_int($sequence) ? ($waits[$sequence] ?? $sequence) : null;
+            if ($sequence !== null && $sequence > 0 && in_array($kind, self::RESOLUTION_EVENTS, true)) {
                 $resolved[$sequence] = true;
                 if (in_array($kind, self::FAILURE_EVENTS, true)) {
                     $failed[$sequence] = true;
