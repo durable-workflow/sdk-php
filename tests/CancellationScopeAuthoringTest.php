@@ -85,7 +85,7 @@ final class CancellationScopeAuthoringTest extends TestCase
                     $context->cancellationScope(static function (): never { throw new \RuntimeException('application'); }, shieldParent: true);
                 } catch (\RuntimeException) {
                 }
-                $context->cancellationScope(static fn () => $context->deferTimer(10));
+                $context->cancellationScope(static fn () => $context->deferTimer(10))->cancel();
             });
             return $context->cancellationScope(static fn (): string => 'root-sibling');
         };
