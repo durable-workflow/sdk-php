@@ -376,6 +376,24 @@ final class ReplayRegressionFixture
 
             return $commands;
         }
+        if (in_array($workflowType, ['golden.lost-race-condition', 'golden.race-then-scope'], true)) {
+            $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context) use ($workflowType): string {
+                $context->select(['timer' => $context->deferTimer(1), 'never' => $context->deferCondition(static fn (): bool => false, 'never')]);
+                if ($workflowType === 'golden.race-then-scope') {
+                    $context->cancellationScope(static function () use ($context): void {
+                        $context->activity('golden.activity-one');
+                        $context->activity('golden.activity-two');
+                    });
+                }
+                $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 2, 'two');
+
+                return 'done';
+            }, CancellationScopeCapability::version1WithAbandon(), $history, [], ['workflow_type' => $workflowType, ...$workflow['task']]);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.decided-selection') {
             $codec = new AvroPayloadCodec();
             $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(

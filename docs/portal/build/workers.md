@@ -228,7 +228,7 @@ A worker reads its token when it starts. After you change the token, restart the
 
 After a code change, an open run can reach a recorded activity with other arguments. By default, the worker goes on with the recorded result. With `changedArguments: ChangedArguments::Warn`, it logs a warning that names the activity and the changed fields. With `ChangedArguments::Block`, it fails the workflow task, and the run waits for a worker with matching code. In Laravel, set `DURABLE_WORKFLOW_CHANGED_ARGUMENTS`, in Symfony `worker.changed_arguments`.
 
-Find such changes before the deployment with a [replay test](/build/testing/#replay-committed-history).
+Find such changes before the deployment with a [replay test](/build/testing/#replay-recorded-runs).
 
 ### One failing task doesn't stop the worker
 

@@ -122,8 +122,53 @@ final class DecidedSelectionTest extends TestCase
             'selection_group_base_sequence' => 1, 'selection_group_size' => 2, 'member_key' => 'timer', 'member_index' => 0, 'member_base_sequence' => 1,
             'member_size' => 1, 'operation_kind' => 'timer', 'operation_identity' => 't', 'resolution_event_id' => 'e3',
             'resolution_event_type' => 'TimerFired', 'outcome' => 'completed']];
-        self::assertSame(['more', 'timer'], (new AvroPayloadCodec())->decodeEnvelope(
-            $this->replay($workflow, $history)->commands[1]['result']));
+        self::assertSame(['more', 'timer'], self::completed($this->replay($workflow, $history)));
+    }
+
+    /** A signal closes only the newest open condition, so a condition that lost its race opens again only when it is that one. */
+    public function testALostConditionOpensAgainOnlyWhenTheSignalClosesIt(): void
+    {
+        $workflow = static function (WorkflowContext $context): string {
+            $context->select(['timer' => $context->deferTimer(1), 'never' => $context->deferCondition(static fn (): bool => false, 'never')]);
+            $context->activity('work');
+            $context->select(['later' => $context->deferTimer(60), 'child' => $context->deferChildWorkflow('kid', [])]);
+
+            return 'done';
+        };
+        $race = self::recordedRace($this->replay($workflow, [])->commands);
+        $activity = ['sequence' => 3, 'activity_execution_id' => 'a', 'activity_type' => 'work'];
+        $running = [...$race, ['id' => 'e5', 'event_type' => 'ActivityScheduled', 'payload' => $activity]];
+        $signal = ['resume_source_kind' => 'workflow_signal', 'workflow_signal_id' => 's1'];
+        $done = [...$running, ['id' => 'e6', 'event_type' => 'ActivityCompleted', 'payload' => [...$activity, 'result' => null]]];
+
+        self::assertSame([], $this->replay($workflow, $running)->commands);
+        self::assertSame(['never'], array_column($this->replay($workflow, $running, task: $signal)->commands, 'condition_key'));
+
+        // The condition's new opening takes sequence 4, so the race after it starts at 5.
+        $commands = $this->replay($workflow, $done, task: $signal)->commands;
+        self::assertSame(['open_condition_wait', 'start_timer', 'start_child_workflow'], array_column($commands, 'type'));
+        self::assertSame('select-calls:5:2', $commands[1]['parallel_group_id']);
+        self::assertSame('select-calls:4:2', $this->replay($workflow, $done)->commands[0]['parallel_group_id']);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $commands
+     * @return list<array<string, mixed>>
+     */
+    private static function recordedRace(array $commands): array
+    {
+        $entry = static fn (int $index): array => array_diff_key($commands[$index], array_flip(['type']));
+        $timer = ['sequence' => 1, 'timer_id' => 't', ...$entry(0)];
+
+        return [
+            ['id' => 'e1', 'event_type' => 'TimerScheduled', 'payload' => $timer],
+            ['id' => 'e2', 'event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => 2, 'condition_wait_id' => 'w', ...$entry(1)]],
+            ['id' => 'e3', 'event_type' => 'TimerFired', 'payload' => $timer],
+            ['id' => 'e4', 'event_type' => 'SelectionResolved', 'payload' => ['sequence' => 1, 'selection_group_id' => 'select-calls:1:2',
+                'selection_group_base_sequence' => 1, 'selection_group_size' => 2, 'member_key' => 'timer', 'member_index' => 0, 'member_base_sequence' => 1,
+                'member_size' => 1, 'operation_kind' => 'timer', 'operation_identity' => 't', 'resolution_event_id' => 'e3',
+                'resolution_event_type' => 'TimerFired', 'outcome' => 'completed']],
+        ];
     }
 
     /** The Server delivers the signal in the next workflow task, so the race waits for that one. */
@@ -205,13 +250,14 @@ final class DecidedSelectionTest extends TestCase
     }
 
     /** @param list<array<string, mixed>> $history
+     *  @param array<string, mixed> $task
      *  @param list<mixed> $input
      */
-    private function replay(Closure $workflow, array $history, array $input = []): ReplayResult
+    private function replay(Closure $workflow, array $history, array $input = [], array $task = []): ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, $input, 'queue', [
             'workflow_id' => 'race', 'workflow_type' => 'race', 'run_id' => 'run-1',
-            'condition_wait_resolution_clock_authoring' => true, 'condition_wait_occurrence_deadline' => true,
+            'condition_wait_resolution_clock_authoring' => true, 'condition_wait_occurrence_deadline' => true, ...$task,
         ]);
     }
 

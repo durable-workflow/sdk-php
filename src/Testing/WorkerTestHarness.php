@@ -111,6 +111,7 @@ final class WorkerTestHarness
         } catch (\InvalidArgumentException $exception) {
             throw new AssertionFailed($exception->getMessage(), previous: $exception);
         }
+        PassedCheck::count();
     }
 
     /** @param list<mixed> $input */
@@ -118,6 +119,8 @@ final class WorkerTestHarness
     {
         foreach ($this->runWorkflow($workflowType, $input)->commands as $command) {
             if (($command['type'] ?? null) === $commandType) {
+                PassedCheck::count();
+
                 return;
             }
         }
@@ -179,5 +182,6 @@ final class WorkerTestHarness
                 var_export($actual, true),
             ));
         }
+        PassedCheck::count();
     }
 }

@@ -247,6 +247,9 @@ final class Replayer
     /** The physical wait this replay confirmed satisfied in the task that first ran past it (.github#525). */
     private ?string $conditionClockConfirmation = null;
 
+    /** How many commands of this pass open a condition again that lost its race. */
+    private int $lostConditionReopens = 0;
+
     /**
      * Send the applied-only signal marker once, the first time that view
      * changed a live decision of this task (sdk-php#434).
@@ -373,6 +376,7 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->conditionClockConfirmation = null;
+        $this->lostConditionReopens = 0;
         $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
         $this->argumentHistory = $history;
         if ($argumentCheck === null) {
@@ -431,7 +435,7 @@ final class Replayer
         };
         $steps = $this->recordedSteps($history, $strictSequences, $scopes, $scopedWaitClock);
         // Update-authored scope requests are transparent to the body too (sdk-php#704).
-        $signalMarkerSequences = AppliedSignals::markerSequences($history) + self::updateScopeRequestSequences($history);
+        $unauthoredSequences = AppliedSignals::markerSequences($history) + self::updateScopeRequestSequences($history);
         $appliedSignals = AppliedSignals::fromHistory($history, $task);
         $orderedConditions = new ConditionInputOrder($history);
         $authorOrderedConditions = ($task[ConditionInputOrder::AUTHORING] ?? null) === true;
@@ -531,6 +535,7 @@ final class Replayer
         $stepCursor = 0;
         $commands = [];
         $nextSequence = 1;
+        $unauthoredSequences += self::groupedReopenSequences($steps);
         $appliedSignals->bind(static function () use (&$nextSequence, &$stepCursor, &$steps, $completedHistory): array {
             return [$nextSequence, $stepCursor >= count($steps) && !$completedHistory];
         });
@@ -553,7 +558,7 @@ final class Replayer
                 if ($suspended instanceof LeftToTheTask) {
                     return $this->result([], $context);
                 }
-                while (isset($signalMarkerSequences[$nextSequence])) {
+                while (isset($unauthoredSequences[$nextSequence])) {
                     ++$nextSequence;
                 }
                 if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
@@ -798,7 +803,8 @@ final class Replayer
                     $commandsBeforeGroup = count($commands);
                     $baseSequence = !$strictSequences && isset($steps[$stepCursor])
                         ? $steps[$stepCursor]['sequence']
-                        : $nextSequence;
+                        // A lost condition that opens again in this task takes a sequence before the new group.
+                        : $nextSequence + (isset($steps[$stepCursor]) ? 0 : $this->lostConditionReopens);
                     $descriptors = $suspended->leafDescriptors($baseSequence);
                     $preparedGroup = false;
                     if ($prepareLocalActivities) {
@@ -882,7 +888,7 @@ final class Replayer
                             $this->assertConditionWaitCompatible($step, $command);
                             $command = $command->withRecordedConditionDefinition($step['condition_definition_fingerprint']);
                         }
-                        $nextSequence = max($nextSequence, ($step['last_physical_sequence'] ?? $step['sequence']) + 1);
+                        $nextSequence = max($nextSequence, $step['sequence'] + 1);
 
                         if (!$step['resolved']) {
                             if ($preparedGroup && $command->type === 'record_local_activity') {
@@ -920,6 +926,14 @@ final class Replayer
                                 if ($cancellation->request !== null && $this->conditionStaysOpen($step, $task)) {
                                     $pending = true;
                                     continue;
+                                }
+
+                                if (isset($selectionResolutions[$path[0]['parallel_group_id'] ?? ''])) {
+                                    if ($this->lostConditionStaysOpen($step, $steps, $task)) {
+                                        $pending = true;
+                                        continue;
+                                    }
+                                    ++$this->lostConditionReopens;
                                 }
 
                                 $metadata = $path[array_key_last($path)] ?? [];
@@ -1948,6 +1962,10 @@ final class Replayer
         if ($fault !== null) {
             throw $fault;
         }
+        if ($cancellationScopeOpening !== null && count($commands) === $this->lostConditionReopens) {
+            // No wait can open in front of a scope. The task's completion opens the lost condition again.
+            $commands = [];
+        }
 
         return new ReplayResult(
             $commands,
@@ -2616,6 +2634,55 @@ final class Replayer
     private function conditionStaysOpen(array $step, array $task): bool
     {
         return ($step['resolution_clock_policy'] ?? false) === true || ($task['resume_source_kind'] ?? null) !== 'workflow_signal';
+    }
+
+    /**
+     * The sequences at which a group's conditions opened again. No authored call has them.
+     *
+     * @param list<array<string, mixed>> $steps
+     * @return array<int, true>
+     */
+    private static function groupedReopenSequences(array $steps): array
+    {
+        $sequences = [];
+        foreach ($steps as $step) {
+            if (($step['shape'] ?? null) !== 'condition_wait' || !isset($step['last_physical_sequence'])) {
+                continue;
+            }
+            foreach ($step['physical_condition_steps'] ?? [] as $physical) {
+                if ($physical['sequence'] !== $step['sequence']) {
+                    $sequences[$physical['sequence']] = true;
+                }
+            }
+        }
+
+        return $sequences;
+    }
+
+    /**
+     * Whether a condition that lost its race is still open after this task, so that it must not open again.
+     * Only a signal closes a condition, and only the newest open one. The Server would ignore the command,
+     * or refuse the whole task: with condition_wait_resolution_clock_confirmation_required while the run
+     * waits for a newer condition, and in front of a new cancellation scope or a new race.
+     *
+     * @param array<string, mixed> $lost
+     * @param list<array<string, mixed>> $steps
+     * @param array<string, mixed> $task
+     */
+    private function lostConditionStaysOpen(array $lost, array $steps, array $task): bool
+    {
+        if (($task['resume_source_kind'] ?? null) !== 'workflow_signal') {
+            return true;
+        }
+        $opened = $lost['last_physical_sequence'] ?? $lost['sequence'];
+        foreach ($steps as $step) {
+            if (($step['shape'] ?? null) === 'condition_wait' && $step['resolved'] === false
+                && ($step['last_physical_sequence'] ?? $step['sequence']) > $opened) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
