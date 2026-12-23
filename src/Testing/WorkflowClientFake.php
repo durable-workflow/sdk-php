@@ -377,6 +377,8 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
                 && ($workflowId === null || $start['workflow_id'] === $workflowId)
                 && ($taskQueue === null || $start['task_queue'] === $taskQueue)
             ) {
+                PassedCheck::count();
+
                 return;
             }
         }
@@ -390,6 +392,8 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
             if ($start['workflow_id'] === $workflowId
                 && $start['execution_timeout_seconds'] === $executionTimeoutSeconds
                 && $start['run_timeout_seconds'] === $runTimeoutSeconds) {
+                PassedCheck::count();
+
                 return;
             }
         }
@@ -415,6 +419,8 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
                 && $message['stream_name'] === $streamName
                 && $message['message_id'] === $messageId
                 && ($arguments === null || $message['arguments'] === $arguments)) {
+                PassedCheck::count();
+
                 return;
             }
         }
@@ -439,6 +445,7 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
         if (!in_array($workflowId, $this->results, true)) {
             throw new AssertionFailed("No result was requested for workflow {$workflowId}.");
         }
+        PassedCheck::count();
     }
 
     /**
@@ -450,6 +457,8 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
             if ($cancellation['workflow_id'] === $workflowId
                 && ($reason === null || $cancellation['reason'] === $reason)
                 && ($withCleanup === null || $cancellation['cleanup'] === $withCleanup)) {
+                PassedCheck::count();
+
                 return;
             }
         }
@@ -473,6 +482,8 @@ final class WorkflowClientFake implements WorkflowClientWithOptionalTimeouts
                 && $interaction['name'] === $name
                 && ($arguments === null || $interaction['arguments'] === $arguments)
             ) {
+                PassedCheck::count();
+
                 return;
             }
         }

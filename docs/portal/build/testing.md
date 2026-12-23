@@ -1,8 +1,8 @@
 ---
 layout: layout.njk
 title: Testing
-description: Test Durable Workflow PHP handlers, deterministic replay, client contracts, and end-to-end worker behavior.
-lead: Keep fast logic tests close to handlers, then add replay fixtures and one real runtime smoke so protocol, auth, polling, and result handling are exercised together.
+description: Test PHP workflows and activities without a Server, fake the client in your application's tests, and replay recorded runs before you deploy.
+lead: Workflows and activities are ordinary PHP classes. Most tests need no Server, no worker process and no waiting.
 previous:
   label: Interceptors
   url: /build/interceptors/
@@ -10,52 +10,111 @@ next:
   label: Laravel
   url: /frameworks/laravel/
 ---
-## Test activities as ordinary PHP
+## Test a workflow and its activities
 
-Move business logic behind dependencies and call the activity handler with fakes. Assert the downstream idempotency key and domain result, not SDK internals.
+`WorkerTestHarness` calls the handlers of a worker directly. This test is for the worker of [your first workflow](/getting-started/first-workflow/), with its two classes in files that Composer loads:
 
 ```php
-$activity = new ReserveInventory($fakeInventory);
-$result = $activity($activityContext, 'order-1001');
+use DurableWorkflow\Client;
+use DurableWorkflow\Testing\WorkerTestHarness;
+use DurableWorkflow\Worker;
+use PHPUnit\Framework\TestCase;
 
-self::assertTrue($result['reserved']);
-self::assertSame('order-1001', $fakeInventory->lastIdempotencyKey);
+final class GreeterTest extends TestCase
+{
+    private WorkerTestHarness $harness;
+
+    protected function setUp(): void
+    {
+        $worker = Worker::create(new Client('http://not-used'), 'php-quickstart')
+            ->register(GreeterWorkflow::class, GreetingActivities::class);
+        $this->harness = new WorkerTestHarness($worker);
+    }
+
+    public function testTheActivityGreets(): void
+    {
+        self::assertSame('hello, Ada', $this->harness->runActivity('quickstart.php.greet', ['Ada']));
+    }
+
+    public function testTheWorkflowStartsTheActivity(): void
+    {
+        $commands = $this->harness->runWorkflow('quickstart.php.greeter', ['Ada'])->commands;
+
+        self::assertSame('schedule_activity', $commands[0]['type']);
+        self::assertSame('quickstart.php.greet', $commands[0]['activity_type']);
+    }
+}
 ```
 
-## Replay committed history
+`runWorkflow()` runs the code up to the first step that has to wait. It doesn't call the activity, but returns the commands that the worker would send. To test what comes after that step, [replay a recorded run](#replay-recorded-runs).
 
-`Replayer` accepts a workflow callable, history events, input arguments, and a default task queue. A useful regression fixture proves both paths:
+An activity with dependencies gets fakes the usual way: pass an object instead of the class name, for example `register(new PaymentActivities($fakeGateway))`.
 
-1. Empty history emits the expected durable command.
-2. Recorded completion history resumes the Fiber at the context call and emits the final result without calling the activity.
+The harness also has `runQuery()`, `runUpdate()` and short checks such as `assertWorkflowEmits()` and `assertActivityResult()`.
 
-Keep sanitized production histories when they reveal command-order bugs. Bind each fixture to the Apache Avro payload schema and event schema it actually exercises.
+## Test code that starts workflows
 
-A replay also fails when a step's **arguments** differ from the recorded ones, and shows both values. That finds a renamed input field that an open run reads as empty. If you changed the arguments on purpose, name the activity: `acceptChangedArguments: ['charge']`. See [Changed arguments](https://github.com/durable-workflow/sdk-php/blob/main/docs/sdk-reference.md#changed-arguments).
+Type the dependency as `WorkflowClientInterface`, and pass a `WorkflowClientFake` in the test:
 
-## Test clients with a fake transport
+```php
+use DurableWorkflow\Testing\WorkflowClientFake;
+use DurableWorkflow\WorkflowClientInterface;
 
-Inject a `Transport` implementation into `Client` to verify routes, authentication role, namespace, encoded request shape, and typed response handling without opening a socket.
+final class Checkout
+{
+    public function __construct(private readonly WorkflowClientInterface $workflows)
+    {
+    }
 
-Avoid snapshots of entire responses when the test only owns one field. Server envelopes grow additively; overbroad fixtures turn compatible additions into noise.
+    public function pay(string $orderId): mixed
+    {
+        $handle = $this->workflows->startWorkflow('orders.process', "order-{$orderId}", 'orders', [$orderId]);
 
-## Run a real boundary smoke
+        return $handle->result();
+    }
+}
 
-Your CI should also start the published qualified Server image, install the published SDK into an empty Composer project, and run the same worker/client pair from [your first workflow](/getting-started/first-workflow/).
+$workflows = (new WorkflowClientFake())->setWorkflowResult('order-7', 'paid');
 
-Require these observations:
+self::assertSame('paid', (new Checkout($workflows))->pay('7'));
+$workflows->assertWorkflowStarted('orders.process', ['7']);
+```
 
-- readiness succeeds before the worker starts;
-- the worker registers on the expected task queue;
-- the client starts a unique workflow ID;
-- the selected run reaches `completed`;
-- the decoded result matches the activity output;
-- `SIGTERM` stops the worker within the supervisor grace period.
+There are checks for signals, queries, updates and cancellations too, such as `assertSignalSent()`. Laravel and Symfony have fakes of their own: see [Laravel](/frameworks/laravel/) and [Symfony](/frameworks/symfony/).
 
-This repository's protected published-service qualification performs that clean-artifact smoke after a release is available. A second published-artifact workflow creates clean Laravel and Symfony applications and exercises their first-party bridges. The portal renders the same standalone PHP files that ship under `examples/`, so source linting, package proof, and the copy button use the same bytes.
+## Replay recorded runs
 
-## Separate runtime and presentation checks
+A run that is open during a deployment goes on with your new code. If that code takes other steps than the recorded ones, the run stops. A replay test finds this before the deployment.
 
-Documentation qualification should validate builds, internal links, canonical and social metadata, source examples, and rendered layout. It should not freeze headings or marketing sentences. Product behavior belongs in executable PHP and protocol tests; prose remains editable.
+Save the history of a real run once, and keep the file with your tests:
 
-<div class="note"><strong>Testing pyramid</strong><p>Most tests should be ordinary PHP or replay fixtures. Keep a smaller end-to-end set for the network and worker lifecycle boundaries that fakes cannot prove.</p></div>
+```php
+file_put_contents(
+    'tests/histories/greeter.json',
+    $client->exportPortableWorkflowHistory($workflowId, $runId),
+);
+```
+
+Then replay it with the current code:
+
+```php
+use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Worker\Replayer;
+
+$result = (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(
+    [new GreeterWorkflow(), 'run'],
+    file_get_contents('tests/histories/greeter.json'),
+    'php-quickstart',
+);
+
+self::assertSame('complete_workflow', $result->commands[0]['type']);
+```
+
+- The replay calls no activity. It gives the workflow the recorded results.
+- It throws `NonDeterministicWorkflow` when a step is missing, new or in another place, and names the step. To change the steps of open runs safely, use [versions](/build/workflows-activities/#evolve-workflow-code-with-version-markers).
+- It also fails when a step gets other **arguments** than the recorded ones, and shows both values. That finds a renamed input field that an open run reads as empty. If you changed them on purpose, add `acceptChangedArguments: ['quickstart.php.greet']`.
+- Keep one history for each way through a workflow. The file has the real input and results, so take a run without private data.
+
+## Run one test with a real Server
+
+One test in your CI should start the Server's image, the worker and a client, as in [your first workflow](/getting-started/first-workflow/). It finds what fakes can't: a wrong address, a refused token, or a client and a worker with different task queues.

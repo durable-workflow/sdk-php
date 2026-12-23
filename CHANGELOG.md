@@ -6,6 +6,32 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.67.1] - 2026-12-23
+
+**A workflow no longer gets stuck when it goes on after a race that a condition lost.**
+
+- **Who is affected:** workflows with `select()` in which a timer or a child wins and a
+  condition loses. The run stops when a later signal finds the workflow in a `waitCondition()`
+  that isn't true yet, or when the workflow opens a cancellation scope after the race. Seen
+  with 3.66.1 and 3.67.0; earlier versions most likely have it too.
+- **How to recognize it:** the run stays open, and the worker logs `worker.claim_aborted` with
+  `condition_wait_resolution_clock_confirmation_required`, or a failed task with
+  `Prepared local prefix contains an unsupported retained-claim command`.
+- **What to do:** upgrade the workers. Runs that are stuck go on by themselves.
+
+### Fixed
+
+- The worker opens a condition that lost its race again only when a signal has closed it.
+  Before, it did so with every task, and the Server refused the task if the workflow was at a
+  newer wait or a new scope (#858).
+- A run whose lost condition opened again behind later steps can be replayed after it was
+  cancelled, or when it has a cancellation scope (#858).
+- A new `select()` in the same task as such an opening no longer costs a failed workflow task with
+  `selection_sequence_mismatch` (#858).
+- PHPUnit and Pest count the checks of `WorkerTestHarness`, `WorkflowClientFake` and the Laravel
+  fake, such as `assertWorkflowEmits()`. A test with only such checks is no longer reported as
+  risky. If you marked one with `#[DoesNotPerformAssertions]`, remove the attribute.
+
 ## [3.67.0] - 2026-12-23
 
 **Replay tests now find a step whose arguments changed.** After a field of a workflow's
@@ -3808,7 +3834,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.66.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.67.1...HEAD
+[3.67.1]: https://github.com/durable-workflow/sdk-php/compare/3.67.0...3.67.1
 [3.67.0]: https://github.com/durable-workflow/sdk-php/compare/3.66.1...3.67.0
 [3.66.1]: https://github.com/durable-workflow/sdk-php/compare/3.66.0...3.66.1
 [3.66.0]: https://github.com/durable-workflow/sdk-php/compare/3.65.2...3.66.0

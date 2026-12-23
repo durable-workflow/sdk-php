@@ -15,6 +15,7 @@ use DurableWorkflow\Bridge\Laravel\WorkflowServiceResolver;
 use DurableWorkflow\Bridge\Laravel\WorkflowStartOptions;
 use DurableWorkflow\Bridge\ServiceConfiguration;
 use DurableWorkflow\Testing\AssertionFailed;
+use DurableWorkflow\Testing\PassedCheck;
 use DurableWorkflow\Testing\WorkflowClientFake;
 use DurableWorkflow\WorkflowHandleInterface;
 
@@ -150,6 +151,7 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
         if (!in_array($url, $this->mintedSignalUrls, true)) {
             throw new AssertionFailed('The expected workflow signal URL was not minted.');
         }
+        PassedCheck::count();
     }
 
     public function setWorkflowResult(string $workflowId, mixed $result): self
