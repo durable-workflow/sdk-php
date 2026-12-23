@@ -29,9 +29,9 @@ project follows [Semantic Versioning](https://semver.org/).
 
 - `Worker::run()` registers again after `worker_not_registered`, and prints one line about it. That
   also goes for a refusal in the middle of a workflow task: the worker drops the task, and the Server
-  hands it out again. If the Server then refuses the worker again, the worker waits longer each time, up to a minute. It empties its
-  workflow cache. `stopOnStaleRegistration: true` applies only when the worker stood still, not when
-  the Server has no record of it ([.github#954](https://github.com/durable-workflow/.github/issues/954)).
+  hands it out again. If the Server then refuses the worker again, the worker waits longer each time,
+  up to a minute. It empties its workflow cache. `stopOnStaleRegistration: true` applies only when the
+  worker stood still, not when the Server has no record of it ([.github#954](https://github.com/durable-workflow/.github/issues/954)).
 - An activity that is running when the registration disappears finishes, and the worker sends its
   result. If the Server has no record of the activity either, the worker logs
   `worker.activity_unknown` once. With `enableCooperativeCancellation: true`, it stops such an
