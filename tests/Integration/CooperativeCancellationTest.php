@@ -476,6 +476,7 @@ final class CooperativeCancellationTest extends TestCase
         $queue = $this->queue('before-claim');
         $client = $this->client();
         $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['timer']);
+        $this->takeAndReturnTheFirstTask($client, $queue);
         $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 60);
         $repeated = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 300);
         self::assertFalse($accepted['duplicate']);
@@ -1529,6 +1530,7 @@ final class CooperativeCancellationTest extends TestCase
         $queue = $this->queue('cleanup-cutoff');
         $client = $this->client();
         $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['timer']);
+        $this->takeAndReturnTheFirstTask($client, $queue);
         $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: $terminate ? 60 : 5);
         [$pid, $messages] = $this->spawnWorker($queue, blockCleanup: true);
         try {
@@ -1680,6 +1682,17 @@ final class CooperativeCancellationTest extends TestCase
         }
 
         return $client;
+    }
+
+    /** A run that no worker ever took closes at once when it's cancelled, without a cleanup. */
+    private function takeAndReturnTheFirstTask(Client $client, string $queue): void
+    {
+        $worker = $queue.'-first';
+        $client->registerWorker($worker, $queue, ['tests.php-cooperative'], []);
+        $task = $client->pollWorkflowTask($worker, $queue);
+        self::assertNotNull($task);
+        $client->failWorkflowTask($task['task_id'], $worker, $task['workflow_task_attempt'], 'No step yet.', 'WorkflowTaskWaitingForHistory');
+        $client->deregisterWorker($worker);
     }
 
     private function queue(string $kind): string
