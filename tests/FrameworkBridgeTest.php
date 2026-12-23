@@ -10,6 +10,7 @@ use DurableWorkflow\Bridge\Symfony\InheritedConnections;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Worker\ChangedArguments;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -79,6 +80,16 @@ final class FrameworkBridgeTest extends TestCase
         self::assertNull(ServiceConfiguration::fromArray($values)->shutdownTimeoutSeconds);
         foreach ([0, 30, 2.5, '30'] as $seconds) {
             self::assertSame((float) $seconds, ServiceConfiguration::fromArray($values + ['worker' => ['shutdown_timeout_seconds' => $seconds]])->shutdownTimeoutSeconds);
+        }
+    }
+
+    /** .github#879 */
+    public function testAWorkerComparesNoArgumentsUnlessSetOtherwise(): void
+    {
+        $values = ['endpoint' => 'https://server.example', 'task_queue' => 'php-workers'];
+        self::assertSame(ChangedArguments::Off, ServiceConfiguration::fromArray($values)->changedArguments);
+        foreach (['' => ChangedArguments::Off, 'warn' => ChangedArguments::Warn, 'block' => ChangedArguments::Block] as $setting => $expected) {
+            self::assertSame($expected, ServiceConfiguration::fromArray($values + ['worker' => ['changed_arguments' => $setting]])->changedArguments);
         }
     }
 
@@ -352,6 +363,11 @@ final class FrameworkBridgeTest extends TestCase
             yield "invalid refused token timeout {$index}" => [[
                 'worker' => ['refused_token_timeout' => $value],
             ], 'worker.refused_token_timeout must be zero or more seconds'];
+        }
+        foreach (['maybe', true, 1] as $index => $value) {
+            yield "invalid changed arguments {$index}" => [[
+                'worker' => ['changed_arguments' => $value],
+            ], "worker.changed_arguments must be 'off', 'warn' or 'block'"];
         }
         yield 'invalid handlers' => [['handlers' => ['']], 'Each Durable Workflow handler'];
         yield 'duplicate handlers' => [[

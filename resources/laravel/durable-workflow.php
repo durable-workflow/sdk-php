@@ -75,6 +75,9 @@ return [
         // How many seconds a running worker goes on while the Server refuses its token (401 or 403).
         // Then it stops with an error. Zero stops at the first refusal.
         'refused_token_timeout' => env('DURABLE_WORKFLOW_REFUSED_TOKEN_TIMEOUT', 300),
+        // What to do when changed workflow code gives an activity that already ran other arguments:
+        // 'off', 'warn' (log it once) or 'block' (hold the run until you repair it).
+        'changed_arguments' => env('DURABLE_WORKFLOW_CHANGED_ARGUMENTS', 'off'),
         // Null uses activity continuation v2 only when the Server negotiates it. True also
         // falls back to v1. False keeps the ordinary activity completion.
         'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION'),

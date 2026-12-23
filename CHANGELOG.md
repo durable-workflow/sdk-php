@@ -6,6 +6,37 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.67.0] - 2026-12-23
+
+**Replay tests now find a step whose arguments changed.** After a field of a workflow's
+input is renamed, an open run reads the field as empty and gives its next activity an
+empty value. No replay test noticed.
+
+**A replay test that passed can now fail** with `activity_identity_mismatch`. The message
+shows the step, the recorded value and the new one. If you changed the arguments on purpose,
+accept it with `acceptChangedArguments: ['charge']`. Running workers behave as before.
+
+### Added
+
+- `Replayer::replay()`, `Replayer::replayPortableHistory()` and `WorkerTestHarness::runWorkflow()`
+  compare the arguments of activities, local activities and signals to other workflows with the
+  recorded ones. They take `acceptChangedArguments`, a list of activity types and signal names.
+  Map order doesn't count, and neither does a field that is null on one side and missing on the
+  other, or a whole number that became a float with the same value
+  (durable-workflow/.github#879).
+- **`changedArguments` on `Worker` for running workers:** `ChangedArguments::Off` (the default), `Warn`,
+  which logs a warning, and `Block`, which holds the run until a worker with matching code takes
+  it. In Laravel it's `DURABLE_WORKFLOW_CHANGED_ARGUMENTS`, in Symfony `worker.changed_arguments`.
+  The messages of a worker name the changed places, never the values.
+- `ReplayResult::$argumentsNotCompared` names the steps whose recorded arguments a replay couldn't
+  read, for example because they are in external storage.
+
+### Changed
+
+- A replay without a worker reads recorded local activities. Before, it needed an executor for them.
+- Changed arguments of a signal to another workflow are compared by the same rules. Before, a number
+  that became a float with the same value stopped the run.
+
 ## [3.66.1] - 2026-12-23
 
 **`select()` no longer misses a signal that arrived before it.**
