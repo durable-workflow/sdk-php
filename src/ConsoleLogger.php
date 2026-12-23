@@ -134,7 +134,11 @@ final class ConsoleLogger extends AbstractLogger
         if (in_array($level, self::HIDDEN, true)) {
             return null;
         }
-        $handler = self::text(($context['handler_kind'] ?? null) === 'activity' ? $context['activity_type'] ?? $context['handler'] ?? '' : $context['handler'] ?? '');
+        $handler = self::text(match ($context['handler_kind'] ?? null) {
+            'activity' => $context['activity_type'] ?? $context['handler'] ?? '',
+            'workflow' => $context['workflow_type'] ?? $context['handler'] ?? '',
+            default => $context['handler'] ?? '',
+        });
         $what = $event === 'worker.handler_failed'
             ? ucfirst(self::text($context['handler_kind'] ?? 'task')).($handler === '' ? '' : " \"{$handler}\"").' failed'
             : $event;

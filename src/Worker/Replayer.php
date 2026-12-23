@@ -1521,6 +1521,10 @@ final class Replayer
         if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
             return $encodingFailure;
         }
+        if (!$completedHistory) {
+            // A run that already completed this way still replays.
+            $context?->assertNoForgottenSteps();
+        }
         $result = $execution->getReturn();
         if ($result instanceof \Generator) {
             throw new LogicException(

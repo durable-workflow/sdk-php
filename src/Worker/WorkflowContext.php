@@ -13,6 +13,7 @@ use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Exception\StepNeverStarted;
 use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\Model\ScheduleOrigin;
@@ -282,6 +283,8 @@ final class WorkflowContext
 
     /** @var list<list<DeferredWorkflowOperation|ParallelWorkflowCommand>> */
     private array $captureFrames = [];
+    /** @var array<int, array{DeferredWorkflowOperation, array{function?: string, file?: string, line?: int}}> */
+    private array $unusedSteps = [];
 
     /** @var array<string, list<MessageStreamMessage>> */
     private array $messageStreamMessages = [];
@@ -562,7 +565,7 @@ final class WorkflowContext
         array $options = [],
         ?ActivityResultKind $resultKind = null,
     ): mixed {
-        $operation = $this->deferActivity($activityType, $arguments, $options, $resultKind);
+        $operation = $this->used($this->deferActivity($activityType, $arguments, $options, $resultKind));
         if ($this->isCapturing()) {
             $this->capture($operation);
 
@@ -652,7 +655,7 @@ final class WorkflowContext
      */
     public function sleep(int|float|string|\DateInterval $seconds): void
     {
-        $operation = $this->deferTimer($seconds);
+        $operation = $this->used($this->deferTimer($seconds));
         if ($this->isCapturing()) {
             $this->capture($operation);
 
@@ -678,7 +681,7 @@ final class WorkflowContext
         ?string $key = null,
         int|float|string|\DateInterval|null $timeout = null,
     ): bool {
-        $operation = $this->deferCondition($predicate, $key, $timeout);
+        $operation = $this->used($this->deferCondition($predicate, $key, $timeout));
         if ($this->isCapturing()) {
             $this->capture($operation);
 
@@ -692,6 +695,7 @@ final class WorkflowContext
      * Prepare a deterministic condition or signal-derived wait for a durable group.
      *
      * @throws \InvalidArgumentException when a string or interval timeout is unparseable or negative
+     * @phpstan-pure Preparing a step starts nothing, so PHPStan reports a call whose result is unused.
      */
     public function deferCondition(
         callable $predicate,
@@ -711,13 +715,13 @@ final class WorkflowContext
         // sends the same id, which lets the Server recognize a repeated open.
         $occurrenceId = 'php:condition-wait:'.$this->conditionWaitOccurrences++;
 
-        return new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::conditionWait(
+        return $this->prepared(new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::conditionWait(
             $condition,
             self::conditionKey($key),
             ConditionWaitDefinition::fingerprint($condition),
             $timeoutSeconds,
             $occurrenceId,
-        )));
+        ))));
     }
 
     /**
@@ -738,7 +742,7 @@ final class WorkflowContext
         array $options = [],
         ?ActivityResultKind $resultKind = null,
     ): mixed {
-        $operation = $this->deferChildWorkflow($workflowType, $arguments, $options, $resultKind);
+        $operation = $this->used($this->deferChildWorkflow($workflowType, $arguments, $options, $resultKind));
         if ($this->isCapturing()) {
             $this->capture($operation);
 
@@ -835,6 +839,7 @@ final class WorkflowContext
      *
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options
+     * @phpstan-pure Preparing a step starts nothing, so PHPStan reports a call whose result is unused.
      */
     public function deferActivity(
         string $activityType,
@@ -846,7 +851,7 @@ final class WorkflowContext
 
         $command = $this->withCancellationScope(WorkflowCommand::activity($activityType, $arguments, $options, $resultKind));
 
-        return new DeferredWorkflowOperation($command->preparePayloads($this->codec));
+        return $this->prepared(new DeferredWorkflowOperation($command->preparePayloads($this->codec)));
     }
 
     /**
@@ -855,6 +860,7 @@ final class WorkflowContext
      * Accepts the same int, float, string and interval durations as sleep().
      *
      * @throws \InvalidArgumentException when a string or interval is unparseable or negative
+     * @phpstan-pure Preparing a step starts nothing, so PHPStan reports a call whose result is unused.
      */
     public function deferTimer(int|float|string|\DateInterval $seconds): DeferredWorkflowOperation
     {
@@ -863,7 +869,7 @@ final class WorkflowContext
             ? (int) ceil($seconds)
             : WorkflowDuration::seconds($seconds, 'timer');
 
-        return new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::timer($seconds)));
+        return $this->prepared(new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::timer($seconds))));
     }
 
     /**
@@ -871,6 +877,7 @@ final class WorkflowContext
      *
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options
+     * @phpstan-pure Preparing a step starts nothing, so PHPStan reports a call whose result is unused.
      */
     public function deferChildWorkflow(
         string $workflowType,
@@ -882,7 +889,7 @@ final class WorkflowContext
 
         $command = $this->withCancellationScope(WorkflowCommand::childWorkflow($workflowType, $arguments, $options, $resultKind));
 
-        return new DeferredWorkflowOperation($command->preparePayloads($this->codec));
+        return $this->prepared(new DeferredWorkflowOperation($command->preparePayloads($this->codec)));
     }
 
     /**
@@ -1710,6 +1717,53 @@ final class WorkflowContext
         }
     }
 
+    /** Remember a prepared step and its line until all() or select() starts it (#864). */
+    private function prepared(DeferredWorkflowOperation $operation): DeferredWorkflowOperation
+    {
+        $this->unusedSteps[spl_object_id($operation)] = [$operation, debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 2)[1] ?? []];
+
+        return $operation;
+    }
+
+    /**
+     * @template T of DeferredWorkflowOperation|ParallelWorkflowCommand
+     * @param T $operation
+     * @return T
+     */
+    private function used(DeferredWorkflowOperation|ParallelWorkflowCommand $operation): DeferredWorkflowOperation|ParallelWorkflowCommand
+    {
+        if ($operation instanceof DeferredWorkflowOperation && $operation->isCancelled()) {
+            throw new LogicException('This prepared step was cancelled, so all() and select() can\'t start it.');
+        }
+        unset($this->unusedSteps[spl_object_id($operation)]);
+
+        return $operation;
+    }
+
+    /**
+     * @internal The workflow returned: a step that it prepared and never started would be lost without a word.
+     * A cancellation can end a workflow between the two, so a cancelled run or scope forgets nothing.
+     */
+    public function assertNoForgottenSteps(): void
+    {
+        $forgotten = $this->deliveredCancellationRequestId !== null ? [] : array_filter($this->unusedSteps,
+            fn (array $step): bool => !$step[0]->isCancelled()
+                && !isset($this->deliveredScopeCancellations[$step[0]->command->attributes['cancellation_scope_id'] ?? 'root']));
+        if ($forgotten !== []) {
+            throw new StepNeverStarted(array_map(self::describeStep(...), array_values($forgotten)));
+        }
+    }
+
+    /** @param array{DeferredWorkflowOperation, array{function?: string, file?: string, line?: int}} $step */
+    private static function describeStep(array $step): string
+    {
+        [$operation, $call] = $step;
+        $type = $operation->command->attributes['activity_type'] ?? $operation->command->attributes['workflow_type'] ?? null;
+
+        return sprintf('%s(%s) at %s:%d', $call['function'] ?? 'a step', is_string($type) ? "'{$type}'" : '',
+            $call['file'] ?? 'unknown', $call['line'] ?? 0);
+    }
+
     private function isCapturing(): bool
     {
         return $this->captureFrames !== [];
@@ -1747,7 +1801,7 @@ final class WorkflowContext
         }
         if ($captured === []
             && ($returned instanceof DeferredWorkflowOperation || $returned instanceof ParallelWorkflowCommand)) {
-            return $returned;
+            return $this->used($returned);
         }
 
         throw new LogicException(sprintf(
@@ -1759,7 +1813,7 @@ final class WorkflowContext
     private function assertDeferredOperation(mixed $operation): DeferredWorkflowOperation|ParallelWorkflowCommand
     {
         if ($operation instanceof DeferredWorkflowOperation || $operation instanceof ParallelWorkflowCommand) {
-            return $operation;
+            return $this->used($operation);
         }
 
         throw new LogicException(sprintf(
