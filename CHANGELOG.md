@@ -6,6 +6,35 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.68.0] - 2026-12-23
+
+**A worker keeps running when the Server doesn't know it anymore, and when its connection is reset.**
+
+- **Who is affected:** every worker without a supervisor, for example `php artisan
+  durable-workflow:work` in a terminal. Before, `run()` ended after `docker compose down -v`, or
+  after the computer had slept for more than a day. Under a supervisor, the processes ended and
+  started again.
+- **What you'll see:** one line that the registration is gone, then `Registered and polling`.
+
+### Changed
+
+- `Worker::run()` registers again after `worker_not_registered`. If the Server then refuses
+  it again, the worker waits longer each time, up to a minute. It empties its workflow cache.
+  `stopOnStaleRegistration: true` applies only when the worker stood still, not when the Server has
+  no record of it ([.github#954](https://github.com/durable-workflow/.github/issues/954)).
+- An activity that is running when the registration disappears finishes, and the worker sends its
+  result. If the Server has no record of the activity either, the worker logs
+  `worker.activity_unknown` once. With `enableCooperativeCancellation: true`, it stops such an
+  activity early.
+- `worker.reregistering` has a `message` that the console shows. `worker.reregistered` is now logged
+  at the level `info` instead of `warning`.
+
+### Fixed
+
+- With Guzzle 7, a connection that was reset during a request, for example while the Server
+  restarted, ended the worker. It tries again now, as it does when the connection is refused. The
+  same goes for the answer to a poll that breaks off halfway (#861).
+
 ## [3.67.1] - 2026-12-23
 
 **A workflow no longer gets stuck when it goes on after a race that a condition lost.**
@@ -3834,7 +3863,8 @@ restarting a `waitCondition()` timeout (#269).
   cancellation, and graceful shutdown.
 - Generated API reference and supported PHP-version CI.
 
-[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.67.1...HEAD
+[Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.68.0...HEAD
+[3.68.0]: https://github.com/durable-workflow/sdk-php/compare/3.67.1...3.68.0
 [3.67.1]: https://github.com/durable-workflow/sdk-php/compare/3.67.0...3.67.1
 [3.67.0]: https://github.com/durable-workflow/sdk-php/compare/3.66.1...3.67.0
 [3.66.1]: https://github.com/durable-workflow/sdk-php/compare/3.66.0...3.66.1
