@@ -4965,6 +4965,11 @@ final class Worker
                         $this->activityLeaseProcess?->publicationDeadline() ?? 0.0];
                     $this->endedActivityRefused = !self::activityLossByWorker($exception->reason);
                 }
+                if ($exception instanceof WorkflowClaimRevoked && $exception->reason === ActivityLeaseAuthority::CANCELLED) {
+                    $this->diagnostic('worker.activity_cancelled', $this->taskContext('activity', $task));
+
+                    return;
+                }
                 $this->diagnostic('worker.claim_aborted', [
                     'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
                     'reason' => $exception instanceof WorkflowClaimRevoked ? $exception->reason : null,

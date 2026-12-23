@@ -104,14 +104,21 @@ final class ActivityContext
             return;
         }
 
-        $response = $this->heartbeatRequest !== null
-            ? ($this->heartbeatRequest)($details)
-            : $this->client->heartbeatActivityTask(
-                $this->taskId,
-                $this->activityAttemptId,
-                $this->leaseOwner,
-                $details,
-            );
+        try {
+            $response = $this->heartbeatRequest !== null
+                ? ($this->heartbeatRequest)($details)
+                : $this->client->heartbeatActivityTask(
+                    $this->taskId,
+                    $this->activityAttemptId,
+                    $this->leaseOwner,
+                    $details,
+                );
+        } catch (WorkflowClaimRevoked $error) {
+            if ($error->reason === ActivityLeaseAuthority::CANCELLED) {
+                throw new ActivityCancelled('The server requested activity cancellation.', previous: $error);
+            }
+            throw $error;
+        }
         if (($response['cancel_requested'] ?? false) === true || ($response['can_continue'] ?? true) === false) {
             throw new ActivityCancelled('The server requested activity cancellation.');
         }

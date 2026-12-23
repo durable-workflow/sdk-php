@@ -446,6 +446,7 @@ final class ActivityLeaseMaintainer
         }
         $this->lostReason = match (true) {
             $error instanceof WorkflowClaimRevoked => $error->reason,
+            $error instanceof ServerException && $this->authority->cancels($error->details ?? []) => ActivityLeaseAuthority::CANCELLED,
             // The Server refused (cancelled run or activity, lease gone): its decision.
             default => self::refusalReason($error) ?? 'activity_maintenance_refused',
         };

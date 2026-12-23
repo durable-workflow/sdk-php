@@ -68,6 +68,9 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 - A cancellation that arrives while a worker finds a condition true goes to the workflow's next step. Until now, it
   went back to the condition, although the workflow had already continued, and the run closed without its cleanup.
   The same goes for a cancellation that arrives while a local activity runs.
+- `heartbeat()` throws `ActivityCancelled` when the activity was cancelled, as the docs say. Until now, the activity got an
+  error about its lost lease, and the worker logged a warning.
+- With each activity in its own process, the result of a local activity is kept when the cancellation arrives just as it ends.
 
 ## [3.69.2] - 2026-12-23
 

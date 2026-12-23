@@ -98,11 +98,15 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
     || ($state['renew_attempts'] ?? 0) > ($state['renew_refuse_after'] ?? PHP_INT_MAX))) {
     // A Server decision, such as a cancelled run or activity.
     $status = $state['renew_status'] ?? 409;
-    $response = ['reason' => $state['renew_refuse_reason'] ?? 'fixture_refused_renewal'];
+    $response = ['reason' => $state['renew_refuse_reason'] ?? 'fixture_refused_renewal']
+        + (($state['cancel_requested'] ?? false) ? ['cancel_requested' => true, 'can_continue' => false] : []);
 } elseif ($renewUnavailable) {
     // An upstream outage: no protocol body.
     $status = 503;
     $response = null;
+} elseif (str_ends_with($path, '/heartbeat') && ($state['cancel_requested'] ?? false)) {
+    $response = $state['identity'] + ['lease_owner' => 'owner', 'can_continue' => false, 'cancel_requested' => true,
+        'reason' => 'attempt_closed', 'heartbeat_recorded' => false];
 } elseif (str_ends_with($path, '/renew-lease') || str_ends_with($path, '/heartbeat')) {
     $heartbeat = str_ends_with($path, '/heartbeat');
     $live = $now < $state['expiry'] && !($state['closed'] ?? false)

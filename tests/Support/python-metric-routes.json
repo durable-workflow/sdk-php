@@ -80,6 +80,7 @@
     "/workflows/{workflow_id}/runs/{run_id}/history",
     "/workflows/{workflow_id}/runs/{run_id}/history/export",
     "/workflows/{workflow_id}/runs/{run_id}/redrive",
+    "/workflows/{workflow_id}/runs/{run_id}/cancel",
     "/workflows/{workflow_id}/runs/{run_id}/streams",
     "/workflows/{workflow_id}/runs/{run_id}/streams/{name}",
     "/workflows/{workflow_id}/runs/{run_id}/streams/{name}/items",
