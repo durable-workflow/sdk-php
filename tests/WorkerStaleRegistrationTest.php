@@ -224,6 +224,35 @@ final class WorkerStaleRegistrationTest extends TestCase
         }
     }
 
+    public function testAStaleAnswerToEveryQueryPollCausesNoTightLoop(): void
+    {
+        $now = 0.0;
+        $polls = ['workflow' => 0, 'query' => 0];
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers = [], ?array $body = null) use (&$now, &$polls): array {
+            if (str_ends_with($uri, '/api/worker/register')) {
+                return ['registered' => true, 'heartbeat_interval_seconds' => 3600];
+            }
+            if (str_ends_with($uri, '/query-tasks/poll')) {
+                ++$polls['query'];
+
+                return ['task' => null, 'poll_status' => 'stale_worker_registration'];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                ++$polls['workflow'];
+                $now += (int) ($body['timeout_seconds'] ?? 0);
+
+                return $now >= 60 ? self::STOPPED : self::EMPTY;
+            }
+
+            return self::EMPTY;
+        });
+        (new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
+            clock: static function () use (&$now): float { return $now; }))->run(5);
+
+        self::assertGreaterThan(0, $polls['query']);
+        self::assertLessThanOrEqual(12, $polls['query'], 'The worker waits in a workflow poll between two query polls.');
+    }
+
     public function testAHealthyHeartbeatIntervalResetsTheBackoff(): void
     {
         $now = 0.0;
