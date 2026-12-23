@@ -152,7 +152,7 @@ has the steps.
 - **An activity runs during an outage.** It goes on. If the outage lasts longer than its lease of 5 minutes, the Server
   starts another attempt, and both can run side by side. With
   [`activityProcesses: true`](#run-each-activity-in-its-own-process), the worker stops the old one first. **Make every
-  activity with a retry policy safe to run twice.**
+  activity safe to run twice, or give it only one attempt.**
 - **A result is too large.** The attempt fails with `ActivityResultTooLarge` and isn't tried again.
 
 A worker that was asked to stop has [its own time limit](/operate/graceful-shutdown/#when-the-server-is-away-during-a-stop).
@@ -330,7 +330,7 @@ If the long activities would fill every process, give them a task queue and work
 
 ### Errors that end the process
 
-Some errors end a PHP process, and no code can catch them: running out of memory, `exit()` or `die()` in a handler, a crash in an extension, or the system killing the process. The worker can't report the task it held. The Server notices when the task's lease or timeout ends. It then gives a workflow task to a worker again, and an activity if its retry policy has attempts left. Without a retry policy, the activity fails.
+Some errors end a PHP process, and no code can catch them: running out of memory, `exit()` or `die()` in a handler, a crash in an extension, or the system killing the process. The worker can't report the task it held. The Server notices when the task's lease or timeout ends. It then gives a workflow task to a worker again, and an activity too, unless its retry policy has no attempts left.
 
 So run every worker under a supervisor that always starts it again. With systemd:
 
@@ -346,7 +346,7 @@ Supervisor needs `autorestart=true`. In Kubernetes, a Deployment restarts its co
 
 How often the process ends depends on where the error is:
 
-- **In an activity:** once per attempt, until the retry policy is used up. Set `start_to_close_timeout`. Without a timeout, the Server waits for the lease to end, up to 5 minutes, before it starts the next attempt.
+- **In an activity:** once per attempt, without a limit unless the retry policy has `max_attempts`. Set `start_to_close_timeout`. Without a timeout, the Server waits for the lease to end, up to 5 minutes, before it starts the next attempt.
 - **In an activity, with [`activityProcesses: true`](#run-each-activity-in-its-own-process):** the worker keeps running. Only the activity's process ends.
 - **In workflow code:** about every 30 seconds, until you deploy a fix or terminate the run. Workflow code has no retry limit. Other runs continue between the restarts.
 

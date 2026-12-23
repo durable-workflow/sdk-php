@@ -13,6 +13,13 @@ project follows [Semantic Versioning](https://semver.org/).
   worker then ends with "This SDK needs Durable Workflow Server 3.77.0 or later", and the version that it found.
 - **Workflows that are running** wait meanwhile and go on where they were. Runs from Server 3.76 with PHP SDK 3.69 are tested.
 - **`cancel()` now lets the workflow clean up.** To close a run at once, as `cancel()` did until now, use `terminate()`.
+- **Activities without a retry policy are now tried until they succeed**, with waits of 1, 2, 4 and up to 100 seconds. That's
+  how Server 3.77.0 treats every SDK. Until now, they had one attempt. Check your activities before the upgrade:
+  - An error that trying again can't fix, such as a declined card, has to be reported with `ActivityFailure::nonRetryable()`.
+    Otherwise the workflow doesn't get to its `catch` block, and a saga undoes nothing.
+  - A step that must not run twice needs `'retry_policy' => ['max_attempts' => 1]`.
+  - A policy without `backoff_seconds` now waits too. `'backoff_seconds' => []` tries again at once.
+  - An activity that is open during the upgrade keeps its policy, and local activities keep one attempt.
 - **What it brings:** a cancelled workflow cleans up on every worker, without a setting, wherever it waits. A
   condition ends its wait once, at a time that doesn't change. All signals and updates that have arrived
   come with one task, in the order in which they arrived.

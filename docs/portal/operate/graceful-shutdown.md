@@ -46,7 +46,7 @@ Set the platform's termination grace period longer than the maximum time one syn
 - `shutdownTimeoutSeconds` limits the wait. In Laravel it's `DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT`, in Symfony `worker.shutdown_timeout_seconds`. Set it a few seconds below the supervisor's grace period.
 - A second signal, at least one second after the first, ends the activity at once.
 
-After such an end, the activity's retry policy applies. An activity without retries has failed.
+After such an end, the activity's retry policy applies. An activity with `max_attempts: 1` has failed.
 
 Long activities should heartbeat progress and split work into idempotent chunks. A PHP signal cannot safely interrupt an arbitrary library call and then claim its side effect did not happen.
 

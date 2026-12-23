@@ -25,9 +25,22 @@ next:
 | `WorkflowCancelled` | The run closed as Cancelled, after its cleanup or at the end of the cleanup time. | Look at the run's history to see how far the cleanup came. |
 | `WorkflowTerminated` | Termination closed the run immediately. | Do not expect workflow-code cleanup after termination. |
 
+## How often an activity is tried
+
+**Without a retry policy, an activity is tried until it succeeds.** The Server waits 1 second before the second attempt, then
+2, 4, 8 and so on, up to 100 seconds. So an outage of another service doesn't end your workflow. Three cases need more than that:
+
+- **An error that trying again can't fix**, such as a declined card: [report it as non-retryable](#report-a-portable-activity-failure).
+  Otherwise the workflow never gets to its `catch` block, and nothing is undone.
+- **A step that must not run twice:** give it one attempt, `'retry_policy' => ['max_attempts' => 1]`.
+- **A step that may give up:** set `max_attempts`, or an overall time limit with `schedule_to_close_timeout`.
+
+What a policy doesn't name takes the default: with `max_attempts` alone, the waits stay the same. A local activity has one attempt
+unless its policy says otherwise.
+
 ## Make activity retries safe
 
-Pass activity policy in the command options supported by your runtime, and make the downstream action idempotent:
+Set the policy in the options of the activity:
 
 ```php
 $receipt = $context->activity(
