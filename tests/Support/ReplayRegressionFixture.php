@@ -366,6 +366,20 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.cancelled-condition-group') {
+            // sdk-php#865: a signal left both conditions false, so they are open again at later sequences. The
+            // cancellation still belongs to the group.
+            $delivery = (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context): array => $context->all([
+                $context->deferCondition(static fn (): bool => false, 'one'),
+                $context->deferCondition(static fn (): bool => false, 'two'),
+            ]), $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->cancellationDelivery;
+            $commands = $delivery === null ? [] : [['type' => 'deliver_cancellation', 'call_kind' => $delivery->callKind,
+                'sequence' => $delivery->sequence, 'sequence_span' => $delivery->sequenceSpan]];
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.first-step-selection') {
             $commands = (new Replayer(new AvroPayloadCodec()))->replay(
                 static fn (WorkflowContext $context): string => $context->select(['timeout' => $context->deferTimer(5),

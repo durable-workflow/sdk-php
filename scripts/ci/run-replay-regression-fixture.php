@@ -600,6 +600,7 @@ final class ReplayRegressionConsumer
             'golden.native-scope-leave',
             'golden.ahead-of-the-task',
             'golden.awaited-lost-condition',
+            'golden.cancelled-condition-group',
             'golden.cancelled-scope-step',
             'golden.decided-selection',
             'golden.first-step-selection',
