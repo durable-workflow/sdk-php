@@ -2682,8 +2682,6 @@ def validate(
                 _guard_matches(root, base_ref, changed, guard)
                 for guard in _list(category["guards"], f"categories.{category_name}.guards")
             )
-            if category_name == "replay" and retired and current_count == base_count:
-                related = False  # code and the cases that needed it go together
             if related and current_count <= base_count:
                 raise CorpusError(
                     f"{category_name} implementation changed but its corpus did not grow "

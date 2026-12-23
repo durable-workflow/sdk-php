@@ -391,6 +391,27 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.recorded-waits') {
+            // Recorded with Server 3.77.0: one condition that the worker found true, and one that a cancellation ended.
+            $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): array {
+                $context->waitCondition(static fn (): bool => $context->signals('approve') !== [], 'approved', 600);
+                $approved = $context->replayNow()->format('Y-m-d\TH:i:s.uP');
+                $context->activity('golden.activity-one', [$approved]);
+                try {
+                    $context->waitCondition(static fn (): bool => $context->signals('ship') !== [], 'shipped');
+                } catch (WorkflowCancelled $cancelled) {
+                    $context->activity('golden.activity-two', ['undo']);
+
+                    return ['approved' => $approved, 'stopped' => $cancelled->getMessage()];
+                }
+
+                return ['approved' => $approved, 'stopped' => null];
+            }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->commands;
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.first-step-selection') {
             $commands = (new Replayer(new AvroPayloadCodec()))->replay(
                 static fn (WorkflowContext $context): string => $context->select(['timeout' => $context->deferTimer(5),
