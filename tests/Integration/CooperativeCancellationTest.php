@@ -1410,7 +1410,8 @@ final class CooperativeCancellationTest extends TestCase
         $admin = $this->client();
         $admin->createNamespace($namespace);
         $admin->setNamespaceExternalStorage($namespace, 'local', thresholdBytes: 64,
-            config: ['uri' => 'file:///app/storage/app/cooperative-payloads/'.$namespace]);
+            config: ['uri' => 'file://'.(getenv('DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT') ?: '/app/storage/app')
+                .'/cooperative-payloads/'.$namespace]);
         $client = $this->client(namespace: $namespace);
         $value = str_repeat('bounded-payload-', 131072);
         self::assertGreaterThan(2097152, strlen($client->payloadCodec()->encode($value)));
