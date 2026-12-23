@@ -14,7 +14,8 @@ use DurableWorkflow\Model\WorkflowStreamPage;
 interface WorkflowClientInterface
 {
     /**
-     * Implement WorkflowClientWithOptionalTimeouts to accept unset deadlines.
+     * The SDK's Client sets no deadline when you leave both timeouts out. The numbers below remain only because other
+     * implementations of this interface declare them. To pass null, use WorkflowClientWithOptionalTimeouts.
      *
      * @param list<mixed> $input
      * @param array<string, mixed>|null $memo
