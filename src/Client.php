@@ -21,7 +21,6 @@ use DurableWorkflow\Failure\FailureReportLimits;
 use DurableWorkflow\Failure\LocalFailureReports;
 use DurableWorkflow\Exception\QueryFailed;
 use DurableWorkflow\Exception\ScheduleAlreadyExists;
-use DurableWorkflow\Exception\ServerCapabilityUnavailable;
 use DurableWorkflow\Exception\ResponseTooLarge;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\SignalFailed;
@@ -180,15 +179,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      */
     private readonly \ArrayObject $activityDeliveryTokens;
     private bool $continueAsNewTargetProtocol = false;
-    /** Explicit activity_lease_renewal discovery, kept for this Client's lifetime. */
-    private bool $activityLeaseRenewalDiscovered = false;
-    /** Cached once a Server has advertised update_outcome_reads (server#1131). */
-    private ?bool $updateOutcomeReadsSupported = null;
-    /** Cached once a Server has advertised signal_with_start (server#1133). */
-    private ?bool $signalWithStartSupported = null;
 
-    /** Read from each cluster info response; refreshed while false, so an upgraded Server is discovered. */
-    private bool $workflowStreamDirectivesSupported = false;
     private MetricsObserver $metricsObserver;
     private ?ClientRequestObservation $metricsRequest = null;
     /** @var (\Closure(string, array<string, mixed>|null, array<string, mixed>, RequestBudget|null): (?\Closure))|null */
@@ -503,15 +494,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $copy;
     }
 
-    /**
-     * @internal The original Worker's registration already discovered
-     * activity_lease_renewal; renewals then skip the per-renewal discovery read.
-     */
-    public function confirmActivityLeaseRenewalDiscovered(): void
-    {
-        $this->activityLeaseRenewalDiscovered = true;
-    }
-
     /** @internal The longest time in seconds for each of the Worker's requests, while it stops; null for the usual one. */
     public function limitWorkerRequests(?int $seconds): void
     {
@@ -572,10 +554,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $this->avroJsonState->observe($info);
         $this->observabilityContextSupported = TraceCarrier::supported($info);
         $this->rememberClaimedTaskReadyAge($info['worker_protocol']['server_capabilities'] ?? null);
-        $clusterInfo = ClusterInfo::fromArray($info);
-        $this->workflowStreamDirectivesSupported = $clusterInfo->supportsWorkflowStreamDirectives();
 
-        return $clusterInfo;
+        return ClusterInfo::fromArray($info);
     }
 
     /**
@@ -586,7 +566,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * same filters. Counts precede state filtering and each page is a live observation,
      * not a durable snapshot or authorization to remove a version branch.
      *
-     * @throws ServerCapabilityUnavailable when workflow_version_usage is not advertised
      * @throws \UnexpectedValueException when the v1 response or query identity is invalid
      */
     public function workflowVersionUsage(
@@ -606,12 +585,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             || !in_array($state, [null, 'legacy', 'current', 'unknown'], true) || $limit < 1 || $limit > 200
             || ($cursor !== null && ($cursor === '' || preg_match('//u', $cursor) !== 1))) {
             throw new InvalidArgumentException('Invalid version-usage minimum, state, limit or opaque cursor.');
-        }
-        $info = ClusterInfo::fromArray($this->request('GET', self::CLUSTER_INFO_PATH, false,
-            payloadPaths: static fn (array $metadata): array => []));
-        if (!$info->supportsWorkflowVersionUsage()) {
-            throw new ServerCapabilityUnavailable(ClusterInfo::WORKFLOW_VERSION_USAGE,
-                'This Server does not advertise workflow_version_usage.');
         }
         $query = $this->withoutNulls([
             'workflow_type' => $workflowType, 'change_id' => $changeId, 'min_version' => $minVersion,
@@ -740,10 +713,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $this->avroJsonState->observe($info);
         $this->observabilityContextSupported = TraceCarrier::supported($info);
         $this->rememberClaimedTaskReadyAge($info['worker_protocol']['server_capabilities'] ?? null);
-        $clusterInfo = ClusterInfo::fromArray($info);
-        $this->workflowStreamDirectivesSupported = $clusterInfo->supportsWorkflowStreamDirectives();
 
-        return $clusterInfo;
+        return ClusterInfo::fromArray($info);
     }
 
     /** @internal Read cached discovery without adding I/O to task dispatch. */
@@ -866,7 +837,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return WorkflowExecution::fromArray($response, $workflowId, $runId, $input, $output);
     }
 
-    /** The task attention filter requires the Server's task_attention_workflow_list capability. */
     public function listWorkflows(
         ?string $workflowType = null,
         ?string $status = null,
@@ -884,10 +854,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'task_attention' => $taskAttention,
         ]);
         $response = $this->control('GET', $path);
-        if ($taskAttention !== null && ($response['task_attention_filter'] ?? null) !== $taskAttention) {
-            throw new ServerCapabilityUnavailable(ClusterInfo::WORKFLOW_TASK_ATTENTION_FILTER,
-                'The Server did not apply the workflow task attention filter.');
-        }
         $executions = [];
         foreach ((is_array($response['workflows'] ?? null) ? $response['workflows'] : []) as $value) {
             if (is_array($value)) {
@@ -1431,8 +1397,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * Start the workflow or reuse its open run, and signal it, in one Server transaction.
      *
      * Unlike startWorkflow(duplicatePolicy: 'use-existing') followed by signalWorkflow(), the
-     * run cannot close in between. Needs a Server that advertises `signal_with_start` (native
-     * Server, server#1133); otherwise this throws ServerCapabilityUnavailable before sending.
+     * run cannot close in between.
      *
      * - No run: a new run starts with `$input` and the start options (`start_outcome`
      *   `started_new`, HTTP 201).
@@ -1464,7 +1429,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @param array<string, mixed>|null $searchAttributes
      * @return array<string, mixed>
      * @throws SignalWithStartFailed
-     * @throws ServerCapabilityUnavailable
      */
     public function signalWithStart(
         string $workflowType,
@@ -1514,7 +1478,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if ($closedRunPolicy !== null && !in_array($closedRunPolicy, ['reject', 'start_new_run'], true)) {
             throw new InvalidArgumentException('The closed run policy must be "reject" or "start_new_run".');
         }
-        $this->requireSignalWithStart();
         $requestId = $this->commandRequestId('signal-with-start', $requestId);
         return $this->withoutNulls([
             'workflow_type' => $workflowType,
@@ -1555,20 +1518,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 throw new InvalidArgumentException(
                     "Timeout cleanup ({$allowance} s) must be shorter than the {$kind} timeout ({$timeout} s).");
             }
-        }
-    }
-
-    private function requireSignalWithStart(): void
-    {
-        if ($this->signalWithStartSupported !== true) {
-            $this->signalWithStartSupported = ($this->clusterInfo()->capabilities[ClusterInfo::SIGNAL_WITH_START] ?? null) === true;
-        }
-        if (!$this->signalWithStartSupported) {
-            throw new ServerCapabilityUnavailable(
-                ClusterInfo::SIGNAL_WITH_START,
-                'This Server does not advertise signal_with_start. Separate startWorkflow() and signalWorkflow() '
-                .'calls are not atomic: the run can close between them and the signal is then refused.',
-            );
         }
     }
 
@@ -1709,11 +1658,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * 404 `update_not_found` (no retained update has that id, for example after pruning).
      * While the Server is away, it goes on asking until the wait time is over, or for
      * 5 minutes without one.
-     * Needs a Server that advertises `update_outcome_reads` (native 3.6.0 and later).
      *
      * @throws UpdateStillPending
      * @throws UpdateFailed
-     * @throws \LogicException when the Server doesn't advertise update_outcome_reads
      */
     public function updateOutcome(
         string $workflowId,
@@ -1744,12 +1691,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /**
      * Read an accepted update's Server receipt by update id (server#1131). It writes nothing.
      *
-     * Refuses with a LogicException when the Server doesn't advertise `update_outcome_reads`:
-     * resubmitting the update is never a substitute for reading it.
-     *
      * @return array<string, mixed>
      * @throws UpdateFailed
-     * @throws \LogicException when the Server doesn't advertise update_outcome_reads
      */
     public function updateOutcomeReceipt(
         string $workflowId,
@@ -1766,13 +1709,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $deadline = $waitTimeoutSeconds === null ? INF : microtime(true) + $waitTimeoutSeconds;
         $waits = $waitFor === 'completed';
         $subject = "update \"{$updateId}\" of workflow \"{$workflowId}\"";
-        if ($this->updateOutcomeReadsSupported !== true) {
-            $this->updateOutcomeReadsSupported = (($waits ? $this->outliveOutage($subject, $deadline, $this->clusterInfo(...)) : $this->clusterInfo())->capabilities['update_outcome_reads'] ?? null) === true;
-        }
-        if (!$this->updateOutcomeReadsSupported) {
-            throw new \LogicException('This Server does not advertise update_outcome_reads, so an update outcome '
-                .'cannot be read by id. Call updateWorkflow() again with the same requestId instead.');
-        }
         $path = '/workflows/'.$this->segment($workflowId).'/updates/'.$this->segment($updateId);
         $read = function () use ($path, $waits, $waitTimeoutSeconds, $deadline): array {
             $query = $this->withoutNulls([
@@ -1908,7 +1844,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'wait_for' => $record['wait_for'], 'wait_timeout_seconds' => $record['wait_timeout_seconds'],
         ]);
         if ($operation === 'signal-with-start') {
-            $this->requireSignalWithStart();
             $body += ['signal_input' => $record['signal_input']] + $record['start'];
             $resolved = (new RuntimePayloads($this->transport, $this->baseUri, $this->requestHeaders(false, $path),
                 $this->maxExternalPayloadBytes))->response($body, $path, false, [['input'], ['signal_input']]);
@@ -1988,17 +1923,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         if ($cleanupTimeoutSeconds !== null && ($cleanupTimeoutSeconds < 1 || $cleanupTimeoutSeconds > 3600)) {
             throw new InvalidArgumentException('Cleanup timeout must be between 1 and 3600 seconds.');
-        }
-
-        $protocol = $this->clusterInfo()->raw['worker_protocol'] ?? null;
-        if (!is_array($protocol)
-            || !is_string($protocol['version'] ?? null)
-            || !Version::supportsCooperativeCancellation($protocol['version'])
-            || !is_array($protocol['server_capabilities'] ?? null)
-            || ($protocol['server_capabilities']['cooperative_cancellation'] ?? null) !== true) {
-            throw new \LogicException(
-                'Runtime must explicitly discover cooperative cancellation with compatible worker protocol 1.20.',
-            );
         }
 
         $result = $this->control('POST', $this->workflowOperationPath($workflowId, $runId, 'request-cancellation'),
@@ -2725,11 +2649,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      *
      * Returns the Server's answer: `namespace`, `task_queue` and `activity_dispatch`
      * (`state` `paused` or `active`, `paused`, `reason`, `paused_at`, `paused_by`,
-     * `resumed_at`, `resumed_by`). Needs an operator credential and a Server that advertises
-     * `task_queue_activity_dispatch_pause` (native 3.8.0 and later).
+     * `resumed_at`, `resumed_by`). Needs an operator credential.
      *
      * @return array<string, mixed>
-     * @throws ServerCapabilityUnavailable when the Server has no activity dispatch routes
      * @throws ServerException for any other refusal, for example 403 for a worker credential
      */
     public function describeTaskQueueActivityDispatch(string $taskQueue): array
@@ -2738,7 +2660,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * Pause activity dispatch on one task queue of the client's namespace (native Server 3.8.0).
+     * Pause activity dispatch on one task queue of the client's namespace.
      *
      * While paused, no activity task on the queue is leased; leased activities keep running and
      * workflow tasks are still delivered. The answer is the Server's: `namespace`, `task_queue`,
@@ -2748,7 +2670,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * and never retried, so a lost answer can be checked with describeTaskQueueActivityDispatch().
      *
      * @return array<string, mixed>
-     * @throws ServerCapabilityUnavailable when the Server has no activity dispatch routes
      * @throws ServerException for any other refusal: 403 for a worker credential or another
      *                         tenant's namespace, 422 with `errors` for an invalid reason or queue name
      */
@@ -2758,13 +2679,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * Resume activity dispatch on one task queue of the client's namespace (native Server 3.8.0).
+     * Resume activity dispatch on one task queue of the client's namespace.
      *
      * The answer is the Server's: `namespace`, `task_queue`, `outcome` (`resumed`, or
      * `not_paused` when nothing changed) and `activity_dispatch`. Sent once, never retried.
      *
      * @return array<string, mixed>
-     * @throws ServerCapabilityUnavailable when the Server has no activity dispatch routes
      * @throws ServerException for any other refusal, for example 403 for a worker credential
      */
     public function resumeTaskQueueActivityDispatch(string $taskQueue): array
@@ -2779,20 +2699,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private function taskQueueActivityDispatch(string $method, string $taskQueue, string $action, ?array $body = null): array
     {
         $path = '/task-queues/'.$this->segment($taskQueue).'/activity-dispatch'.$action;
-        try {
-            return $this->control($method, $path, $body);
-        } catch (ServerException $exception) {
-            if (ServerCapabilityUnavailable::isMissingRoute($exception)) {
-                throw ServerCapabilityUnavailable::fromMissingRoute(
-                    $exception,
-                    ClusterInfo::TASK_QUEUE_ACTIVITY_DISPATCH_PAUSE,
-                    'The connected Server does not support pausing activity dispatch on a task queue. '
-                        .'It needs to advertise task_queue_activity_dispatch_pause (native Durable Workflow Server 3.8.0 or later).',
-                );
-            }
 
-            throw $exception;
-        }
+        return $this->control($method, $path, $body);
     }
 
     public function createSearchAttribute(string $name, string $type): SearchAttributeDefinition
@@ -3462,11 +3370,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             || array_key_exists('lease_owner', $body) || array_key_exists('workflow_task_attempt', $body)) {
             throw new InvalidArgumentException('Invalid prepared local operation or claim authority.');
         }
-        if (in_array($operation, ['checkpoint', 'checkpoint-group'], true)
-            && is_array($body['commands'] ?? null) && self::carriesWorkflowStream($body['commands'])
-            && !$this->supportsWorkflowStreamDirectives()) {
-            throw new WorkflowClaimDeferred(self::WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE);
-        }
         $path = '/worker/workflow-tasks/'.$this->segment($taskId).'/local-activities/'
             .($activityAttemptId === null ? '' : $this->segment($activityAttemptId).'/').$operation;
 
@@ -3831,16 +3734,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             );
         }
 
-        if (self::carriesWorkflowStream($commands) && !$this->supportsWorkflowStreamDirectives()) {
-            return $this->failWorkflowTask(
-                $taskId,
-                $leaseOwner,
-                $attempt,
-                self::WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE,
-                'RuntimeCapabilityUnsupported',
-            );
-        }
-
         $client = $this;
         $supportsTarget = $this->supportsContinueAsNewTargetBuild($leaseOwner);
         foreach ($commands as $command) {
@@ -3885,37 +3778,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'continuation_tail' => $continuationTail,
         ], static fn (mixed $value): bool => $value !== [] && $value !== null),
             protocolOverride: $this->workflowTaskProtocol($leaseOwner));
-    }
-
-    /**
-     * sdk-php#727: Native before 3.62.0 records a `record_side_effect` carrying a
-     * `workflow_stream` directive and drops the directive (server#1870), so emitted
-     * stream items, closes and errors would be lost without an error. Only a Server
-     * whose cluster info advertises `workflow_stream_directives` is sent one.
-     */
-    public const WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE = 'workflow_stream_directives_unavailable: the Server '
-        .'does not apply workflow stream directives; upgrade it to a release that advertises '
-        .'workflow_stream_directives (Native 3.62.0 or later)';
-
-    /** @param array<array-key, mixed> $commands */
-    private static function carriesWorkflowStream(array $commands): bool
-    {
-        foreach ($commands as $command) {
-            if (is_array($command) && array_key_exists('workflow_stream', $command)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private function supportsWorkflowStreamDirectives(): bool
-    {
-        if (!$this->workflowStreamDirectivesSupported) {
-            $this->workerClusterInfo();
-        }
-
-        return $this->workflowStreamDirectivesSupported;
     }
 
     /**
@@ -4319,16 +4181,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $budget->restrictRequestDuration(5);
         $budget->remainingSeconds();
         $client = $this->withBoundedWorkerRequests();
-        if (!$this->activityLeaseRenewalDiscovered) {
-            $info = $client->worker('GET', self::CLUSTER_INFO_PATH, budget: $budget);
-            $protocol = $info['worker_protocol'] ?? null;
-            $capabilities = is_array($protocol) ? ($protocol['server_capabilities'] ?? null) : null;
-            if (!is_array($capabilities) || ($capabilities['activity_lease_renewal'] ?? null) !== true) {
-                throw new \LogicException('Runtime must explicitly discover activity_lease_renewal before activity lease maintenance.');
-            }
-            $this->activityLeaseRenewalDiscovered = true;
-        }
-
         return $client->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).'/renew-lease', [
             'activity_attempt_id' => $activityAttemptId,
             'lease_owner' => $leaseOwner,

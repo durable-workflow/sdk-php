@@ -204,21 +204,18 @@ values larger than 4096 bytes before sending them.
 
 ## Pause activity dispatch on a task queue
 
-With an operator credential and a Server that advertises
-`task_queue_activity_dispatch_pause` (native 3.8.0 and later), you can pause
-activity dispatch on one task queue of the client's namespace and resume it:
+With an operator credential, you can pause activity dispatch on one task queue
+of the client's namespace and resume it:
 
 ```php
-if ($client->clusterInfo()->supportsTaskQueueActivityDispatchPause()) {
-    $paused = $client->pauseTaskQueueActivityDispatch('payments', 'payments vendor outage');
-    // $paused['outcome'] is 'paused', or 'already_paused' with the original pause.
+$paused = $client->pauseTaskQueueActivityDispatch('payments', 'payments vendor outage');
+// $paused['outcome'] is 'paused', or 'already_paused' with the original pause.
 
-    $state = $client->describeTaskQueueActivityDispatch('payments');
-    // $state['activity_dispatch']['state'] is 'paused' or 'active'.
+$state = $client->describeTaskQueueActivityDispatch('payments');
+// $state['activity_dispatch']['state'] is 'paused' or 'active'.
 
-    $resumed = $client->resumeTaskQueueActivityDispatch('payments');
-    // $resumed['outcome'] is 'resumed', or 'not_paused' when nothing changed.
-}
+$resumed = $client->resumeTaskQueueActivityDispatch('payments');
+// $resumed['outcome'] is 'resumed', or 'not_paused' when nothing changed.
 ```
 
 Each call returns the Server's answer: `namespace`, `task_queue`,
@@ -234,11 +231,7 @@ Pause and resume are sent once and never retried, so a lost answer never
 repeats a pause. Read the state with `describeTaskQueueActivityDispatch()`
 instead. A worker credential, or a tenant credential for another namespace,
 gets a `ServerException` with status 403. An invalid reason or queue name gets
-status 422 with Laravel validation `errors` in `details`. A Server without the
-routes (published PHP Server 2.x, older native) answers 404, which the SDK raises
-as `DurableWorkflow\Exception\ServerCapabilityUnavailable`: a
-`ServerException` with status 501, reason `backend_capability_unavailable` and
-`capability` `task_queue_activity_dispatch_pause`. Nothing was changed.
+status 422 with `errors` in `details`.
 
 ## Bounded workflow observations
 
@@ -655,9 +648,7 @@ to choose it, or the SDK generates one per call. The receipt and any
 lost a response can retry with the same key. The SDK never resends a signal or
 update by itself.
 
-On a Server that advertises `command_request_keys` (native 3.9.0 and later,
-`$client->clusterInfo()->supportsCommandRequestKeys()`), the key is a durable
-command key on the workflow instance:
+The key is a durable command key on the workflow instance:
 
 - A retry with the same name, arguments and run target returns the original
   receipt and writes nothing. A signal receipt then carries `retained: true`
@@ -720,13 +711,11 @@ try {
 `waitFor: 'accepted'` returns the acceptance receipt as before.
 `updateWorkflowReceipt()` always returns the raw receipt.
 
-On a Server that advertises `update_outcome_reads` (native 3.6.0 and later),
 `Client::updateOutcome($workflowId, $pending->updateId)` reads the same
 update's outcome by its id instead, without submitting it again. It waits for
 completion by default and returns the decoded result, throws
 `UpdateStillPending` while the update is still running, and throws
-`UpdateFailed` for a failed update or `update_not_found`. On a Server without
-the capability it throws a `LogicException` rather than resubmitting.
+`UpdateFailed` for a failed update or `update_not_found`.
 `updateOutcomeReceipt()` returns the raw receipt.
 
 A pending outcome read preserves the stable `updateId` and points callers to

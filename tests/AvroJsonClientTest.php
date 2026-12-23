@@ -83,7 +83,7 @@ final class AvroJsonClientTest extends TestCase
             if ($method === 'GET' && $path === '/cluster/info') {
                 return [
                     'version' => '3.77.0',
-                    'capabilities' => array_fill_keys($this->members, self::ADVERTISED) + ['signal_with_start' => true],
+                    'capabilities' => array_fill_keys($this->members, self::ADVERTISED),
                     'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->responses],
                     'limits' => ['max_payload_bytes' => $this->payloadLimit],
                 ];
@@ -213,7 +213,7 @@ final class AvroJsonClientTest extends TestCase
         self::assertAvroJson($sent, $expected);
         self::assertNotSame(AvroPayloadCodec::canonicalize($expected), $expected);
         self::assertMatchesRegularExpression('/"entries":\{"b":.*,"a":/', JsonDocument::encode($sent));
-        // One discovery read; signal-with-start's own capability read serves both.
+        // One discovery read.
         self::assertSame(1, $this->discoveryReads());
         if ($member === AvroJsonPayloads::SIGNAL_WITH_START_INPUT) {
             self::assertBinary($body['input']);
@@ -238,7 +238,7 @@ final class AvroJsonClientTest extends TestCase
         $this->members = self::INGRESS;
         $call($this->client(false));
         self::assertBinary(self::at($this->sent($path)[0]['body'], $slot));
-        self::assertSame($member === AvroJsonPayloads::SIGNAL_WITH_START_INPUT ? 1 : 0, $this->discoveryReads());
+        self::assertSame(0, $this->discoveryReads());
     }
 
     public function testPayloadsWithoutAReviewedGateStayBinary(): void

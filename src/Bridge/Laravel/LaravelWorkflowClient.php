@@ -179,8 +179,7 @@ final class LaravelWorkflowClient implements LaravelWorkflowOperationsInterface,
 
     public function signalUrlsSupported(): bool
     {
-        return $this->signalUrls?->enabled === true && $this->runtimeClient !== null
-            && ($this->runtimeClient)()->clusterInfo()->supportsCommandRequestKeys();
+        return $this->signalUrls?->enabled === true && $this->runtimeClient !== null;
     }
 
     /** @internal */

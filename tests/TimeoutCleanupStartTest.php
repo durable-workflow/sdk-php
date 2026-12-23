@@ -108,7 +108,6 @@ final class TimeoutCleanupStartTest extends TestCase
     public function testSignalWithStartSendsTheAllowanceToTheStart(): void
     {
         $transport = new FakeTransport([
-            ['capabilities' => ['signal_with_start' => true]],
             ['outcome' => 'signal_received', 'start_outcome' => 'started_new'],
         ]);
         $client = new Client('https://server.example', transport: $transport);

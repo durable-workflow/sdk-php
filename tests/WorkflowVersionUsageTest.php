@@ -5,11 +5,9 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
-use DurableWorkflow\Exception\ServerCapabilityUnavailable;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Metrics\MetricsRoutes;
-use DurableWorkflow\Model\ClusterInfo;
 use DurableWorkflow\Model\WorkflowVersionUsagePage;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use InvalidArgumentException;
@@ -19,8 +17,6 @@ use UnexpectedValueException;
 
 final class WorkflowVersionUsageTest extends TestCase
 {
-    private const CAPABILITY = ['capabilities' => ['workflow_version_usage' => true]];
-
     /** @return array<string, mixed> */
     private static function page(): array
     {
@@ -42,7 +38,7 @@ final class WorkflowVersionUsageTest extends TestCase
 
     public function testTypedMetadataUsesExactQueryNamespaceAndControlCredential(): void
     {
-        $transport = new FakeTransport([self::CAPABILITY, self::page()]);
+        $transport = new FakeTransport([self::page()]);
         $client = new Client('https://runtime.example', namespace: 'orders', controlToken: 'control', workerToken: 'worker', transport: $transport);
         $page = $client->workflowVersionUsage('shipment', 'carrier-api', 2);
 
@@ -52,7 +48,7 @@ final class WorkflowVersionUsageTest extends TestCase
         self::assertSame('marker_absent', $page->runs[2]->unknownReason);
         self::assertNull($page->nextCursor);
         self::assertSame(self::page(), $page->raw);
-        self::assertCount(2, $transport->requests);
+        self::assertCount(1, $transport->requests);
         foreach ($transport->requests as $request) {
             self::assertSame('GET', $request['method']);
             self::assertNull($request['body']);
@@ -61,7 +57,7 @@ final class WorkflowVersionUsageTest extends TestCase
             self::assertArrayHasKey('X-Durable-Workflow-Control-Plane-Version', $request['headers']);
             self::assertArrayNotHasKey('X-Durable-Workflow-Protocol-Version', $request['headers']);
         }
-        self::assertStringEndsWith('/api/workflow-version-usage?workflow_type=shipment&change_id=carrier-api&min_version=2&limit=50', $transport->requests[1]['uri']);
+        self::assertStringEndsWith('/api/workflow-version-usage?workflow_type=shipment&change_id=carrier-api&min_version=2&limit=50', $transport->requests[0]['uri']);
         self::assertSame('/workflow-version-usage', MetricsRoutes::template('/workflow-version-usage?change_id=private&cursor=secret'));
     }
 
@@ -79,10 +75,10 @@ final class WorkflowVersionUsageTest extends TestCase
         $value['has_more'] = true;
         $value['next_cursor'] = 'opaque-next/+=';
         $cursor = str_repeat('x', 9000).'+/=?&opaque';
-        $transport = new FakeTransport([self::CAPABILITY, $value]);
+        $transport = new FakeTransport([$value]);
         $page = (new Client('https://runtime.example', namespace: 'orders', transport: $transport))
             ->workflowVersionUsage($value['workflow_type'], $value['change_id'], 2, 'unknown', 1, $cursor);
-        parse_str(parse_url($transport->requests[1]['uri'], PHP_URL_QUERY), $query);
+        parse_str(parse_url($transport->requests[0]['uri'], PHP_URL_QUERY), $query);
         self::assertSame($cursor, $query['cursor']);
         self::assertSame($value['workflow_type'], $query['workflow_type']);
         self::assertSame($value['change_id'], $query['change_id']);
@@ -101,7 +97,7 @@ final class WorkflowVersionUsageTest extends TestCase
             $value['returned_count'] = 1;
             $value['counts'] = ['total' => 1, 'legacy' => 0, 'current' => 1, 'unknown' => 0];
             $value['through_run_id'] = 'run-2';
-            $transport = new FakeTransport([self::CAPABILITY, $value]);
+            $transport = new FakeTransport([$value]);
             $page = (new Client('https://runtime.example', namespace: 'orders', transport: $transport))
                 ->workflowVersionUsage('shipment', 'carrier-api', $minimum);
             self::assertSame($minimum, $page->minVersion);
@@ -142,22 +138,6 @@ final class WorkflowVersionUsageTest extends TestCase
         }
     }
 
-    public function testMissingOrFalseCapabilitiesHaveAnExplicitUnsupportedError(): void
-    {
-        foreach ([[], ['workflow_version_usage' => false], ['workflow_version_usage' => 'true']] as $capabilities) {
-            self::assertFalse(ClusterInfo::fromArray(['capabilities' => $capabilities])->supportsWorkflowVersionUsage());
-            $transport = new FakeTransport([['capabilities' => $capabilities]]);
-            try {
-                (new Client('https://runtime.example', transport: $transport))->workflowVersionUsage('shipment', 'carrier-api', 2);
-                self::fail('No version-usage read without the capability.');
-            } catch (ServerCapabilityUnavailable $error) {
-                self::assertSame('workflow_version_usage', $error->capability);
-                self::assertSame(501, $error->status);
-                self::assertCount(1, $transport->requests);
-            }
-        }
-    }
-
     public function testWorkerOnlyCredentialsCannotAuthorizeTheControlRead(): void
     {
         $transport = new FakeTransport();
@@ -174,20 +154,17 @@ final class WorkflowVersionUsageTest extends TestCase
     public function testAuthenticationValidationStorageAndTimeoutErrorsRemainErrors(): void
     {
         foreach ([401, 403, 404, 422, 503] as $status) {
-            foreach ([true, false] as $discovery) {
-                $error = TransportException::fromResponse($status, ['reason' => 'retained-refusal'], '');
-                $transport = new FakeTransport($discovery ? [$error] : [self::CAPABILITY, $error]);
-                try {
-                    (new Client('https://runtime.example', transport: $transport))->workflowVersionUsage('shipment', 'carrier-api', 2);
-                    self::fail('Server refusal cannot become an empty page.');
-                } catch (ServerException $failure) {
-                    self::assertSame($status, $failure->status);
-                    self::assertSame('retained-refusal', $failure->reason);
-                    self::assertCount($discovery ? 1 : 2, $transport->requests);
-                }
+            $transport = new FakeTransport([TransportException::fromResponse($status, ['reason' => 'retained-refusal'], '')]);
+            try {
+                (new Client('https://runtime.example', transport: $transport))->workflowVersionUsage('shipment', 'carrier-api', 2);
+                self::fail('Server refusal cannot become an empty page.');
+            } catch (ServerException $failure) {
+                self::assertSame($status, $failure->status);
+                self::assertSame('retained-refusal', $failure->reason);
+                self::assertCount(1, $transport->requests);
             }
         }
-        $transport = new FakeTransport([self::CAPABILITY, new TransportException('timeout')]);
+        $transport = new FakeTransport([new TransportException('timeout')]);
         $this->expectException(ServerException::class);
         (new Client('https://runtime.example', transport: $transport))->workflowVersionUsage('shipment', 'carrier-api', 2);
     }
@@ -219,7 +196,7 @@ final class WorkflowVersionUsageTest extends TestCase
             'state-counts' => $value['counts'] = ['total' => 3, 'legacy' => 0, 'current' => 2, 'unknown' => 1],
             'payload' => $value['result_envelope'] = self::unexpectedPayload(),
         };
-        $transport = new FakeTransport([self::CAPABILITY, $value]);
+        $transport = new FakeTransport([$value]);
         $this->expectException(UnexpectedValueException::class);
         (new Client('https://runtime.example', namespace: 'orders', transport: $transport))->workflowVersionUsage('shipment', 'carrier-api', 2);
     }
@@ -245,15 +222,6 @@ final class WorkflowVersionUsageTest extends TestCase
         self::assertSame(0, $page->counts->total);
     }
 
-    public function testDiscoveryDoesNotHydrateApplicationPayloadFields(): void
-    {
-        $transport = new FakeTransport([self::CAPABILITY + ['result_envelope' => self::unexpectedPayload()], self::page()]);
-        $page = (new Client('https://runtime.example', namespace: 'orders', transport: $transport))
-            ->workflowVersionUsage('shipment', 'carrier-api', 2);
-        self::assertSame(3, $page->counts->total);
-        self::assertCount(2, $transport->requests);
-    }
-
     #[DataProvider('invalidPageProgress')]
     public function testPageProgressRequiresRequestContext(string $mutation): void
     {
@@ -274,7 +242,7 @@ final class WorkflowVersionUsageTest extends TestCase
         if ($mutation === 'repeated-cursor') {
             $value['limit'] = 1;
         }
-        $transport = new FakeTransport([self::CAPABILITY, $value]);
+        $transport = new FakeTransport([$value]);
         $this->expectException(UnexpectedValueException::class);
         (new Client('https://runtime.example', namespace: 'orders', transport: $transport))
             ->workflowVersionUsage('shipment', 'carrier-api', 2, state: $state, limit: $value['limit'], cursor: $cursor);
@@ -292,7 +260,7 @@ final class WorkflowVersionUsageTest extends TestCase
         $value = self::page();
         $value['runs'] = [];
         $value['returned_count'] = 0;
-        $transport = new FakeTransport([self::CAPABILITY, $value]);
+        $transport = new FakeTransport([$value]);
         $page = (new Client('https://runtime.example', namespace: 'orders', transport: $transport))
             ->workflowVersionUsage('shipment', 'carrier-api', 2, cursor: 'earlier-opaque-cursor');
         self::assertSame(3, $page->counts->total);

@@ -518,11 +518,9 @@ For a boolean rollout, use `patched('require-reservation-review')`. It returns `
 ### Inspect open-run version usage
 
 Before raising a minimum or removing a legacy branch, inspect the open runs for
-that exact workflow type and change ID. `workflowVersionUsage()` requires the
-Server's `workflow_version_usage` capability and throws
-`ServerCapabilityUnavailable` when it is absent. Discovery and the metadata read
-use the client's control credential, namespace and configured control-request
-timeout. They do not use a worker credential or fetch application payloads.
+that exact workflow type and change ID. `workflowVersionUsage()` uses the
+client's control credential, namespace and configured control-request timeout. It
+does not use a worker credential or fetch application payloads.
 
 ```php
 $page = $client->workflowVersionUsage(

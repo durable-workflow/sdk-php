@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
-use DurableWorkflow\Exception\ServerCapabilityUnavailable;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Model\SchedulePage;
@@ -101,16 +100,6 @@ final class ControlPlaneParityTest extends TestCase
         self::assertSame('https://server.example/api/workflows?task_attention=1', $transport->requests[0]['uri']);
         self::assertSame('https://server.example/api/workflows?status=running&task_attention=0', $transport->requests[1]['uri']);
         self::assertSame('https://server.example/api/workflows?status=running&next_page_token=page-2&task_attention=0', $transport->requests[2]['uri']);
-    }
-
-    public function testWorkflowTaskAttentionFilterRefusesUnconfirmedResults(): void
-    {
-        $transport = new FakeTransport([['workflows' => [['workflow_id' => 'unfiltered']]]]);
-        $client = new Client('https://server.example', transport: $transport);
-
-        $this->expectException(ServerCapabilityUnavailable::class);
-        $this->expectExceptionMessage('The Server did not apply the workflow task attention filter.');
-        $client->listWorkflows(taskAttention: false);
     }
 
     public function testSearchAttributesAndExternalStorageUseNamespaceControlRoutes(): void

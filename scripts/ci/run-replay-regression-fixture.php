@@ -782,16 +782,6 @@ final class ReplayRegressionConsumer
             return;
         }
 
-        if ($workflowType === 'golden.workflow-stream-directives-gate') {
-            require_once __DIR__.'/../../tests/Support/FakeTransport.php';
-            require_once __DIR__.'/../../tests/Support/WorkflowStreamDirectivesGateScenario.php';
-            $observed = \DurableWorkflow\Tests\Support\WorkflowStreamDirectivesGateScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed, $identity.self::COMMAND_SEQUENCE_CONTEXT);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $observed], $identity.self::EXPECTED_CONTEXT);
-
-            return;
-        }
-
         if ($workflowType === 'golden.continuation-empty-tail') {
             require_once __DIR__.'/../../tests/Support/FakeTransport.php';
             require_once __DIR__.'/../../tests/Support/ContinuationEmptyTailScenario.php';

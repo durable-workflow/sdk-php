@@ -789,8 +789,7 @@ $approvalUrl = DurableWorkflow::signalUrl(
 Opening the link shows a confirmation page. A `GET` or `HEAD` request leaves
 the workflow untouched. Submitting the form sends the signal to the signed
 run. Repeating the `POST` uses the same command request ID. The Server records
-one signal for that key and intent. `signalUrlsSupported()` checks for that
-Server capability. The endpoint returns HTTP 501 when it is unavailable.
+one signal for that key and intent.
 
 Laravel signs the run, arguments, expiry, and request ID with `APP_KEY`.
 Anyone holding the link can send the signal before expiry and read its

@@ -47,10 +47,6 @@ final class ActivityLeaseMaintainer
             throw new \UnexpectedValueException('Malformed private activity maintenance configuration.');
         }
         $this->client = $client ?? self::client($configuration)->withBoundedWorkerRequests();
-        if (($start['lease_renewal_discovered'] ?? false) === true) {
-            // The original Worker's registration advertised it; skip per-renewal discovery.
-            $this->client->confirmActivityLeaseRenewalDiscovered();
-        }
         $this->authority = new ActivityLeaseAuthority($start['task'], $this->client->namespace,
             $start['owner'], $start['queue'], $start['server_time'] ?? null, (float) $start['captured_at'],
             receivedAt: isset($start['received_at']) ? (float) $start['received_at'] : null);

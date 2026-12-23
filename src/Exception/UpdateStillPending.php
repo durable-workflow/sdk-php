@@ -8,8 +8,8 @@ namespace DurableWorkflow\Exception;
  * An update the Server accepted that had not completed when the wait ended.
  *
  * An admission-time Client::updateWorkflow() wait retains the original request ID. Calling it
- * again with that same ID re-waits on the retained update. On a Server that advertises
- * update_outcome_reads, Client::updateOutcome() reads the outcome by its stable update ID.
+ * again with that same ID re-waits on the retained update. Client::updateOutcome() reads the
+ * outcome by its stable update ID.
  *
  * A pending outcome read also throws this class. Its original request key may be unavailable:
  * requestId is then the compatible empty-string unknown representation. Keep reading by updateId;

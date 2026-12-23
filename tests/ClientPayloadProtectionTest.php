@@ -349,8 +349,7 @@ final class ClientPayloadProtectionTest extends TestCase
 
     public function testPreparedSignalWithStartRestoresBothInputsAfterALostReply(): void
     {
-        $discovery = ['capabilities' => ['signal_with_start' => true]];
-        $transport = new FakeTransport([$discovery, new TransportException('lost response'), $discovery,
+        $transport = new FakeTransport([new TransportException('lost response'),
             ['namespace' => 'default', 'retained' => true, 'request_id' => 'atomic-once']]);
         $writer = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
         $arguments = [PHP_INT_MIN, null, 'private λ'];
@@ -369,8 +368,8 @@ final class ClientPayloadProtectionTest extends TestCase
         $record = json_decode($saved, true, flags: JSON_THROW_ON_ERROR);
         $retained = $reader->sendPreparedCommand(PreparedPayloadCommand::fromArray($record));
         self::assertTrue($retained['retained']);
-        self::assertSame($transport->requests[1], $transport->requests[3]);
-        $body = $transport->requests[3]['body'];
+        self::assertSame($transport->requests[0], $transport->requests[1]);
+        $body = $transport->requests[1]['body'];
         self::assertSame($arguments, $reader->decodePayload($body['input'], 'workflow_input'));
         self::assertSame([], $reader->decodePayload($body['signal_input'], 'signal_input'));
         self::assertSame('start_new_run', $body['closed_run_policy']);
@@ -384,7 +383,7 @@ final class ClientPayloadProtectionTest extends TestCase
             self::fail('The restored signal frame belongs to the start slot.');
         } catch (PayloadProtectionException $error) {
             self::assertSame('payload_authentication_failed', $error->getMessage());
-            self::assertCount(4, $transport->requests);
+            self::assertCount(2, $transport->requests);
         }
     }
 
@@ -409,13 +408,12 @@ final class ClientPayloadProtectionTest extends TestCase
     {
         $protection = $this->protection();
         $transport = new FakeTransport([
-            ['capabilities' => ['signal_with_start' => true]],
             ['workflow_id' => 'wf', 'run_id' => 'run', 'start_outcome' => 'started_new'],
         ]);
         $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $protection);
         $client->signalWithStart('type', 'wf', 'queue', 'go');
-        self::assertStringEndsWith('/workflows/wf/signal-with-start/go', $transport->requests[1]['uri']);
-        self::assertSame([], $protection->open($transport->requests[1]['body']['signal_input']['blob'],
+        self::assertStringEndsWith('/workflows/wf/signal-with-start/go', $transport->requests[0]['uri']);
+        self::assertSame([], $protection->open($transport->requests[0]['body']['signal_input']['blob'],
             new PayloadProtectionContext('default', 'signal_input')));
     }
 

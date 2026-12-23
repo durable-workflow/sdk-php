@@ -6,10 +6,8 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Exception\ServerCapabilityUnavailable;
 use DurableWorkflow\Exception\SignalWithStartFailed;
 use DurableWorkflow\Exception\TransportException;
-use DurableWorkflow\Model\ClusterInfo;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -17,8 +15,6 @@ use PHPUnit\Framework\TestCase;
 /** Atomic signal-with-start intake (.github#222, server#1133): one request, one transaction. */
 final class SignalWithStartTest extends TestCase
 {
-    private const CLUSTER = ['version' => '3.15.0', 'capabilities' => ['signal_with_start' => true]];
-
     private const RECEIPT = [
         'workflow_id' => 'order 1', 'run_id' => 'run-1', 'signal_name' => 'changed', 'command_id' => 'cmd-2',
         'command_sequence' => 2, 'command_status' => 'accepted', 'outcome' => 'signal_received',
@@ -27,17 +23,10 @@ final class SignalWithStartTest extends TestCase
         'retained' => false, 'intent_verified' => true,
     ];
 
-    public function testClusterInfoReportsTheCapability(): void
-    {
-        self::assertTrue(ClusterInfo::fromArray(self::CLUSTER)->supportsSignalWithStart());
-        self::assertFalse(ClusterInfo::fromArray(['capabilities' => ['signal_with_start' => 'true']])->supportsSignalWithStart());
-        self::assertFalse(ClusterInfo::fromArray([])->supportsSignalWithStart());
-    }
-
     public function testOneRequestCarriesTheStartAndTheSignal(): void
     {
         $codec = new AvroPayloadCodec();
-        $transport = new FakeTransport([self::CLUSTER, self::RECEIPT]);
+        $transport = new FakeTransport([self::RECEIPT]);
         $client = new Client('https://server.example', transport: $transport);
 
         $receipt = $client->signalWithStart(
@@ -48,8 +37,8 @@ final class SignalWithStartTest extends TestCase
 
         self::assertSame('started_new', $receipt['start_outcome']);
         self::assertSame('cmd-2', $receipt['command_id']);
-        self::assertCount(2, $transport->requests);
-        $intake = $transport->requests[1];
+        self::assertCount(1, $transport->requests);
+        $intake = $transport->requests[0];
         self::assertSame('POST', $intake['method']);
         self::assertStringEndsWith('/workflows/order%201/signal-with-start/changed', $intake['uri']);
         $body = $intake['body'] ?? [];
@@ -68,27 +57,27 @@ final class SignalWithStartTest extends TestCase
 
     public function testAGeneratedKeyIsSentAndReturned(): void
     {
-        $transport = new FakeTransport([self::CLUSTER, ['start_outcome' => 'returned_existing_active']]);
+        $transport = new FakeTransport([['start_outcome' => 'returned_existing_active']]);
         $client = new Client('https://server.example', transport: $transport);
 
         $receipt = $client->signalWithStart('orders.entity', 'order-1', 'orders', 'changed');
 
-        $sent = $transport->requests[1]['body']['request_id'] ?? null;
+        $sent = $transport->requests[0]['body']['request_id'] ?? null;
         self::assertIsString($sent);
         self::assertStringStartsWith('sdk-php-signal-with-start-', $sent);
         self::assertSame($sent, $receipt['request_id']);
-        self::assertArrayNotHasKey('signal_input', $transport->requests[1]['body'] ?? []);
+        self::assertArrayNotHasKey('signal_input', $transport->requests[0]['body'] ?? []);
     }
 
     public function testSignalWithStartCarriesExplicitDeadlines(): void
     {
-        $transport = new FakeTransport([self::CLUSTER, self::RECEIPT]);
+        $transport = new FakeTransport([self::RECEIPT]);
         $client = new Client('https://server.example', transport: $transport);
 
         $client->signalWithStart('orders.entity', 'order-1', 'orders', 'changed',
             executionTimeoutSeconds: 1800, runTimeoutSeconds: 90);
 
-        $body = $transport->requests[1]['body'];
+        $body = $transport->requests[0]['body'];
         self::assertSame(1800, $body['execution_timeout_seconds']);
         self::assertSame(90, $body['run_timeout_seconds']);
     }
@@ -110,7 +99,6 @@ final class SignalWithStartTest extends TestCase
     public function testEveryRefusalIsTypedAndSentOnce(int $status, string $reason): void
     {
         $transport = new FakeTransport([
-            self::CLUSTER,
             new TransportException('refused', $status, ['reason' => $reason, 'workflow_id' => 'order-1']),
         ]);
         $client = new Client('https://server.example', transport: $transport);
@@ -124,22 +112,7 @@ final class SignalWithStartTest extends TestCase
             self::assertSame('k-1', $failure->requestId());
             self::assertSame($reason === 'request_id_conflict', $failure->isRequestIdConflict());
         }
-        self::assertCount(2, $transport->requests);
-    }
-
-    public function testARuntimeWithoutTheCapabilityIsRefusedBeforeAnyWrite(): void
-    {
-        $transport = new FakeTransport([['version' => '3.14.0', 'capabilities' => []]]);
-        $client = new Client('https://server.example', transport: $transport);
-
-        try {
-            $client->signalWithStart('orders.entity', 'order-1', 'orders', 'changed');
-            self::fail('A Server without the capability must refuse locally.');
-        } catch (ServerCapabilityUnavailable $unavailable) {
-            self::assertSame('signal_with_start', $unavailable->capability);
-        }
         self::assertCount(1, $transport->requests);
-        self::assertSame('GET', $transport->requests[0]['method']);
     }
 
     public function testAnUnknownClosedRunPolicyIsRefusedLocally(): void

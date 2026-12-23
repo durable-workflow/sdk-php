@@ -57,8 +57,7 @@ foreach ([Client::class, Worker::class, SignalFailed::class, UpdateFailed::class
 $client = new Client($url, namespace: $namespace,
     token: getenv('COMMAND_KEY_TOKEN'), requestTimeoutSeconds: 8, workerRequestTimeoutSeconds: 8);
 $info = $client->clusterInfo();
-if ($info->version !== $supply['server_version'] || ($info->raw['implementation'] ?? null) !== 'rust'
-    || !$info->supportsCommandRequestKeys()) {
+if ($info->version !== $supply['server_version'] || ($info->raw['implementation'] ?? null) !== 'rust') {
     throw new RuntimeException('The runtime lacks the selected native command-key contract.');
 }
 $identity = ['sdk_version' => $supply['sdk_version'], 'sdk_reference' => $supply['sdk_reference'],
