@@ -49,7 +49,7 @@ Fixed identities:
 | Build script | `scripts/conformance/php-pcntl-build.sh`, 1,167 B, SHA-256 `6ec44aaaa1cc287b4345286623cd9ffbca8ba4b02e78eff434f67398b07d057b`, taken from its exact Git blob |
 | Expected `pcntl.so` | 70,128 B, SHA-256 `caeb0d94d6b8b1853aed199acd575dac92d1bb74e6b3de2cfba56befdcdfa8de`. The script refuses any other result before installing it. |
 | Expected ini | `extension=pcntl\n`, SHA-256 `93099d97d237257a925ee62ecf79886c2afa5bfc6731006ac631f2c622db7677` |
-| Controller | `scripts/conformance/build-php-pcntl-image.sh`, 12,883 B, SHA-256 `003c415e8f2c63eab54a60b457a847b2c40cf04b0c208d4b9bc0d3b716c2fec3`, taken from its exact Git blob |
+| Controller | `scripts/conformance/build-php-pcntl-image.sh`, 12,906 B, SHA-256 `7e9780af6a140e6bab4ba44989dca849a3a4908d9ee389797fb0dfe88a688b61`, taken from its exact Git blob |
 | Container | `sdk-php-cpq-p-build`, label `durable-workflow.owner=sdk-php` |
 | Tag | `sdk-php-runner-php:8.4.27-pcntl-6ec44aaaa1cc` |
 

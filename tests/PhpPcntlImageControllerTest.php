@@ -19,6 +19,8 @@ final class PhpPcntlImageControllerTest extends TestCase
     private const FAKE = __DIR__.'/Support/fake-docker.sh';
 
     private string $base = '';
+    /** What the script last wrote to its error output, for a test that got the wrong exit code. */
+    private string $stderr = '';
     private string $state;
     private string $work;
 
@@ -45,7 +47,7 @@ final class PhpPcntlImageControllerTest extends TestCase
     public function testSuccessRetainsExactlyOneLabeledImageAndRemovesTheContainer(): void
     {
         [$status, $stdout] = $this->control('');
-        self::assertSame(0, $status);
+        self::assertSame(0, $status, $this->stderr);
         $receipt = json_decode($stdout, true, flags: JSON_THROW_ON_ERROR);
         self::assertSame('durable-workflow.sdk-php-phase-p-receipt/v1', $receipt['schema']);
         self::assertMatchesRegularExpression('/\Asha256:[a-f0-9]{64}\z/', $receipt['image']);
@@ -60,7 +62,7 @@ final class PhpPcntlImageControllerTest extends TestCase
     public function testEveryContainerCommandForbidsPullingAndCarriesTheRunLabel(): void
     {
         [$status, $stdout] = $this->control('');
-        self::assertSame(0, $status);
+        self::assertSame(0, $status, $this->stderr);
         $run = json_decode($stdout, true, flags: JSON_THROW_ON_ERROR)['run'];
         $commands = array_values(array_filter($this->calls(),
             static fn (string $call): bool => str_starts_with($call, 'create ') || str_starts_with($call, 'run ')));
@@ -92,7 +94,7 @@ final class PhpPcntlImageControllerTest extends TestCase
         }
         $before = [$this->containers(), $this->images(), @file_get_contents($this->state.'/tag')];
         [$status, $stdout] = $this->control($scenario, $script, $environment);
-        self::assertSame(2, $status);
+        self::assertSame(2, $status, $this->stderr);
         self::assertSame('', $stdout);
         self::assertSame($before, [$this->containers(), $this->images(), @file_get_contents($this->state.'/tag')]);
         foreach ($this->calls() as $call) {
@@ -114,7 +116,7 @@ final class PhpPcntlImageControllerTest extends TestCase
     public function testAForeignContainerHoldingTheNameAfterAFailedCreateIsNotRemoved(): void
     {
         [$status, $stdout] = $this->control('create_foreign');
-        self::assertSame(1, $status);
+        self::assertSame(1, $status, $this->stderr);
         self::assertSame('', $stdout);
         self::assertSame(['sdk-php-cpq-p-build'], $this->containers());
         self::assertSame('foreign', trim((string) file_get_contents($this->state.'/containers/sdk-php-cpq-p-build')));
@@ -124,7 +126,7 @@ final class PhpPcntlImageControllerTest extends TestCase
     public function testTheConsumedScriptIsTheHashedScript(): void
     {
         [$status] = $this->control('');
-        self::assertSame(0, $status);
+        self::assertSame(0, $status, $this->stderr);
         self::assertSame(hash_file('sha256', self::SCRIPT), hash_file('sha256', $this->state.'/create_script'));
         self::assertSame('6ec44aaaa1cc287b4345286623cd9ffbca8ba4b02e78eff434f67398b07d057b', hash_file('sha256', $this->state.'/create_script'));
     }
@@ -133,7 +135,7 @@ final class PhpPcntlImageControllerTest extends TestCase
     public function testEveryFailureAfterAnEffectLeavesNoOwnedObjectAndNoFalseSuccess(string $scenario, bool $committed): void
     {
         [$status, $stdout] = $this->control($scenario, self::SCRIPT, ['PHASE_P_START_TIMEOUT' => '2']);
-        self::assertSame(1, $status);
+        self::assertSame(1, $status, $this->stderr);
         self::assertSame('', $stdout);
         self::assertSame([], $this->containers());
         self::assertSame([], $this->images());
@@ -162,7 +164,7 @@ final class PhpPcntlImageControllerTest extends TestCase
     public function testATimeoutKillsTheBuildContainer(): void
     {
         [$status] = $this->control('start_timeout', self::SCRIPT, ['PHASE_P_START_TIMEOUT' => '2']);
-        self::assertSame(1, $status);
+        self::assertSame(1, $status, $this->stderr);
         self::assertFileExists($this->state.'/kills');
     }
 
@@ -170,7 +172,7 @@ final class PhpPcntlImageControllerTest extends TestCase
     public function testUnprovenRemovalIsReportedAsResidueNotFailureOrSuccess(string $scenario): void
     {
         [$status, $stdout] = $this->control($scenario);
-        self::assertSame(3, $status);
+        self::assertSame(3, $status, $this->stderr);
         self::assertSame('', $stdout);
     }
 
@@ -195,7 +197,7 @@ final class PhpPcntlImageControllerTest extends TestCase
             [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, env_vars: $environment);
         self::assertIsResource($process);
         $stdout = (string) stream_get_contents($pipes[1]);
-        $stderr = (string) stream_get_contents($pipes[2]);
+        $this->stderr = $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
         return [proc_close($process), $stdout, $stderr];
