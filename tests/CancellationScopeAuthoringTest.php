@@ -352,7 +352,7 @@ final class CancellationScopeAuthoringTest extends TestCase
                 return $this->send($method, $uri, $headers, $body);
             }
         };
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'owner', enableCooperativeCancellation: true, enableCancellationScopes: true);
         $entered = false;
         $effects = 0;

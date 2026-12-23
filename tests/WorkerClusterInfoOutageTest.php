@@ -122,7 +122,7 @@ final class WorkerClusterInfoOutageTest extends TestCase
     {
         $transport = new Psr18Transport(client: $server->client());
         $worker = new Worker(
-            new Client('https://runtime.test', transport: $transport, workerToken: 'w', workerProtocolVersion: '1.20'),
+            new Client('https://runtime.test', transport: $transport, workerToken: 'w'),
             'orders',
             workerId: 'worker-1',
             enableCooperativeCancellation: $cooperativeCancellation,

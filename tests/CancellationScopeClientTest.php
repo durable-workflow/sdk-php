@@ -21,7 +21,7 @@ final class CancellationScopeClientTest extends TestCase
     {
         $transport = new FakeTransport([['accepted' => true]]);
         $client = new Client('https://server.example', transport: $transport, namespace: 'tenant',
-            controlToken: 'control', workerToken: 'worker', workerProtocolVersion: '1.20');
+            controlToken: 'control', workerToken: 'worker');
         self::assertSame(['accepted' => true], $client->cancellationScopeOperation('task/one', 'original-owner', 4, $operation, $body));
         $request = $transport->requests[0];
         self::assertSame('https://server.example/api/worker/workflow-tasks/task%2Fone/cancellation-scopes/'.$operation, $request['uri']);
@@ -39,23 +39,12 @@ final class CancellationScopeClientTest extends TestCase
         ];
     }
 
-    public function test_previous_protocol_refuses_scope_operations_without_sending(): void
-    {
-        $transport = new FakeTransport([]);
-        try {
-            (new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.19'))->cancellationScopeOperation('task', 'owner', 1, 'open');
-            self::fail('Protocol 1.19 must refuse scope opening.');
-        } catch (LogicException) {
-            self::assertSame([], $transport->requests);
-        }
-    }
-
     #[DataProvider('invalidAuthority')]
     public function test_scope_operations_cannot_replace_claim_authority(string $task, string $owner, int $attempt, string $operation, array $body): void
     {
         $transport = new FakeTransport([]);
         try {
-            (new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'))
+            (new Client('https://server.example', transport: $transport))
                 ->cancellationScopeOperation($task, $owner, $attempt, $operation, $body);
             self::fail('Invalid scope authority must fail before transport.');
         } catch (InvalidArgumentException) {
@@ -90,7 +79,7 @@ final class CancellationScopeClientTest extends TestCase
                 return ['opened' => true];
             }
         };
-        $client = (new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+        $client = (new Client('https://server.example', transport: $transport))->withBoundedWorkerRequests();
         $budget = new RequestBudget(5, hrtime(true) / 1e9 + 1.9);
         $client->cancellationScopeOperation('task', 'original-owner', 4, 'open', ['sequence' => 1], $budget);
         self::assertSame(1, $transport->observed);

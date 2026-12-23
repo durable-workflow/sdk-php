@@ -20,7 +20,7 @@ if ($version !== getenv('SDK_VERSION') || $root === false || $implementation ===
 
 $url = 'http://127.0.0.1:8081';
 $token = getenv('DURABLE_WORKFLOW_WORKER_TOKEN');
-$client = new Client($url, namespace: 'default', workerToken: $token, workerProtocolVersion: '1.20');
+$client = new Client($url, namespace: 'default', workerToken: $token);
 $info = $client->workerClusterInfo();
 if ($info->version !== getenv('COOPERATIVE_SERVER_VERSION')) {
     throw new RuntimeException('Discovery returned the wrong published runtime version.');

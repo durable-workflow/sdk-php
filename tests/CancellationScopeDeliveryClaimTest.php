@@ -257,7 +257,7 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
     private static function claim(BoundedTransport $transport, array $fixture, ?CancellationScopeDeliveryIntent $intent = null, ?RequestBudget $budget = null): CancellationScopeDeliveryClaim
     {
         $client = (new Client('https://server.example', namespace: 'sdk-scope-fixture', transport: $transport,
-            workerToken: 'worker', workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+            workerToken: 'worker'))->withBoundedWorkerRequests();
         return new CancellationScopeDeliveryClaim($client, 'replacement-task', 'replacement-owner', 19, $intent ?? self::intent($fixture), $budget);
     }
 

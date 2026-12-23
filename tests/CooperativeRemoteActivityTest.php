@@ -60,7 +60,7 @@ final class CooperativeRemoteActivityTest extends TestCase
     {
         $transport = new RemoteOwnerTransport();
         $transport->closedAttempt = $attempt;
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'), 'queue',
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue',
             workerId: 'owner', enableCooperativeCancellation: $cooperative,
             diagnosticListener: static function (string $event) use ($transport): void { $transport->events[] = $event; });
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($end, $transport): string {
@@ -283,7 +283,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $transport->supersededHeartbeats = true;
         $entered = $this->directory.'/entered';
         // An hour passes once the activity runs, so a worker heartbeat is due.
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'owner', enableCooperativeCancellation: true,
             clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
@@ -527,7 +527,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $now = (float) time();
         $slept = 0.0;
         $retries = [];
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'owner', enableCooperativeCancellation: true,
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now, &$slept): void {
@@ -695,7 +695,7 @@ final class CooperativeRemoteActivityTest extends TestCase
 
     private function worker(RemoteOwnerTransport $transport, array &$pids, ?float $shutdownTimeout = null): Worker
     {
-        return new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+        return new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'owner', enableCooperativeCancellation: true, shutdownTimeoutSeconds: $shutdownTimeout,
             diagnosticListener: static function (string $event, array $context) use (&$pids, $transport): void {
                 $transport->events[] = $event;

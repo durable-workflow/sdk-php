@@ -437,7 +437,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     public function test_authority_budget_never_rounds_past_the_original_deadline(): void
     {
         $transport = new PreparedWorkerTransport();
-        $client = (new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+        $client = (new Client('https://server.example', transport: $transport))->withBoundedWorkerRequests();
         $client->preparedLocalActivityOperation('task', 'original', 4, 'control', [], 'attempt', new RequestBudget(5, hrtime(true) / 1e9 + 1.9));
         self::assertSame(1, $transport->timeouts[array_key_last($transport->timeouts)]);
         $before = count($transport->localRequests);
@@ -452,7 +452,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     public function test_prepared_mode_requires_cooperation(): void
     {
         $transport = new PreparedWorkerTransport();
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         try {
             new Worker($client, 'queue', enablePreparedLocalActivities: true);
             self::fail('Prepared execution cannot bypass cooperative ownership.');
@@ -489,7 +489,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
 
     private function worker(PreparedWorkerTransport $transport): Worker
     {
-        return new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+        return new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'original', clock: static fn (): float => 0,
             enableCooperativeCancellation: true, enablePreparedLocalActivities: true);
     }

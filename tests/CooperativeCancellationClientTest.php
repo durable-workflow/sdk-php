@@ -50,8 +50,6 @@ final class CooperativeCancellationClientTest extends TestCase
         self::assertSame('https://server.example/api/workflows/order%2F1/request-cancellation', $transport->requests[1]['uri']);
         self::assertSame(['cleanup_timeout_seconds' => 3600], $transport->requests[1]['body']);
         self::assertSame('1.20', Version::WORKER_PROTOCOL);
-        self::assertTrue(Version::supportsCooperativeCancellation());
-        self::assertFalse(Version::supportsCooperativeCancellation('1.19'));
     }
 
     #[DataProvider('invalidAcknowledgmentProvider')]
@@ -131,7 +129,7 @@ final class CooperativeCancellationClientTest extends TestCase
         $ack = ['acknowledged' => true, 'history_event_id' => 'original-receipt'];
         $transport = new FakeTransport([$ack, [...$ack, 'duplicate' => true]]);
         $client = new Client('https://server.example', transport: $transport, namespace: 'tenant-a',
-            controlToken: 'control', workerToken: 'worker', workerProtocolVersion: '1.20');
+            controlToken: 'control', workerToken: 'worker');
         self::assertSame($ack, $client->acknowledgeActivityCancellation('task/1', 'attempt/1', 'owner', 'original-request'));
         $duplicate = $client->acknowledgeActivityCancellation('task/1', 'attempt/1', 'owner', 'original-request');
         self::assertSame($ack['history_event_id'], $duplicate['history_event_id']);
@@ -146,16 +144,16 @@ final class CooperativeCancellationClientTest extends TestCase
 
     public static function invalidActivityReceiptRequestProvider(): array
     {
-        return [['1.19', 'task', 'attempt', 'owner', 'request'], ['1.20', '', 'attempt', 'owner', 'request'],
-            ['1.20', 'task', '', 'owner', 'request'], ['1.20', 'task', 'attempt', ' ', 'request'],
-            ['1.20', 'task', 'attempt', 'owner', ''], ['1.20', 'task', 'attempt', 'owner', str_repeat('x', 256)]];
+        return [['', 'attempt', 'owner', 'request'],
+            ['task', '', 'owner', 'request'], ['task', 'attempt', ' ', 'request'],
+            ['task', 'attempt', 'owner', ''], ['task', 'attempt', 'owner', str_repeat('x', 256)]];
     }
 
     #[DataProvider('invalidActivityReceiptRequestProvider')]
-    public function testActivityReceiptRejectsLegacyProtocolOrMissingIdentityBeforeSending(string $protocol, string $task, string $attempt, string $owner, string $request): void
+    public function testActivityReceiptRejectsAMissingIdentityBeforeSending(string $task, string $attempt, string $owner, string $request): void
     {
         $transport = new FakeTransport();
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: $protocol);
+        $client = new Client('https://server.example', transport: $transport);
         try {
             $client->acknowledgeActivityCancellation($task, $attempt, $owner, $request);
             self::fail('Expected acknowledgment refusal.');

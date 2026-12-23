@@ -67,19 +67,6 @@ final class CancellationScopeDeliveryTransportTest extends TestCase
         }
     }
 
-    #[DataProvider('phases')]
-    public function test_previous_protocol_refuses_the_new_controls_without_io(string $phase): void
-    {
-        $transport = self::transport();
-        try {
-            (new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.19'))->withBoundedWorkerRequests()
-                ->cancellationScopeOperation('task', 'owner', 1, $phase, self::boundary(), new RequestBudget(5));
-            self::fail('Protocol 1.19 must refuse scope delivery.');
-        } catch (LogicException) {
-            self::assertSame([], $transport->requests);
-        }
-    }
-
     #[DataProvider('invalidBoundaries')]
     public function test_invalid_or_added_authority_is_refused_before_transport(array $changes): void
     {
@@ -141,7 +128,7 @@ final class CancellationScopeDeliveryTransportTest extends TestCase
     private static function client(BoundedTransport $transport): Client
     {
         return new Client('https://server.example', transport: $transport, namespace: 'tenant',
-            controlToken: 'control', workerToken: 'worker', workerProtocolVersion: '1.20');
+            controlToken: 'control', workerToken: 'worker');
     }
 
     private static function transport(bool $loseReply = false): CancellationScopeDeliveryTransportProbe

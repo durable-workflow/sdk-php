@@ -508,16 +508,12 @@ $worker = Worker::create(
 );
 ```
 
-This option refuses an unsupported runtime, protocol or transport before
-registration. The default `Psr18Transport` supports bounded requests with Guzzle
+This option refuses an unsupported transport before registration. The default `Psr18Transport` supports bounded requests with Guzzle
 and cURL. Custom transports must provide bounded requests and supervised payload
 progress to bound external loading as well.
 
-Without the option, protocol 1.19 and unbounded transports keep their compatible
-mode. The worker enforces timing actually supplied in the delivery and reports
-`worker.query_authority_unavailable` when live observation is unavailable. A
-legacy delivery without timing cannot establish the original caller deadline.
-Protocol 1.19 never calls the status endpoint.
+Without the option, a worker with an unbounded transport enforces the timing in
+the delivery and reports `worker.query_authority_unavailable`.
 
 Synchronous PHP handlers already running cannot be safely interrupted. Keep query
 handlers short and avoid side effects. The worker checks authority again before

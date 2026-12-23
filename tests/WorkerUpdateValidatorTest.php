@@ -14,7 +14,6 @@ use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\QueryContext;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;

@@ -365,16 +365,11 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         } finally { self::assertSame([], $transport->fake->requests); }
     }
 
-    public function test_previous_protocol_and_unbounded_client_cannot_negotiate_scope_receipt_proof(): void
+    public function test_an_unbounded_client_cannot_negotiate_scope_receipt_proof(): void
     {
-        foreach ([new Client('https://server.example',workerProtocolVersion:'1.20'),
-            (new Client('https://server.example', workerProtocolVersion:'1.19'))->withBoundedWorkerRequests()] as $client) {
-            try {
-                $client->cancellationScopeBoundaryOnClaim('task/one',self::runId(),self::workflowId(),'original-owner',4,
-                    self::scopeId(),self::delivery(),'prepare',new RequestBudget(5));
-                self::fail('Source scope proof requires both candidate protocol and bounded requests.');
-            } catch (LogicException) { self::assertTrue(true); }
-        }
+        $this->expectException(LogicException::class);
+        (new Client('https://server.example'))->cancellationScopeBoundaryOnClaim('task/one',self::runId(),self::workflowId(),'original-owner',4,
+            self::scopeId(),self::delivery(),'prepare',new RequestBudget(5));
     }
 
     public function test_equivalent_timezone_representation_preserves_the_original_authority_instant(): void
@@ -399,7 +394,7 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
     private static function client(BoundedTransport $transport): Client
     {
         return (new Client('https://server.example', namespace:'sdk-scope-fixture', transport:$transport,
-            controlToken:'control', workerToken:'worker', workerProtocolVersion:'1.20'))->withBoundedWorkerRequests();
+            controlToken:'control', workerToken:'worker'))->withBoundedWorkerRequests();
     }
 
     private static function transport(array $responses, ?\Closure $handler=null): BoundedTransport

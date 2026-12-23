@@ -7,7 +7,6 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use InvalidArgumentException;
-use LogicException;
 use PHPUnit\Framework\TestCase;
 
 final class PreparedLocalActivityClientTest extends TestCase
@@ -15,7 +14,7 @@ final class PreparedLocalActivityClientTest extends TestCase
     public function test_group_checkpoint_uses_original_claim_without_an_activity_attempt(): void
     {
         $transport = new FakeTransport([['checkpointed' => true]]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         $client->preparedLocalActivityOperation('task', 'original', 4, 'checkpoint-group', [
             'checkpoint_id' => 'whole-group', 'start_sequence' => 1, 'commands' => [],
         ]);
@@ -28,7 +27,7 @@ final class PreparedLocalActivityClientTest extends TestCase
     {
         $transport = new FakeTransport([['active' => false]]);
         $client = new Client('https://server.example', transport: $transport, namespace: 'tenant',
-            controlToken: 'control', workerToken: 'worker', workerProtocolVersion: '1.20');
+            controlToken: 'control', workerToken: 'worker');
         self::assertSame(['active' => false], $client->preparedLocalActivityOperation(
             'task/one', 'original-owner', 4, 'control', ['renew_lease' => false], 'backend/attempt',
         ));
@@ -40,22 +39,10 @@ final class PreparedLocalActivityClientTest extends TestCase
         self::assertSame('1.20', $request['headers']['X-Durable-Workflow-Protocol-Version']);
     }
 
-    public function test_previous_protocol_refuses_candidate_operations_before_sending(): void
-    {
-        $transport = new FakeTransport([]);
-        try {
-            (new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.19'))->preparedLocalActivityOperation('task', 'owner', 1, 'prepare');
-            self::fail('Protocol 1.19 must refuse candidate admission.');
-        } catch (LogicException $error) {
-            self::assertStringContainsString('1.20', $error->getMessage());
-        }
-        self::assertSame([], $transport->requests);
-    }
-
     public function test_application_heartbeat_uses_the_original_attempt_and_separate_endpoint(): void
     {
         $transport = new FakeTransport([['heartbeat_recorded' => true]]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         $client->preparedLocalActivityOperation('task', 'original', 4, 'heartbeat', ['progress' => ['step' => 'cleanup']], 'attempt');
         self::assertStringEndsWith('/task/local-activities/attempt/heartbeat', $transport->requests[0]['uri']);
         self::assertSame(['lease_owner' => 'original', 'workflow_task_attempt' => 4,
@@ -65,7 +52,7 @@ final class PreparedLocalActivityClientTest extends TestCase
     public function test_operation_bodies_cannot_replace_issued_claim_authority(): void
     {
         $transport = new FakeTransport([]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         foreach ([['lease_owner' => 'replacement'], ['workflow_task_attempt' => 2]] as $body) {
             try {
                 $client->preparedLocalActivityOperation('task', 'original', 1, 'prepare', $body);

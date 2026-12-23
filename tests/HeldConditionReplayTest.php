@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests;
 
 use Closure;
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\HeldConditionWorkflows;
 use DurableWorkflow\Worker\Replayer;

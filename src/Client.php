@@ -236,7 +236,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?string $controlToken = null,
         ?string $workerToken = null,
         public readonly int $maxExternalPayloadBytes = 67108864,
-        public readonly string $workerProtocolVersion = Version::WORKER_PROTOCOL,
         ?float $requestTimeoutSeconds = null,
         ?float $workerRequestTimeoutSeconds = null,
         ?MetricsRecorder $metrics = null,
@@ -253,9 +252,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         if ($maxExternalPayloadBytes < 1) {
             throw new InvalidArgumentException('External payload response limit must be positive.');
-        }
-        if (!in_array($workerProtocolVersion, [Version::MINIMUM_WORKER_PROTOCOL, Version::WORKER_PROTOCOL], true)) {
-            throw new InvalidArgumentException('Worker protocol must be 1.19 or 1.20.');
         }
         $normalizedBaseUri = rtrim($baseUri, '/');
         $basePath = parse_url($normalizedBaseUri, PHP_URL_PATH);
@@ -417,7 +413,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     public function activityLeaseProcessConfiguration(): array
     {
         $configuration = ['base_uri' => $this->baseUri, 'namespace' => $this->namespace,
-            'worker_protocol' => $this->workerProtocolVersion, 'bootstrap' => $this->activityLeaseBootstrap,
+            'bootstrap' => $this->activityLeaseBootstrap,
             // The helper renews and heartbeats as the lease owner, so it proves
             // those requests with the same registration tokens (sent over stdin).
             'lease_registration_tokens' => $this->leaseRegistrationTokens->getArrayCopy()];
@@ -522,7 +518,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $this->transport,
             $this->codec,
             maxExternalPayloadBytes: $this->maxExternalPayloadBytes,
-            workerProtocolVersion: $this->workerProtocolVersion,
             payloadProtection: $this->payloadProtection,
             avroJson: $this->avroJson,
         );
@@ -2792,13 +2787,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?array $workflowDefinitionFingerprints = null,
         ?array $supportedPatchIds = null,
     ): array {
-        if (in_array('message_streams', $capabilities, true) && !Version::supportsMessageStreams()) {
-            throw new InvalidArgumentException('Message streams require worker protocol 1.15 or newer.');
-        }
-        if (in_array('durable_selection', $capabilities, true) && !Version::supportsDurableSelection()) {
-            throw new InvalidArgumentException('Durable selection requires worker protocol 1.19 or newer.');
-        }
-
         $capabilityManifest ??= CapabilityManifest::forCapabilities($capabilities);
 
         foreach ($workflowCommandContracts ?? [] as $workflowType => $contract) {
@@ -2829,7 +2817,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $offerFlagReader = false;
         if ($supportedPatchIds !== null) {
             self::assertSupportedPatchIds($supportedPatchIds);
-            if ($workflowTypes !== [] && $this->workerProtocolVersion === Version::WORKER_PROTOCOL) {
+            if ($workflowTypes !== []) {
                 $protocol = $this->workerClusterInfo()->raw['worker_protocol'] ?? null;
                 $offerStagedPatches = is_array($protocol)
                     && self::supportsStagedWorkflowPatches($protocol['server_capabilities'] ?? null);
@@ -2914,8 +2902,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if (array_key_exists('server_capabilities', $registration)) {
             $this->rememberClaimedTaskReadyAge($registration['server_capabilities']);
         }
-        if ($this->workerProtocolVersion === Version::WORKER_PROTOCOL
-            && ($registration['registered'] ?? null) === true
+        if (($registration['registered'] ?? null) === true
             && ($registration['worker_id'] ?? null) === $workerId
             && ($registration['namespace'] ?? null) === $this->namespace
             && ($registration['task_queue'] ?? null) === $taskQueue
@@ -3341,9 +3328,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?RequestBudget $budget = null,
     ): array {
         $this->refuseProtectedBoundary();
-        if (!Version::supportsCooperativeCancellation($this->workerProtocolVersion)) {
-            throw new \LogicException('Prepared local activity operations require worker protocol 1.20.');
-        }
         if ($budget !== null && !$this->boundedWorkerRequests) {
             throw new \LogicException('A prepared activity authority budget requires bounded worker requests.');
         }
@@ -3380,9 +3364,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         array $body = [],
         ?RequestBudget $budget = null,
     ): array {
-        if (!Version::supportsCooperativeCancellation($this->workerProtocolVersion)) {
-            throw new \LogicException('Cancellation scope admission requires worker protocol 1.20.');
-        }
         if ($budget !== null && !$this->boundedWorkerRequests) {
             throw new \LogicException('A cancellation scope authority budget requires bounded worker requests.');
         }
@@ -3429,8 +3410,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         bool $shieldParent = false,
         ?RequestBudget $budget = null,
     ): CancellationScopeOpenReceipt {
-        if (!Version::supportsCooperativeCancellation($this->workerProtocolVersion) || !$this->boundedWorkerRequests) {
-            throw new \LogicException('Canonical scope opening requires protocol 1.20 and bounded worker requests.');
+        if (!$this->boundedWorkerRequests) {
+            throw new \LogicException('Canonical scope opening requires bounded worker requests.');
         }
         foreach ([$taskId, $runId, $leaseOwner, $parentScopeId] as $identity) {
             if (trim($identity) === '' || strlen($identity) > 255 || preg_match('//u', $identity) !== 1) {
@@ -3489,8 +3470,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?CancellationScopeDeliveryReceipt $preparation = null,
         bool $enforceAuthorityDeadline = false,
     ): CancellationScopeDeliveryReceipt {
-        if (!Version::supportsCooperativeCancellation($this->workerProtocolVersion) || !$this->boundedWorkerRequests) {
-            throw new \LogicException('Canonical scope boundaries require protocol 1.20 and bounded worker requests.');
+        if (!$this->boundedWorkerRequests) {
+            throw new \LogicException('Canonical scope boundaries require bounded worker requests.');
         }
         foreach ([$taskId, $runId, $workflowId, $leaseOwner, $scopeId, $boundary->requestId] as $identity) {
             if (trim($identity) === '' || strlen($identity) > 255 || preg_match('//u', $identity) !== 1) {
@@ -3610,9 +3591,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         int $attempt,
         CancellationDelivery $delivery,
     ): array {
-        if (!Version::supportsCooperativeCancellation($this->workerProtocolVersion)) {
-            throw new \LogicException('Cooperative cancellation delivery requires worker protocol 1.20.');
-        }
         if (trim($taskId) === '' || trim($leaseOwner) === '' || $attempt < 1) {
             throw new InvalidArgumentException('Cancellation delivery requires a task ID, lease owner and positive attempt.');
         }
@@ -3704,10 +3682,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?array $selectionChildAwait = null,
         ?array $continuationTail = null,
     ): array {
-        if (($messageStreamCursors !== [] || $messageStreamWaits !== []) && !Version::supportsMessageStreams()) {
-            throw new InvalidArgumentException('Message stream completion metadata requires worker protocol 1.15 or newer.');
-        }
-
         if ($commands === []) {
             return $this->failWorkflowTask(
                 $taskId,
@@ -4169,10 +4143,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      */
     public function activityTaskStatus(string $taskId, string $activityAttemptId, string $leaseOwner, ?RequestBudget $budget = null): array
     {
-        if (!Version::supportsCooperativeCancellation($this->workerProtocolVersion)) {
-            throw new InvalidArgumentException('Activity attempt observation requires worker protocol 1.20.');
-        }
-
         return $this->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).'/status', [
             'activity_attempt_id' => $activityAttemptId,
             'lease_owner' => $leaseOwner,
@@ -4189,9 +4159,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         string $requestId,
         ?RequestBudget $budget = null,
     ): array {
-        if (!Version::supportsCooperativeCancellation($this->workerProtocolVersion)) {
-            throw new InvalidArgumentException('Activity cancellation acknowledgment requires worker protocol 1.20.');
-        }
         foreach ([$taskId, $activityAttemptId, $leaseOwner, $requestId] as $identity) {
             if (trim($identity) === '' || strlen($identity) > 255) {
                 throw new InvalidArgumentException('Activity cancellation acknowledgment requires bounded, nonempty claim and request identities.');
@@ -4236,8 +4203,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      */
     public function queryTaskStatus(string $taskId, string $leaseOwner, int $attempt, ?RequestBudget $budget = null): array
     {
-        if ($this->workerProtocolVersion !== '1.20' || $taskId === '' || $leaseOwner === '' || $attempt < 1) {
-            throw new InvalidArgumentException('Query observation requires protocol 1.20 and the original claim identity.');
+        if ($taskId === '' || $leaseOwner === '' || $attempt < 1) {
+            throw new InvalidArgumentException('Query observation requires the original claim identity.');
         }
         $query = http_build_query(['lease_owner' => $leaseOwner, 'query_task_attempt' => $attempt]);
 
@@ -4665,7 +4632,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /** @return array<string, string> */
     private function requestHeaders(bool $worker, string $path = ''): array
     {
-        $workerProtocol = $this->continueAsNewTargetProtocol ? Version::CONTINUE_AS_NEW_TARGET_BUILD_PROTOCOL : $this->workerProtocolVersion;
+        $workerProtocol = $this->continueAsNewTargetProtocol ? Version::CONTINUE_AS_NEW_TARGET_BUILD_PROTOCOL : Version::WORKER_PROTOCOL;
         $headers = [
             'Accept' => 'application/json',
             'Content-Type' => 'application/json',

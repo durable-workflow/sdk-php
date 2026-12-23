@@ -8,7 +8,6 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Tests\Support\NativeSelectionPairScenario as Scenario;
 use DurableWorkflow\Tests\Support\ObservedTransport;
 use DurableWorkflow\Worker;
-use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
 
 /**

@@ -10,7 +10,6 @@ use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Testing\WorkflowClientFake;
-use DurableWorkflow\Version;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
@@ -234,13 +233,6 @@ final class MessageStreamTest extends TestCase
             'position' => 1,
         ], $conflict);
         $client->assertMessageAppended('workflow-1', 'orders', 'message-1', [['n' => 1]]);
-    }
-
-    public function testMessageStreamsRequireWorkerProtocolOneFifteen(): void
-    {
-        self::assertFalse(Version::supportsMessageStreams('1.14'));
-        self::assertTrue(Version::supportsMessageStreams('1.15'));
-        self::assertSame('1.20', Version::WORKER_PROTOCOL);
     }
 
     /**

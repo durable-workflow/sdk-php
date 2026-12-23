@@ -238,8 +238,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         self::assertTrue(mkdir($directory, 0700));
         $fixture = self::fixture();
         $transport = new ScopedCleanupReceiptTransport($fixture['late_control']);
-        $client = (new Client('https://server.example', transport: $transport,
-            workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+        $client = (new Client('https://server.example', transport: $transport))->withBoundedWorkerRequests();
         $pids = [];
         $admission = $fixture['late_duplicate_admission'];
         $started = hrtime(true) / 1e9;

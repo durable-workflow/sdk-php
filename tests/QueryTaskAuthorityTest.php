@@ -116,18 +116,6 @@ final class QueryTaskAuthorityTest extends TestCase
         }
     }
 
-    public function testProtocol119DoesNotCallTheStatusEndpoint(): void
-    {
-        $transport = new FakeTransport();
-        $client = new Client('http://runtime', transport: $transport, workerProtocolVersion: '1.19');
-        try {
-            $client->queryTaskStatus('query-1', 'worker-1', 1);
-            self::fail('Protocol 1.19 issued a status request.');
-        } catch (\InvalidArgumentException) {
-            self::assertSame([], $transport->requests);
-        }
-    }
-
     public function testInsufficientBoundedIoTimeAbandonsOnlyTheOriginalClaim(): void
     {
         $authority = new QueryTaskAuthority(new Client('http://runtime'), self::task(), 'worker-1', 'queue', false);

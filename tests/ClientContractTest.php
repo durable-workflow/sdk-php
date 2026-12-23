@@ -61,7 +61,7 @@ final class ClientContractTest extends TestCase
         foreach ([null, 'control-test'] as $controlToken) {
             $transport = new FakeTransport([['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20']]]);
             $client = new Client('https://server.example', namespace: 'tenant-a', transport: $transport,
-                workerToken: 'worker-test', controlToken: $controlToken, workerProtocolVersion: '1.20');
+                workerToken: 'worker-test', controlToken: $controlToken);
 
             self::assertSame('1.20', $client->workerClusterInfo()->raw['worker_protocol']['version']);
             $request = $transport->requests[0];
@@ -159,22 +159,6 @@ final class ClientContractTest extends TestCase
         );
 
         self::assertSame(['query_tasks'], $transport->requests[0]['body']['capabilities']);
-    }
-
-    public function testExplicitPreviousProtocolPreservesRegistrationAndPollHeaders(): void
-    {
-        $transport = new FakeTransport([['registered' => true], ['task' => null], []]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.19');
-
-        $client->registerWorker('worker-1', 'orders', ['orders.process'], []);
-        self::assertNull($client->pollWorkflowTask('worker-1', 'orders', 0));
-        $client->deregisterWorkerRegistration('worker-1');
-
-        foreach ($transport->requests as $request) {
-            self::assertSame('1.19', $request['headers']['X-Durable-Workflow-Protocol-Version']);
-            self::assertArrayNotHasKey('X-Durable-Workflow-Control-Plane-Version', $request['headers']);
-        }
-        self::assertNotContains('cooperative_cancellation', $transport->requests[0]['body']['capabilities']);
     }
 
     public function testWorkerRegistrationSendsDefinitionFingerprints(): void

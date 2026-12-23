@@ -58,7 +58,7 @@ final class BoundedPayloadTransportTest extends TestCase
                 return Create::promiseFor(new Response(200, [], json_encode($body, JSON_THROW_ON_ERROR)));
             }]);
         $original = new Client('https://runtime.test', namespace: 'tenant-one', transport: new Psr18Transport($http),
-            controlToken: 'fixture-control', workerToken: 'fixture-worker', workerProtocolVersion: '1.20');
+            controlToken: 'fixture-control', workerToken: 'fixture-worker');
         $bounded = $original->withBoundedWorkerRequests();
         $bounded->completeActivityTask('task-1', 'attempt-1', 'owner-1', str_repeat('x', 4096));
         $poll = $bounded->pollWorkflowTaskResponse('worker-1', 'queue', 60);

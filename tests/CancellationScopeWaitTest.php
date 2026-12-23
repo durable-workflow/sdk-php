@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
-use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\NativeCancellationScopeScenario;
 use DurableWorkflow\Tests\Support\NativeCancellationScopeWaitScenario as Scenario;
 use DurableWorkflow\Worker\CancellationScopeCapability;
@@ -14,7 +13,6 @@ use DurableWorkflow\Worker\CancellationScopeOperationProjection;
 use DurableWorkflow\Worker\CancellationScopeWaitFence;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ScopedCancellationContext;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;

@@ -252,7 +252,7 @@ final class CancellationScopeWorkerTest extends TestCase
     private static function worker(ScopeWorkerTransport $transport, bool $scopes = true): Worker
     {
         return new Worker(new Client('https://server.example', namespace: 'sdk-scope-fixture', workerToken: 'worker', controlToken: 'control',
-            workerProtocolVersion: '1.20', transport: $transport), 'default', workerId: 'replacement-owner',
+            transport: $transport), 'default', workerId: 'replacement-owner',
             enableCooperativeCancellation: true, enableCancellationScopes: $scopes);
     }
 

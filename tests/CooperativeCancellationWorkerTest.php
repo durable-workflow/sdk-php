@@ -183,7 +183,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
     {
         $transport = new CooperativeWorkerTransport();
         $client = new Client('https://server.example', transport: $transport,
-            workerToken: 'worker-test', workerProtocolVersion: '1.20');
+            workerToken: 'worker-test');
         $worker = new Worker($client, 'queue', workerId: 'worker-1', enableCooperativeCancellation: true,
             clock: static fn (): float => 1790812800.0,
             diagnosticListener: static function (string $event, array $details) use (&$worker): void {
@@ -339,12 +339,12 @@ final class CooperativeCancellationWorkerTest extends TestCase
     }
 
     #[DataProvider('unsupportedChildPolicyProvider')]
-    public function testCooperativeChildPoliciesRequireTheWorkerOptIn(string $protocol, array $options): void
+    public function testCooperativeChildPoliciesRequireTheWorkerOptIn(array $options): void
     {
         $transport = new CooperativeWorkerTransport();
         $transport->requestVisible = false;
         $transport->history = [$transport->history[0]];
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: $protocol),
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'worker-1');
         $worker->registerWorkflow('cancel', static fn (WorkflowContext $context) => $context->childWorkflow('child', [], $options));
 
@@ -353,25 +353,22 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertSame(WorkflowClaimAborted::class, $transport->failures[0]['failure']['type']);
         self::assertStringContainsString('child_cancellation_policy_not_supported', $transport->failures[0]['failure']['message']);
         self::assertStringContainsString('worker-1', $transport->failures[0]['failure']['message']);
-        self::assertStringContainsString('1.20', $transport->failures[0]['failure']['message']);
     }
 
     public static function unsupportedChildPolicyProvider(): iterable
     {
-        foreach (['1.19', '1.20'] as $protocol) {
-            yield [$protocol, ['parent_close_policy' => \DurableWorkflow\Worker\ParentClosePolicy::RequestCancellation]];
-            yield [$protocol, ['cancellation_policy' => \DurableWorkflow\Worker\CancellationPolicy::TryCancel]];
-            yield [$protocol, ['cancellation_policy' => \DurableWorkflow\Worker\CancellationPolicy::WaitCancellationCompleted]];
-        }
+        yield [['parent_close_policy' => \DurableWorkflow\Worker\ParentClosePolicy::RequestCancellation]];
+        yield [['cancellation_policy' => \DurableWorkflow\Worker\CancellationPolicy::TryCancel]];
+        yield [['cancellation_policy' => \DurableWorkflow\Worker\CancellationPolicy::WaitCancellationCompleted]];
     }
 
     #[DataProvider('unsupportedActivityPolicyProvider')]
-    public function testExplicitActivityPoliciesRequireTheWorkerOptIn(string $protocol, \DurableWorkflow\Worker\CancellationPolicy $policy): void
+    public function testExplicitActivityPoliciesRequireTheWorkerOptIn(\DurableWorkflow\Worker\CancellationPolicy $policy): void
     {
         $transport = new CooperativeWorkerTransport();
         $transport->requestVisible = false;
         $transport->history = [$transport->history[0]];
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: $protocol),
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'worker-1');
         $worker->registerWorkflow('cancel', static fn (WorkflowContext $context) => $context->activity('work', [], [
             'cancellation_policy' => $policy, 'schedule_to_close_timeout' => 60,
@@ -382,15 +379,12 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertSame(WorkflowClaimAborted::class, $transport->failures[0]['failure']['type']);
         self::assertStringContainsString('activity_cancellation_policy_not_supported', $transport->failures[0]['failure']['message']);
         self::assertStringContainsString('worker-1', $transport->failures[0]['failure']['message']);
-        self::assertStringContainsString('1.20', $transport->failures[0]['failure']['message']);
     }
 
     public static function unsupportedActivityPolicyProvider(): iterable
     {
-        foreach (['1.19', '1.20'] as $protocol) {
-            foreach (\DurableWorkflow\Worker\CancellationPolicy::cases() as $policy) {
-                yield [$protocol, $policy];
-            }
+        foreach (\DurableWorkflow\Worker\CancellationPolicy::cases() as $policy) {
+            yield [$policy];
         }
     }
 
@@ -442,7 +436,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $transport->pendingDeliveries = 1;
         $parentHistory = $transport->history;
         $seen = null;
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'worker-1', enableCooperativeCancellation: true,
             clock: static fn (): float => 1790812800.0);
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context) use (&$seen): string {
@@ -491,7 +485,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $transport = new CooperativeWorkerTransport();
         $transport->pendingDeliveries = 100;
         $seen = false;
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'worker-1', enableCooperativeCancellation: true,
             clock: static fn (): float => 1790812861.0);
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context) use (&$seen): void {
@@ -633,12 +627,6 @@ final class CooperativeCancellationWorkerTest extends TestCase
     {
         return [['request_id', 'replacement'], ['requested_at', '2026-10-01T00:00:01Z'],
             ['cleanup_deadline_at', '2026-10-01T00:02:00Z']];
-    }
-
-    public function testWorkerCannotEnableCancellationWithPreviousClientProtocol(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        new Worker(new Client('https://server.example', workerProtocolVersion: '1.19'), 'queue', enableCooperativeCancellation: true);
     }
 
     public function testLostLocalLeaseDiscardsResultWithoutFailingWorkflow(): void

@@ -142,8 +142,7 @@ final class ActivityLeaseMaintainer
     /** @param array<string, mixed> $configuration */
     private static function configuredClient(array $configuration): Client
     {
-        if (!is_string($configuration['base_uri'] ?? null) || !is_string($configuration['namespace'] ?? null)
-            || !is_string($configuration['worker_protocol'] ?? null)) {
+        if (!is_string($configuration['base_uri'] ?? null) || !is_string($configuration['namespace'] ?? null)) {
             throw new \UnexpectedValueException('Missing maintenance runtime identity.');
         }
         $bootstrap = $configuration['bootstrap'] ?? null;
@@ -159,8 +158,7 @@ final class ActivityLeaseMaintainer
             }
             if ($output !== '' || !$client instanceof Client
                 || $client->activityLeaseEndpoint() !== $configuration['base_uri']
-                || $client->namespace !== $configuration['namespace']
-                || $client->workerProtocolVersion !== $configuration['worker_protocol']) {
+                || $client->namespace !== $configuration['namespace']) {
                 throw new \UnexpectedValueException('Bootstrap changed the maintenance runtime identity.');
             }
 
@@ -186,7 +184,7 @@ final class ActivityLeaseMaintainer
         }
 
         return new Client($configuration['base_uri'], new StaticHeadersAuthentication($headers),
-            namespace: $configuration['namespace'], workerProtocolVersion: $configuration['worker_protocol'],
+            namespace: $configuration['namespace'],
             requestTimeoutSeconds: $requestTimeout,
             workerRequestTimeoutSeconds: $workerRequestTimeout === null ? null : (float) $workerRequestTimeout);
     }

@@ -355,7 +355,7 @@ final class RuntimePayloadUploads
         try {
             return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget']);
         } catch (TransportException $refusal) {
-            $cooperative = ($headers['X-Durable-Workflow-Protocol-Version'] ?? null) === Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL;
+            $cooperative = ($headers['X-Durable-Workflow-Protocol-Version'] ?? null) === Version::WORKER_PROTOCOL;
             $context = $request['worker'] && ($policy['completion_context'] ?? false)
                 ? $this->completionContext($body, $request['path'], $payload['path'],
                     ($policy['prepared_completion_context'] ?? false) && $cooperative,

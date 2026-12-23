@@ -13,7 +13,6 @@ use DurableWorkflow\Worker\WorkflowContext;
 use DurableWorkflow\Worker\WorkflowReplayState;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
-use RuntimeException;
 use Stringable;
 
 final class WorkflowLoggerTest extends TestCase

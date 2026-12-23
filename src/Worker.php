@@ -452,9 +452,6 @@ final class Worker
         if ($enablePreparedLocalActivities && !$enableCooperativeCancellation) {
             throw new \InvalidArgumentException('Prepared local activities require the cooperative worker opt-in.');
         }
-        if ($enableCooperativeCancellation && !Version::supportsCooperativeCancellation($client->workerProtocolVersion)) {
-            throw new \InvalidArgumentException('Cooperative cancellation requires explicit worker protocol 1.20.');
-        }
         if ($enableCooperativeCancellation && !CooperativeActivityExecutor::available()) {
             throw new \InvalidArgumentException('Cooperative workers require Unix CLI with pcntl and posix.');
         }
@@ -1012,11 +1009,8 @@ final class Worker
         $this->captureRegistrationFence($registration);
         $this->activityContinuationV2Refused = false;
         $this->cancellationScopeCapability = $this->enableCooperativeCancellation
-            && Version::supportsCooperativeCancellation($this->client->workerProtocolVersion)
             ? CancellationScopeCapability::fromServerCapabilities($registration['server_capabilities'] ?? null) : null;
-        $this->queryTaskAuthoritySupported = $this->client->workerProtocolVersion === '1.20'
-            && ($registration['server_capabilities']['query_task_authority'] ?? null) === true
-            && $this->client->supportsSupervisedQueryRequests();
+        $this->queryTaskAuthoritySupported = $this->client->supportsSupervisedQueryRequests();
         if (!$this->queryTaskAuthoritySupported && $this->queries !== []) {
             $this->diagnostic('worker.query_authority_unavailable', ['worker_id' => $this->workerId,
                 'mode' => 'legacy_local_timing', 'strong_authority' => false], 'warning');
@@ -1408,9 +1402,8 @@ final class Worker
     {
         $groupPolicies = $this->requestedParallelGroupPolicies;
         $this->replayer->useParallelGroupPolicies($groupPolicies);
-        if ($this->requireQueryTaskAuthority
-            && ($this->client->workerProtocolVersion !== '1.20' || !$this->client->supportsSupervisedQueryRequests())) {
-            throw new WorkflowClaimAborted('Query authority requires protocol 1.20 and bounded Worker transport.');
+        if ($this->requireQueryTaskAuthority && !$this->client->supportsSupervisedQueryRequests()) {
+            throw new WorkflowClaimAborted('Query authority requires bounded Worker transport.');
         }
         $protection = $this->client->payloadProtection();
         if ($protection !== null && !$protection->canWrite()) {
@@ -2837,8 +2830,7 @@ final class Worker
                     $this->abandonedActivityClaim = null;
                     $this->releaseAbandonedActivityClaim($claim, $reason, $deadline);
                 }
-                if ($this->endedActivity !== null && $this->endedActivityRefused
-                    && Version::supportsCooperativeCancellation($this->client->workerProtocolVersion)) {
+                if ($this->endedActivity !== null && $this->endedActivityRefused) {
                     // sdk-php#804: with wait_cancellation_completed, the workflow gets its cancellation only
                     // after the Server knows that the activity's code stopped. It takes an acknowledgement from
                     // a cooperative Worker only, and the attempt's own late outcome from any other.
@@ -4976,16 +4968,14 @@ final class Worker
         foreach ($commands as $command) {
             if (($command['type'] ?? null) === 'schedule_activity' && array_key_exists('cancellation_policy', $command)) {
                 throw new WorkflowClaimAborted(
-                    "activity_cancellation_policy_not_supported: PHP worker {$this->workerId} must enable cooperative cancellation with worker protocol "
-                    .Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL.' and a compatible Server/Native backend.',
+                    "activity_cancellation_policy_not_supported: PHP worker {$this->workerId} must enable cooperative cancellation.",
                 );
             }
             if (($command['type'] ?? null) === 'start_child_workflow'
                 && (($command['parent_close_policy'] ?? null) === 'request_cancellation'
                     || in_array($command['cancellation_policy'] ?? null, ['try_cancel', 'wait_cancellation_completed'], true))) {
                 throw new WorkflowClaimAborted(
-                    "child_cancellation_policy_not_supported: PHP worker {$this->workerId} must enable cooperative cancellation with worker protocol "
-                    .Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL.' and a compatible Server/Native backend.',
+                    "child_cancellation_policy_not_supported: PHP worker {$this->workerId} must enable cooperative cancellation.",
                 );
             }
         }

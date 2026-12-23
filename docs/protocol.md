@@ -8,12 +8,6 @@ be configured independently. `Client::withNamespace()` creates another client
 selection without mutating the original or replacing its transport, codec, or
 authentication.
 
-For a Server that supports only worker protocol `1.19`, set
-`workerProtocolVersion: '1.19'` when constructing the client. Cooperative workers
-require protocol `1.20`, an explicit worker opt-in and compatible runtime
-capabilities. Changing the protocol version does not enable optional worker
-features.
-
 ## Payloads
 
 New payloads use the platform's fixed recursive Avro Value schema:

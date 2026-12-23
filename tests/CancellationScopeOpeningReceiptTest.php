@@ -236,23 +236,17 @@ final class CancellationScopeOpeningReceiptTest extends TestCase
         return [[['payload' => []]], [['event_type' => 'SignalReceived', 'payload' => 'broken']]];
     }
 
-    public function test_default_protocol_and_unbounded_transport_cannot_open_a_canonical_scope(): void
+    public function test_an_unbounded_transport_cannot_open_a_canonical_scope(): void
     {
-        foreach ([new Client('https://server.example', transport: self::transport([])),
-            new Client('https://server.example', transport: self::transport([]), workerProtocolVersion: '1.20')] as $client) {
-            try {
-                $client->openCancellationScopeOnClaim('task/one', 'run-one', 'original-owner', 4, 1);
-                self::fail('Canonical admission must have candidate protocol and bounded authority.');
-            } catch (LogicException) {
-                self::assertTrue(true);
-            }
-        }
+        $this->expectException(LogicException::class);
+        (new Client('https://server.example', transport: self::transport([])))
+            ->openCancellationScopeOnClaim('task/one', 'run-one', 'original-owner', 4, 1);
     }
 
     private static function client(BoundedTransport $transport): Client
     {
         return (new Client('https://server.example', namespace: 'tenant', transport: $transport,
-            controlToken: 'control', workerToken: 'worker', workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+            controlToken: 'control', workerToken: 'worker'))->withBoundedWorkerRequests();
     }
 
     private static function transport(array $responses, ?\Closure $handler = null): BoundedTransport

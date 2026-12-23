@@ -156,7 +156,7 @@ final class AnsweredUpdatesTest extends TestCase
                     : ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
             }
         };
-        $worker = $this->worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'), 'queue', workerId: 'worker-1',
+        $worker = $this->worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
             enableCooperativeCancellation: true, enableCancellationScopes: true);
         $worker->registerWorkflow('answers', $workflow);
         $worker->registerUpdate('answers', 'set', static function (QueryContext $context, string $value): string {

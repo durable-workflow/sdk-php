@@ -35,8 +35,7 @@ final class BoundedWorkerTransportTest extends TestCase
             },
         ]);
         $original = new Client('https://server.example', namespace: 'ns-1',
-            transport: new Psr18Transport($http), controlToken: 'control-test', workerToken: 'worker-test',
-            workerProtocolVersion: '1.20');
+            transport: new Psr18Transport($http), controlToken: 'control-test', workerToken: 'worker-test');
         $bounded = $original->withBoundedWorkerRequests();
         $original->heartbeatWorkflowTask('task-1', 'owner-1', 1);
         $bounded->heartbeatWorkflowTask('task-1', 'owner-1', 1);
@@ -56,7 +55,7 @@ final class BoundedWorkerTransportTest extends TestCase
     {
         $transport = new FakeTransport();
         try {
-            new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+            new Worker(new Client('https://server.example', transport: $transport),
                 'queue', enableCooperativeCancellation: true);
             self::fail('An unbounded adapter was accepted for cooperative work.');
         } catch (InvalidArgumentException $error) {

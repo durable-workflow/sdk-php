@@ -174,7 +174,7 @@ function runControl(): int
                             && str_starts_with($implementation, $root.'/') && !is_dir($root.'/.git'),
                         'php' => PHP_VERSION, 'pcntl' => extension_loaded('pcntl'),
                         'server_version' => $info->version, 'implementation' => $info->raw['implementation'] ?? null,
-                        'worker_protocol' => $client->workerProtocolVersion];
+                        'worker_protocol' => \DurableWorkflow\Version::WORKER_PROTOCOL];
                 })(),
                 'start' => (static function () use ($client, $request): array {
                     $handle = $client->startWorkflow(WORKFLOW, $request['workflow_id'], $request['queue'],

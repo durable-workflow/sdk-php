@@ -57,7 +57,7 @@ final class ScopedPreparedLocalReplayTest extends TestCase
             }
         };
         $client = (new Client('https://server.example', namespace: 'sdk-root-scopes', transport: $transport,
-            workerToken: 'fixture-worker', workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+            workerToken: 'fixture-worker'))->withBoundedWorkerRequests();
         $boundary = CancellationDelivery::fromPayload([...$body, 'workflow_command_id' => $body['request_id']]);
         $prepared = $client->cancellationScopeBoundaryOnClaim($taskId, $fixture['task']['run_id'], $fixture['task']['workflow_id'],
             'original', 1, $fixture['scope_id'], $boundary, 'prepare', new RequestBudget(5));
