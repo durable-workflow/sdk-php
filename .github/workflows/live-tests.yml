@@ -1,0 +1,66 @@
+name: Live tests
+
+# Runs the tests in tests/Integration against the development Server that users
+# get with dw, without any special setting.
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'resources/**'
+      - 'composer.json'
+      - 'scripts/ci/live-tests.sh'
+      - '.github/workflows/live-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'resources/**'
+      - 'composer.json'
+      - 'scripts/ci/live-tests.sh'
+      - '.github/workflows/live-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # A released dw with its Server built in. Change both lines together.
+  DW_VERSION: 2.40.0
+  DW_SHA256: 89f6fea36544c418a1c519e90be62f66fd5a908c69923f0c9d7151f32fde0811
+
+jobs:
+  live:
+    name: Live tests (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: cancellation
+            filter: --filter=CooperativeCancellationTest
+          - part: everything else
+            filter: --exclude-filter=CooperativeCancellationTest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - name: Select authenticated dependency trust
+        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+        with:
+          clients: composer,curl,git
+      - run: composer install --no-interaction --prefer-dist
+      - name: Download dw
+        run: |
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/dw" \
+            "https://github.com/durable-workflow/cli/releases/download/$DW_VERSION/dw-linux-x86_64"
+          echo "$DW_SHA256  $RUNNER_TEMP/dw" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/dw"
+      - name: Run the live tests
+        run: scripts/ci/live-tests.sh "$RUNNER_TEMP/dw" "${{ matrix.filter }}"
