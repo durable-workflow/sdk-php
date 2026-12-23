@@ -40,11 +40,11 @@ fail() { say "phase-a failed: $1"; OUTCOME='failed'; exit 1; }
 bounded() {
     local seconds=$1 max=$2 label=$3 status
     shift 3
-    timeout --kill-after=5 "$seconds" "$@" \
-        2> >(head -c "$((max + 1))" > "$WORK/$label.err") \
-        | head -c "$((max + 1))" > "$WORK/$label.out"
+    {
+        timeout --kill-after=5 "$seconds" "$@" 2>&3 3>&- | head -c "$((max + 1))" 3>&- > "$WORK/$label.out"
+        exit "${PIPESTATUS[0]}"
+    } 3>&1 | head -c "$((max + 1))" > "$WORK/$label.err"
     status=${PIPESTATUS[0]}
-    wait 2>/dev/null
     if [ "$(stat -c %s "$WORK/$label.out")" -gt "$max" ] || [ "$(stat -c %s "$WORK/$label.err")" -gt "$max" ]; then
         return 125
     fi
