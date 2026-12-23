@@ -599,6 +599,7 @@ final class ReplayRegressionConsumer
             'golden.native-shielded-scope',
             'golden.native-scope-leave',
             'golden.ahead-of-the-task',
+            'golden.awaited-lost-condition',
             'golden.cancelled-scope-step',
             'golden.decided-selection',
             'golden.first-step-selection',

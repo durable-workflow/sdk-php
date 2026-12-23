@@ -6,6 +6,17 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `await()` on a condition that lost its race in `select()` returns `true` when the condition holds.
+  Until now it could wait forever, or return `false` at its time limit, if the condition became true
+  while a newer `waitCondition()` was open. Runs that are stuck there go on with the next workflow
+  task, for example after a signal (#859).
+- A connection that is lost while the worker reads a workflow's history or takes over an activity no
+  longer holds the run up until the lease ends, about a minute. The worker sends the request again,
+  up to 5 times (#863).
+- The console no longer says that a workflow failed when only the connection was lost.
+
 ## [3.68.0] - 2026-12-23
 
 **An ordinary restart of the Server no longer ends a worker.**
