@@ -224,6 +224,59 @@ final class CooperativeCancellationReplayTest extends TestCase
         self::assertSame(2, $next->cancellationDelivery?->sequence);
     }
 
+    /** Server 3.76.0 recorded the race a second time after a signal that left its condition false. */
+    public function testARaceThatOpenedItsConditionAgainGetsTheCancellationAtItsOwnSteps(): void
+    {
+        $path = static function (int $index, string $key, string $kind): array {
+            $member = [
+                'parallel_group_id' => 'select-calls:1:2', 'parallel_group_kind' => 'mixed', 'parallel_group_mode' => 'select',
+                'parallel_group_base_sequence' => 1, 'parallel_group_size' => 2, 'parallel_group_index' => $index,
+                'selection_member_key' => $key, 'selection_member_index' => $index, 'selection_member_base_sequence' => $index + 1,
+                'selection_member_size' => 1, 'selection_member_kind' => $kind,
+            ];
+
+            return [...$member, 'parallel_group_path' => [$member]];
+        };
+        $condition = ['condition_key' => 'ready', 'condition_wait_occurrence_id' => 'php:condition-wait:0', ...$path(1, 'met', 'condition')];
+        $timer = ['sequence' => 1, 'timer_id' => 'timer', 'delay_seconds' => 3600, ...$path(0, 'late', 'timer')];
+        $history = [
+            self::event('TimerScheduled', $timer),
+            self::event('ConditionWaitOpened', ['sequence' => 2, 'condition_wait_id' => 'wait-1', ...$condition]),
+            self::event('ConditionWaitSatisfied', ['sequence' => 2, 'condition_wait_id' => 'wait-1', 'signal_name' => 'tell', ...$condition]),
+            self::event('ConditionWaitOpened', ['sequence' => 3, 'condition_wait_id' => 'wait-2', ...$condition]),
+            self::request(),
+        ];
+        $workflow = static function (WorkflowContext $context): string {
+            try {
+                $context->select(['late' => $context->deferTimer(3600), 'met' => $context->deferCondition(static fn (): bool => false, 'ready')]);
+            } catch (WorkflowCancelled) {
+                return $context->cancellationShield(static fn () => $context->activity('cleanup'));
+            }
+            return 'not cancelled';
+        };
+        $intent = $this->replay($workflow, $history)->cancellationDelivery;
+        self::assertSame([1, 2, 'parallel'], [$intent?->sequence, $intent?->sequenceSpan, $intent?->callKind]);
+        $history[] = self::event('TimerCancelled', $timer);
+        $history[] = self::delivery(1, 'parallel', 2);
+        $cleanup = $this->replay($workflow, $history);
+        self::assertSame(['cleanup'], array_column($cleanup->commands, 'activity_type'));
+        // The race took three steps, so the cleanup is the fourth.
+        $history[] = $this->completedActivity(4, 'cleanup', 'cleaned');
+        self::assertSame('cleaned', $this->codec()->decodeEnvelope($this->replay($workflow, $history)->commands[0]['result']));
+    }
+
+    /** The request arrived while the worker ran the local activity. */
+    public function testACancellationBehindALocalActivityGoesToTheNextStep(): void
+    {
+        $local = $this->completedActivity(1, 'local', 'done');
+        $local['payload'] += ['execution_mode' => 'local', 'local_activity' => true];
+        $next = $this->replay(static function (WorkflowContext $context): void {
+            $context->localActivity('local');
+            $context->sleep(10);
+        }, [self::request(), $local]);
+        self::assertSame([2, 'timer'], [$next->cancellationDelivery?->sequence, $next->cancellationDelivery?->callKind]);
+    }
+
     /** The condition would open a wait, so the cancellation is delivered there. */
     public function testANewConditionIsACancellationBoundaryEvenIfItIsTrue(): void
     {

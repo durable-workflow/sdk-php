@@ -202,7 +202,7 @@ An untyped outage does not stop the Worker either. That covers a connection that
 
 **Completions.** A completion that meets an outage is retried with the same attempt fence on that schedule. With activity lease maintenance, the retries stop when the claim's grant ends; without it, they stop after a bounded number of attempts. A worker that was asked to stop has [its own limit](/operate/graceful-shutdown/#when-the-server-is-away-during-a-stop). Retrying is safe: the Server records one outcome per attempt. A retry of a completion the Server already committed is answered `409 stale_attempt` with `recorded: false` and the attempt `completed`, and the Worker treats that as its own committed completion. A result that cannot be published before the retries end is logged as `worker.outcome_unpublished` and left to the Server, which re-delivers the attempt when its lease ends. It is never reported as an activity failure.
 
-**Running activities.** An outage doesn't stop a running activity. With `enableCooperativeCancellation: true`, the Worker asks the Server about once a second whether the activity may continue. When it gets no answer, it logs `worker.activity_observation_unanswered` once, keeps the activity running and asks again with a delay of up to 5 seconds, so a cancellation is noticed soon after the Server is back. The Worker stops the activity when the Server refuses it, or shortly before the lease it last renewed ends, because the Server may then start another attempt. If the Server answers that the Worker's registration was superseded, the running activity still finishes and reports before `run()` ends.
+**Running activities.** An outage doesn't stop a running activity. With [`activityProcesses: true`](#run-each-activity-in-its-own-process), the Worker asks the Server about once a second whether the activity may continue. When it gets no answer, it logs `worker.activity_observation_unanswered` once, keeps the activity running and asks again with a delay of up to 5 seconds, so a cancellation is noticed soon after the Server is back. The Worker stops the activity when the Server refuses it, or shortly before the lease it last renewed ends, because the Server may then start another attempt. If the Server answers that the Worker's registration was superseded, the running activity still finishes and reports before `run()` ends.
 
 Without that option, the activity's callback runs inside the Worker process, so the Worker can't stop it. If an outage lasts longer than the activity's lease (5 minutes), the Server starts another attempt while the first is still running. Both can then run to the end side by side, and only the new attempt's result counts. With the option on, the old attempt stops first. Only a Worker process that was frozen past its lease can still overlap with the new attempt, for about a second after it resumes. Make every activity with a retry policy safe to run twice.
 
@@ -245,27 +245,21 @@ PHP can't catch everything. See [errors that end the process](#errors-that-end-t
 
 ### Let a cancelled workflow clean up
 
-By default, a PHP worker can't process a cancellation request. The run then waits until its cleanup time is over and closes without its cleanup. Turn on cooperative cancellation on every worker of the task queue:
-
-| Worker | Setting |
-| --- | --- |
-| Plain PHP | `new Worker(..., enableCooperativeCancellation: true)` |
-| Laravel | `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION=true`, or `worker.cooperative_cancellation` in `config/durable-workflow.php` |
-| Symfony | `durable_workflow.worker.cooperative_cancellation: true` |
-
-Then ask for the cancellation with `requestCancellation()`:
+`cancel()` asks the workflow to stop. The workflow cleans up, and then the run closes as cancelled. The worker needs no setting for it:
 
 ```php
-$handle->requestCancellation('Customer cancelled', cleanupTimeoutSeconds: 120);
+$handle->cancel('Customer cancelled', cleanupTimeoutSeconds: 120);
 
 // By workflow ID, with the plain client:
-$client->requestWorkflowCancellation($workflowId, 'Customer cancelled');
+$client->cancelWorkflow($workflowId, 'Customer cancelled');
 
 // By workflow ID, with the Laravel facade or client:
-DurableWorkflow::requestCancellation($workflowId, 'Customer cancelled');
+DurableWorkflow::cancel($workflowId, 'Customer cancelled');
 ```
 
-**`cancel()` is different:** it closes the run at once, without its cleanup. So does `cancelWorkflow()` on the client.
+If the cleanup takes longer than its time limit, the Server closes the run. The limit is 10 minutes unless you set `cleanupTimeoutSeconds`, up to one hour.
+
+**`terminate()` is different:** it closes the run at once, without its cleanup.
 
 Wherever the workflow waits, it then gets `WorkflowCancelled` and can clean up. This is the same for a single
 step, for `select()` and for `all()`. Put the cleanup into a shield, because the run is already being cancelled:
@@ -286,11 +280,21 @@ try {
 
 A step with the cancellation policy `wait_cancellation_completed` has to end first. Until then, the workflow waits.
 
-It needs the `pcntl` and `posix` extensions, so it doesn't work on Windows. It also turns on [cancellation scopes](/build/workflows-activities/).
+An activity that is already running learns of the cancellation when it sends its next [heartbeat](/build/failures-retries/): `heartbeat()` then throws `ActivityCancelled`. An activity without heartbeats runs to its end.
 
 **Run at least two worker processes per task queue.** A PHP worker does one task at a time. If your only worker is busy with an activity when its run is cancelled, nobody can tell the workflow about it. The cleanup starts only when that activity ends. If the cleanup time is over first, the run closes without its cleanup. With more long activities than workers, the same happens, so keep one process free for workflow tasks.
 
-**Each activity then runs in its own child process.** That is how the worker can stop it in the middle of a query or a `sleep()`. For your handlers it means:
+### Run each activity in its own process
+
+With this setting, the worker can stop an activity in the middle of a query or a `sleep()`, also when it sends no heartbeat. It's off by default:
+
+| Worker | Setting |
+| --- | --- |
+| Plain PHP | `new Worker(..., activityProcesses: true)` |
+| Laravel | `DURABLE_WORKFLOW_ACTIVITY_PROCESSES=true`, or `worker.activity_processes` in `config/durable-workflow.php` |
+| Symfony | `durable_workflow.worker.activity_processes: true` |
+
+It needs the `pcntl` and `posix` extensions, so it doesn't work on Windows. For your handlers it means:
 
 - **Memory isn't shared back.** A static property or a cached value that an activity changes is lost when it ends.
 - **Each activity opens its own connections.** A child must not use a connection that the worker had already opened: both would read from the same socket. The Laravel bridge takes care of database and Redis connections, also when the cache or the queue uses them. The Symfony bridge takes care of Doctrine connections, except those with the `persistent` option. The worker's own connections and open transactions aren't touched.
@@ -348,8 +352,8 @@ median batch time by 27–29% and the median commits per workflow from about 26 
 With the default cURL transport, the Server sends progress during idle
 worker polls. Progress keeps an idle connection active while the complete
 request remains bounded to the requested wait plus five seconds. Ordinary polls
-honor a shorter injected Guzzle timeout. Cooperative polls retain their explicit
-request budget. Opaque PSR-18
+honor a shorter injected Guzzle timeout. With `activityProcesses: true`, polls keep
+their own limit. Opaque PSR-18
 clients get ordinary JSON and their configured policies.
 
 Keep proxy timeouts longer than the configured poll wait. A worker warning
@@ -360,8 +364,8 @@ worker's PSR logger or diagnostic listener to collect these warnings.
 
 ### Large payloads on slower connections
 
-Cooperative workers supervise external payload downloads while bytes arrive and
-while the connection waits. Worker presence and workflow lease renewal use short
+A worker with `activityProcesses: true` supervises external payload downloads while
+bytes arrive and while the connection waits. Worker presence and workflow lease renewal use short
 control requests. Activity status checks observe ownership and cancellation
 without recording application heartbeats. Query leases and original cancellation
 cleanup deadlines continue to limit loading.
@@ -458,7 +462,7 @@ A worker process does one task at a time. While it runs a long activity, every o
 php worker.php
 ```
 
-Under Supervisor, set `numprocs`, for example to 4. Under Kubernetes, raise `replicas`. With `enableCooperativeCancellation: true`, run at least two processes: one of them has to be free to tell a waiting workflow about its cancellation.
+Under Supervisor, set `numprocs`, for example to 4. Under Kubernetes, raise `replicas`. Run at least two processes in any case: one of them has to be free to tell a waiting workflow about its cancellation.
 
 If the long activities would fill every process, give them a task queue and workers of their own.
 
@@ -481,7 +485,7 @@ Supervisor needs `autorestart=true`. In Kubernetes, a Deployment restarts its co
 How often the process ends depends on where the error is:
 
 - **In an activity:** once per attempt, until the retry policy is used up. Set `start_to_close_timeout`. Without a timeout, the Server waits for the lease to end, up to 5 minutes, before it starts the next attempt.
-- **In an activity, with `enableCooperativeCancellation: true`:** the worker keeps running. Activities then run in a child process, and only that child ends.
+- **In an activity, with [`activityProcesses: true`](#run-each-activity-in-its-own-process):** the worker keeps running. Only the activity's process ends.
 - **In workflow code:** about every 30 seconds, until you deploy a fix or terminate the run. Workflow code has no retry limit. Other runs continue between the restarts.
 
 The worker can't log which run it held. Compare the time of the exit with the last workflow or activity start in the Server's history, or log the workflow ID at the start of heavy handlers.
@@ -577,7 +581,7 @@ A worker can lose its registration while it runs:
 
 `run()` then drops the tasks it held, registers again and goes on. It prints one line about it, logs `worker.reregistering` and `worker.reregistered`, and increments `durable_workflow_worker_reregistrations`. If that happens several times in a row, it waits longer each time, up to 60 seconds.
 
-An activity that is running at that moment finishes, and the worker sends its result. If the Server has no record of the activity anymore, the worker logs `worker.activity_unknown`, and the result isn't recorded. With `enableCooperativeCancellation: true`, the worker stops such an activity early.
+An activity that is running at that moment finishes, and the worker sends its result. If the Server has no record of the activity anymore, the worker logs `worker.activity_unknown`, and the result isn't recorded. With `activityProcesses: true`, the worker stops such an activity early.
 
 With `stopOnStaleRegistration: true`, the worker stops after it stood still, and your supervisor starts it again. If the Server doesn't know the worker at all, it registers again in any case.
 

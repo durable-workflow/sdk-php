@@ -225,10 +225,9 @@ See [failures and retries](/build/failures-retries/) for the retry policy fields
 `cancellation_policy` says what a cancellation does with a running activity.
 With `try_cancel`, the default, the workflow doesn't wait for the activity to
 stop. With `wait_cancellation_completed`, it waits. With `abandon`, the activity
-keeps running. Run activities with `wait_cancellation_completed` on workers with
-`enableCooperativeCancellation: true`. The activity then learns of the
-cancellation and can stop early. Without it, a cancelled run waits until the
-activity ends by itself.
+keeps running. An activity learns of the cancellation at its next heartbeat and
+can then stop early. Without heartbeats, `wait_cancellation_completed` waits until
+the activity ends by itself, at most until the cleanup time is over.
 
 The sequence, type, and details of context operations are durable. Changing them while old histories are still running can raise `NonDeterministicWorkflow`. Deploy replay-compatible code or drain incompatible histories before removing an old branch.
 
@@ -318,7 +317,7 @@ and `wait_for` stable for open runs, or guard changes with workflow version mark
 Service operations currently run sequentially outside cancellation scopes and
 operation groups.
 
-With cooperative cancellation enabled, a completion-waiting call can deliver
+A call that waits for its completion can deliver a
 cancellation at its original service-call boundary. The caller
 keeps its original cleanup deadline while its owned target finishes cleanup.
 Admission-only calls do not gain this waiting boundary, and returning an
@@ -460,12 +459,10 @@ idempotent by `call_id`.
 
 `await` returns the typed greeting. `await reject` catches `ChildWorkflowFailed`
 and returns its recorded failure. The other modes close the parent while its
-child remains open: `abandon` allows it to complete, `cancel` applies legacy
-terminal cancellation, and `terminate` terminates it. The client prints the
+child remains open: `abandon` allows it to complete, `cancel` cancels it, so that it
+cleans up first, and `terminate` closes it at once. The client prints the
 parent result and the child's observed status. Cancellation through the handle
-is unsupported. Cooperative cleanup uses the separate opt-in cancellation APIs
-and `ParentClosePolicy::RequestCancellation`, as described in the cancellation
-guide. Initial run IDs remain snapshots through retry and continue-as-new;
+is unsupported. Initial run IDs remain snapshots through retry and continue-as-new;
 instance-oriented client operations target the child's current run unless the
 caller explicitly selects a run.
 
@@ -652,7 +649,7 @@ $context->activity('order.notify', [$orderId]);
   without a shield.
 - After the run's cancellation was delivered, the Server opens no new scope.
   Write that cleanup without one, for example with activity timeouts.
-- Run cancellation (`requestCancellation()`) still reaches every unshielded
+- Cancelling the run (`cancel()` of its handle) still reaches every unshielded
   scope. Scopes belong to one run: a continued run starts with none.
 - **Don't use local activities and cancellation scopes in the same workflow**, in either
   order. The run gets stuck with `cancellation_scope_local_activity_not_supported`. If
@@ -662,14 +659,6 @@ $context->activity('order.notify', [$orderId]);
   activity, a timer or another wait in between. After a second `cancel()`, the worker
   fails such a task with `cancellation_scope_repeated_request`.
 - An update handler can cancel a scope; a query handler cannot. See below.
-
-Scopes need a worker with `enableCooperativeCancellation: true`.
-
-**Set up every worker of the queue first.** Before you deploy a workflow with cancellation
-scopes, give all workers on its task queue the same settings, with
-`enableCooperativeCancellation: true`. If a worker that can't run scopes takes the task that
-opens one, the task fails with `cancellation_scope_execution_not_supported`, and the run waits
-until a worker that can do it takes over.
 
 ### Condition waits in a scope
 
@@ -831,15 +820,13 @@ try {
 
 `ActivityContext::heartbeat()` records progress and throws `ActivityCancelled` when the Server requests cancellation. Heartbeat before and during long calls that can be safely divided into chunks.
 
-Workers that opt into [cooperative cancellation](https://durable-workflow.com/docs/polyglot/cancellation/)
-supervise callbacks and observe cancellation independently of application
-heartbeats. Prepared local activities use supervised callback processes.
+A worker with [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process)
+also stops an activity that sends no heartbeat.
 
 ## Inspect retry budget and the owning workflow
 
 The `ActivityContext::activityExecutionId` property contains the
-logical `activity_execution_id` received with the claim. Ordinary and
-cooperatively supervised remote callbacks expose that same execution identity
+logical `activity_execution_id` received with the claim. It stays the same
 across retry attempts, while `activityAttemptId` identifies each attempt.
 Use the logical ID in a downstream idempotency key when the destination honors
 that key, including your application scope where needed.

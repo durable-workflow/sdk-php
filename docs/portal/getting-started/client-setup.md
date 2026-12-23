@@ -70,8 +70,8 @@ The workflow ID is the stable instance identity. The run ID identifies one execu
 | --- | --- |
 | start, or signal and start in one call | `startWorkflow()`, `signalWithStart()` |
 | talk to a running workflow | `signal()`, `query()` and `update()` of the handle, see [Signals, queries & updates](/build/messages/) |
-| stop it, with time to clean up | `requestCancellation()` of the handle, see [Durable cleanup](/build/failures-retries/#durable-cleanup) |
-| stop it at once | `cancel()` or `terminate()` of the handle |
+| stop it, with time to clean up | `cancel()` of the handle, see [Let a cancelled workflow clean up](/build/workers/#let-a-cancelled-workflow-clean-up) |
+| stop it at once | `terminate()` of the handle |
 | look at it | `describe()` of the handle, `listWorkflows()`, `workflowHistory()` |
 | start workflows by the clock | `createSchedule()`, `listSchedules()`, `pauseSchedule()`, `resumeSchedule()`, `triggerSchedule()`, `backfillSchedule()`, `deleteSchedule()` |
 | see who works | `listWorkers()`, `listTaskQueues()`, `listNamespaces()` |
@@ -157,7 +157,7 @@ A timeout raises `ServerException` with `status` zero, `reason`
 `request_timeout` and the message `The worker HTTP request timed out.`, instead
 of leaving the worker waiting on a Server that accepted the connection but never
 answered. Task polls keep their longer budget: the requested wait plus a margin.
-Workers with cooperative cancellation keep their own per-operation budgets. A
+Workers with `activityProcesses: true` keep their own limits for each request. A
 task completion that times out has an uncertain outcome. The worker's existing
 fenced retry resends the same completion under the original lease; it does not
 run the handler again. The activity-lease helper process and `withNamespace()`

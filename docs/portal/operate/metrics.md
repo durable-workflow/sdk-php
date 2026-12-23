@@ -121,7 +121,7 @@ A worker task outcome describes how this worker processed the task, not the
 workflow's terminal state. A workflow that fails still records a `completed`
 workflow task when the worker delivered its failure.
 
-Activities that run in a cooperative child process do not record through the
+Activities that run in [their own process](/build/workers/#run-each-activity-in-its-own-process) do not record through the
 parent's recorder; the parent worker records the task.
 
 ## Export with OpenTelemetry

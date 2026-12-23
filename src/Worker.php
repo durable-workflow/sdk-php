@@ -5052,9 +5052,10 @@ final class Worker
                 || ($status['lease_owner'] ?? null) !== $leaseOwner) {
                 throw new WorkflowClaimAborted('Remote callback-stop observation changed its original claim identity.');
             }
-            if (($status['cancel_requested'] ?? null) !== true) {
+            // A terminated run waits for no activity, so its status has no receipt.
+            if (($status['cancel_requested'] ?? null) !== true || ($onlyIfCancelled && $receipt === null)) {
                 if ($onlyIfCancelled) {
-                    return; // the attempt was refused for another reason
+                    return; // nothing waits for this activity
                 }
                 $this->diagnostic('worker.activity_cancellation_acknowledgement_skipped', [
                     'task_id' => $taskId, 'activity_attempt_id' => $attemptId,

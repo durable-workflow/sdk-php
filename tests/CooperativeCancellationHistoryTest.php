@@ -153,6 +153,18 @@ final class CooperativeCancellationHistoryTest extends TestCase
         self::assertTrue(CancellationHistory::fromEvents($history, 'run-1')->eligible(1));
     }
 
+    /** It ran inside the workflow task, and the workflow went on with its outcome. */
+    public function testALocalActivityIsPassedAlsoBehindTheRequest(): void
+    {
+        foreach (['ActivityCompleted', 'ActivityFailed', 'ActivityTimedOut'] as $kind) {
+            $local = ['event_type' => $kind, 'payload' => ['sequence' => 1, 'execution_mode' => 'local', 'local_activity' => true]];
+            self::assertFalse(CancellationHistory::fromEvents([self::request(), $local], 'run-1')->eligible(1), $kind);
+            self::assertTrue(CancellationHistory::fromEvents([self::request(), $local], 'run-1')->eligible(2), $kind);
+        }
+        $cancelled = ['event_type' => 'ActivityCancelled', 'payload' => ['sequence' => 1, 'execution_mode' => 'local']];
+        self::assertTrue(CancellationHistory::fromEvents([self::request(), $cancelled], 'run-1')->eligible(1));
+    }
+
     public function testAConditionThatTheWorkerFoundTrueIsPassedAlsoBehindTheRequest(): void
     {
         $met = static fn (int $sequence): array => ['id' => "met-{$sequence}", 'event_type' => 'ConditionWaitSatisfied',

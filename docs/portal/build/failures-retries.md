@@ -22,7 +22,7 @@ next:
 | `WorkflowFailed` | The execution closed as failed. | Surface the recorded failure to the caller. |
 | `WorkflowTimedOut` | A Server deadline closed the run. | Start a new workflow only if business policy permits. |
 | `WorkflowStillRunning` | The client stopped waiting for the result. The run goes on. It extends `WorkflowTimedOut`. | Read the reason in its message, for example a missing worker. Call `result()` again to wait longer. |
-| `WorkflowCancelled` | The run closed as Cancelled, after terminal cancellation or successful cooperative cleanup. | Inspect the cancellation lifecycle and cleanup outcome. |
+| `WorkflowCancelled` | The run closed as Cancelled, after its cleanup or at the end of the cleanup time. | Look at the run's history to see how far the cleanup came. |
 | `WorkflowTerminated` | Termination closed the run immediately. | Do not expect workflow-code cleanup after termination. |
 
 ## Make activity retries safe
@@ -168,16 +168,12 @@ from history. Discarding a suspended replay Fiber does not schedule cleanup or
 complete the workflow; PHP may still unwind local `finally` code, so put external
 effects in activities rather than directly in the workflow body.
 
-Use `requestCancellation()` with cooperating workers when cancellation requires
-bounded workflow cleanup. The request preserves one original deadline across
-children, activities, duplicates and worker replacement. Shielded durable
-cleanup replays after worker loss and successful cleanup closes the run as
-`Cancelled`. See the [cooperative cancellation guide](https://durable-workflow.com/docs/polyglot/cancellation/)
-for worker opt-in, operation policies and inspection.
+[`cancel()`](/build/workers/#let-a-cancelled-workflow-clean-up) lets a workflow
+clean up within a time limit. The limit stays the same for its children and
+activities, when somebody cancels again, and when another worker takes over.
 
-Terminal `cancelWorkflow()` and `terminateWorkflow()` still close the run
-immediately. They do not resume workflow cleanup, and an already closed run
-cannot schedule compensation through `finally`.
+`terminate()` closes the run at once, without its cleanup. A run that is closed
+can't start a compensation in `finally` any more.
 
 ## Reserve cleanup time before a timeout
 
@@ -205,8 +201,7 @@ and `prepareSignalWithStart()` take the same argument for the run they start.
 The field is sent only when you set it.
 
 The Server admits the start only while a worker that can do the cleanup is
-running on the task queue. A PHP worker can with
-`enableCooperativeCancellation: true`. Otherwise nothing is started and
+running on the task queue. Every PHP worker with a workflow can. Otherwise nothing is started and
 `TimeoutCleanupNotSupported`, a `ServerException` with status 422 and reason
 `timeout_cleanup_not_supported`, names the queue.
 
@@ -261,10 +256,9 @@ foreach ($batches as $index => $batch) {
 
 Heartbeat details make slow work observable and provide a cancellation checkpoint. Catch `ActivityCancelled` only to release local resources, then rethrow it so the runtime records cancellation correctly.
 
-Cooperative workers supervise callbacks independently of application
-heartbeats. A stop receipt proves callback stop, while attempt fencing rejects
-a stale result. Downstream side effects still need application idempotency or
-reconciliation.
+With [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process),
+the worker also stops an activity that sends no heartbeat. A call to another
+system may have gone through by then, so make it safe to repeat.
 
 ## Preserve terminal distinctions at the client
 
@@ -310,7 +304,7 @@ slices Avro or base64 bytes. Small reports keep their message and details.
 
 The original failure type, retry decision, authored retry delays and claimed
 attempt identity remain unchanged. Diagnostic limits are separate from business
-payload and worker request timeout budgets. Cooperative callbacks also bound
+payload and worker request timeout budgets. Activities in their own process also bound
 failure diagnostics before sending them to their owning worker.
 
 For a transport with a smaller request budget, narrow the client limit:

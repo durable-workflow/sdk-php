@@ -12,7 +12,8 @@ project follows [Semantic Versioning](https://semver.org/).
   gives no workflow tasks to workers with an earlier SDK, and this SDK doesn't start with an earlier Server. The
   worker then ends with "This SDK needs Durable Workflow Server 3.77.0 or later", and the version that it found.
 - **Workflows that are running** wait meanwhile and go on where they were. Runs from Server 3.76 with PHP SDK 3.69 are tested.
-- **What it brings:** a cancelled workflow can clean up wherever it waits, also in `select()` and `all()`. A
+- **`cancel()` now lets the workflow clean up.** To close a run at once, as `cancel()` did until now, use `terminate()`.
+- **What it brings:** a cancelled workflow cleans up on every worker, without a setting, wherever it waits. A
   condition ends its wait once, at a time that doesn't change. All signals and updates that have arrived
   come with one task, in the order in which they arrived.
 
@@ -28,8 +29,12 @@ These public names are gone. Most of them asked whether the Server can do someth
 | `Client`: the parameter `workerProtocolVersion` | Leave it out. There is one worker protocol. |
 | `Client::supportsContinueAsNewTargetBuild()`, `claimedTaskReadyAgeAvailable()`, `observabilityContextAvailable()`, `WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE` | Leave the check out. |
 | `Client::activityContinuationHistory()` | The worker reads this history itself. |
-| `Worker`: the parameter `enableCancellationScopes` | `enableCooperativeCancellation: true` turns scopes on. |
-| `CancellationScopeCapability`, and the parameters of `Replayer::replay()` for it | A replay runs scopes, unless you pass `cancellationScopes: false`. |
+| `requestCancellation()` and `requestSelectedRunCancellation()` of the handles, `Client::requestWorkflowCancellation()` | `cancel()`, `cancelSelectedRun()`, `cancelWorkflow()` with the same arguments. In `cancelWorkflow()`, the cleanup time comes last, after the run ID. |
+| `ParentClosePolicy::RequestCancel`, `'request_cancel'` | `ParentClosePolicy::RequestCancellation`. The child cleans up first. Open runs go on when you change it. |
+| `$withCleanup` of `assertCancellationRequested()` in the test fakes | `assertCancellationRequested()` for `cancel()`, `assertTerminated()` for `terminate()`. |
+| `Worker`: the parameter `enableCooperativeCancellation`; in Laravel `worker.cooperative_cancellation` and `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION`, in Symfony `worker.cooperative_cancellation` | Leave it out: every worker lets a workflow clean up. To run each activity in its own process, as this setting also did, use `activityProcesses: true`, `DURABLE_WORKFLOW_ACTIVITY_PROCESSES` or `worker.activity_processes`. |
+| `Worker`: the parameter `enableCancellationScopes` | Leave it out. Scopes always work. |
+| `CancellationScopeCapability`, and the parameters of `Replayer::replay()` for it | Leave them out. A replay runs scopes. |
 | `ExecutionTelemetry::task()`, `TraceCarrier::supported()` | The worker opens the span of a task itself. In your own code, use `ExecutionTelemetry::activity()`. |
 | `WorkflowTaskInterceptorContext::$updateId` | `$updateIds`: a task can carry several updates. |
 | `$observabilitySupported` of the interceptor contexts | Leave the check out. |
@@ -39,6 +44,12 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 
 ### Changed
 
+- `cancel()` asks the workflow to stop, and it cleans up first. It takes an optional time limit for that, 10 minutes by
+  default, and returns the Server's answer. An application's own `CancellableWorkflowHandle` or
+  `LaravelWorkflowOperationsInterface` has to follow: both have the new `cancel()`, and `terminate()`.
+- Every worker delivers a cancellation to its workflow and runs cancellation scopes. That needs neither `pcntl` nor a
+  process of its own for each activity. An activity still learns of the cancellation at its next heartbeat.
+- The Laravel client, its facade and the test fakes have `terminate()`.
 - A member of `select()` that is decided when the race begins wins at once, and nothing else starts. If you
   race a payment against an approval that is already there, the payment doesn't start.
 - After `waitCondition()`, `replayNow()` returns the time when the workflow task began that found the condition
@@ -56,6 +67,7 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
   it closed without its cleanup after the cleanup time (#865). The way through a cancellation scope isn't needed any more.
 - A cancellation that arrives while a worker finds a condition true goes to the workflow's next step. Until now, it
   went back to the condition, although the workflow had already continued, and the run closed without its cleanup.
+  The same goes for a cancellation that arrives while a local activity runs.
 
 ## [3.69.2] - 2026-12-23
 

@@ -589,7 +589,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context): void {
             try {
                 $context->sleep(10);
-            } catch (WorkflowCancelled $cancelled) {
+            } catch (\DurableWorkflow\Exception\WorkflowCancelled $cancelled) {
                 $context->cancellationShield(static fn (): mixed => $context->activity('cleanup'));
                 throw $cancelled;
             }

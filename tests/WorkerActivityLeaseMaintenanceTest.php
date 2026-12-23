@@ -593,7 +593,8 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         $state = $this->state();
         self::assertSame([], $state['outcomes'] ?? []);
         self::assertSame([], $this->paths($state, '/api/worker/activity-tasks/task/complete'));
-        self::assertCount($reports, $this->paths($state, '/api/worker/activity-tasks/task/fail'));
+        self::assertCount($reports, $this->paths($state, '/api/worker/activity-tasks/task/acknowledge-cancellation'));
+        self::assertSame([], $this->paths($state, '/api/worker/activity-tasks/task/fail'));
     }
 
     /** @return list<array<string, mixed>> */

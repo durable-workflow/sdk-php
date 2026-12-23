@@ -478,7 +478,7 @@ preserves received ID spelling and never manufactures an execution ID from a
 task, attempt or session ID. Prepared local callbacks expose the validated
 Server execution ID; inline local/Server-free callbacks without one report
 null. Session callbacks use the actual claim field when present. The same
-accessor is used in ordinary and cooperative remote execution.
+accessor is used with and without `activityProcesses`.
 
 ## Report activity failure causes
 
@@ -1254,8 +1254,8 @@ already have recorded. A repeated activity completion is answered by its
 committed receipt. A repeated failure report or query answer that the Server
 refuses with a 409 for the same task is settled: the Server already owns the
 outcome, and the worker logs `worker.outcome_already_settled`. Handlers never
-run again because of an outage. With `enableCooperativeCancellation`, a
-supervised activity's `heartbeat()` is repeated the same way, and its reply
+run again because of an outage. With `activityProcesses: true`, an
+activity's `heartbeat()` is repeated the same way, and its reply
 must still match the original task, attempt and lease and allow the activity to
 continue.
 
@@ -1531,8 +1531,7 @@ Activity and query interceptors may change arguments with
 activity results are recorded once and queries record nothing. Activity
 exceptions pass through every interceptor unless one handles them. Activity
 interceptors wrap remote and local activities (`local` tells them apart). With
-cooperative cancellation, remote, cooperative local and prepared local activity
-callbacks and their interceptors run in the activity's child process, so memory
+`activityProcesses: true`, activities and their interceptors run in the activity's child process, so memory
 changes there do not reach the worker process. When interceptors are
 configured, `enableActivityContinuation` keeps the ordinary activity completion,
 so every workflow task still runs through `executeWorkflowTask`. When tracing is configured, the built-in worker spans stay
@@ -1573,7 +1572,7 @@ attempt, grant deadline and poll transit time. A held or uncertain workflow
 slot prevents another completion-carried workflow poll.
 
 Activity-scheduling, cancellation, retained local failures, telemetry and metrics
-keep their synchronous behavior. Cooperative cancellation mode, injected HTTP
+keep their synchronous behavior. `activityProcesses: true`, injected HTTP
 clients, streamed requests, progress callbacks and an earlier discovery or
 payload request also keep completion I/O synchronous. The transport arm belongs
 to one Fiber and is consumed by its first request; retries cannot suspend it

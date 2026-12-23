@@ -147,7 +147,12 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
     }
 } elseif (str_ends_with($path, '/status') && isset($state['cancel_requested'])) {
     $response = $state['identity'] + ['lease_owner' => 'owner', 'can_continue' => false, 'heartbeat_recorded' => false,
-        'cancel_requested' => $state['cancel_requested'], 'reason' => 'activity_cancelled'];
+        'cancel_requested' => $state['cancel_requested'], 'reason' => 'activity_cancelled']
+        + ($state['cancel_requested'] ? ['cancellation_acknowledgement' => ['callback_state' => 'unknown', 'request_id' => 'request',
+            'root_request_id' => 'request', 'cleanup_deadline_at' => $stamp($now + 60), 'cancellation_history_event_id' => 'cancelled']] : []);
+} elseif (str_ends_with($path, '/acknowledge-cancellation')) {
+    $response = $state['identity'] + ['lease_owner' => 'owner', 'request_id' => $body['request_id'] ?? null, 'acknowledged' => true,
+        'duplicate' => false, 'reason' => null, 'heartbeat_recorded' => false, 'history_event_id' => 'stopped'];
 } elseif (str_ends_with($path, '/complete') || str_ends_with($path, '/fail')) {
     $live = !isset($state['cancel_requested']) && $now < $state['expiry'] && ($state['business_at'] === null || $now < $state['business_at'])
         && (!($state['provisional'] ?? false) || ($state['admitted'] ?? false));

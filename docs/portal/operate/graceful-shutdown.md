@@ -40,7 +40,7 @@ php -r 'exit(extension_loaded("pcntl") ? 0 : 1);'
 
 Set the platform's termination grace period longer than the maximum time one synchronous activity can run without reaching a safe boundary. On Kubernetes, combine `terminationGracePeriodSeconds` with a pre-stop drain only if the platform can address the worker instance reliably.
 
-**With cooperative cancellation** (`enableCooperativeCancellation: true`), an activity runs in its own process, so the worker can end it:
+**With [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process)**, the worker can end its running activity:
 
 - By default, a stopping worker waits until its activity ends, as without the setting. Workers before 3.65.2 ended it at once.
 - `shutdownTimeoutSeconds` limits the wait. In Laravel it's `DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT`, in Symfony `worker.shutdown_timeout_seconds`. Set it a few seconds below the supervisor's grace period.

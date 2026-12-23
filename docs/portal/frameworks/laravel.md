@@ -525,11 +525,11 @@ These values survive `php artisan config:cache`. Expiry, eviction and worker
 replacement fetch authoritative history and replay it; a cache hit also replays
 the workflow. This cache does not retain live workflow execution or results.
 
-`worker.cooperative_cancellation` lets a cancelled workflow run its cleanup. The
-published configuration reads `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION`; the
-default is `false`. Run at least two worker processes with it. Each activity then
-runs in a child process with its own database and Redis connections. Read
-[Let a cancelled workflow clean up](/build/workers/#let-a-cancelled-workflow-clean-up)
+`worker.activity_processes` runs each activity in its own process, with its own
+database and Redis connections, so that a cancellation can stop it at any point.
+The published configuration reads `DURABLE_WORKFLOW_ACTIVITY_PROCESSES`; the
+default is `false`. Read
+[Run each activity in its own process](/build/workers/#run-each-activity-in-its-own-process)
 before you turn it on.
 
 `worker.shutdown_timeout_seconds` works together with it: the number of seconds that a
@@ -750,15 +750,14 @@ final class InvoiceCloseController
 
 The injected client and the `DurableWorkflow` facade also provide
 `query($workflowId, $name, $arguments)`, `update($workflowId, $name, $arguments)`,
-and two ways to cancel a run:
+and two ways to stop a run:
 
-- `requestCancellation($workflowId, $reason, $cleanupTimeoutSeconds)` lets the
-  workflow [clean up first](/build/workers/#let-a-cancelled-workflow-clean-up), if
-  its workers have cooperative cancellation turned on.
-- `cancel($workflowId, $reason)` closes the run at once, without its cleanup.
+- `cancel($workflowId, $reason, $cleanupTimeoutSeconds)` lets the workflow
+  [clean up first](/build/workers/#let-a-cancelled-workflow-clean-up).
+- `terminate($workflowId, $reason)` closes the run at once, without its cleanup.
 
-In a test with the fake, `assertCancellationRequested($workflowId, withCleanup: true)`
-checks that your code used the first one.
+In a test with the fake, check them with `assertCancellationRequested($workflowId)`
+and `assertTerminated($workflowId)`.
 
 Use `workflow($workflowId)` to get a handle
 for result or history operations. Pass the optional run ID to obtain a handle

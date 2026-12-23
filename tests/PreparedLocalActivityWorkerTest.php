@@ -449,7 +449,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         }
     }
 
-    public function test_prepared_mode_requires_cooperation(): void
+    public function test_prepared_mode_requires_activity_processes(): void
     {
         $transport = new PreparedWorkerTransport();
         $client = new Client('https://server.example', transport: $transport);
@@ -457,7 +457,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
             new Worker($client, 'queue', enablePreparedLocalActivities: true);
             self::fail('Prepared execution cannot bypass cooperative ownership.');
         } catch (\InvalidArgumentException $error) {
-            self::assertStringContainsString('cooperative', $error->getMessage());
+            self::assertStringContainsString('activityProcesses', $error->getMessage());
         }
         self::assertSame([], $transport->registration);
         self::assertSame([], $transport->localRequests);
@@ -613,7 +613,7 @@ final class PreparedWorkerTransport implements BoundedTransport
             if (str_ends_with($uri, '/prepare')) {
                 $descriptor = $body['descriptor'];
                 if ($this->cancelOnSecondPreparation && count($this->attempts) === 1 && !isset($descriptor['cancellation_cleanup'])) {
-                    $this->cancel();
+                    $this->requestCancellation();
                     throw new \DurableWorkflow\Exception\ServerException('Cancellation fenced group admission.', 409, 'cancellation_requested');
                 }
                 $this->sequence = $body['sequence'];
@@ -676,7 +676,7 @@ final class PreparedWorkerTransport implements BoundedTransport
             $cancelFiles = $this->cancelAfterFiles !== [] ? $this->cancelAfterFiles : ($this->cancelAfterFile === null ? [] : [$this->cancelAfterFile]);
             $cancel = $cancelFiles !== [] && count(array_filter($cancelFiles, 'is_file')) === count($cancelFiles);
             if (($cancel || $this->cancellation !== null) && $attempt['cancellation_cleanup'] === null) {
-                $this->cancel();
+                $this->requestCancellation();
                 return [...$reply, 'active' => false, 'renewed' => false, 'stop_required' => true,
                     'heartbeat_recorded' => false, 'heartbeat_history_event_id' => null,
                     'reason' => 'cancellation_requested', 'cancellation_request' => $this->cancellation,

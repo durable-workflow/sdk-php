@@ -97,7 +97,7 @@ final class LaravelWorkflowClientTest extends TestCase
 
     public function testCancellationUsesTheDurableIdWithoutARegisteredService(): void
     {
-        $transport = new FakeTransport([[]]);
+        $transport = new FakeTransport([(new WorkflowClientFake())->cancel('invoice 1')]);
         $runtime = new Client('http://localhost:8080', transport: $transport);
         $client = new LaravelWorkflowClient($runtime, $this->configuration([]));
 

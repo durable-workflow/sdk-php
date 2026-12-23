@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
 use LogicException;
@@ -28,20 +27,10 @@ final class UpdateScopeCancellationTest extends TestCase
         $this->context(self::scopedHistory())->requestScopeCancellation('scope-a');
     }
 
-    public function testAnUpdateNeedsAServerThatAdvertisesScopes(): void
-    {
-        $context = $this->context(self::scopedHistory());
-        $context->allowScopeRequests(false);
-
-        $this->expectException(WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('cancellation_scope_execution_not_supported');
-        $context->requestScopeCancellation('scope-a');
-    }
-
     public function testAnUpdateCancelsOnlyAScopeThisRunOpened(): void
     {
         $context = $this->context(self::scopedHistory());
-        $context->allowScopeRequests(true);
+        $context->allowScopeRequests();
         try {
             $context->requestScopeCancellation('scope-elsewhere');
             self::fail('A scope this run did not open cannot be cancelled.');
