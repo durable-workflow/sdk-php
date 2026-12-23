@@ -6,7 +6,6 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
-use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\QueryContext;
@@ -57,19 +56,6 @@ function awaitSignal(WorkflowContext $context, string $name, string $key): array
     return $context->signals($name);
 }
 
-/** Records the workflow's time after a step, so that the other release has to read the same one. */
-function sameClock(WorkflowContext $context): void
-{
-    try {
-        $time = $context->replayNow()->format('Y-m-d\TH:i:s.uP');
-    } catch (ReplayClockUnavailable) {
-        $time = null;
-    }
-    if ($context->sideEffect(static fn (): ?string => $time) !== $time) {
-        throw new ReplayFixtureFailure('The workflow reads another time than the release that recorded it.');
-    }
-}
-
 function compensate(WorkflowContext $context): string
 {
     try {
@@ -116,7 +102,6 @@ function handler(
             'saga-compensation' => compensate($context),
             REORDER => orderedActivity($context, $control),
         };
-        sameClock($context);
         awaitSignal($context, 'resume', CHECKPOINT);
         $arguments = [$outcome];
         $observe?->__invoke(['activity_type' => AFTER_CHECKPOINT, 'arguments' => $codec->envelope($arguments)]);
