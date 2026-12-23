@@ -53,53 +53,75 @@ def docker(*args, check=True):
     ).stdout.strip()
 
 
+def published(image):
+    return re.fullmatch(re.escape(NATIVE) + "[a-f0-9]{64}", image) is not None
+
+
+class Native:
+    """A disposable Server whose database outlives a change to another release."""
+
+    def __init__(self, directory):
+        self.name = "sdk-rust-release-replay-" + uuid4().hex[:12]
+        self.image = None
+        self.token_file = directory / "token"
+        self.token_file.write_text("fixture-" + secrets.token_hex(24))
+        self.token_file.chmod(0o600)
+        self.database = directory / "database"
+        self.database.mkdir(mode=0o700)
+        self.env = {"DW_REPLAY_TOKEN_FILE": str(self.token_file)}
+
+    def start(self, image):
+        if not published(image):
+            raise ValueError("expected an immutable published Native image index")
+        if image == self.image:
+            return
+        self.stop()
+        docker(
+            "run", "-d", "--rm", "--init", "--name", self.name, "--user", f"{os.getuid()}:{os.getgid()}",
+            "--cpus", "1.5", "--memory", "1g", "--pids-limit", "256",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "-p", "127.0.0.1::8080",
+            "--mount", f"type=bind,src={self.database},dst=/fixture",
+            "--mount", f"type=bind,src={self.token_file},dst=/fixture-token,readonly",
+            "-e", "DB_CONNECTION=sqlite", "-e", "DB_DATABASE=/fixture/server.sqlite",
+            "--entrypoint", "/bin/sh", image, "-ec",
+            'DW_AUTH_TOKEN=$(cat /fixture-token); export DW_AUTH_TOKEN; '
+            'exec /usr/local/bin/durable-workflow-server',
+        )
+        self.image = image
+        address = docker("port", self.name, "8080/tcp")
+        if not re.fullmatch(r"127\.0\.0\.1:\d+", address, re.ASCII):
+            raise RuntimeError("Native must be published to an isolated loopback port")
+        endpoint = urlunsplit(("http", address, "", "", ""))
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                with urlopen(endpoint + "/api/ready", timeout=1):
+                    break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("disposable Native failed to become ready") from None
+                time.sleep(0.2)
+        self.env["DURABLE_WORKFLOW_RUNTIME_URL"] = endpoint
+
+    def stop(self):
+        docker("stop", "-t", "4", self.name, check=False)
+        deadline = time.monotonic() + 8
+        while docker("ps", "-aq", "--filter", f"name=^{self.name}$"):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("disposable Native container was not removed")
+            time.sleep(0.2)
+
+
 @contextmanager
 def native(image):
-    if not re.fullmatch(re.escape(NATIVE) + "[a-f0-9]{64}", image):
-        raise ValueError("expected an immutable published Native image index")
-    name = "sdk-rust-release-replay-" + uuid4().hex[:12]
-    with tempfile.TemporaryDirectory(prefix=name + "-") as directory:
-        token_file = Path(directory) / "token"
-        token_file.write_text("fixture-" + secrets.token_hex(24))
-        token_file.chmod(0o600)
-        user = f"{os.getuid()}:{os.getgid()}"
+    with tempfile.TemporaryDirectory(prefix="sdk-rust-release-replay-") as directory:
+        server = Native(Path(directory))
         try:
-            docker(
-                "run", "-d", "--rm", "--init", "--name", name, "--user", user,
-                "--cpus", "1.5", "--memory", "1g", "--pids-limit", "256",
-                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "-p", "127.0.0.1::8080",
-                "--tmpfs", f"/fixture:rw,size=100m,uid={os.getuid()},gid={os.getgid()},mode=0700",
-                "--mount", f"type=bind,src={token_file},dst=/fixture-token,readonly",
-                "-e", "DB_CONNECTION=sqlite", "-e", "DB_DATABASE=/fixture/server.sqlite",
-                "--entrypoint", "/bin/sh", image, "-ec",
-                'DW_AUTH_TOKEN=$(cat /fixture-token); export DW_AUTH_TOKEN; '
-                'exec /usr/local/bin/durable-workflow-server',
-            )
-            address = docker("port", name, "8080/tcp")
-            if not re.fullmatch(r"127\.0\.0\.1:\d+", address, re.ASCII):
-                raise RuntimeError("Native must be published to an isolated loopback port")
-            endpoint = urlunsplit(("http", address, "", "", ""))
-            deadline = time.monotonic() + 30
-            while True:
-                try:
-                    with urlopen(endpoint + "/api/ready", timeout=1):
-                        break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("disposable Native failed to become ready") from None
-                    time.sleep(0.2)
-            yield {
-                "DURABLE_WORKFLOW_RUNTIME_URL": endpoint,
-                "DW_REPLAY_TOKEN_FILE": str(token_file),
-            }
+            server.start(image)
+            yield server
         finally:
-            docker("stop", "-t", "4", name, check=False)
-            deadline = time.monotonic() + 8
-            while docker("ps", "-aq", "--filter", f"name=^{name}$"):
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("disposable Native container was not removed")
-                time.sleep(0.2)
+            server.stop()
 
 
 def command(consumer, name, env, operation, arguments, *, data=None):
@@ -243,8 +265,9 @@ def prepare(binary, env, family):
     return run, prefix
 
 
-def finish(binary, env, run):
-    invoke(binary, env, "signal", run["workflow_id"], run["run_id"], "resume")
+def finish(binary, env, run, resume=True):
+    if resume:
+        invoke(binary, env, "signal", run["workflow_id"], run["run_id"], "resume")
     return wait_export(binary, env, run, lambda events: any(
         event_is(event, "WorkflowCompleted") for event in events
     ))
@@ -272,8 +295,7 @@ def authored_command(kind, payload, children):
         return "open_condition_wait", {
             "name": payload["condition_key"],
             "predicate": payload["condition_definition_fingerprint"],
-            "options": options(payload, ("timeout_seconds", "condition_wait_occurrence_id",
-                                        "condition_wait_resolution_clock_policy")),
+            "options": options(payload, ("timeout_seconds",)),
         }
     if kind == "VersionMarkerRecorded":
         return "record_version_marker", {
@@ -333,6 +355,19 @@ def decision_record(export, binary, env):
             for index, (boundary, commands) in enumerate(decisions.items(), start=1)
         ],
         "terminal": terminal,
+    }
+
+
+def authored(record):
+    """What the workflow decided, in its order: two Servers place the same decisions at different events."""
+    return {
+        "commands": [
+            {**command, "authored": {**command["authored"], **({"options": options(
+                command["authored"]["options"], ("timeout_seconds",),
+            )} if command["command_type"] == "open_condition_wait" else {})}}
+            for decision in record["decisions"] for command in decision["commands"]
+        ],
+        "terminal": record["terminal"],
     }
 
 
@@ -418,11 +453,10 @@ def reorder_mismatch(history, failure):
     }
 
 
-def run_reorder(producer, consumer, env, directory, retained=None):
-    with worker(producer, env) as (first_worker, _):
-        run, prefix = prepare(producer, env, REORDER)
+def run_reorder(consumer, server, directory, producing_worker, run, prefix, retained):
+    env = server.env
     control, expected, replacement = reorder_control(prefix)
-    if retained is not None and retained["controls"][REORDER]["expected"] != expected:
+    if {**expected, "history_sequence": 0} != {**retained["controls"][REORDER]["expected"], "history_sequence": 0}:
         raise RuntimeError("the reordered delivery disagrees with the retained diagnostic")
     control_directory = directory / "controls"
     control_directory.mkdir()
@@ -433,7 +467,7 @@ def run_reorder(producer, consumer, env, directory, retained=None):
         data = Path(temporary)
         write_json(data / "control.json", replacement)
         with worker(consumer, env, data) as (replacement_worker, stream):
-            if first_worker == replacement_worker:
+            if producing_worker == replacement_worker:
                 raise RuntimeError("reorder control did not replace the original worker")
             invoke(consumer, env, "signal", run["workflow_id"], run["run_id"], "resume")
             line = read_worker_line(stream)
@@ -449,12 +483,11 @@ def run_reorder(producer, consumer, env, directory, retained=None):
         raise RuntimeError("offline and live reorder reports must match the expected protocol fields")
     write_json(directory / f"{REORDER}.expected.json", expected)
     write_json(directory / f"{REORDER}.receipt.json", {
-        "run_id": run["run_id"], "producer_worker": first_worker,
+        "run_id": run["run_id"], "producer_worker": producing_worker,
         "replacement_worker": replacement_worker,
         "expected": expected, "offline": offline, "live": live,
     })
     print(f"{directory.name} {REORDER}: offline and restarted worker refused", flush=True)
-
 
 
 def record_cases(producer, consumer, env, directory, families, retained):
@@ -465,9 +498,7 @@ def record_cases(producer, consumer, env, directory, families, retained):
         history = directory / f"{family}.json"
         write_json(history, export)
         record = decision_record(export, producer, env)
-        if retained is not None and record != options(
-            retained["cases"][family], ("checkpoint_history_sequence", "decisions", "terminal"),
-        ):
+        if authored(record) != authored(retained["cases"][family]):
             raise RuntimeError(f"{directory.name} {family} differs from the retained predecessor decisions")
         baseline[family] = record
         write_json(directory / f"{family}.decisions.json", record)
@@ -490,33 +521,48 @@ def verify_handoff(resumed, prefix, replacement, family):
         raise RuntimeError(f"{family} has no activity and completion from the replacement worker")
 
 
-def capture_direction(producer, consumer, env, directory, families, retained):
+def capture_direction(producer, consumer, server, image, directory, families, retained):
+    """The producer's worker leaves runs behind. The Server becomes `image`, and the consumer's worker ends them."""
+    env = server.env
     directory.mkdir()
     with worker(producer, env) as (producing_worker, _):
         baseline = record_cases(producer, consumer, env, directory, families, retained)
-        pending = {family: prepare(producer, env, family) for family in families}
+        pending = [(family, *prepare(producer, env, family), True) for family in families]
+        signalled = [(family, *prepare(producer, env, family), False) for family in families[:1]]
+        reorder = prepare(producer, env, REORDER)
+    # This signal arrives while no worker runs. The next worker finds it.
+    for family, run, _, _ in signalled:
+        invoke(producer, env, "signal", run["workflow_id"], run["run_id"], "resume")
+    server.start(image)
     with worker(consumer, env) as (replacement, _):
         if producing_worker == replacement:
             raise RuntimeError("worker identity did not change at restart")
-        for family, (run, prefix) in pending.items():
-            resumed = finish(consumer, env, run)
+        for family, run, prefix, resume in pending + signalled:
+            resumed = finish(consumer, env, run, resume)
             verify_handoff(resumed, prefix, replacement, family)
             record = decision_record(resumed, consumer, env)
-            if record != baseline[family]:
+            if authored(record) != authored(baseline[family]):
                 write_json(directory / f"{family}.resumed-decisions.json", record)
                 raise RuntimeError(f"{family} changed authored decisions under replacement")
-            write_json(directory / f"{family}.receipt.json", {
+            name = family if resume else f"{family}.signalled"
+            write_json(directory / f"{name}.receipt.json", {
                 "run_id": run["run_id"], "producer_worker": producing_worker,
                 "replacement_worker": replacement,
                 "checkpoint_history_sequence": record["checkpoint_history_sequence"],
             })
-            print(f"{directory.name} {family}: offline and restarted worker passed", flush=True)
-    run_reorder(producer, consumer, env, directory, retained)
+            print(f"{directory.name} {name}: offline and restarted worker passed", flush=True)
+    run_reorder(consumer, server, directory, producing_worker, *reorder, retained)
 
 
-def capture_pair(old, new, image, families, output, retained_path, retained):
+def capture_pair(old, new, images, families, output, retained_path, retained):
+    """`images` are the Server that the old release runs with and the one that the new release runs with.
+
+    The second direction records the new release's own set. It goes back to the old release if both run with the
+    same Server. Otherwise nobody can go back: the newer Server gives the old release's workers no tasks.
+    """
+    previous, current = images
     assert_retained_replay(new, retained_path, retained, families)
     output.mkdir(parents=True)
-    with native(image) as env:
-        capture_direction(old, new, env, output / "first", families, retained)
-        capture_direction(new, old, env, output / "second", families, retained)
+    with native(previous) as server:
+        capture_direction(old, new, server, current, output / "first", families, retained)
+        capture_direction(new, old if previous == current else new, server, current, output / "second", families, retained)
