@@ -14,8 +14,10 @@ printf 'test-token\n' > "$work/token"
 chmod 600 "$work/token"
 
 # SQLITE_TMPDIR: on a busy disk, SQLite's temporary files stop all writes for
-# seconds (durable-workflow/server#2102).
+# seconds (durable-workflow/server#2102). The two history limits are the ones that
+# NativeTimeoutCleanupHistoryBudgetTest needs.
 SQLITE_TMPDIR=/dev/shm DW_WORKFLOW_TASK_TIMEOUT=10 \
+  DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 \
   "$dw" server:start-dev --port=8080 --data-dir="$work/data" --token-file="$work/token" > "$work/server.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; tail -n 60 "$work/server.log"; rm -rf "$work"' EXIT
