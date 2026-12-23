@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Follow a first-install guide literally: run its commands and save its files as a reader would.
 
-run-first-install.py <plain|laravel> < built-page.html
+run-first-install.py <plain|laravel|symfony> < built-page.html
 
 Every command block runs as it is printed. A block that starts a worker or a Server keeps running, like
 in a terminal of its own. To test an unreleased SDK, point Composer's global configuration at it.
@@ -24,8 +24,11 @@ GUIDES = {
     "laravel": {"directory": "durable-greeting", "sections": {
         "Run a first workflow in a new Laravel app": "Hello, Ada!",
         "Build the service-mode form as Laravel services": "Dear Ada, welcome to Laravel."}, "last": None},
+    "symfony": {"directory": "durable-greeting", "sections": {
+        "1. Create the project": None, "2. Start the Server": None, "3. Turn on the bundle": None,
+        "4. Save three files": None, "5. Run it": "Hello, Ada!", "Test it": "OK (1 test, "}, "last": None},
 }
-RUNNING = {"php worker.php": "Registered and polling", "durable-workflow:work": "Registered and polling",
+RUNNING = {"php worker.php": "Registered and polling", "durable-workflow:work": "Registered and polling",  # and Symfony's durable-workflow:worker
            "dw server:start-dev": "listening on"}
 WAIT = 240
 
@@ -94,8 +97,15 @@ class Reader:
 
     def save(self, code):
         name = re.search(r"^namespace (App[\\\w]*);.*?^final class (\w+)", code, re.S | re.M)
-        if name:
-            path = self.directory / ("app" + name[1][3:].replace("\\", "/")) / f"{name[2]}.php"
+        named = re.match(r"(?://|#) (config/[\w/]+\.(php|yaml))\n", code)
+        if named:
+            path = self.directory / named[1]
+            path.write_text("<?php\n\n" + code if named[2] == "php" else code)
+            self.say(f"saved {named[1]}")
+        elif name:
+            source = "app" if (self.directory / "artisan").exists() else "src"
+            folder = name[1][3:].replace("\\", "/")
+            path = self.directory / ("tests" if folder == "/Tests" else source + folder) / f"{name[2]}.php"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(code)
             self.say(f"saved {path.relative_to(self.directory)}")
@@ -155,7 +165,7 @@ def follow(page, guide, root):
             output, worker = "", next((c for lang, c in blocks[name] if "durable-workflow:work" in c), "php artisan durable-workflow:work\n")
             commands = [command for language, command in blocks[name] if language == "bash"]
             for language, code in blocks[name]:
-                if language == "php":
+                if language in ("php", "yaml"):
                     reader.save(code)
                     continue
                 if language != "bash":
