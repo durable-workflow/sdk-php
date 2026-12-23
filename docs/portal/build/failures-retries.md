@@ -7,8 +7,8 @@ previous:
   label: Payload protection and key rotation
   url: /build/payload-protection/
 next:
-  label: Testing
-  url: /build/testing/
+  label: Interceptors
+  url: /build/interceptors/
 ---
 ## Know which layer failed
 
@@ -98,6 +98,41 @@ unencodable value or an envelope outside the negotiated encoded limit, at most
 64 KiB, is omitted. Version 1 also bounds the Avro structure at 16,384 Values
 and nesting depth 64, with the root at depth zero. Prepared local activities
 keep their existing report format.
+
+### Say why an activity failed
+
+An `ActivityFailure` can carry the reasons behind it. Pass a `FailureCause` as `previous`, the closest one first:
+
+```php
+use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\FailureCause;
+
+throw new ActivityFailure('ledger.limit_exceeded', 'The ledger limit was exceeded.',
+    previous: new FailureCause('ledger.storage_busy', 'Storage busy.',
+        new FailureCause('ledger.connection_reset', 'Connection reset.')));
+```
+
+The workflow reads them with `causes()`, also when the activity is written in another language:
+
+```php
+use DurableWorkflow\Exception\ActivityFailed;
+
+try {
+    $context->activity('ledger.post', [$entry]);
+} catch (ActivityFailed $failure) {
+    foreach ($failure->causes() as $cause) {
+        $reasons[] = $cause->failureType.': '.$cause->message;
+    }
+}
+```
+
+- **Turn it on:** start the Server with `DW_ACTIVITY_FAILURE_CAUSES_ENABLED=true`. Before that, upgrade every worker that runs workflows. Without the setting, the failure arrives without its causes.
+- The causes don't change the failure's type or whether the activity is tried again.
+- Up to eight causes are sent, with 128 bytes for a type and 2,048 for a message. The list ends before a cause that doesn't fit.
+- With payload protection, no causes are sent.
+- To take such a run out of the Server, use `exportPortableWorkflowHistory()`.
+
+### Arguments that don't match
 
 A missing required argument or a value that does not match the activity
 handler's parameter type is reported as the non-retryable

@@ -4,8 +4,8 @@ title: Testing
 description: Test Durable Workflow PHP handlers, deterministic replay, client contracts, and end-to-end worker behavior.
 lead: Keep fast logic tests close to handlers, then add replay fixtures and one real runtime smoke so protocol, auth, polling, and result handling are exercised together.
 previous:
-  label: Failures & retries
-  url: /build/failures-retries/
+  label: Interceptors
+  url: /build/interceptors/
 next:
   label: Laravel
   url: /frameworks/laravel/

@@ -64,6 +64,20 @@ $result = $handle->result(timeoutSeconds: 30);
 
 The workflow ID is the stable instance identity. The run ID identifies one execution in that instance's chain. Ordinary handle methods follow the current run after continue-as-new; methods ending in `SelectedRun` keep the original run guard and fail instead of silently crossing to a successor.
 
+## What the client can do
+
+| To | Use |
+| --- | --- |
+| start, or signal and start in one call | `startWorkflow()`, `signalWithStart()` |
+| talk to a running workflow | `signal()`, `query()` and `update()` of the handle, see [Signals, queries & updates](/build/messages/) |
+| stop it, with time to clean up | `requestCancellation()` of the handle, see [Durable cleanup](/build/failures-retries/#durable-cleanup) |
+| stop it at once | `cancel()` or `terminate()` of the handle |
+| look at it | `describe()` of the handle, `listWorkflows()`, `workflowHistory()` |
+| start workflows by the clock | `createSchedule()`, `listSchedules()`, `pauseSchedule()`, `resumeSchedule()`, `triggerSchedule()`, `backfillSchedule()`, `deleteSchedule()` |
+| see who works | `listWorkers()`, `listTaskQueues()`, `listNamespaces()` |
+
+The [API reference](/api/) has every parameter.
+
 ## Read complete lists and histories
 
 `listWorkflows()` and `workflowHistory()` each return one bounded page. The

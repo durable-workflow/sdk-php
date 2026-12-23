@@ -125,6 +125,10 @@ $status = $handle->query('status');
 
 A query observes committed history. It must not perform an activity or mutate workflow state.
 
+### Return bytes from a query
+
+A query can return bytes as `AvroBinaryValue::fromBytes($bytes)`, also inside an array. `$handle->query()` gives it back unchanged. JSON can't hold such bytes, so if you read the HTTP answer yourself, take the value from `result_envelope`. The plain `result` field is left out.
+
 ## Apply a tracked update
 
 ```php
@@ -156,6 +160,53 @@ Use `Client::updateOutcome($workflowId, $pending->updateId)` to read the same up
 This read requires the `update_outcome_reads` capability (native Server 3.6 and later). Without it, the SDK throws `LogicException` and does not resubmit the update.
 
 A pending read preserves the stable update ID. The producer may omit the original request key on this GET path; `$pending->requestId` is then an empty string for an unknown key. Continue with `updateOutcome()` and that update ID. Never submit another update using an empty, inferred or internal hashed key.
+
+### Refuse an update before it's accepted
+
+Without a check, an update that breaks a rule is accepted first and then fails. The caller can't tell a bad request from a failed operation. Put `#[UpdateValidator]` on a method next to the update's handler:
+
+```php
+use DurableWorkflow\Attribute\Update;
+use DurableWorkflow\Attribute\UpdateValidator;
+use DurableWorkflow\Worker\QueryContext;
+
+final class OrderWorkflow
+{
+    #[Update('approve')]
+    public function approve(QueryContext $context, int $amount): int
+    {
+        return $amount;
+    }
+
+    #[UpdateValidator('approve')]
+    public function validateApprove(QueryContext $context, int $amount): void
+    {
+        if ($amount <= 0) {
+            throw new \DomainException('The amount must be positive.');
+        }
+    }
+}
+```
+
+If the method returns, the Server accepts the update. If it throws or returns `false`, the update is refused, and its handler never runs. The caller gets `UpdateFailed`:
+
+```php
+use DurableWorkflow\Exception\UpdateFailed;
+
+try {
+    $handle->update('approve', [-5]);
+} catch (UpdateFailed $refused) {
+    if ($refused->rejectedByValidator()) {
+        echo $refused->getMessage(), "\n";
+    }
+}
+```
+
+- `$refused->validationErrors()` returns errors by field, if the exception has an `errors()` method, as Laravel's `ValidationException` does.
+- `$refused->validationFailed()` is true if the Server got no decision in time. Nothing was accepted, so try again with the same request ID.
+- The check reads the history that is committed when it runs. Two checks at the same time can both pass, so the handler or the workflow still has to deal with two updates that exclude each other.
+- The check can't start an activity or change the workflow. It isn't repeated when the workflow is replayed.
+- Without attributes, call `$worker->registerUpdateValidator($workflowType, $updateName, $check)` after `registerUpdate()`.
 
 ### Update input the handler can't accept
 
