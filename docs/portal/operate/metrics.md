@@ -1,8 +1,8 @@
 ---
 layout: layout.njk
 title: Metrics
-description: Record Durable Workflow PHP client requests, worker polls and worker tasks with bounded labels, and export them through OpenTelemetry or Prometheus.
-lead: Count and time SDK requests, polls and tasks through a recorder you choose. Labels are bounded, so identifiers never become metric series.
+description: Count and time the requests, polls and tasks of the PHP SDK, and send them to OpenTelemetry or Prometheus.
+lead: See how many tasks a worker does, how long they take, and how long they waited.
 previous:
   label: Execution tracing
   url: /operate/tracing/
@@ -10,10 +10,7 @@ next:
   label: Troubleshooting
   url: /operate/troubleshooting/
 ---
-SDK metrics are optional. The default recorder discards observations, and the
-SDK adds no exporter dependency. Instruments follow the shared SDK metrics
-contract, so the Python and PHP SDKs emit the same names, units, tag keys and
-route labels.
+Metrics are off until you choose where they go. The Python SDK uses the same names, units and tags, so one dashboard serves both.
 
 ## Choose a recorder
 
@@ -41,10 +38,8 @@ The SDK provides:
 | `InMemoryMetricsRecorder` | Tests and diagnostics. Read series back with `counter($name, $tags)` and `histogram($name, $tags)`. |
 | `OpenTelemetryMetricsRecorder` | Forwards to your OpenTelemetry `MeterProvider`. Needs the optional `open-telemetry/api` package. |
 
-A custom recorder implements `increment(string $name, float $value = 1.0, array $tags = [])`
-and `record(string $name, float $value, array $tags = [])`. Keep it fast. The SDK
-catches recorder exceptions, so an exporter failure never changes a request
-result, a retry decision, a deadline or task authority.
+Your own recorder implements `increment(string $name, float $value = 1.0, array $tags = [])`
+and `record(string $name, float $value, array $tags = [])`. Keep both fast. If one of them throws, the SDK goes on without it.
 
 ## Instruments
 
@@ -58,56 +53,20 @@ result, a retry decision, a deadline or task authority.
 | `durable_workflow_worker_task_duration_seconds` | histogram | `s` | same as above |
 | `durable_workflow_worker_task_schedule_to_start_seconds` | histogram | `s` | `task_kind`, `task_queue` |
 
-Each request, poll or processing observation increments its counter by one and records one nonnegative
-duration with the same tags. A client observation covers one logical request,
-including the SDK's internal transport retries. Poll and task observations
-describe this worker process, not durable execution counts, workflow completion
-or schedule-to-start latency. A missing observation does not mean zero work or
-a healthy process.
+- **Requests:** a request that the SDK had to send again counts once.
+- **Time until the start:** `durable_workflow_worker_task_schedule_to_start_seconds` is how long a workflow task or an activity waited
+  for a worker. Waits before a retry and planned delays don't count. If it grows, start more workers. The Server measures it, so the
+  clocks of your machines don't matter.
+- **Everything is per process.** Without a worker, there are no values. So also set an alert for values that are missing.
 
-## Schedule-to-start timing
+## Tags
 
-The revision-2 dispatch histogram records only workflow and activity tasks that
-this worker actually dispatches. The Server sends `ready_age_ms` with the claim.
-The recorder receives that value divided by 1000, with only `task_kind` and
-`task_queue` tags. A real zero is recorded. There is no paired counter or
-outcome tag.
+No tag has the ID of a workflow or a run, a payload, a token or an error message. So the number of series stays small:
 
-The Server measures from the attempt's eligibility to its committed lease.
-Scheduled delay and retry backoff are excluded. Missing or unsupported metadata
-produces no sample. Malformed metadata produces no sample and a fixed diagnostic
-without its value. The worker never substitutes a local clock difference, an
-old creation time or zero for an unknown origin.
-
-Query work, empty or refused polls and HTTP
-retries produce no schedule-to-start sample. A replayed claim retains its
-original age; actually dispatching it again is another process observation,
-so this histogram does not establish exactly-once execution.
-
-The vendored registry pins shared contract revision 2 at
-[`23f9bc3c`](https://github.com/durable-workflow/.github/tree/23f9bc3c3798cb6aab6ccf5f9cd210854b820c65/sdk-metrics).
-The [published worker metrics check](https://github.com/durable-workflow/sdk-php/actions/workflows/published-worker-metrics.yml)
-installs the released SDK and verifies these instruments, including ready-age
-samples for workflow and activity tasks, against an immutable native Server image.
-
-## Bounded labels
-
-Labels never carry identifiers or secrets:
-
-- `route` is a reviewed path template without `/api`, the query string or the
-  fragment, for example `/workflows/{workflow_id}/runs/{run_id}`. Workflow, run,
-  task, worker, session, schedule, stream and operation names in paths become
-  placeholders. A path outside the reviewed list becomes the single value
-  `unknown`.
-- `status_code` is the final HTTP status, or `none` when the transport did not
-  expose one.
-- `plane` is `control` or `worker`.
-- Request and response payloads, credentials, namespace names and exception
-  messages are never labels.
-
-`task_queue` is your configured queue name. Keep queue names bounded, not one
-per run or customer. Review the cardinality of any resource attributes you add
-in your exporter.
+- `route` is the path with placeholders, for example `/workflows/{workflow_id}/runs/{run_id}`. A path that the SDK doesn't know is `unknown`.
+- `status_code` is the HTTP status, or `none` if no answer came.
+- `plane` is `worker` for requests of a worker, otherwise `control`.
+- `task_queue` is the name of your queue. Don't make a queue per run or customer, or the number of series grows with them.
 
 ## Outcomes
 
@@ -115,20 +74,17 @@ in your exporter.
 | --- | --- |
 | Client requests | `ok`; `http_error` for an HTTP error status; otherwise the exception class name, such as `DurableWorkflow\Exception\TransportException` |
 | Worker polls | `task`, `empty`, `backpressure` (HTTP 429 or backend lock pressure), `stopped`, `error` |
-| Worker tasks | `completed`, `failed`, `aborted` (task authority lost, such as a stale attempt), `cancelled`, `deferred`, `expired`, `error` |
+| Worker tasks | `completed`, `failed`, `aborted` (the task no longer belongs to this worker), `cancelled`, `deferred`, `expired`, `error` |
 
-A worker task outcome describes how this worker processed the task, not the
-workflow's terminal state. A workflow that fails still records a `completed`
-workflow task when the worker delivered its failure.
+The outcome of a task says how the worker got on with it, not how the workflow ended. When a workflow fails and the worker reports
+that, the task is `completed`.
 
-Activities that run in [their own process](/build/workers/#run-each-activity-in-its-own-process) do not record through the
-parent's recorder; the parent worker records the task.
+If an activity runs [in its own process](/build/workers/#run-each-activity-in-its-own-process), the worker still counts it. What the
+activity itself records there doesn't arrive.
 
 ## Export with OpenTelemetry
 
-Install `open-telemetry/api`, the OpenTelemetry SDK and an exporter. Your
-application owns the meter provider, its readers and exporters, resource
-attributes, flushing and shutdown.
+Install the OpenTelemetry SDK and an exporter, and set up the provider in your application:
 
 ```php
 use DurableWorkflow\Client;
@@ -149,17 +105,12 @@ $client = new Client('https://runtime.example', workerToken: $token,
     metrics: new OpenTelemetryMetricsRecorder($meterProvider));
 ```
 
-The recorder uses instrumentation scope `durable-workflow/sdk` with the
-installed package version. Counters use unit `1` and durations use `s`. PHP has
-no background export thread: the reader exports when the provider is flushed or
-shut down. A long-running worker should call `$meterProvider->forceFlush()` on
-the cadence your monitoring needs, and `shutdown()` on exit.
-`examples/metrics-opentelemetry.php` shows a complete worker.
+PHP sends nothing in the background. In a worker that runs for long, call `$meterProvider->forceFlush()` regularly, and `shutdown()` at
+the end. `examples/metrics-opentelemetry.php` is a complete worker.
 
 ## Scrape with Prometheus
 
-The SDK has no direct Prometheus dependency. Export OTLP to an OpenTelemetry
-Collector, as above, and let the Collector serve a Prometheus scrape endpoint:
+Send the metrics to an OpenTelemetry Collector, as above. Prometheus then reads them from there:
 
 ```yaml
 receivers:
@@ -176,7 +127,4 @@ service:
       exporters: [prometheus]
 ```
 
-Prometheus naming conventions then apply. Counter series gain a `_total`
-suffix, and histograms expose `_bucket`, `_sum` and `_count` series. Check your
-Collector's suffix settings before writing dashboards. The recorder names in
-this page don't change.
+Prometheus adds to the names: counters end in `_total`, and histograms become `_bucket`, `_sum` and `_count`.
