@@ -10,6 +10,7 @@ use DurableWorkflow\Tests\Support\ObservedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -30,26 +31,44 @@ final class ProtectedResultTest extends TestCase
         }
     }
 
-    public function testEveryResultIsReadFromItsEncryptedEnvelope(): void
+    #[DataProvider('orders')]
+    public function testEveryResultIsReadFromItsEncryptedEnvelope(bool $workerFirst): void
     {
         $replies = [];
         $client = $this->client(new ObservedTransport(after: static function (string $uri, ?array $reply) use (&$replies): void {
             $replies[] = [$uri, $reply];
         }));
         $queue = 'php-protected-result-'.bin2hex(random_bytes(4));
-        $this->startWorker($queue);
+        if ($workerFirst) {
+            $this->startWorker($queue);
+            $deadline = microtime(true) + 20;
+            while (($client->listWorkers($queue)['workers'] ?? []) === [] && microtime(true) < $deadline) {
+                usleep(100_000);
+            }
+        }
         $handle = $client->startWorkflow('protected-result', $queue, $queue);
+        if (!$workerFirst) {
+            // The Server knows no worker for this workflow yet, so it names no signature for its queries and updates.
+            $this->startWorker($queue);
+        }
 
         self::assertSame(['customer' => self::PRIVATE_TEXT], $handle->query('customer'));
         self::assertSame(['renamed' => self::PRIVATE_TEXT], $handle->update('rename', [self::PRIVATE_TEXT]));
         $receipt = $client->updateWorkflowReceipt($queue, 'rename', [self::PRIVATE_TEXT], 'accepted');
         self::assertSame(['renamed' => self::PRIVATE_TEXT], $client->updateOutcome($queue, $receipt['update_id'], waitTimeoutSeconds: 20));
-        $handle->signal('finish');
+        $handle->signal('finish', ['now']);
         self::assertSame(['done' => self::PRIVATE_TEXT], $handle->result(timeoutSeconds: 30));
 
         self::assertStringNotContainsString(self::PRIVATE_TEXT, json_encode($replies, JSON_THROW_ON_ERROR));
         $placeholders = array_filter(array_column($replies, 1), static fn (?array $reply): bool => ($reply['result'] ?? null) === ['$type' => 'protected', 'version' => 1]);
         self::assertNotSame([], $placeholders, 'This Server sends no placeholder, so the test shows nothing.');
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function orders(): iterable
+    {
+        yield 'worker first' => [true];
+        yield 'run first' => [false];
     }
 
     private function client(?ObservedTransport $transport = null): Client
@@ -82,6 +101,8 @@ final class ProtectedResultTest extends TestCase
                 $context->waitCondition(static fn (): bool => $context->signals('finish') !== [], 'finish');
 
                 return ['done' => self::PRIVATE_TEXT];
+            });
+            $worker->declareSignal('protected-result', 'finish', static function (string $when): void {
             });
             $worker->registerQuery('protected-result', 'customer', static fn (QueryContext $context): array => ['customer' => self::PRIVATE_TEXT]);
             $worker->registerUpdate('protected-result', 'rename', static fn (QueryContext $context, string $name): array => ['renamed' => $name]);
