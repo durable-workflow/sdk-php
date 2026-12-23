@@ -137,7 +137,7 @@ final class ScopedPreparedLocalReplayTest extends TestCase
     {
         $fixture = self::fixture();
         $this->expectException(WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('selective callback supervision');
+        $this->expectExceptionMessage('Use a normal activity');
         self::replay(static fn (WorkflowContext $context) => $context->cancellationScope(static fn () =>
             $context->all([static fn () => $context->localActivity('tests.first'),
                 static fn () => $context->localActivity('tests.second')])),

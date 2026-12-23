@@ -369,8 +369,7 @@ $context->activity('order.notify', [$orderId]);
 
 **What doesn't work:**
 
-- **A local activity and a scope in the same workflow.** The run stops with `cancellation_scope_local_activity_not_supported`. Use a normal activity.
-- **A new scope after the whole run was cancelled.** Use a shield for the cleanup.
+- **A local activity after the workflow has opened a scope.** The run stops with `cancellation_scope_local_activity_not_supported`. Use a normal activity.
 - **Cancelling a scope twice** if the workflow then opens another scope without a step that waits in between.
 
 ### Cancel a scope from an update
