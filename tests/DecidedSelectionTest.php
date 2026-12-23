@@ -127,6 +127,43 @@ final class DecidedSelectionTest extends TestCase
         self::assertSame(['more', 'timer'], self::completed($this->replay($workflow, $history)));
     }
 
+    /** The workflow goes on in the task that finds the condition true, and sees the same later. */
+    public function testARaceThatAConditionWinsGoesOnInTheSameTask(): void
+    {
+        $workflow = static function (WorkflowContext $context): array {
+            $selection = $context->select(['timer' => $context->deferTimer(20),
+                'signal' => $context->deferCondition(static fn (): bool => $context->signals('go') !== [], 'go')]);
+            $at = $context->replayNow()->format('i:s');
+            $selection->handles['timer']->cancel();
+
+            return [$selection->key, $selection->value, $selection->winner->identity, $at, $context->activity('charge')];
+        };
+        $task = ['started_at' => '2026-12-01T00:10:20.000000Z'];
+        [$timer, $condition] = $this->replay($workflow, [])->commands;
+        $history = [
+            ['id' => 'e1', 'event_type' => 'TimerScheduled', 'payload' => [...array_diff_key($timer, ['type' => true]), 'sequence' => 1, 'timer_id' => 't']],
+            self::opened(2, $condition), self::received('go', 's1'),
+            ['id' => 'a', 'event_type' => 'SignalApplied', 'payload' => ['signal_id' => 's1', 'signal_name' => 'go']],
+        ];
+        $commands = $this->replay($workflow, $history, $task)->commands;
+        self::assertSame(['resolve_condition_wait', 'cancel_selection_operation', 'schedule_activity'], array_column($commands, 'type'));
+        self::assertSame(2, $commands[0]['sequence']);
+
+        $history = [
+            ...$history,
+            ['id' => 'e5', 'event_type' => 'ConditionWaitSatisfied', 'timestamp' => '2026-12-01T00:10:21.000000Z',
+                'payload' => [...self::opened(2, $condition)['payload'], 'resolved_at' => $task['started_at']]],
+            ['id' => 'e6', 'event_type' => 'SelectionResolved', 'timestamp' => '2026-12-01T00:10:22.000000Z', 'payload' => [
+                'selection_group_id' => 'select-calls:1:2', 'selection_group_base_sequence' => 1, 'selection_group_size' => 2,
+                'member_key' => 'signal', 'member_index' => 1, 'member_base_sequence' => 2, 'member_size' => 1, 'operation_kind' => 'condition',
+                'operation_identity' => 'wait-2', 'resolution_event_id' => 'e5', 'resolution_event_type' => 'ConditionWaitSatisfied', 'outcome' => 'completed']],
+            ['id' => 'e7', 'event_type' => 'ActivityScheduled', 'payload' => ['sequence' => 3, 'activity_type' => 'charge', 'activity_execution_id' => 'x']],
+            ['id' => 'e8', 'event_type' => 'ActivityCompleted', 'payload' => ['sequence' => 3, 'activity_type' => 'charge', 'activity_execution_id' => 'x',
+                'result' => (new AvroPayloadCodec())->envelope('charged')]],
+        ];
+        self::assertSame(['signal', true, 'wait-2', '10:20', 'charged'], self::completed($this->replay($workflow, $history)));
+    }
+
     /** A signal counts from the task that applies it. */
     public function testASignalThatIsNotAppliedYetDecidesNoSelection(): void
     {

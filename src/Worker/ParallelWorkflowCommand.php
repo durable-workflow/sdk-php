@@ -458,6 +458,27 @@ class ParallelWorkflowCommand
     }
 
     /**
+     * The result of a selection whose condition at $offset comes true in this task.
+     *
+     * @internal
+     * @param array<int, mixed> $flatResults
+     * @param array<int, mixed> $flatFailures
+     * @param array<int, string> $operationIdentities
+     */
+    public function selectionWonBy(
+        int $baseSequence, int $offset, array $flatResults, array $flatFailures, WorkflowContext $context, array $operationIdentities,
+    ): SelectionResult {
+        $index = 0;
+        for ($end = 0; $end <= $offset; ++$index) {
+            $operation = $this->operations[$index];
+            $end += $operation instanceof self ? $operation->leafCount() : 1;
+        }
+
+        return $this->selectionResult($baseSequence, ['member_index' => $index - 1], [$offset => true] + $flatResults, $flatFailures,
+            $context->workflowId, $context->runId, $operationIdentities);
+    }
+
+    /**
      * The result of a select() whose member at $winnerIndex was already decided when it began. No other one started.
      *
      * @internal

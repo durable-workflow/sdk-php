@@ -896,6 +896,14 @@ final class Replayer
                                 $selection->handles,
                                 $selectionCancellations,
                             );
+                            if (isset($history[$winner['_resolution_order']]['payload']['resolved_at'])) {
+                                // The workflow went on in the task that found the condition true.
+                                $this->advanceCancellationClock($context, $history, [$winner['_resolution_order']]);
+                                $this->patchReplay?->resumeAfterCondition($steps[$stepCursor]['sequence'] ?? null);
+                                $businessReplayClock->consumeCondition(['resolution_order' => $winner['_resolution_order'], 'sequence' => $baseSequence]);
+                                $suspended = $this->resume($execution, $businessReplayClock, $selection);
+                                continue;
+                            }
                             $markerOrder = $selectionResolutionOrders[(string) $groupId];
                             $this->advanceCancellationClock($context, $history, [$markerOrder]);
                             $this->patchReplay?->resumeAt($winner['_resolution_order']);
@@ -905,10 +913,12 @@ final class Replayer
                             $suspended = $this->resumeExecution($execution, $businessReplayClock, $selection, $clockStep);
                             continue;
                         }
-                        foreach ($openConditions as $condition) {
+                        foreach ($openConditions as $offset => $condition) {
                             if (self::conditionHolds($condition['command'], $messages)) {
                                 $commands[] = self::resolveConditionWait($condition['sequence']);
-                                break;
+                                $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task,
+                                    $suspended->selectionWonBy($baseSequence, $offset, $results, $failures, $context, $selectionOperationIdentities));
+                                continue 2;
                             }
                         }
 
