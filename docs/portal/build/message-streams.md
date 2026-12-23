@@ -92,7 +92,7 @@ code.
 ## Append from an application service
 
 Start an `orders.message-inbox` instance using the normal
-[`startWorkflow()` path](/getting-started/client-setup/#start-once-then-retain-the-handle),
+[`startWorkflow()` path](/getting-started/client-setup/#start-a-workflow-and-get-its-result),
 then append from a command, controller, listener, job, or service. Persist a
 business-event identity before the call and reuse it after any timeout whose
 outcome is unknown. Do not generate a new random ID for a retry.

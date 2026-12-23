@@ -23,7 +23,7 @@ A plain PHP worker prints warnings and errors on standard error, if you don't pa
 | Worker cannot register or poll | Worker token, queue, protocol discovery | Use the worker-role credential and a supported runtime. |
 | Workflow remains pending | Worker visibility and registered workflow type | Start a compatible worker on the exact task queue. |
 | Activity remains scheduled | Registered activity type and capacity | Deploy the handler or split an overloaded queue. |
-| `request_timeout` with status zero | Ordinary control HTTP deadline | Inspect the original operation outcome; a lost response does not authorize repeating a mutation. Configure the [HTTP request deadline](/getting-started/client-setup/#bound-ordinary-http-requests) for the application. |
+| `request_timeout` with status zero | Ordinary control HTTP deadline | Inspect the original operation outcome; a lost response does not authorize repeating a mutation. Configure the [HTTP request deadline](/getting-started/client-setup/#set-time-limits-for-requests) for the application. |
 | `WorkflowStillRunning` | The reason in its message | Start a worker, or correct the name of the task queue, workflow or activity. |
 | `The workflow ID … is already in use` | Whether a run with this ID exists | Choose a new ID, or pass `duplicatePolicy: 'use-existing'` to join an open run. |
 | `NonDeterministicWorkflow` | Deployed build and committed command sequence | Restore replay-compatible code or route old histories correctly. |

@@ -1,8 +1,8 @@
 ---
 layout: layout.njk
 title: Client setup
-description: Configure Durable Workflow PHP clients for self-hosted Server, role-specific authentication, and safe workflow handles.
-lead: The client owns the runtime origin, namespace, authentication boundary, and transport. Workflow values use the official Apache Avro payload codec.
+description: Connect a PHP application to a Durable Workflow Server, start workflows and read their results.
+lead: The client connects your application to the Server. It starts workflows, talks to them and reads their results.
 previous:
   label: Your first workflow
   url: /getting-started/first-workflow/
@@ -10,15 +10,13 @@ next:
   label: Workflows & activities
   url: /build/workflows-activities/
 ---
-## Install and construct
-
-Install the supported stable SDK release shown throughout this portal:
+## Install and connect
 
 ```bash
 {{ release.composerCommand }}
 ```
 
-Pass the Server base URL. The SDK appends its own `/api` paths.
+Pass the address of the Server, without `/api`. If a proxy adds a path, include it.
 
 ```php
 use DurableWorkflow\Client;
@@ -36,20 +34,17 @@ $workerClient = new Client(
 );
 ```
 
-Use the shorter `token:` constructor argument when one credential is intentionally allowed to perform both roles. For production, issue separate credentials for client and worker processes.
+If one token may do both, pass it as `token:`. In production, give clients and workers tokens of their own.
 
-## Select a namespace without rebuilding the client
+## Use another namespace
 
-`withNamespace()` returns a new client with the same authentication and transport. Workflow payload encoding remains Apache Avro:
+`withNamespace()` returns a new client for another namespace. The original one doesn't change:
 
 ```php
 $billing = $controlClient->withNamespace('billing');
-$orders = $controlClient->withNamespace('orders');
 ```
 
-The original client is unchanged. This makes tenant or application boundaries visible in dependency injection instead of mutating shared state.
-
-## Start once, then retain the handle
+## Start a workflow and get its result
 
 ```php
 $handle = $controlClient->startWorkflow(
@@ -62,7 +57,9 @@ $handle = $controlClient->startWorkflow(
 $result = $handle->result(timeoutSeconds: 30);
 ```
 
-The workflow ID is the stable instance identity. The run ID identifies one execution in that instance's chain. Ordinary handle methods follow the current run after continue-as-new; methods ending in `SelectedRun` keep the original run guard and fail instead of silently crossing to a successor.
+You choose the workflow ID, for example the order number. The Server gives every run an ID of its own. When a workflow
+continues as new, `describe()`, `signal()` and the other methods of the handle go to the new run. The methods that end in
+`SelectedRun` stay with the run that you started, and throw an error when it isn't the current one anymore.
 
 ## What the client can do
 
@@ -92,94 +89,31 @@ foreach ($controlClient->iterateWorkflowHistory($workflowId, $runId, pageSize: 1
 }
 ```
 
-Iterators retain one page and request the next only when iteration reaches it.
-Stop with `break` to avoid further requests. The history iterator keeps the
-exact workflow/run pair; it does not follow a new run or wait for new events
-after the last page. Workflow listing follows the Server's current ordering
-and consistency, so concurrent changes are not a snapshot.
+Both load the next page only when the loop reaches it. A history ends with the last event that exists: the loop doesn't wait
+for new ones. Put your error handling around the whole loop, because a later page can fail.
 
-Handle errors around the entire loop. A later HTTP error propagates and closes
-the generator; malformed metadata or a token cycle raises
-`DurableWorkflow\Exception\PaginationException` with a typed `reason`.
-Earlier items may have been yielded before an error. Iteration preserves raw
-history event values and uses the same namespace, authentication and per-request
-deadline as the one-page methods.
+## Set time limits for requests
 
-## Inject a PSR transport when you need one
-
-Guzzle is included as the default transport. To reuse your application's PSR-18 client and PSR-17 factories, construct `Psr18Transport` and pass it as `transport:`. Authentication still belongs in an `Authentication` implementation; do not bury rotating role credentials in a generic HTTP middleware stack.
-
-## Bound ordinary HTTP requests
-
-The SDK-owned transport applies a **60-second total deadline to each ordinary
-control HTTP request**, including connection, TLS, response headers and the
-complete response body. Set a positive number of seconds, with millisecond
-precision, when constructing the client:
+Every request ends after 60 seconds at the latest. Set your own limits in seconds:
 
 ```php
 $client = new Client(
     'https://runtime.example',
-    controlToken: $token,
-    requestTimeoutSeconds: 5.0,
+    token: $token,
+    requestTimeoutSeconds: 5.0,        // requests of a client
+    workerRequestTimeoutSeconds: 15.0, // requests of a worker, except its polls
 );
 ```
 
-A timeout raises `ServerException` with `status` zero and `reason`
-`request_timeout`. A signal or update retains its existing exception subtype.
-The SDK makes one attempt: a timeout does not prove that a mutation was rejected.
-Inspect the original workflow ID or command outcome before deciding whether to
-send another mutation. Do not automatically retry a start, signal or update
-because the response timed out.
+After that, you get a `ServerException` with the `reason` `request_timeout`. **The Server may still have done what you
+asked for.** Before you start a workflow again or repeat a signal, look at the workflow with its ID.
 
-This is a per-request limit. Discovery, an external-payload transfer and a later
-mutation can be separate HTTP requests. It does not change worker requests,
-payload-transfer deadlines, workflow execution timeouts or
-`WorkflowHandle::result()`'s caller wait. `withNamespace()` preserves the
-configured transport and deadline.
+The limits don't change how long a workflow may run, or how long `result()` waits.
 
-### Bound worker requests
+## Use your own HTTP client
 
-Worker requests have their own deadline, so the control deadline never shortens
-them. The SDK-owned transport applies a **60-second total deadline to each
-worker request that is not a long poll**: registration, worker and activity
-heartbeats, workflow and activity task completion and failure, and
-deregistration. Set it with `workerRequestTimeoutSeconds`:
-
-```php
-$client = new Client(
-    'https://runtime.example',
-    workerToken: $token,
-    workerRequestTimeoutSeconds: 15.0,
-);
-```
-
-A timeout raises `ServerException` with `status` zero, `reason`
-`request_timeout` and the message `The worker HTTP request timed out.`, instead
-of leaving the worker waiting on a Server that accepted the connection but never
-answered. Task polls keep their longer budget: the requested wait plus a margin.
-Workers with `activityProcesses: true` keep their own limits for each request. A
-task completion that times out has an uncertain outcome. The worker's existing
-fenced retry resends the same completion under the original lease; it does not
-run the handler again. The activity-lease helper process and `withNamespace()`
-keep the configured value.
-
-The owned transport uses Guzzle with cURL, or a Guzzle adapter using the mature
-HTTP_Request2 socket client without cURL. PHP 8.1 and JSON remain the installation requirements. HTTP-only consumers
-do not need OpenSSL. HTTPS needs the runtime's existing TLS support; certificates
-and hostnames are verified. Both paths disable redirects and automatic retries,
-and obtain authentication headers for each request.
-
-The native adapter sends HTTP/1.1 with `Connection: close` and reads the complete
-response before returning. It shares the deadline across a CONNECT tunnel and its
-TLS handshake, and rejects incomplete HTTP transfers. It preserves Guzzle's `HTTP_PROXY`, `HTTPS_PROXY` and
-`NO_PROXY` selection, including HTTP forwarding and HTTPS through an HTTP CONNECT
-proxy. HTTPS-scheme proxies remain unsupported without cURL, matching Guzzle's
-native stream handler. A configured proxy is never bypassed to avoid an error.
-
-An injected `Transport` or PSR-18 HTTP client keeps its own connection, private-CA,
-proxy and timeout policy. Configure its total deadline on that client. Passing
-`requestTimeoutSeconds` or `workerRequestTimeoutSeconds` together with an injected
-client/transport is rejected instead of replacing its configuration. For example:
+The SDK uses Guzzle. For your own certificates or proxy rules, pass a PSR-18 client. It then keeps its own time limits, so
+leave out the two options above:
 
 ```php
 $http = new \GuzzleHttp\Client([
@@ -188,73 +122,24 @@ $http = new \GuzzleHttp\Client([
 ]);
 $client = new Client(
     'https://runtime.internal',
+    token: $token,
     transport: new \DurableWorkflow\Transport\Psr18Transport($http),
-    authentication: $rotatingCredentials,
 );
 ```
 
-Guzzle 7's native stream handler measures idle time and does not supply a total
-slow-body deadline. Use cURL or another HTTP client with a verified total deadline
-when injecting Guzzle 7. The SDK does not alter an injected client's TLS or proxy
-settings to impose a different timeout.
+Without an own client, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` apply. For tokens that change, see
+[Authentication](/operate/authentication/).
 
-## Runtime-owned external payloads
+## Large inputs and results
 
-The default transport discovers the namespace's inline threshold, upload limit,
-and storage availability through `/api/cluster/info`. It uploads larger encoded
-Avro blobs to the same runtime before sending the ordinary request, preserving
-the client or worker credential role. Discovery is cached separately per role
-for up to 60 seconds; `withNamespace()` starts with fresh discovery. Batches that
-would exceed the ordinary JSON request limit also use external references.
-Unavailable storage, oversized values, or invalid upload references fail before
-the state-bearing request is sent. Retrying uploads preserves the runtime's
-content-addressed identity; the SDK does not retain an unbounded upload cache.
-External storage does not remove operation-specific structural or namespace
-quotas. For example, a signal may be uploaded successfully and still receive a
-`structural_limit_exceeded` admission response. Upload success is not workflow
-or command acceptance.
+If the namespace has storage for large payloads, the SDK stores them there and loads them again by itself. Your application needs no
+access to that storage. `Client` loads up to 64 MiB for one response. Change that with `maxExternalPayloadBytes:`. If a
+payload is missing or damaged, you get an `ExternalPayloadException`.
 
-When a namespace externalizes large payloads, the client and worker download their
-opaque references from the same authenticated runtime before Avro decoding. No
-storage-provider credentials or filesystem access are needed in your application.
-The SDK checks the reference, response metadata, byte length and SHA-256, and does
-not follow redirects. Downloads are reused only within one response, never across
-namespaces or credential roles.
+An own `Transport` handles large payloads if it also implements `PayloadTransport` for loading and `PayloadUploadTransport` for
+storing. `Psr18Transport` does both.
 
-`Client` limits downloaded payload bytes to 64 MiB per response. Set
-`maxExternalPayloadBytes:` to a smaller positive byte limit for a constrained
-worker, or raise it deliberately for larger histories. This is a wire-byte limit,
-not a bound on the memory used by decoded values. `withNamespace()` preserves it.
-Invalid, unavailable or corrupt payloads raise `ExternalPayloadException` with a
-stable `reason`; they do not fall back to JSON projections.
+## Which Server you need
 
-Custom implementations of `Transport` continue working for inline payloads. To
-support external payloads, also implement `PayloadTransport::fetchPayload()`:
-honor the supplied byte bound, disable redirects, verify the supplied metadata
-headers against the response, and return the exact response body. The built-in
-`Psr18Transport` provides this behavior. These bodies contain the existing Avro
-wire blob; do not base64-encode them a second time.
-
-For automatic outbound uploads, custom transports additionally implement
-`PayloadUploadTransport::uploadPayload()`. Send the supplied blob and headers
-unchanged, enforce the supplied timeout, disable redirects, and bound the JSON
-response to 64 KiB. Return the decoded response object; the SDK validates its
-transport version and opaque reference against the uploaded size and checksum.
-The two optional interfaces are independent, so existing download-only custom
-transports need no source change, but do not gain outbound uploads automatically.
-
-## Check the runtime contract at deployment
-
-```php
-$cluster = $client->clusterInfo();
-
-printf(
-    "server=%s worker_protocol=%s\n",
-    $cluster->version,
-    $cluster->raw['worker_protocol']['version'] ?? 'unknown',
-);
-```
-
-This SDK was tested with Server {{ release.serverVersion }}. A worker checks the Server's version when it starts, and ends with a message if the Server is too old.
-
-<div class="note"><strong>Connection rule</strong><p>Keep any path prefix added by your reverse proxy. The client normalizes that boundary and appends its own API paths.</p></div>
+This SDK was tested with Server {{ release.serverVersion }}. A worker checks the version when it starts, and ends with a message if the
+Server is too old. `$client->clusterInfo()->version` tells you the version.

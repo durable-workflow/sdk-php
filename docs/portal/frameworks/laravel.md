@@ -867,5 +867,5 @@ number of seconds. Existing published config files can add that key explicitly.
 Worker registration, heartbeats, task completion/failure and deregistration use
 a separate 60-second deadline. Set it with `DURABLE_WORKFLOW_WORKER_REQUEST_TIMEOUT_SECONDS`
 or `worker_request_timeout_seconds`. Worker polling and payload-transfer clocks
-remain separate. See [client setup](/getting-started/client-setup/#bound-ordinary-http-requests)
+remain separate. See [client setup](/getting-started/client-setup/#set-time-limits-for-requests)
 for timeout errors, custom transport policy and ambiguous mutation outcomes.

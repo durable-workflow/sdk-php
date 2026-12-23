@@ -2,7 +2,7 @@
 layout: layout.njk
 title: Workers
 description: Register, run, supervise, scale, and observe managed Durable Workflow PHP workers.
-lead: A worker is a long-running PHP process that advertises type names, polls one task queue, replays workflows, runs activities, and heartbeats its registration.
+lead: A worker is a PHP process that keeps running. It asks the Server for tasks from one queue and runs your workflows and activities.
 previous:
   label: Workflows & activities
   url: /build/workflows-activities/
@@ -10,11 +10,9 @@ next:
   label: Signals, queries & updates
   url: /build/messages/
 ---
-## Register every handler before polling
+## Register your workflows and activities
 
-Choose one registration style for each handler. Attribute discovery is the
-preferred class-oriented path; direct registration is useful when an
-application already produces callables.
+Register classes with attributes, or name the types yourself and pass callables:
 
 <div class="choice-grid registration-options">
   <div class="choice">
@@ -58,15 +56,7 @@ $worker = Worker::create($client, 'orders')
   </div>
 </div>
 
-`register()` validates all supplied services before the worker contacts the
-runtime. Passing an un-attributed class raises `InvalidWorkerDefinition` before
-registration or polling begins. Add a Durable Workflow handler attribute, or
-use the direct callable API instead.
-
-Handler registration configures this PHP object. `run()` separately registers
-the worker with the runtime before its first poll.
-
-Add the other handler types to the same worker before starting its loop:
+Signals, queries and updates belong to the same worker:
 
 ```php
 $worker = new Worker(
@@ -83,15 +73,17 @@ $worker
 $worker->run();
 ```
 
-Workflow and activity type names are protocol identities. Keep them stable even when PHP class names or namespaces change. Duplicate registrations fail during bootstrap rather than becoming order-dependent.
+**Keep the type names when you rename a class.** Running workflows and the Server know a workflow or an activity by
+its type name.
 
-## One task queue is one routing boundary
+## One worker, one task queue
 
-Scale a queue by starting more workers with the same registered types and a compatible build ID. Split queues when work needs different dependencies, resource limits, deployment cadence, or trust boundaries.
+A worker takes tasks from one queue. Start more workers with the same handlers to get more done at a time. Use a
+second queue when work needs other extensions, more memory or its own deployment.
 
-Do not send a workflow to a queue that has no compatible workflow handler. Inspect `listWorkers()` and `describeTaskQueue()` before assuming a deployment received traffic.
-
-An activity option such as `['queue' => 'payments-v2']` selects the queue of a newly scheduled activity execution. The runtime stores that resolved queue. Pending activities, their retries and repaired tasks keep it. Changing a worker's `taskQueue` does not move recorded work, and existing workflow runs keep their own workflow queue. Retain compatible workers on old queues while those dependencies remain. Follow the [recorded-queue transition and diagnostics procedure](https://durable-workflow.com/docs/polyglot/task-matching-dispatch/#recorded-activity-queues).
+To run an activity on another queue, name it: `['queue' => 'payments-v2']`. An activity that's already scheduled
+stays on its queue, also for its retries. So keep a worker on the old queue until it's empty.
+[Move work to another queue](https://durable-workflow.com/docs/polyglot/task-matching-dispatch/#recorded-activity-queues)
 
 ## Run a series of activities on one worker
 
@@ -125,19 +117,10 @@ Worker::create(
 )->register(RenderActivities::class)->run();
 ```
 
-- **Capability names.** Each is 1 to 255 bytes of UTF-8 without surrounding
-  whitespace. It can't be a protocol capability the worker declares itself,
-  such as `query_tasks`, or start with `activity_`, `avro_json_`,
-  `cancellation_scope`, `prepared_local_`, `sdk_`, `worker_session` or
-  `workflow_`. Repeats are dropped. A name the worker refuses throws
-  `InvalidArgumentException` from the constructor, before registration.
-- **Matching.** A worker may list more capabilities than a session requires.
-  A worker that lacks one never receives the session's activities, and the
-  Server refuses to open the session on it with `409
-  session_requirements_not_met`, naming the `missing_requirements`.
-- **Limit.** `maxConcurrentWorkerSessions` is at least 1. Left at `null`, the
-  registration sends 10, Native's default. A worker at its limit is refused
-  one more session with `409 worker_session_limit_exceeded`.
+- **Names:** 1 to 255 bytes, without spaces around them. Names that the SDK uses itself, such as `query_tasks`, are
+  refused with an `InvalidArgumentException`.
+- **Matching:** the worker needs every name in `requirements`, and may offer more.
+- **Limit:** without `maxConcurrentWorkerSessions`, a worker holds up to 10 sessions.
 
 In Laravel, set `worker.session_capabilities` and
 `worker.max_concurrent_worker_sessions` in `config/durable-workflow.php`. In
@@ -146,65 +129,33 @@ Symfony, set `session_capabilities` and `max_concurrent_worker_sessions` under
 
 ## Staged workflow patches
 
-Pass `supportedPatchIds` to the worker when it can replay those patch IDs.
-An empty list registers for tracked workflow turns before you introduce a
-patch. Omit the option to keep ordinary registration.
+A staged patch lets you deploy new workflow code everywhere first, and turn it on for the queue later. Name the patches
+that this worker's code knows, and ask for one in the workflow with `$context->patched('shipping-rate')`:
 
 ```php
 $worker = Worker::create($client, 'orders', supportedPatchIds: ['shipping-rate']);
 ```
 
-Use the same ID in the workflow, for example
-`$context->patched('shipping-rate')`. While workflow turn
-enrollment is off on the Server, a declared patch keeps the previous branch and
-records no marker, as in the Go, Python and Rust SDKs. A run that already recorded a
-decision replays it. A registered worker releases a tracked claim with an
-unknown recorded patch so a compatible worker can take it.
+The Server needs workflow turn enrollment for it. Until you activate the patch, `patched()` returns `false`. A run that has already
+decided keeps its decision. Keep the old branch in the code while such runs are open. The
+[staged workflow patch guide](https://github.com/durable-workflow/workflow/blob/main/docs/architecture/staged-workflow-patches.md)
+has the steps.
 
-Enable workflow turn enrollment for the rollout and stage the patch inactive.
-Deploy compatible workers that advertise the patch ID, then activate it for the
-queue. Keep the previous branch while runs can still replay it. Follow the
-[staged workflow patch runbook](https://github.com/durable-workflow/workflow/blob/main/docs/architecture/staged-workflow-patches.md)
-for the activation checks and deprecation sequence.
+## What the worker does by itself
 
-A worker using tracked turns completes activities through the ordinary
-path and applies the result in the subsequent workflow claim.
+`run()` registers the worker, takes tasks, keeps its leases alive and reports the results. You don't need code of your own for any of this:
 
-## SDK behaviour flags
+- **The Server is away.** The worker tries again, after 0.25 seconds at first and at most every 4 seconds, also when it starts.
+  After 60 seconds it logs `worker.outage_persisting`, and then every 5 minutes.
+- **A result can't be sent.** The worker sends it again. The Server records it only once. If the outage lasts longer than the
+  activity's lease, the worker logs `worker.outcome_unpublished`, and the Server hands the activity out again.
+- **An activity runs during an outage.** It goes on. If the outage lasts longer than its lease of 5 minutes, the Server
+  starts another attempt, and both can run side by side. With
+  [`activityProcesses: true`](#run-each-activity-in-its-own-process), the worker stops the old one first. **Make every
+  activity with a retry policy safe to run twice.**
+- **A result is too large.** The attempt fails with `ActivityResultTooLarge` and isn't tried again.
 
-A worker with `supportedPatchIds` also reads SDK behaviour flags. The Server
-gives runs with flags only to such workers.
-
-A flag recorded by one logical turn applies to every later turn of that run,
-and turns up to and including the recording turn replay without it. This
-release knows no flags. If a claim's effective flags include one it does not
-know, the worker releases the claim as `unsupported_sdk_behavior_flag` before
-any workflow code runs. The task keeps its retry budget, and a worker that
-knows the flag continues the run. Queries and update validations refuse such
-a snapshot with the same reason. Offline replay with `Replayer` raises
-`UnsupportedSdkBehaviorFlag`, which names the flag and the first logical turn
-it affects. A history that ends at the recording turn still replays. Go, PHP,
-Python and Rust read flags the same way; see the
-[flag lifecycle guide](https://github.com/durable-workflow/workflow/blob/main/docs/architecture/sdk-behavior-flags.md#introduce-enable-and-retire-a-flag).
-
-
-## Let the managed loop own the protocol
-
-`Worker::run()` registers, polls workflow/activity/query tasks, renews workflow-task leases, and reports terminal outcomes. Typed transient poll pressure is retried with capped backoff while registration heartbeats and shutdown checks remain responsive.
-
-An untyped outage does not stop the Worker either. That covers a connection that is refused, reset or timed out; a 502/503/504 with no protocol body; a 503 `storage_unavailable` or `backend_unavailable`, for example while the Server's database warms up; and any 5xx or 429 with `retryable: true`. The Worker retries using the schedule all SDKs share: 0.25 s doubling to a 4 s cap, with full random jitter. This applies to polls, and to any request that fails a tick, such as a completion; the Server re-delivers a claimed task when its lease ends. When a poll gets a protocol refusal or an explicit `retryable: false`, the Worker stops. A 401 or 403 stops it only after a while, see [A refused token](#a-refused-token). It logs `worker.fatal_failure` before `run()` rethrows. An error that concerns a single task doesn't stop it, as the next section describes.
-
-**Startup and long outages.** A Worker started while the Server or its load balancer is unavailable keeps retrying registration on the same schedule instead of exiting. Registration is safe to repeat: the Server accepts the same worker ID registering again. An outage that lasts 60 s is reported as a `worker.outage_persisting` error, then every 5 minutes until a request succeeds.
-
-**Cluster info.** Reads of `GET /api/cluster/info` are read-only, so any outage of them is retried: a refused, reset or timed-out connection, or any 5xx or 429 unless it says `retryable: false`. At startup, a Worker that needs discovery waits for it as it waits for registration. While running, the transport keeps the last payload policy it discovered and tries discovery again later. If it has none yet, the request that needed it is not sent and is retried. A lasting outage is reported as `worker.outage_persisting`.
-
-**A lowered payload limit.** If the Server refuses a completion for its size (`413 payload_too_large`), for example because its inline limit was lowered after the Worker read it, the Worker reads the payload policy again, encodes the same outcome under it (externalising large values when storage is configured) and sends it once more. The result is never recomputed. An activity result that is still too large fails the attempt as a non-retryable `ActivityResultTooLarge`; the Worker keeps running.
-
-**Completions.** A completion that meets an outage is retried with the same attempt fence on that schedule. With activity lease maintenance, the retries stop when the claim's grant ends; without it, they stop after a bounded number of attempts. A worker that was asked to stop has [its own limit](/operate/graceful-shutdown/#when-the-server-is-away-during-a-stop). Retrying is safe: the Server records one outcome per attempt. A retry of a completion the Server already committed is answered `409 stale_attempt` with `recorded: false` and the attempt `completed`, and the Worker treats that as its own committed completion. A result that cannot be published before the retries end is logged as `worker.outcome_unpublished` and left to the Server, which re-delivers the attempt when its lease ends. It is never reported as an activity failure.
-
-**Running activities.** An outage doesn't stop a running activity. With [`activityProcesses: true`](#run-each-activity-in-its-own-process), the Worker asks the Server about once a second whether the activity may continue. When it gets no answer, it logs `worker.activity_observation_unanswered` once, keeps the activity running and asks again with a delay of up to 5 seconds, so a cancellation is noticed soon after the Server is back. The Worker stops the activity when the Server refuses it, or shortly before the lease it last renewed ends, because the Server may then start another attempt. If the Server answers that the Worker's registration was superseded, the running activity still finishes and reports before `run()` ends.
-
-Without that option, the activity's callback runs inside the Worker process, so the Worker can't stop it. If an outage lasts longer than the activity's lease (5 minutes), the Server starts another attempt while the first is still running. Both can then run to the end side by side, and only the new attempt's result counts. With the option on, the old attempt stops first. Only a Worker process that was frozen past its lease can still overlap with the new attempt, for about a second after it resumes. Make every activity with a retry policy safe to run twice.
+A worker that was asked to stop has [its own time limit](/operate/graceful-shutdown/#when-the-server-is-away-during-a-stop).
 
 ### A refused token
 
@@ -261,7 +212,7 @@ If the cleanup takes longer than its time limit, the Server closes the run. The 
 
 **`terminate()` is different:** it closes the run at once, without its cleanup.
 
-Wherever the workflow waits, it then gets `WorkflowCancelled` and can clean up. This is the same for a single
+After `cancel()`, the workflow gets `WorkflowCancelled` wherever it waits, and can clean up. This is the same for a single
 step, for `select()` and for `all()`. Put the cleanup into a shield, because the run is already being cancelled:
 
 ```php
@@ -320,127 +271,38 @@ Event::listen(ActivityProcessStarted::class, function (): void {
 
 ### Activity continuations
 
-After a successful activity, a worker can replay the run with that result and
-send the next workflow commands with the activity completion. The Server
-commits the result and the commands together when the run's history still
-matches, so a step needs one write instead of two.
+When an activity ends, the worker sends its result and the next step of the workflow together. That saves one of two
+writes. In a benchmark of 200 workflows with five steps on MySQL, it took 27–29% less time.
+[Benchmark](https://github.com/durable-workflow/server/issues/1181#issuecomment-7236357754)
 
-This is on by default. The worker reports an activity on its own when the next
-step needs the Server first: a local activity, a race or a group, a cancellation
-scope, a message, or business time read after the result. Workers with
-interceptors or payload protection always report activities on their own.
+The history is the same either way. To turn it off, set `enableActivityContinuation: false`, in Laravel
+`DURABLE_WORKFLOW_ACTIVITY_CONTINUATION=false`, in Symfony `activity_continuation: false` under `durable_workflow.worker`.
 
-To turn it off, pass `enableActivityContinuation: false`:
+### Proxies and slow connections
 
-```php
-$worker = Worker::create($client, 'orders', enableActivityContinuation: false);
-```
-
-In Laravel, set `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION=false` or
-`worker.activity_continuation` in `config/durable-workflow.php`. In Symfony, set
-`activity_continuation: false` under `durable_workflow.worker`.
-
-The setting doesn't change what the history records, so workers with different
-settings can serve one queue.
-
-In a benchmark of 200 five-step workflows on MySQL with six workers, it cut the
-median batch time by 27–29% and the median commits per workflow from about 26 to
-12. [Benchmark](https://github.com/durable-workflow/server/issues/1181#issuecomment-7236357754)
-
-### Poll timeouts and early disconnects
-
-With the default cURL transport, the Server sends progress during idle
-worker polls. Progress keeps an idle connection active while the complete
-request remains bounded to the requested wait plus five seconds. Ordinary polls
-honor a shorter injected Guzzle timeout. With `activityProcesses: true`, polls keep
-their own limit. Opaque PSR-18
-clients get ordinary JSON and their configured policies.
-
-Keep proxy timeouts longer than the configured poll wait. A worker warning
-named `worker.poll_ended_early` reports the observed duration and configured
-wait when a connection failure or gateway cutoff ends a poll early. Inspect
-the proxy and client timeout settings named in its remediation. Configure the
-worker's PSR logger or diagnostic listener to collect these warnings.
-
-### Large payloads on slower connections
-
-A worker with `activityProcesses: true` supervises external payload downloads while
-bytes arrive and while the connection waits. Worker presence and workflow lease renewal use short
-control requests. Activity status checks observe ownership and cancellation
-without recording application heartbeats. Query leases and original cancellation
-cleanup deadlines continue to limit loading.
-
-The default transport allows 30 seconds for each supervised payload download.
-Select a larger finite transfer timeout when your connection needs it:
+- **A proxy between worker and Server:** give it a longer timeout than the worker's poll. If a poll ends too early, the
+  worker logs `worker.poll_ended_early` with the setting to look at.
+- **Large payloads over a slow connection:** with `activityProcesses: true`, a download may take 30 seconds. Allow more, up to 900:
 
 ```php
-$client = new Client(
-    baseUri: $serverUrl,
-    transport: new Psr18Transport(payloadTransferTimeoutSeconds: 180),
-);
+$client = new Client($serverUrl, transport: new Psr18Transport(payloadTransferTimeoutSeconds: 180));
 ```
 
-The transfer timeout accepts 1 through 900 seconds. It does not extend a run,
-activity, query, explicit request, or cancellation cleanup budget. Control RPCs
-retain their bounded timeouts. A partial, unauthorized, or invalid body is
-discarded before handler dispatch. Custom transports can implement the optional
-`BoundedProgressPayloadTransport` interface to provide the same supervised
-streaming support.
+### Queries
 
-After a transient registration-heartbeat failure, the managed loop refreshes
-that existing registration before acquiring another task. An already acquired
-task continues without waiting for that retry. Server fencing, stopped and
-draining responses remain authoritative, and the worker does not register again
-to bypass them.
+A query has a time limit, and PHP can't interrupt a handler that's running. Keep query handlers short, and don't change
+anything in them. The worker drops an answer that comes too late.
 
-### Query execution authority
+### Start it from the command line
 
-Query loading, preparation and result submission share the original query
-deadline. A bounded transport also observes the original claim without renewing its lease.
-The worker checks ownership before entering the handler and discards a late
-result. Registration heartbeats do not extend query authority.
-
-Require this mode before registration when your application needs it:
+In plain PHP, call `run()` in a script. [Laravel](/frameworks/laravel/) and [Symfony](/frameworks/symfony/) have a
+command for it.
 
 ```php
-$worker = Worker::create(
-    $client,
-    'orders',
-    requireQueryTaskAuthority: true,
-);
+$worker->run();
 ```
 
-This option refuses an unsupported transport before registration. The default `Psr18Transport` supports bounded requests with Guzzle
-and cURL. Custom transports must provide bounded requests and supervised payload
-progress to bound external loading as well.
-
-Without the option, a worker with an unbounded transport enforces the timing in
-the delivery and reports `worker.query_authority_unavailable`.
-
-Synchronous PHP handlers already running cannot be safely interrupted. Keep query
-handlers short and avoid side effects. The worker checks authority again before
-submitting their result. Transport timeouts use whole seconds. If the remaining
-budget cannot cover bounded control I/O, the worker abandons that claim without
-extending its deadline. Direct `Client` completion and failure calls retain the
-Server's receipt and terminal-state semantics.
-
-Keep `run()` inside your CLI command or supervised process:
-
-```php
-$worker->run(pollTimeoutSeconds: 1);
-```
-
-The supervisor starts the process and delivers shutdown signals. The managed
-loop owns registration, heartbeat state and deregistration. Laravel and Symfony
-applications can use their supplied [Laravel](/frameworks/laravel/) or
-[Symfony](/frameworks/symfony/) worker commands.
-
-`tick()` performs one polling iteration. It does not establish or close that
-worker lifecycle. A fresh worker using `tick()` directly has no managed
-registration; calling a low-level client registration method does not initialize
-the Worker's heartbeat or cleanup state. Use `run()` for application workers.
-
-The lower-level `poll*TaskResponse()` APIs are for adapters that intentionally own lease, attempt, completion, and failure semantics. Application workers should prefer the managed loop.
+`tick()` handles a single poll without registering the worker. Use it in tests, and `run()` everywhere else.
 
 ## Supervise the process
 
@@ -585,8 +447,9 @@ An activity that is running at that moment finishes, and the worker sends its re
 
 With `stopOnStaleRegistration: true`, the worker stops after it stood still, and your supervisor starts it again. If the Server doesn't know the worker at all, it registers again in any case.
 
-## Observe worker health
+## See whether a worker works
 
 On the command line, a worker prints one line when it's ready, with the Server, the namespace, the task queue and the registered types. After that it prints warnings, errors and one line for each task that failed, on standard error. It prints nothing for a task that worked. Pass your own `logger` to replace this output, or a `Psr\Log\NullLogger` to turn it off.
 
-Use Server visibility to verify registration freshness, build compatibility, and queue depth. Treat “the process exists” and “the worker is admitted and polling” as different health checks.
+A process that runs isn't always a worker that gets tasks. `dw task-queue:describe orders` shows the workers of a queue and
+how many tasks wait.
