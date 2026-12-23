@@ -29,19 +29,19 @@ composer init --name=acme/durable-php-quickstart --no-interaction
 This starts the Server version that this SDK release was tested with. It keeps its data in a Docker volume, so your workflows survive a restart:
 
 ```bash
-{{ release.serverImageCommand | safe }}
+docker rm -f durable-workflow-server >/dev/null 2>&1 || true
 docker run -d --name durable-workflow-server \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -v durable-workflow-quickstart:/app/database \
-  -e DW_AUTH_DRIVER=token \
   -e DW_AUTH_TOKEN=dev-token \
   -e DW_WATERLINE_ENABLED=true \
   -e DW_WATERLINE_COOKIE_SECURE=false \
-  "$DW_SERVER_IMAGE"
-curl -fs -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors http://localhost:8080/api/ready && echo "The Server is ready."
+  {{ release.serverImage }} &&
+until curl -sf http://localhost:8080/api/ready >/dev/null; do sleep 1; done &&
+echo "The Server is ready."
 ```
 
-If Docker says that the name is already in use, you have this Server from an earlier try. `docker start durable-workflow-server` starts it again.
+The first line removes this Server from an earlier try. Your workflows stay in the volume.
 
 Both terminals need the same settings, so put them in a file:
 

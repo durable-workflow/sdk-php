@@ -40,6 +40,9 @@ project follows [Semantic Versioning](https://semver.org/).
   up to 5 times (#863).
 - The console no longer says that a workflow failed when only the connection was lost. When a workflow
   task fails, it names the workflow's type instead of the task's ID.
+- The first-workflow guide starts a Server that only your own machine can reach. Until now, others on the
+  network could reach it too, and its token is public. If you followed the guide on a shared network, run
+  its step 2 again. Your workflows are kept.
 - A worker that stops without an answer to a finished activity's result no longer claims that the attempt
   failed. The Server may have recorded the result.
 
