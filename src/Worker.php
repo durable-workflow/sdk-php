@@ -174,6 +174,10 @@ final class Worker
     private const MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT = 1000;
     private const MAX_TRANSIENT_RETRY_DELAY_SECONDS = 5.0;
     private const TRANSIENT_RETRY_SLEEP_SLICE_SECONDS = 0.1;
+    /** How often a request about a claimed task is sent before the worker leaves the task to its lease. */
+    private const TASK_REQUEST_TRIES = 5;
+    /** How long a history read is repeated: well within a workflow task's lease. */
+    private const HISTORY_RETRY_SECONDS = 15.0;
     /** The Server's cleanup time after a cancellation, unless the caller set another one. */
     private const DEFAULT_CLEANUP_SECONDS = 600;
     /** How long a stopping worker without a time limit repeats the report of finished work, and the least time with one. */
@@ -2779,6 +2783,33 @@ final class Worker
         }
     }
 
+    /**
+     * Read a claimed task's history again when the connection was lost. Dropping the claim would leave the
+     * run waiting for the end of the lease.
+     *
+     * @template T
+     * @param \Closure(): T $read
+     * @return T
+     */
+    private function readAgainAfterOutage(string $taskId, \Closure $read): mixed
+    {
+        $until = $this->now() + self::HISTORY_RETRY_SECONDS;
+        for ($attempt = 1; ; ++$attempt) {
+            try {
+                return $read();
+            } catch (Throwable $error) {
+                $delay = TransientFailure::delay($attempt);
+                if (!$this->managedRun || $this->shutdownRequested || $attempt === self::TASK_REQUEST_TRIES
+                    || !TransientFailure::is($error) || $this->now() + $delay >= $until) {
+                    throw $error;
+                }
+                $this->diagnostic('worker.history_read_retrying', ['worker_id' => $this->workerId, 'task_id' => $taskId,
+                    'attempt' => $attempt, 'delay_seconds' => $delay, 'exception' => $error], 'info');
+                $this->waitForTransientRetry($delay);
+            }
+        }
+    }
+
     /** @param array<string, mixed> $response */
     private function stopForTerminalPoll(array $response): bool
     {
@@ -4429,8 +4460,8 @@ final class Worker
             }
             $seen[$token] = true;
             try {
-                $page = $this->client->workflowTaskHistory((string) $task['task_id'],
-                    (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1), $token, $budget);
+                $page = $this->readAgainAfterOutage((string) $task['task_id'], fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'],
+                    (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1), $token, $budget));
             } catch (Throwable $error) {
                 throw new WorkflowClaimAborted('Canonical cancellation history could not be loaded on this claim.', previous: $error);
             }
@@ -6515,6 +6546,11 @@ final class Worker
             $this->taskObservation?->outcome('aborted');
             throw $taskFailure;
         }
+        if ($this->managedRun && $taskKind === 'workflow' && !$applicationFailure && TransientFailure::is($taskFailure)) {
+            // The workflow didn't fail: the connection did. `worker.task_unfinished` names the run.
+            $this->taskObservation?->outcome('aborted');
+            throw $taskFailure;
+        }
         $this->taskObservation?->outcome('failed');
         $this->handlerFailure($taskKind, $taskId, $taskFailure);
         // The handler's own exception is its outcome, even when it is a refusal
@@ -6825,7 +6861,8 @@ final class Worker
         $history = $this->historyFromTask($task);
         $next = isset($task['next_history_page_token']) ? (string) $task['next_history_page_token'] : '';
         while ($next !== '') {
-            $page = $this->client->workflowTaskHistory((string) $task['task_id'], $leaseOwner, $attempt, $next);
+            $page = $this->readAgainAfterOutage((string) $task['task_id'],
+                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], $leaseOwner, $attempt, $next));
             foreach (($page['history_events'] ?? []) as $event) {
                 if (is_array($event)) {
                     $history[] = $event;
@@ -6881,7 +6918,8 @@ final class Worker
             }
         }
         try {
-            $tracked = $this->client->trackedWorkflowTaskHistory($task, $prefix, $refreshToken, $budget);
+            $tracked = $this->readAgainAfterOutage((string) ($task['task_id'] ?? ''),
+                fn (): TrackedWorkflowTaskHistory => $this->client->trackedWorkflowTaskHistory($task, $prefix, $refreshToken, $budget));
         } catch (Throwable $error) {
             throw new WorkflowClaimAborted('The tracked history could not be loaded for this claim.', previous: $error);
         }
@@ -6945,7 +6983,8 @@ final class Worker
                 throw new \RuntimeException('Authoritative workflow history pagination repeated a page token.');
             }
             $seenTokens[$next] = true;
-            $page = $this->client->workflowTaskHistory((string) $task['task_id'], $leaseOwner, $attempt, $next);
+            $page = $this->readAgainAfterOutage((string) $task['task_id'],
+                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], $leaseOwner, $attempt, $next));
             foreach (($page['history_events'] ?? []) as $event) {
                 if (is_array($event)) {
                     $history[] = $event;
@@ -7880,7 +7919,11 @@ final class Worker
 
                     return null;
                 }
-                if ($try === 0 && TransientFailure::is($error)) {
+                if ($try < self::TASK_REQUEST_TRIES - 1 && TransientFailure::is($error)) {
+                    // The Server answers a repeated admission of the same attempt with the same grant.
+                    if ($try > 0) {
+                        $this->waitForTransientRetry(TransientFailure::delay($try));
+                    }
                     continue;
                 }
                 if (hrtime(true) / 1e9 < $deadline) {
