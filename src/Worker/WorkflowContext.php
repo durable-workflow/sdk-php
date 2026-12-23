@@ -730,9 +730,7 @@ final class WorkflowContext
      * ChildWorkflowScheduled and ChildRunStarted and gives the parent a fresh
      * turn, so the handle's identity comes from canonical history while the
      * child keeps running. Call await() on the handle for the child's result.
-     * Requires a runtime that advertises child_workflow_start_turn; the worker
-     * refuses the start before submitting it otherwise. Not available inside
-     * all()/parallel() groups.
+     * Not available inside all()/parallel() groups.
      *
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options the same options as childWorkflow()

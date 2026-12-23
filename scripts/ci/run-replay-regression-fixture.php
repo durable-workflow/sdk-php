@@ -99,7 +99,6 @@ final class ReplayRegressionTransport implements Transport
         private readonly bool $activityBackendUnavailable = false,
         private readonly bool $workflowLeaseRecovery = false,
         private readonly bool $completionLockPressure = false,
-        private readonly bool $occurrenceDeadline = false,
         private readonly bool $completionTooLarge = false,
         private readonly bool $historyLimit = false,
         private readonly bool $parallelFailurePolicies = false,
@@ -145,9 +144,6 @@ final class ReplayRegressionTransport implements Transport
             if ($task['workflow_type'] === 'golden.workflow-fresh-grant') {
                 $reply['server_time'] = '2026-07-18T00:00:00.000000Z';
                 $reply['task']['lease_expires_at'] = '2026-07-18T00:00:30.000000Z';
-            }
-            if ($this->occurrenceDeadline) {
-                $reply['server_capabilities'] = ['condition_wait_occurrence_deadline' => true];
             }
 
             return $reply;
@@ -1022,7 +1018,6 @@ final class ReplayRegressionConsumer
             activityBackendUnavailable: $workflowType === 'golden.activity-completion-backend-loss',
             workflowLeaseRecovery: $workflowType === 'golden.workflow-lease-recovery',
             completionLockPressure: $workflowType === 'golden.completion-lock-pressure',
-            occurrenceDeadline: self::occurrenceDeadlineAdvertised($workflowType, $history),
             completionTooLarge: $workflowType === 'golden.completion-too-large',
             historyLimit: $workflowType === 'golden.completion-history-limit',
             parallelFailurePolicies: $parallelFailurePolicies,
@@ -1205,29 +1200,6 @@ final class ReplayRegressionConsumer
                 },
             );
         }
-    }
-
-    /**
-     * Whether the replayed Server advertises condition_wait_occurrence_deadline
-     * (#269). The rollback fixtures withdraw it; otherwise only a history that
-     * already holds an anchored condition-wait record (which only a capable
-     * Server can produce) replays against a capable Server.
-     *
-     * @param list<array<string, mixed>> $history
-     */
-    private static function occurrenceDeadlineAdvertised(string $workflowType, array $history): bool
-    {
-        if (in_array($workflowType, ['golden.signal-occurrence-unavailable', 'golden.signal-occurrence-deferred'], true)) {
-            return false;
-        }
-        foreach ($history as $event) {
-            if (($event['event_type'] ?? $event['type'] ?? null) === 'ConditionWaitOpened'
-                && is_array($event['payload'] ?? null) && array_key_exists('deadline_policy', $event['payload'])) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /** @return callable(WorkflowContext, mixed ...$input): mixed */

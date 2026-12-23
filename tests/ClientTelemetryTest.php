@@ -28,7 +28,8 @@ final class ClientTelemetryTest extends TestCase
             $http = $provider->getTracer('http-client')->spanBuilder('HTTP '.$method)->startSpan();
             $httpScope = $http->activate();
             try {
-                return ['workflow_id' => 'order', 'run_id' => 'run', 'workflow_type' => 'orders', 'status' => 'pending'];
+                return ['workflow_id' => 'order', 'run_id' => 'run', 'workflow_type' => 'orders', 'status' => 'pending',
+                    'accepted' => true, 'duplicate' => false, 'outcome' => 'cancelled', 'cancellation_request' => null];
             } finally {
                 $httpScope->detach();
                 $http->end();

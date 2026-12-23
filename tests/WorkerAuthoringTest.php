@@ -186,6 +186,8 @@ final class WorkerAuthoringTest extends TestCase
                     'cross_kind_poll_wake',
                     'sticky_history_suffix',
                     'activity_heartbeat_resume',
+                    'cooperative_cancellation',
+                    'nexus_cooperative_cancellation',
                 ],
                 'capability_manifest' => [
                     'local_activities' => [
@@ -205,6 +207,17 @@ final class WorkerAuthoringTest extends TestCase
                 ],
                     'continue_as_new_target_build' => ['supported' => true, 'minimum_protocol_version' => '1.21'],
                     'sticky_history_suffix' => ['supported' => true, 'minimum_protocol_version' => '1.18', 'version' => 1],
+                    'nexus_cooperative_cancellation' => [
+                        'supported' => true,
+                        'minimum_protocol_version' => '1.20',
+                        'implementation' => 'owned_workflow_run_canonical_delivery',
+                        'binding_kinds' => ['workflow_run'],
+                    ],
+                    'cooperative_cancellation' => [
+                        'supported' => true,
+                        'minimum_protocol_version' => '1.20',
+                        'implementation' => 'authored_call_canonical_delivery',
+                    ],
                 ],
                 'max_concurrent_workflow_tasks' => 1,
                 'max_concurrent_activity_tasks' => 1,

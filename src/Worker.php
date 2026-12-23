@@ -321,7 +321,6 @@ final class Worker
     private ?CancellationRequest $claimCancellation = null;
     private ?string $claimDeliveredCancellationId = null;
     private ?TrackedWorkflowTaskHistory $trackedWorkflowHistory = null;
-    /** Server cancellation_scopes v1, for a cooperative registration on protocol 1.20 (sdk-php#702). */
     /** @var (\Closure(string, array<string, mixed>): void)|null */
     private readonly ?\Closure $diagnosticListener;
     /** @var (\Closure(string, array<string, mixed>, string): void)|null */
@@ -356,7 +355,7 @@ final class Worker
          * activity. What the activity changes in memory is gone when it ends.
          */
         private readonly bool $activityProcesses = false,
-        /** Source opt-in for durably admitted sequential local callbacks. */
+        /** The Server records each local activity before it starts, so a crash never repeats a finished one. */
         private readonly bool $enablePreparedLocalActivities = false,
         private readonly bool $requireQueryTaskAuthority = false,
         private readonly ?ExecutionTelemetry $telemetry = null,
@@ -6351,6 +6350,7 @@ final class Worker
                 if ($this->activityProcesses) {
                     $this->assertLocalWorkflowClaimActive($task);
                 }
+                $this->assertNoCancellationToDeliver();
                 if ($this->shutdownRequested || ($this->claimCancellation === null && (bool) ($task['cancel_requested'] ?? false))) {
                     throw new ActivityCancelled('The workflow requested local activity cancellation.');
                 }
@@ -6488,8 +6488,12 @@ final class Worker
                     $result = $callback($localHeartbeat);
                 }
                 if ($this->activityProcesses) {
-                    // Check the lease and request before the result can be encoded or reported.
-                    $this->assertLocalWorkflowClaimActive($task);
+                    // Check the lease before the result can be encoded or reported.
+                    try {
+                        $this->assertLocalWorkflowClaimActive($task);
+                    } catch (CooperativeCancellationObserved) {
+                        // The activity ended before it was stopped. Its outcome stays, and the next call is cancelled.
+                    }
                 }
                 $elapsed = $this->now() - $attemptStartedAt;
                 if ($heartbeatTimeout !== null && $this->now() - $lastHeartbeatAt > $heartbeatTimeout) {
@@ -6666,6 +6670,11 @@ final class Worker
             }
         }
         $this->assertCancellationDeadline();
+        $this->assertNoCancellationToDeliver();
+    }
+
+    private function assertNoCancellationToDeliver(): void
+    {
         if ($this->claimCancellation !== null
             && $this->claimDeliveredCancellationId !== $this->claimCancellation->requestId) {
             throw new CooperativeCancellationObserved('Cooperative request observed on the actual task heartbeat.');

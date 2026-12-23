@@ -7,7 +7,7 @@ namespace DurableWorkflow\Transport;
 use DurableWorkflow\Exception\TransportException;
 use DateTimeImmutable;
 
-/** @internal A monotonic budget shared by one cooperative worker request. */
+/** @internal A monotonic budget shared by the requests of one operation. */
 final class RequestBudget
 {
     private float $deadline;
@@ -58,7 +58,7 @@ final class RequestBudget
         if ($remaining <= 0 || ($this->authorityDeadline !== null && $remaining < 1)) {
             // Idle I/O can retry with backoff. A task or cleanup authority
             // ceiling must remain terminal for this original budget.
-            throw new TransportException('The cooperative worker request time budget expired.',
+            throw new TransportException('The request time budget expired.',
                 transientConnectionFailure: $this->authorityDeadline === null);
         }
 

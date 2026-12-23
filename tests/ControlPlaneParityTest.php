@@ -293,6 +293,13 @@ final class ControlPlaneParityTest extends TestCase
         self::assertSame('ops', $transport->requests[1]['headers']['X-Namespace']);
     }
 
+    /** @return array<string, mixed> */
+    private static function cancelled(string $runId): array
+    {
+        return ['accepted' => true, 'duplicate' => false, 'workflow_id' => 'order/1', 'run_id' => $runId,
+            'outcome' => 'cancelled', 'cancellation_request' => null];
+    }
+
     public function testScheduleListMapsServerResultsAndPublicRoutes(): void
     {
         $transport = new FakeTransport([
@@ -321,8 +328,8 @@ final class ControlPlaneParityTest extends TestCase
             ],
             ['workflow_id' => 'order/1', 'run_id' => 'current-run', 'workflow_type' => 'order'],
             ['workflow_id' => 'order/1', 'run_id' => 'selected/run', 'workflow_type' => 'order'],
-            [],
-            [],
+            self::cancelled('current-run'),
+            self::cancelled('selected/run'),
         ]);
         $client = new Client('https://server.example', transport: $transport, namespace: 'ops');
 

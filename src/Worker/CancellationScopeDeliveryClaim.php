@@ -9,7 +9,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Transport\RequestBudget;
 use InvalidArgumentException;
 
-/** @internal Unfrozen scalar coordination, enabled only by the Worker's source opt-in. */
+/** @internal Delivers the cancellation of one scope on the claim of its workflow task. */
 final class CancellationScopeDeliveryClaim
 {
     private readonly RequestBudget $budget;

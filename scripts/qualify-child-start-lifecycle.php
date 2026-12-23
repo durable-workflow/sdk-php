@@ -242,7 +242,7 @@ $cases = [
     ['continue', []],
     ['retry', ['retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [0]]]],
 ];
-foreach (['abandon', 'request_cancel', 'terminate', 'request_cancellation'] as $policy) {
+foreach (['abandon', 'terminate', 'request_cancellation'] as $policy) {
     $cases[] = ['close', ['parent_close_policy' => $policy]];
 }
 foreach (['abandon', 'try_cancel', 'wait_cancellation_completed'] as $policy) {

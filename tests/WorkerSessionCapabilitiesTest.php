@@ -49,7 +49,7 @@ final class WorkerSessionCapabilitiesTest extends TestCase
         $body = self::registration(new Worker(self::client($transport), 'documents', workerId: 'worker-1'), $transport);
 
         self::assertSame(10, $body['max_concurrent_worker_sessions']);
-        self::assertSame('activity_heartbeat_resume', $body['capabilities'][array_key_last($body['capabilities'])]);
+        self::assertSame('nexus_cooperative_cancellation', $body['capabilities'][array_key_last($body['capabilities'])]);
     }
 
     /** Every protocol capability a fully enabled worker declares is refused as a session capability. */

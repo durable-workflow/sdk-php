@@ -12,6 +12,7 @@ use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class CooperativeCancellationWorkerTest extends TestCase
@@ -649,8 +650,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertSame(WorkflowClaimAborted::class, $transport->failures[0]['failure']['type']);
     }
 
-    #[DataProvider('localObservationProvider')]
-    public function testLocalObservationDiscardsLateResultBeforeEncodingAndDeliversAtOriginalCall(bool $heartbeat): void
+    public function testAnActivityStoppedAtItsHeartbeatGetsTheCancellationAtItsCall(): void
     {
         $transport = new CooperativeWorkerTransport();
         $transport->requestVisible = false;
@@ -664,9 +664,9 @@ final class CooperativeCancellationWorkerTest extends TestCase
             try { $context->localActivity('effect'); }
             catch (\DurableWorkflow\Exception\WorkflowCancelled) { $context->activity('cleanup'); }
         });
-        $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered, $heartbeat): \stdClass {
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): \stdClass {
             file_put_contents($entered, 'entered', FILE_APPEND);
-            if ($heartbeat) { $context->heartbeat(); }
+            $context->heartbeat();
             return new \stdClass();
         });
         $worker->tick(0);
@@ -678,9 +678,43 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertSame([], $transport->failures);
     }
 
-    public static function localObservationProvider(): array
+    /** The request arrives while the first activity runs. It still ends by itself, so the second is cancelled. */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testALocalActivityThatEndsByItselfKeepsItsOutcome(bool $processes): void
     {
-        return [[false], [true]];
+        $transport = new CooperativeWorkerTransport();
+        $transport->requestVisible = false;
+        $transport->history = [$transport->history[0]];
+        $ran = $this->directory.'/ran';
+        $transport->onHeartbeat = static function (CooperativeWorkerTransport $transport) use ($ran, $processes): void {
+            // With processes, the request arrives when the activity's process has ended.
+            if (is_file($ran) && !$transport->requestVisible && (!$processes || !posix_kill((int) file_get_contents($ran), 0))) {
+                $transport->makeRequestVisible();
+            }
+        };
+        $worker = $this->worker($transport, activityProcesses: $processes);
+        $worker->registerWorkflow('cancel', static function (WorkflowContext $context): void {
+            $context->localActivity('first');
+            $context->localActivity('second');
+        });
+        $worker->registerActivity('first', static function (ActivityContext $context) use ($ran, $processes): string {
+            file_put_contents($ran, (string) getmypid());
+            if (!$processes) {
+                try { $context->heartbeat(); } catch (\Throwable) {}
+            }
+            return 'done anyway';
+        });
+        $second = $this->directory.'/second';
+        $worker->registerActivity('second', static function (ActivityContext $context) use ($second): void { touch($second); });
+        $worker->tick(0);
+        self::assertTrue($transport->requestVisible);
+        self::assertFileDoesNotExist($second);
+        $commands = $transport->completions[0]['commands'];
+        self::assertSame(['record_local_activity'], array_column($commands, 'type'));
+        self::assertSame(['first', 'completed'], [$commands[0]['activity_type'], $commands[0]['outcome']]);
+        self::assertSame([], $transport->deliveries);
+        self::assertSame([], $transport->failures);
     }
 
     public function testEarlierLocalReportCommitsBeforeLaterCallDelivery(): void
@@ -1084,10 +1118,10 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertLessThan(1790812860.7, $now);
     }
 
-    private function worker(CooperativeWorkerTransport $transport, ?\Closure $clock = null): Worker
+    private function worker(CooperativeWorkerTransport $transport, ?\Closure $clock = null, bool $activityProcesses = true): Worker
     {
         return new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'worker-1', activityProcesses: true,
+            'queue', workerId: 'worker-1', activityProcesses: $activityProcesses,
             clock: $clock ?? static fn (): float => 1790812800.0);
     }
 }
