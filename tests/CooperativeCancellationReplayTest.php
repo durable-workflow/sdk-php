@@ -152,15 +152,28 @@ final class CooperativeCancellationReplayTest extends TestCase
         $this->replay($workflow, $history);
     }
 
+    #[DataProvider('changedOptionProvider')]
+    public function testACommittedCancellationArrivesAtAStepWithOtherOptions(callable $workflow, array $history): void
+    {
+        $this->expectException(WorkflowCancelled::class);
+        $this->replay($workflow, $history);
+    }
+
+    public static function changedOptionProvider(): array
+    {
+        return [
+            'timer duration' => [static fn (WorkflowContext $context) => $context->sleep(20), [self::event('TimerScheduled', ['sequence' => 1, 'delay_seconds' => 10]), self::request(), self::delivery()]],
+            'activity policy' => [static fn (WorkflowContext $context) => $context->activity('original'), [self::event('ActivityScheduled', ['sequence' => 1, 'activity' => ['type' => 'original', 'cancellation_policy' => 'wait_cancellation_completed']]), self::request(), self::delivery(1, 'activity')]],
+        ];
+    }
+
     public static function changedBoundaryProvider(): array
     {
         return [
             'changed kind' => [static fn (WorkflowContext $context) => $context->activity('different'), [self::request(), self::delivery()]],
             'removed call' => [static fn () => 'done', [self::request(), self::delivery()]],
             'shielded committed call' => [static fn (WorkflowContext $context) => $context->cancellationShield(static fn () => $context->sleep(10)), [self::request(), self::delivery()]],
-            'changed timer duration' => [static fn (WorkflowContext $context) => $context->sleep(20), [self::event('TimerScheduled', ['sequence' => 1, 'delay_seconds' => 10]), self::request(), self::delivery()]],
             'changed activity name' => [static fn (WorkflowContext $context) => $context->activity('different'), [self::event('ActivityScheduled', ['sequence' => 1, 'activity_type' => 'original']), self::request(), self::delivery(1, 'activity')]],
-            'changed activity policy' => [static fn (WorkflowContext $context) => $context->activity('original'), [self::event('ActivityScheduled', ['sequence' => 1, 'activity' => ['type' => 'original', 'cancellation_policy' => 'wait_cancellation_completed']]), self::request(), self::delivery(1, 'activity')]],
             'changed parallel span' => [static fn (WorkflowContext $context) => $context->all([$context->deferTimer(10)]), [self::request(), self::delivery(1, 'parallel', 2)]],
             'removed earlier call' => [static fn (WorkflowContext $context) => $context->sleep(10), [self::event('ActivityCompleted', ['sequence' => 1, 'activity_type' => 'original', 'result' => (new AvroPayloadCodec())->envelope('done')]), self::request(), self::delivery(2)]],
         ];
@@ -189,6 +202,26 @@ final class CooperativeCancellationReplayTest extends TestCase
         $result = $this->replay($workflow, $history);
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame('request-1', $this->codec()->decodeEnvelope($result->commands[0]['result']));
+    }
+
+    /** The request arrived while the worker had the task in which it found the condition true. */
+    public function testACancellationBehindAConditionThatBecameTrueGoesToTheNextStep(): void
+    {
+        $workflow = static function (WorkflowContext $context): string {
+            $context->waitCondition(static fn () => true, 'ready');
+            return $context->activity('first');
+        };
+        $history = [
+            self::event('ConditionWaitOpened', ['sequence' => 1, 'condition_key' => 'ready', 'condition_wait_id' => 'wait-1']),
+            self::request(),
+            ['id' => 'met'] + self::event('ConditionWaitSatisfied', ['sequence' => 1, 'condition_key' => 'ready', 'condition_wait_id' => 'wait-1',
+                'history_sequence' => 1, 'resolved_at' => '2026-10-01T00:00:00Z']),
+        ];
+        $open = $this->replay($workflow, [...$history, self::event('ActivityScheduled', ['sequence' => 2, 'activity_type' => 'first'])]);
+        self::assertSame(2, $open->cancellationDelivery?->sequence);
+        $history[] = $this->completedActivity(2, 'first', 'done');
+        $next = $this->replay($workflow, $history);
+        self::assertSame(2, $next->cancellationDelivery?->sequence);
     }
 
     /** The condition would open a wait, so the cancellation is delivered there. */

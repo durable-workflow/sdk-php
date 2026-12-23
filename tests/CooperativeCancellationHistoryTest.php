@@ -153,6 +153,22 @@ final class CooperativeCancellationHistoryTest extends TestCase
         self::assertTrue(CancellationHistory::fromEvents($history, 'run-1')->eligible(1));
     }
 
+    public function testAConditionThatTheWorkerFoundTrueIsPassedAlsoBehindTheRequest(): void
+    {
+        $met = static fn (int $sequence): array => ['id' => "met-{$sequence}", 'event_type' => 'ConditionWaitSatisfied',
+            'payload' => ['sequence' => $sequence, 'history_sequence' => 10]];
+        $race = ['id' => 'race', 'event_type' => 'SelectionResolved', 'payload' => ['selection_group_base_sequence' => 1,
+            'selection_group_size' => 2, 'resolution_event_id' => 'met-1']];
+        self::assertFalse(CancellationHistory::fromEvents([self::request(), $met(1)], 'run-1')->eligible(1));
+        self::assertFalse(CancellationHistory::fromEvents([self::request(), $met(1), $race], 'run-1')->eligible(1, 2));
+        self::assertFalse(CancellationHistory::fromEvents([self::request(), $met(1), $met(2)], 'run-1')->eligible(1, 2));
+        self::assertTrue(CancellationHistory::fromEvents([self::request(), $met(1)], 'run-1')->eligible(1, 2), 'A group with an open member.');
+        self::assertTrue(CancellationHistory::fromEvents([self::request(), $met(1)], 'run-1')->eligible(2));
+        // A timer that wins a race behind the request hasn't been seen by a worker.
+        $race['payload']['resolution_event_id'] = 'fired';
+        self::assertTrue(CancellationHistory::fromEvents([self::request(), $race], 'run-1')->eligible(1, 2));
+    }
+
     public function testSelectionHandleDeliveryInterruptsItsEarlierOperationRange(): void
     {
         $delivery = CancellationDelivery::fromPayload([
