@@ -29,6 +29,11 @@ project follows [Semantic Versioning](https://semver.org/).
   was cancelled, ends as before. After a failure, the log names the step in `worker.steps_not_started`.
 - PHPStan reports a `defer…()` call whose result is unused.
 
+### Changed
+
+- When the Server isn't running or refuses the token, PHP prints the reason and your own lines for an uncaught
+  exception, not 60 lines of stack traces. `getPrevious()` and `getTraceAsString()` still have the rest.
+
 ### Fixed
 
 - `await()` on a condition that lost its race in `select()` returns `true` when the condition holds.
