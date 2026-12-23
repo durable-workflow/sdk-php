@@ -127,8 +127,8 @@ final class DecidedSelectionTest extends TestCase
         self::assertSame(['more', 'timer'], self::completed($this->replay($workflow, $history)));
     }
 
-    /** The Server delivers the signal in the next workflow task, so the race waits for that one. */
-    public function testASelectionStartsNothingWhenASignalThatIsNotAppliedYetDecidesIt(): void
+    /** A signal counts from the task that applies it. */
+    public function testASignalThatIsNotAppliedYetDecidesNoSelection(): void
     {
         $workflow = static function (WorkflowContext $context): array {
             $key = $context->select(['timer' => $context->deferTimer(20),
@@ -137,22 +137,10 @@ final class DecidedSelectionTest extends TestCase
             return [$key, count($context->signals('go'))];
         };
         $received = self::received('go', 's1');
-        self::assertSame([], $this->replay($workflow, [$received])->commands);
+        self::assertSame(['start_timer', 'open_condition_wait'], array_column($this->replay($workflow, [$received])->commands, 'type'));
 
         $history = [$received, ['id' => 'a', 'event_type' => 'SignalApplied', 'payload' => ['signal_id' => 's1', 'signal_name' => 'go']]];
         self::assertSame(['signal', 1], self::completed($this->replay($workflow, $history)));
-    }
-
-    public function testAReceivedSignalThatDoesNotDecideTheSelectionDoesNotDelayIt(): void
-    {
-        $workflow = static fn (WorkflowContext $context): string => $context->select(['timer' => $context->deferTimer(20),
-            'signals' => $context->deferCondition(static fn (): bool => count($context->signals('go')) > 1)])->key;
-
-        self::assertSame(['start_timer', 'open_condition_wait'],
-            array_column($this->replay($workflow, [self::received('other', 's1')])->commands, 'type'));
-        self::assertSame(['start_timer', 'open_condition_wait'],
-            array_column($this->replay($workflow, [self::received('go', 's1')])->commands, 'type'));
-        self::assertSame([], $this->replay($workflow, [self::received('go', 's1'), self::received('go', 's2')])->commands);
     }
 
     /** @param list<array<string, mixed>> $history

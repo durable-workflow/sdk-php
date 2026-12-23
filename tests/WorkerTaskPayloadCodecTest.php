@@ -185,9 +185,8 @@ final class WorkerTaskPayloadCodecTest extends TestCase
                 'workflow_id' => 'update-codec',
                 'run_id' => 'update-codec-run',
                 'workflow_type' => 'codec.workflow',
-                'workflow_update_id' => 'update-codec-id',
                 'history_events' => [[
-                    'event_type' => 'UpdateAccepted',
+                    'event_type' => 'UpdateApplied',
                     'payload' => [
                         'update_id' => 'update-codec-id',
                         'update_name' => 'increment',
@@ -290,8 +289,9 @@ final class WorkerTaskPayloadCodecTest extends TestCase
         $worker
             ->registerWorkflow(
                 'codec.workflow',
-                $handlers['workflow'] ?? static function (WorkflowContext $context, mixed $input = null) use (&$handlerCalls): string {
-                    ++$handlerCalls;
+                $handlers['workflow'] ?? static function (WorkflowContext $context, mixed $input = null) use ($path, &$handlerCalls): string {
+                    // An update's task runs the workflow as well.
+                    $handlerCalls += $path === 'update' ? 0 : 1;
 
                     return 'workflow-complete';
                 },

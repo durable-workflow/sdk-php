@@ -271,9 +271,8 @@ final class ClientPayloadProtectionTest extends TestCase
         });
 
         (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, [
-            'workflow_update_id' => 'change',
-            'update_name' => 'convert',
-            'arguments' => $client->encodePayload([$privateInput], 'update_input'),
+            'history_events' => [['event_type' => 'UpdateApplied', 'payload' => ['update_id' => 'change', 'update_name' => 'convert',
+                'arguments' => $client->encodePayload([$privateInput], 'update_input')]]],
         ] + self::protectedWorkflowTask($client));
 
         $request = $transport->requests[array_key_last($transport->requests)];

@@ -45,6 +45,7 @@ use DurableWorkflow\Worker\RefusedTokens;
 use DurableWorkflow\Worker\TransientFailure;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
 use DurableWorkflow\Failure\ActivityFailureCauses;
+use DurableWorkflow\Worker\AppliedMessages;
 use DurableWorkflow\Worker\ArgumentCheck;
 use DurableWorkflow\Worker\ArgumentComparison;
 use DurableWorkflow\Worker\CapabilityManifest;
@@ -3184,63 +3185,63 @@ final class Worker
                 $traceScope = $this->telemetry?->enterTask('workflow', $task, $this->client->namespace, $this->taskQueue);
             }
             $workflowType = (string) ($task['workflow_type'] ?? '');
-            $updateId = isset($task['workflow_update_id']) ? (string) $task['workflow_update_id'] : null;
             $commands = $this->interceptors->workflowTask(
                 fn (): WorkflowTaskInterceptorContext => WorkflowTaskInterceptorContext::forTask(
                     $this->workerId, $this->taskQueue, $this->client->namespace, $task, $history,
                     $this->client->observabilityContextAvailable()),
-                function () use ($task, $history, $workflowType, $updateId, &$messageStreamCursors, &$messageStreamWaits, &$selectionChildAwait): array {
-                    if ($updateId !== null && $updateId !== '') {
-                        $commands = [...$this->executeUpdate($workflowType, $updateId, $history, $task),
-                            ...$this->conditionsEndedByUpdate($workflowType, $history, $task)];
-                    } else {
-                        $handler = $this->workflows[$workflowType] ?? null;
-                        if ($handler === null) {
-                            throw new \RuntimeException("No workflow handler is registered for {$workflowType}.");
+                function () use ($task, $history, $workflowType, &$messageStreamCursors, &$messageStreamWaits, &$selectionChildAwait): array {
+                    $handler = $this->workflows[$workflowType] ?? null;
+                    if ($handler === null) {
+                        throw new \RuntimeException("No workflow handler is registered for {$workflowType}.");
+                    }
+                    $input = $this->decodeArguments($task['arguments'] ?? $task['input'] ?? null, 'workflow_input');
+                    // Keep pre-entry refusal outside the application-error boundary.
+                    // A valid-bound body throwing the same exception is still a body failure.
+                    WorkflowEntryArguments::validate($handler, $input, $workflowType);
+                    // A task answers every update that its history applies, and then the workflow goes on.
+                    [$answers, $scopeRequested] = $this->answerUpdates($workflowType, $history, $task);
+                    if ($scopeRequested) {
+                        // The Server creates the next task for the scope's cancellation, and the workflow goes on in that one.
+                        return $answers;
+                    }
+                    try {
+                        $replay = $this->replayWorkflowClaim(
+                            $handler,
+                            $history,
+                            $input,
+                            $task,
+                        );
+                        $commands = $replay->commands;
+                        $messageStreamCursors = $replay->messageStreamCursors;
+                        $messageStreamWaits = $replay->messageStreamWaits;
+                        $selectionChildAwait = $this->selectionChildAwaitAdvertised ? $replay->selectionChildAwait : null;
+                        if ($replay->terminalFailure instanceof ServerException
+                            && $replay->terminalFailure->isStorageAdmissionFailure()) {
+                            throw $replay->terminalFailure;
                         }
-                        $input = $this->decodeArguments($task['arguments'] ?? $task['input'] ?? null, 'workflow_input');
-                        // Keep pre-entry refusal outside the application-error boundary.
-                        // A valid-bound body throwing the same exception is still a body failure.
-                        WorkflowEntryArguments::validate($handler, $input, $workflowType);
-                        try {
-                            $replay = $this->replayWorkflowClaim(
-                                $handler,
-                                $history,
-                                $input,
-                                $task,
+                        if ($replay->terminalFailure instanceof Throwable) {
+                            $this->workflowEndedWithError($workflowType, $replay->terminalFailure);
+                            $commands[] = $this->workflowFailureCommand(
+                                $replay->terminalFailure,
+                                $replay->failedActivitySequence,
+                                $replay->failedActivityExecutionId,
+                                is_string($task['run_id'] ?? null) ? $task['run_id'] : null,
                             );
-                            $commands = $replay->commands;
-                            $messageStreamCursors = $replay->messageStreamCursors;
-                            $messageStreamWaits = $replay->messageStreamWaits;
-                            $selectionChildAwait = $this->selectionChildAwaitAdvertised ? $replay->selectionChildAwait : null;
-                            if ($replay->terminalFailure instanceof ServerException
-                                && $replay->terminalFailure->isStorageAdmissionFailure()) {
-                                throw $replay->terminalFailure;
-                            }
-                            if ($replay->terminalFailure instanceof Throwable) {
-                                $this->workflowEndedWithError($workflowType, $replay->terminalFailure);
-                                $commands[] = $this->workflowFailureCommand(
-                                    $replay->terminalFailure,
-                                    $replay->failedActivitySequence,
-                                    $replay->failedActivityExecutionId,
-                                    is_string($task['run_id'] ?? null) ? $task['run_id'] : null,
-                                );
-                            } else {
-                                $this->diagnoseWorkflowWait($task, $commands);
-                            }
-                        } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|StepNeverStarted|WorkflowClaimAborted|UnsupportedSdkBehaviorFlag $exception) {
-                            throw $exception;
-                        } catch (Throwable $exception) {
-                            if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
-                                throw $exception;
-                            }
-                            $this->workflowEndedWithError($workflowType, $exception);
-                            $commands = [$this->workflowFailureCommand($exception,
-                                runId: is_string($task['run_id'] ?? null) ? $task['run_id'] : null)];
+                        } else {
+                            $this->diagnoseWorkflowWait($task, $commands);
                         }
+                    } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|StepNeverStarted|WorkflowClaimAborted|UnsupportedSdkBehaviorFlag $exception) {
+                        throw $exception;
+                    } catch (Throwable $exception) {
+                        if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
+                            throw $exception;
+                        }
+                        $this->workflowEndedWithError($workflowType, $exception);
+                        $commands = [$this->workflowFailureCommand($exception,
+                            runId: is_string($task['run_id'] ?? null) ? $task['run_id'] : null)];
                     }
 
-                    return $commands;
+                    return [...$answers, ...$commands];
                 },
             );
             // The final replay's new-code log lines, written once this task is submitted (#227).
@@ -3258,7 +3259,7 @@ final class Worker
             $stickyClaim = $this->stickyCacheClaim($task);
             // Server #1181: seed the cache for a v2 continuation of the activity this completion schedules.
             $continuationTail = $this->activityContinuationV2Selected() && isset($stickyClaim['history_last_sequence']);
-            if ($continuationTail && ($updateId === null || $updateId === '')) {
+            if ($continuationTail) {
                 $this->stickyCache->rememberContext((string) $task['workflow_id'], (string) $task['run_id'],
                     $this->effectiveBuildId(), ['workflow_type' => $workflowType,
                         'arguments' => $task['arguments'] ?? $task['input'] ?? null]);
@@ -4419,7 +4420,7 @@ final class Worker
         $workflowId = (string) ($task['workflow_id'] ?? '');
         $runId = (string) ($task['run_id'] ?? '');
         if ($workflowId !== '' && $runId !== '') {
-            $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history, $task);
+            $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history);
         }
 
         return $history;
@@ -6510,7 +6511,7 @@ final class Worker
                 || ($reason === 'task_not_leased'
                     && in_array($details['task_status'] ?? null, ['cancelled', 'completed'], true))
                 // The Server recorded nothing and already offers this task again: it was not leased any
-                // more, or its history moved on (update_queued_behind_wake, signal_queued_behind_selection).
+                // more, or its history moved on (condition_wait_ended).
                 || (($reason === 'task_not_leased' || ($details['recorded'] ?? null) === false)
                     && ($details['task_status'] ?? null) === 'ready' && $workflowTaskAttempt !== null
                     && ($details['workflow_task_attempt'] ?? null) === $workflowTaskAttempt)
@@ -6577,24 +6578,48 @@ final class Worker
     }
 
     /**
+     * Run the handler of each update that this task's history applies and that has no answer yet.
+     *
+     * @param list<array<string, mixed>> $history
+     * @param array<string, mixed> $task
+     * @return array{list<array<string, mixed>>, bool} the answers, and whether a handler cancelled a scope
+     */
+    private function answerUpdates(string $workflowType, array $history, array $task): array
+    {
+        $answers = [];
+        $requested = [];
+        foreach ($history as $event) {
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'CancellationScopeRequested') {
+                $requested[$event['payload']['scope_id'] ?? ''] = true;
+            }
+        }
+        $before = count($requested);
+        foreach (AppliedMessages::unanswered($history) as $update) {
+            foreach ($this->answerUpdate($workflowType, $update, $history, $task) as $command) {
+                if ($command['type'] === 'request_scope_cancellation') {
+                    if (isset($requested[$command['scope_id']]) || $this->claimCancellation !== null) {
+                        // That scope is being cancelled already, or the whole run is.
+                        continue;
+                    }
+                    $requested[$command['scope_id']] = true;
+                }
+                $answers[] = $command;
+            }
+        }
+
+        return [$answers, count($requested) > $before];
+    }
+
+    /**
+     * @param array<string, mixed> $update the payload of its `UpdateApplied`
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
      * @return list<array<string, mixed>> The update's scope requests, then its outcome.
      */
-    private function executeUpdate(string $workflowType, string $updateId, array $history, array $task): array
+    private function answerUpdate(string $workflowType, array $update, array $history, array $task): array
     {
-        $accepted = [];
-        foreach (array_reverse($history) as $event) {
-            if (($event['event_type'] ?? $event['type'] ?? null) !== 'UpdateAccepted') {
-                continue;
-            }
-            $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
-            if (($payload['update_id'] ?? null) === $updateId) {
-                $accepted = $payload;
-                break;
-            }
-        }
-        $updateName = (string) ($accepted['update_name'] ?? $task['update_name'] ?? '');
+        $updateId = (string) $update['update_id'];
+        $updateName = (string) ($update['update_name'] ?? '');
         $handler = $this->updates[$workflowType][$updateName] ?? null;
         if ($handler === null) {
             return [[
@@ -6616,7 +6641,7 @@ final class Worker
         $bound = false;
         try {
             $arguments = $this->bindUpdateArguments(
-                $handler, $workflowType, $updateName, $accepted['arguments'] ?? $task['arguments'] ?? null,
+                $handler, $workflowType, $updateName, $update['arguments'] ?? null,
             );
             $bound = true;
 
@@ -6653,40 +6678,6 @@ final class Worker
                 'non_retryable' => true,
             ]];
         }
-    }
-
-    /**
-     * The ends of the open condition waits that are true now. An update's task doesn't advance the workflow, so this
-     * replay only evaluates them, and the Server creates the task in which the workflow goes on.
-     *
-     * @param list<array<string, mixed>> $history
-     * @param array<string, mixed> $task
-     * @return list<array<string, mixed>>
-     */
-    private function conditionsEndedByUpdate(string $workflowType, array $history, array $task): array
-    {
-        $open = [];
-        foreach ($history as $event) {
-            $waitId = $event['payload']['condition_wait_id'] ?? null;
-            $type = $event['event_type'] ?? $event['type'] ?? null;
-            if ($type === 'ConditionWaitOpened') {
-                $open[$waitId] = true;
-            } elseif (is_string($waitId) && $type !== 'TimerScheduled') {
-                unset($open[$waitId]);
-            }
-        }
-        $handler = $this->workflows[$workflowType] ?? null;
-        if ($open === [] || $handler === null) {
-            return [];
-        }
-        $task = $this->taskWithTrackedWorkflowHistory($task);
-        $task['cancellation_request'] = $this->claimCancellation === null ? null : $this->claimCancellationObservation();
-        $scopes = $this->cancellationScopesEnabled();
-
-        return $this->replayer->replay($handler, $history, $this->decodeArguments($task['arguments'] ?? $task['input'] ?? null, 'workflow_input'),
-            $this->taskQueue, $task, allowCancellationScopeAuthoring: $scopes, replayCommittedCancellationScopes: $scopes,
-            prepareCancellationScopeDelivery: $scopes, stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false,
-            cancellationScopes: $this->cancellationScopeCapability, argumentCheck: $this->argumentCheck($task), conditionsOnly: true)->commands;
     }
 
     /**
@@ -6766,7 +6757,7 @@ final class Worker
         if ($history === null) {
             $history = $this->authoritativeWorkflowTaskHistory($task, $leaseOwner, $attempt);
         }
-        $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history, $task);
+        $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history);
 
         return $history;
     }
@@ -6804,11 +6795,6 @@ final class Worker
             }
         }
         $events = $this->historyFromTask(['history_events' => $tracked->events]);
-        if ($prefix !== []) {
-            // The pages after the cached prefix never resend its receipts (Server #1878).
-            $pages = array_slice($events, count($prefix));
-            $events = [...StickyWorkflowCache::withAppliedSignalSequences(array_slice($events, 0, count($prefix)), $pages), ...$pages];
-        }
         if (!StickyWorkflowCache::startsWithWorkflowStart($events)) {
             throw new WorkflowClaimAborted('Tracked workflow history must contain its original start.');
         }

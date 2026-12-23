@@ -219,8 +219,8 @@ final class WorkflowLoggerTest extends TestCase
             self::workflowTask('task-broken', []) + ['workflow_type' => 'broken'],
             ['task_id' => 'task-update', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1',
                 'workflow_id' => 'counter-1', 'run_id' => 'run-c', 'workflow_type' => 'counter', 'payload_codec' => 'avro',
-                'workflow_update_id' => 'update-1', 'history_events' => [[
-                    'event_type' => 'UpdateAccepted',
+                'history_events' => [[
+                    'event_type' => 'UpdateApplied',
                     'payload' => ['update_id' => 'update-1', 'update_name' => 'increment', 'arguments' => $codec->envelope([1])],
                 ]]],
         ];

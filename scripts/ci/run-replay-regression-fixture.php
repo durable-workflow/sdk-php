@@ -782,19 +782,6 @@ final class ReplayRegressionConsumer
             return;
         }
 
-        if ($workflowType === 'golden.sticky-late-signal-sequence') {
-            require_once __DIR__.'/../../tests/Support/FakeTransport.php';
-            require_once __DIR__.'/../../tests/Support/StickySignalSequenceScenario.php';
-            $observed = \DurableWorkflow\Tests\Support\StickySignalSequenceScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.self::COMMAND_SEQUENCE_CONTEXT);
-            self::assertMatches($fixture['expected'], $observed['commands'][0] + [
-                'cold_replay_matches' => $observed['commands'] === $observed['cold_commands'],
-                'authoritative_fetches' => $observed['authoritative_fetches'],
-            ], $identity.self::EXPECTED_CONTEXT);
-
-            return;
-        }
-
         if ($workflowType === 'golden.workflow-stream-directives-gate') {
             require_once __DIR__.'/../../tests/Support/FakeTransport.php';
             require_once __DIR__.'/../../tests/Support/WorkflowStreamDirectivesGateScenario.php';

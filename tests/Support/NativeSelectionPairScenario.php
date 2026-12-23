@@ -67,7 +67,6 @@ final class NativeSelectionPairScenario
      */
     public static function workflow(WorkflowContext $context, string $mode): array
     {
-        // PHP authors a receipt-ordered condition only for a timed wait, under Native's occurrence deadline.
         $wait = static fn (): DeferredWorkflowOperation => $context->deferCondition(
             static fn (): bool => $context->signals(self::SIGNAL) !== [], 'go');
         $selection = $context->select(match ($mode) {

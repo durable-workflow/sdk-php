@@ -172,9 +172,9 @@ final class Replayer
 
     /**
      * New commands a replay appended that its next replay consumes as authored
-     * steps. Applied-signal markers are not authored steps, and a selection
-     * cancellation is replayed from its SelectionOperationCancelled marker
-     * without consuming a step, so neither counts as durable progress.
+     * steps. A selection cancellation is replayed from its
+     * SelectionOperationCancelled marker without consuming a step, so it
+     * doesn't count as durable progress.
      */
     private static function authoredCommandCount(mixed $commands): int
     {
@@ -184,9 +184,7 @@ final class Replayer
 
         return count(array_filter(
             $commands,
-            static fn (mixed $command): bool => !is_array($command)
-                || (($command['change_id'] ?? null) !== AppliedSignals::CHANGE_ID
-                    && ($command['type'] ?? null) !== 'cancel_selection_operation'),
+            static fn (mixed $command): bool => !is_array($command) || ($command['type'] ?? null) !== 'cancel_selection_operation',
         ));
     }
 
@@ -212,30 +210,6 @@ final class Replayer
     }
 
     private ?BusinessReplayClock $lastBusinessReplayClock = null;
-
-    /**
-     * Send the applied-only signal marker once, the first time that view
-     * changed a live decision of this task (sdk-php#434).
-     *
-     * @param list<array<string, mixed>> $commands
-     * @phpstan-impure
-     */
-    private function recordAppliedSignalMarker(
-        AppliedSignals $appliedSignals,
-        array &$commands,
-        int &$nextSequence,
-        string $taskQueue,
-        ?WorkflowContext $context,
-    ): ?ReplayResult {
-        if (!$appliedSignals->takeMarker()) {
-            return null;
-        }
-        $failure = $this->appendWorkflowCommand($commands,
-            WorkflowCommand::versionMarker(AppliedSignals::CHANGE_ID, -1, 1, 'patched'), $taskQueue, $context);
-        ++$nextSequence;
-
-        return $failure;
-    }
 
     /**
      * @internal Whether an SDK behaviour flag applies to the logical turn the
@@ -312,7 +286,6 @@ final class Replayer
         ?DateTimeImmutable $now = null,
         array $acceptChangedArguments = [],
         ?ArgumentCheck $argumentCheck = null,
-        bool $conditionsOnly = false,
     ): ReplayResult {
         if ($prepareLocalActivityGroups && !$prepareLocalActivities) {
             throw new LogicException('Prepared local groups require prepared local activity admission.');
@@ -378,8 +351,6 @@ final class Replayer
             throw new NonDeterministicWorkflow($error->getMessage(), reason: 'invalid_cooperative_cancellation_history');
         }
         $strictSequences = $cancellation->request !== null || $scopes->openings !== [];
-        // sdk-php#434: the applied-only signal marker is transparent to the
-        // authored command sequence; only its position selects the view.
         // A wait its scope's fence cancelled raises the scope's cancellation wherever it is awaited.
         $scopedWaitClock = static function () use (&$context): DateTimeImmutable {
             /** @var WorkflowContext|null $workflow */
@@ -393,9 +364,9 @@ final class Replayer
         $steps = $this->recordedSteps($history, $scopes, $scopedWaitClock);
         // Update-authored scope requests are transparent to the body too (sdk-php#704), and so are the signal waits of an
         // imported run: this SDK waits for a signal with a condition.
-        $unauthoredSequences = AppliedSignals::markerSequences($history) + self::updateScopeRequestSequences($history)
+        $unauthoredSequences = AppliedMessages::earlierMarkers($history) + self::updateScopeRequestSequences($history)
             + self::signalWaitSequences($history);
-        $appliedSignals = AppliedSignals::fromHistory($history, $task);
+        $messages = AppliedMessages::fromHistory($history);
         $stepsBySequence = [];
         foreach ($steps as $step) {
             $stepsBySequence[$step['sequence']] = $step;
@@ -431,14 +402,13 @@ final class Replayer
         $replaying = static function () use (&$stepCursor, &$steps, $completedHistory, $patchReplay): bool {
             return $completedHistory || $patchReplay?->committed() === true || $stepCursor < count($steps);
         };
-        // Durable progress: recorded steps consumed and new commands appended,
-        // leaving out the applied-signal markers, which are not authored steps.
+        // Durable progress: recorded steps consumed and new commands appended.
         $this->durableProgress = static function () use (&$stepCursor, &$commands): string {
             $authored = self::authoredCommandCount($commands);
 
             return ((int) $stepCursor).':'.$authored;
         };
-        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $appliedSignals, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $allowScopeAuthoring, $allowScopedPreparedLocalActivities, $allowContinueAsNewTargetBuild, $replaying, $cancellationScopes, $allowNewSideEffects, &$context): mixed {
+        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $scopes, $localActivityExecutor, $prepareLocalActivities, $prepareLocalActivityGroups, $localActivityCancellationPolicies, $allowScopeAuthoring, $allowScopedPreparedLocalActivities, $allowContinueAsNewTargetBuild, $replaying, $cancellationScopes, $allowNewSideEffects, &$context): mixed {
             $current = Fiber::getCurrent();
             if ($current === null) {
                 throw new LogicException('Workflow execution did not start inside its Fiber.');
@@ -461,7 +431,7 @@ final class Replayer
                 $scopes->openings !== [],
                 $allowScopedPreparedLocalActivities,
                 $businessReplayClock,
-                $appliedSignals,
+                $messages,
                 $allowContinueAsNewTargetBuild,
                 $this->payloadProtection,
                 $this->namespace,
@@ -493,8 +463,8 @@ final class Replayer
         foreach ($steps as $step) {
             $unauthoredSequences += $step['reopened_sequences'] ?? [];
         }
-        $appliedSignals->bind(static function () use (&$nextSequence, &$stepCursor, &$steps, $completedHistory): array {
-            return [$nextSequence, $stepCursor >= count($steps) && !$completedHistory];
+        $messages->bind(static function () use (&$stepCursor, &$steps): ?int {
+            return $steps[$stepCursor]['recorded_order'] ?? null;
         });
         /** @var array<string, array{version: int, sequence: ?int}> $versionDecisions */
         $versionDecisions = [];
@@ -514,9 +484,6 @@ final class Replayer
                 while (isset($unauthoredSequences[$nextSequence])) {
                     ++$nextSequence;
                 }
-                if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
-                    return $encodingFailure;
-                }
                 $recordedStep = $steps[$stepCursor] ?? null;
                 if ($suspended instanceof RefusedStep) {
                     if ($suspended->unlessRecorded === '' || ($recordedStep['shape'] ?? null) !== 'activity' || $recordedStep['sequence'] !== $nextSequence
@@ -532,10 +499,6 @@ final class Replayer
                     && ($condition = $this->lostCondition($suspended, $stepsBySequence[$suspended->baseSequence] ?? null, $recordedStep, $history)) !== null) {
                     $this->assertDurableHandleExecutionIdentity($suspended, $context);
                     $suspended = $condition;
-                }
-                if ($conditionsOnly && $recordedStep === null && !$suspended instanceof DurableOperationHandle
-                    && !($suspended instanceof WorkflowCommand && $suspended->type === 'await_child_workflow')) {
-                    return $this->result([], $context);
                 }
                 if ($recordedStep !== null || $completedHistory || isset($cancelledCalls[$nextSequence])) {
                     $earlier = $this->earlierCondition($suspended, array_slice($steps, $stepCursor, self::leafCount($suspended)),
@@ -556,11 +519,8 @@ final class Replayer
                     && $recordedStep['parallel_path'] === [] && (!$strictSequences || $recordedStep['sequence'] === $nextSequence)) {
                     $this->assertCommandMatchesStep($suspended, $recordedStep);
                     $this->assertConditionWaitCompatible($recordedStep, $suspended);
-                    if ($this->conditionHolds($suspended, $appliedSignals)) {
+                    if (self::conditionHolds($suspended, $messages)) {
                         $commands[] = self::resolveConditionWait($recordedStep['open_sequence'] ?? $recordedStep['sequence']);
-                        if ($conditionsOnly) {
-                            return $this->result($commands, $context);
-                        }
                         ++$stepCursor;
                         $nextSequence = max($nextSequence, $recordedStep['sequence'] + 1);
                         $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task, true);
@@ -731,16 +691,10 @@ final class Replayer
                 if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select') {
                     $raceSequence = !$strictSequences && $recordedStep !== null ? $recordedStep['sequence'] : $nextSequence;
                     $raceSteps = array_slice($steps, $stepCursor, $suspended->leafCount());
-                    $decide = fn (): ?int => $this->decidedMember($suspended, $raceSteps, $raceSequence, $appliedSignals);
-                    $decided = $decide();
+                    $decided = $this->decidedMember($suspended, $raceSteps, $raceSequence);
                     if ($decided !== null) {
                         $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $decided);
                         continue;
-                    }
-                    if ($recordedStep === null && !$completedHistory && $appliedSignals->onceApplied($decide) !== null) {
-                        // A signal that is received but not applied yet decides this race. The Server delivers it in the
-                        // next workflow task, so this one ends here and starts no member.
-                        return $this->result($commands, $context);
                     }
                 }
                 if ($suspended instanceof ParallelWorkflowCommand) {
@@ -952,7 +906,7 @@ final class Replayer
                             continue;
                         }
                         foreach ($openConditions as $condition) {
-                            if ($this->conditionHolds($condition['command'], $appliedSignals)) {
+                            if (self::conditionHolds($condition['command'], $messages)) {
                                 $commands[] = self::resolveConditionWait($condition['sequence']);
                                 break;
                             }
@@ -974,7 +928,7 @@ final class Replayer
                     }
                     $endedNow = false;
                     foreach ($openConditions as $offset => $condition) {
-                        if ($this->conditionHolds($condition['command'], $appliedSignals)) {
+                        if (self::conditionHolds($condition['command'], $messages)) {
                             $commands[] = self::resolveConditionWait($condition['sequence']);
                             $results[$offset] = true;
                             $endedNow = true;
@@ -982,7 +936,7 @@ final class Replayer
                             $pending = true;
                         }
                     }
-                    if ($pending || ($endedNow && $conditionsOnly)) {
+                    if ($pending) {
                         return $this->result($commands, $context);
                     }
 
@@ -1331,7 +1285,7 @@ final class Replayer
                     $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->localResult);
                     continue;
                 }
-                if ($suspended->type === 'open_condition_wait' && $this->conditionHolds($suspended, $appliedSignals)) {
+                if ($suspended->type === 'open_condition_wait' && self::conditionHolds($suspended, $messages)) {
                     $commands[] = self::resolveConditionWait($nextSequence - 1);
                     $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task, true);
                     continue;
@@ -1381,9 +1335,6 @@ final class Replayer
         if ($recordedContinueAsNew !== null) {
             throw new NonDeterministicWorkflow('Workflow replay finished without its recorded continue-as-new.',
                 $nextSequence, reason: 'continue_as_new_target_changed');
-        }
-        if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
-            return $encodingFailure;
         }
         $this->assertNoForgottenSteps($context, $history);
         $result = $execution->getReturn();
@@ -1468,10 +1419,10 @@ final class Replayer
         return $step === null ? $completedHistory : $step['shape'] !== $record->historyShape;
     }
 
-    /** Whether a condition is true with the signals that are applied so far. */
-    private function conditionHolds(WorkflowCommand $condition, AppliedSignals $appliedSignals): bool
+    /** Whether the condition of an open wait is true now. */
+    private static function conditionHolds(WorkflowCommand $condition, AppliedMessages $messages): bool
     {
-        return $appliedSignals->live($condition->conditionSatisfied(...));
+        return $messages->live($condition->conditionSatisfied(...));
     }
 
     /** @return array{type: string, sequence: int} */
@@ -1503,7 +1454,7 @@ final class Replayer
      * @param list<array<string, mixed>> $steps the recorded steps from here on
      * @return int|null its position in the race
      */
-    private function decidedMember(ParallelWorkflowCommand $race, array $steps, int $sequence, AppliedSignals $appliedSignals): ?int
+    private function decidedMember(ParallelWorkflowCommand $race, array $steps, int $sequence): ?int
     {
         if ($steps !== [] && EarlierConditionWaits::recordsGroup($race->leafDescriptors($sequence), $steps)) {
             return null;
@@ -1514,7 +1465,7 @@ final class Replayer
         foreach ($recorded === [] ? $members : $recorded as $index => $leaves) {
             $waiting = array_filter($leaves, fn (array $leaf): bool => $leaf['operation']->command->type !== 'open_condition_wait'
                 || (($leaf['operation']->command->attributes['timeout_seconds'] ?? null) !== 0
-                    && !$this->conditionHolds($leaf['operation']->command, $appliedSignals)));
+                    && !$leaf['operation']->command->conditionSatisfied()));
             if ($waiting === []) {
                 return $index;
             }
@@ -2028,31 +1979,29 @@ final class Replayer
     }
 
     /**
-     * sdk-php#704: the sequences of scope requests an update handler made.
-     * The Server records them in the update task's completion, ahead of its
-     * UpdateApplied or UpdateCompleted, so they share that event's
-     * workflow_task_id. The body never authors them: its sequence skips them.
+     * sdk-php#704: the sequences of scope requests an update handler made. A
+     * task records them ahead of the handler's answer, and what the workflow
+     * does after all answers. The body never authors them: its sequence skips
+     * them.
      *
      * @param list<array<string, mixed>> $history
      * @return array<int, true>
      */
     public static function updateScopeRequestSequences(array $history): array
     {
-        $updateTasks = [];
-        foreach ($history as $event) {
-            $taskId = $event['workflow_task_id'] ?? null;
-            if (in_array($event['event_type'] ?? $event['type'] ?? null, ['UpdateApplied', 'UpdateCompleted'], true)
-                && is_string($taskId) && $taskId !== '') {
-                $updateTasks[$taskId] = true;
-            }
-        }
         $sequences = [];
+        $requests = [];
         foreach ($history as $event) {
             $taskId = $event['workflow_task_id'] ?? null;
-            $sequence = is_array($event['payload'] ?? null) ? ($event['payload']['sequence'] ?? null) : null;
-            if (($event['event_type'] ?? $event['type'] ?? null) === 'ScopeCancellationRequested'
-                && is_string($taskId) && isset($updateTasks[$taskId]) && is_int($sequence)) {
-                $sequences[$sequence] = true;
+            $sequence = $event['payload']['sequence'] ?? null;
+            $type = $event['event_type'] ?? $event['type'] ?? null;
+            if (!is_string($taskId) || $taskId === '') {
+                continue;
+            }
+            if ($type === 'ScopeCancellationRequested' && is_int($sequence)) {
+                $requests[$taskId][$sequence] = true;
+            } elseif ($type === 'UpdateCompleted') {
+                $sequences += $requests[$taskId] ?? [];
             }
         }
 
@@ -2156,6 +2105,7 @@ final class Replayer
      *     timeout_seconds: ?int,
      *     parallel_path: list<array<string, mixed>>,
      *     resolution_order: int,
+     *     recorded_order?: int,
      *     open_sequence?: int,
      *     occurrence_id?: ?string,
      *     reopened_sequences?: array<int, true>,
@@ -2189,6 +2139,7 @@ final class Replayer
         $deliveryRanges = [];
         $upsertSequences = [];
         $fallbackSequence = 1_000_000;
+        $recordedOrders = [];
         foreach ($history as $resolutionOrder => $event) {
             $type = (string) ($event['event_type'] ?? $event['type'] ?? '');
             if ($type === SdkBehaviorFlags::ACTIVATION_EVENT) {
@@ -2209,6 +2160,9 @@ final class Replayer
             $key = (string) $sequence;
 
             $incomingShape = $this->historyEventShape($type, $payload);
+            if ($incomingShape !== null) {
+                $recordedOrders[$key] ??= $resolutionOrder;
+            }
             if (($steps[$key]['shape'] ?? null) === 'service_operation'
                 && $incomingShape !== null && $incomingShape !== 'service_operation') {
                 throw new NonDeterministicWorkflow('Service call collides with another durable command.', $sequence,
@@ -2808,14 +2762,17 @@ final class Replayer
                 $steps[$key]['child_identity'] = $identity;
             }
         }
+        foreach ($recordedOrders as $key => $order) {
+            if (isset($steps[$key])) {
+                $steps[$key]['recorded_order'] = $order;
+            }
+        }
         ksort($steps, SORT_NUMERIC);
-        // The applied-only signal marker is not an authored step (sdk-php#434).
         // An update handler's scope request is not authored by the body either
         // (sdk-php#704): the update's completion recorded it.
-        $updateRequests = self::updateScopeRequestSequences($history);
+        $unauthored = AppliedMessages::earlierMarkers($history) + self::updateScopeRequestSequences($history);
 
-        return array_values(array_filter($steps, static fn (array $step): bool => !AppliedSignals::isMarkerStep($step)
-            && !(($step['shape'] ?? null) === 'scope_cancellation' && isset($updateRequests[$step['sequence']]))));
+        return array_values(array_filter($steps, static fn (array $step): bool => !isset($unauthored[$step['sequence']])));
     }
 
     /**

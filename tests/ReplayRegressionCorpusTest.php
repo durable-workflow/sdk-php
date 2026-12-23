@@ -118,7 +118,7 @@ final class ReplayRegressionCorpusTest extends TestCase
                 'input' => [],
             ],
             'history' => [[
-                'event_type' => 'UpdateAccepted',
+                'event_type' => 'UpdateApplied',
                 'payload' => [
                     'update_id' => 'update-1',
                     'update_name' => 'golden.update',

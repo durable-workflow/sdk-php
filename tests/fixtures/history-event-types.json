@@ -39,7 +39,6 @@
     "WorkflowTimedOut",
     "WorkflowCompleted",
     "WorkflowFailed",
-    "MessageCursorAdvanced",
     "ScheduleTriggered",
     "ChildWorkflowAwaited",
     "ExternalSignalRequested",
@@ -67,6 +66,7 @@
     "ServiceOperationScheduled"
   ],
   "skipped": [
+    "MessageCursorAdvanced",
     "SelectionCandidateReady",
     "StartRejected",
     "UpdateRejected",

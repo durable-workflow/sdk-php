@@ -11,13 +11,9 @@
     "input": [],
     "task": {
       "workflow_id": "awaited-lost-condition",
-      "run_id": "01MAGQWSTG2RJ641XCFFJ6HRC3",
-      "resume_source_kind": "workflow_signal",
-      "resume_source_id": "01MAGQWWRY9ZFVA8583JHPC8WD",
-      "workflow_signal_id": "01MAGQWWRY9ZFVA8583JHPC8WD",
-      "condition_wait_resolution_clock_authoring": true
+      "run_id": "01MAGQWSTG2RJ641XCFFJ6HRC3"
     },
-    "recorded_by": "durable-workflow/server 3.75.0 history of a run that awaits a condition that lost its race, at the third signal: the condition holds, but only the newer wait was closed. The fingerprints of the predicates are left out"
+    "recorded_by": "durable-workflow/server 3.75.0 history of a run that awaits a condition that lost its race, at the third signal, which Server 3.77.0 applies when it hands out the task: the condition holds, but only the newer wait was closed. The fingerprints of the predicates are left out"
   },
   "history": [
     {
@@ -834,6 +830,34 @@
       },
       "recorded_at": "2026-12-23T06:02:28.536000Z",
       "workflow_task_id": "01MAGQWWS4WKS7BRR28WP4FJCE",
+      "workflow_command_id": null,
+      "namespace": "default"
+    },
+    {
+      "id": "01MAGQWWTA0000000000000001",
+      "sequence": 17,
+      "event_type": "SignalApplied",
+      "payload": {
+        "workflow_command_id": "01MAGQWWRY9ZFVA8583JHPC8WC",
+        "signal_id": "01MAGQWWRY9ZFVA8583JHPC8WD",
+        "signal_name": "go"
+      },
+      "recorded_at": "2026-12-23T06:02:28.536000Z",
+      "workflow_task_id": null,
+      "workflow_command_id": "01MAGQWWRY9ZFVA8583JHPC8WC",
+      "namespace": "default"
+    },
+    {
+      "id": "01MAGQWWTA0000000000000002",
+      "sequence": 18,
+      "event_type": "MessageCursorAdvanced",
+      "payload": {
+        "stream_key": "instance:awaited-lost-condition",
+        "previous_position": 2,
+        "new_position": 3
+      },
+      "recorded_at": "2026-12-23T06:02:28.536000Z",
+      "workflow_task_id": null,
       "workflow_command_id": null,
       "namespace": "default"
     }

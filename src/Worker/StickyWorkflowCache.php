@@ -15,7 +15,7 @@ final class StickyWorkflowCache
 {
     public const MAX_TTL_SECONDS = 3600;
 
-    /** @var array<string, array{history: list<array<string, mixed>>, expires_at: float, touched_at: float, context?: array<string, mixed>, delivered_signal?: list<string>}> */
+    /** @var array<string, array{history: list<array<string, mixed>>, expires_at: float, touched_at: float, context?: array<string, mixed>}> */
     private array $entries = [];
 
     /** @var array{hit: int, miss: int, eviction: int, forced_cold_replay: int} */
@@ -41,10 +41,8 @@ final class StickyWorkflowCache
 
     /**
      * @param list<array<string, mixed>> $durableHistory
-     * @param array<string, mixed> $task the workflow task this history was read for: the signal it
-     *        delivers is applied by its completion, which the next suffix shows
      */
-    public function remember(string $workflowId, string $runId, string $buildId, array $durableHistory, array $task = []): void
+    public function remember(string $workflowId, string $runId, string $buildId, array $durableHistory): void
     {
         $now = ($this->clock)();
         $key = self::key($workflowId, $runId, $buildId);
@@ -54,13 +52,6 @@ final class StickyWorkflowCache
             'expires_at' => $now + $this->ttlSeconds,
             'touched_at' => $now,
         ];
-        if (($task['resume_source_kind'] ?? null) === 'workflow_signal'
-            && ($delivered = self::signalKeys(['payload' => [
-                'signal_id' => $task['workflow_signal_id'] ?? $task['resume_source_id'] ?? null,
-                'workflow_command_id' => $task['workflow_command_id'] ?? null,
-            ]])) !== []) {
-            $this->entries[$key]['delivered_signal'] = $delivered;
-        }
         if ($context !== null) {
             $this->entries[$key]['context'] = $context;
         }
@@ -129,19 +120,10 @@ final class StickyWorkflowCache
             return null;
         }
 
-        $cached = self::withLateSignalSequences($entry, $runtimeHistory);
-        if ($cached === null) {
-            ++$this->metrics['miss'];
-            ++$this->metrics['forced_cold_replay'];
-            unset($this->entries[$key]);
-
-            return null;
-        }
-
         ++$this->metrics['hit'];
         $this->entries[$key]['touched_at'] = $now;
 
-        return array_merge($cached, $runtimeHistory);
+        return array_merge($entry['history'], $runtimeHistory);
     }
 
     /**
@@ -166,16 +148,13 @@ final class StickyWorkflowCache
         // An empty tail at the cached boundary (a completion that recorded no events) continues it.
         $empty = $events === [] && $lastSequence === $afterSequence;
         if ($cachedLast !== $afterSequence || !self::startsWithWorkflowStart($history)
-            || (!$empty && !self::continues($events, $afterSequence, $lastSequence))
-            || ($history = self::withLateSignalSequences($entry, $events)) === null) {
+            || (!$empty && !self::continues($events, $afterSequence, $lastSequence))) {
             unset($this->entries[$key]);
             ++$this->metrics['eviction'];
 
             return false;
         }
         $this->entries[$key]['history'] = array_merge($history, $events);
-        // The tail holds whatever the delivering task's completion recorded.
-        unset($this->entries[$key]['delivered_signal']);
         // The tail is the run's latest workflow task, so the entry lives as long as remember() keeps it.
         $this->entries[$key]['expires_at'] = $now + $this->ttlSeconds;
         $this->entries[$key]['touched_at'] = $now;
@@ -226,131 +205,6 @@ final class StickyWorkflowCache
             unset($this->entries[$key]);
             ++$this->metrics['eviction'];
         }
-    }
-
-    /**
-     * @internal Server #1878 (`docs/contracts/signal-received-late-sequence.md`): the history a
-     * worker reads adds `workflow_sequence` to a `SignalReceived` once the view holds the
-     * signal's application, but events after a cached prefix never resend the receipt. Fill in
-     * each cached receipt the new events apply, as a full read of the same history shows it:
-     *
-     * - the `SignalApplied` naming the signal gives its `sequence`, and a `SignalApplied`
-     *   without one gives none (the Server records none for that signal either);
-     * - otherwise a `ConditionWaitSatisfied` whose `workflow_signal_id` is the signal gives its
-     *   `sequence`. An all-group wake records one for each woken wait; the Server keeps the
-     *   latest wait's sequence, the highest.
-     *
-     * A present `workflow_sequence` never changes, and nothing else in a cached event does.
-     *
-     * @param list<array<string, mixed>> $cached
-     * @param list<array<string, mixed>> $events the events that continue $cached
-     * @return list<array<string, mixed>>
-     */
-    public static function withAppliedSignalSequences(array $cached, array $events): array
-    {
-        $applied = [];
-        $consumed = [];
-        foreach ($events as $event) {
-            $type = self::kind($event);
-            $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
-            $sequence = $payload['sequence'] ?? null;
-            $sequence = is_int($sequence) && $sequence > 0 ? $sequence : null;
-            if ($type === 'SignalApplied') {
-                foreach (self::signalKeys($event) as $signalKey) {
-                    $applied[$signalKey] = $sequence;
-                }
-            } elseif ($type === 'ConditionWaitSatisfied' && $sequence !== null
-                && ($signalId = self::identity($payload['workflow_signal_id'] ?? null)) !== null) {
-                $consumed[$signalId] = max($sequence, $consumed[$signalId] ?? 0);
-            }
-        }
-        if ($applied === [] && $consumed === []) {
-            return $cached;
-        }
-        foreach ($cached as $index => $event) {
-            if (self::kind($event) !== 'SignalReceived' || !is_array($event['payload'] ?? null)
-                || ($event['payload']['workflow_sequence'] ?? null) !== null) {
-                continue;
-            }
-            $sequence = null;
-            $keys = self::signalKeys($event);
-            $applying = array_values(array_intersect($keys, array_keys($applied)));
-            if ($applying !== []) {
-                $sequence = $applied[$applying[0]];
-            } elseif (isset($keys[0]) && str_starts_with($keys[0], 'signal:')) {
-                $sequence = $consumed[substr($keys[0], 7)] ?? null;
-            }
-            if ($sequence !== null) {
-                $cached[$index]['payload']['workflow_sequence'] = $sequence;
-            }
-        }
-
-        return $cached;
-    }
-
-    /**
-     * Bring cached receipts up to date for events that continue them, or null when they cannot
-     * be. Applying a signal always advances the run's message cursor (`MessageCursorAdvanced`),
-     * but it records no event naming the signal when a condition wait keeps its input order or
-     * awaits its resolution clock's confirmation. A full read can then show the receipt of the
-     * signal the cached task delivered with a `workflow_sequence` these events cannot supply,
-     * so that receipt needs authoritative history.
-     *
-     * @param array{history: list<array<string, mixed>>, delivered_signal?: list<string>} $entry
-     * @param list<array<string, mixed>> $events
-     * @return list<array<string, mixed>>|null
-     */
-    private static function withLateSignalSequences(array $entry, array $events): ?array
-    {
-        $cached = self::withAppliedSignalSequences($entry['history'], $events);
-        $delivered = $entry['delivered_signal'] ?? [];
-        if ($delivered === [] || !in_array('MessageCursorAdvanced', array_map(self::kind(...), $events), true)) {
-            return $cached;
-        }
-        foreach ([...$cached, ...$events] as $event) {
-            if (self::kind($event) === 'SignalApplied' && array_intersect(self::signalKeys($event), $delivered) !== []) {
-                return $cached;
-            }
-        }
-        foreach ($cached as $event) {
-            if (self::kind($event) === 'SignalReceived' && array_intersect(self::signalKeys($event), $delivered) !== []
-                && (!is_array($event['payload'] ?? null) || ($event['payload']['workflow_sequence'] ?? null) === null)) {
-                return null;
-            }
-        }
-
-        return $cached;
-    }
-
-    /** @param array<string, mixed> $event */
-    private static function kind(array $event): mixed
-    {
-        return $event['event_type'] ?? $event['type'] ?? null;
-    }
-
-    /**
-     * A signal event's identities: its signal ID first, then its command ID.
-     *
-     * @param array<string, mixed> $event
-     * @return list<string>
-     */
-    private static function signalKeys(array $event): array
-    {
-        $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
-        $keys = [];
-        if (($signalId = self::identity($payload['signal_id'] ?? null)) !== null) {
-            $keys[] = 'signal:'.$signalId;
-        }
-        if (($commandId = self::identity($payload['workflow_command_id'] ?? $event['workflow_command_id'] ?? null)) !== null) {
-            $keys[] = 'command:'.$commandId;
-        }
-
-        return $keys;
-    }
-
-    private static function identity(mixed $value): ?string
-    {
-        return (is_string($value) && $value !== '') || is_int($value) ? (string) $value : null;
     }
 
     /** @param list<array<string, mixed>> $suffix */

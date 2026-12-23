@@ -1,0 +1,193 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DurableWorkflow\Worker;
+
+use Closure;
+
+/**
+ * @internal The signals and updates that workflow code sees.
+ *
+ * When the Server hands out a workflow task, it records `SignalApplied` and `UpdateApplied` for everything that
+ * arrived before, in the order in which it arrived. The workflow sees a message from there on. So a read shows the
+ * messages that history applies before the workflow's next recorded step, and all of them once no recorded step
+ * follows. It shows the same ones each time the workflow is replayed.
+ *
+ * Until Server 3.78.0, this class also reads what 3.76.0 recorded:
+ *
+ * - A signal that ended a condition's wait has no `SignalApplied`. The end of the wait names it.
+ *   Without that, the `workflow_sequence` of its `SignalReceived` shows that it was applied.
+ * - An update was visible from its `UpdateAccepted` on, which has an `ordering_state` there.
+ * - PHP SDK 3.69 recorded a version marker the first time a read left out an unapplied signal. The workflow doesn't
+ *   author it.
+ */
+final class AppliedMessages
+{
+    private const EARLIER_MARKER = 'durable-workflow.sdk-php.signals-applied-only';
+
+    /** @var (Closure(): ?int)|null the history position of the next recorded step, null if none follows */
+    private ?Closure $nextStep = null;
+
+    private bool $live = false;
+
+    /**
+     * @param array<string, array<int, array<string, mixed>>> $signals each name's `SignalReceived` events by the
+     *     history position of their application
+     * @param array<string, array<int, array<string, mixed>>> $updates each name's `UpdateAccepted` events, the same way
+     */
+    private function __construct(private readonly array $signals, private readonly array $updates)
+    {
+    }
+
+    /** @param list<array<string, mixed>> $history */
+    public static function fromHistory(array $history): self
+    {
+        $received = $signals = $accepted = $updates = $seen = [];
+        foreach ($history as $position => $event) {
+            $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
+            $signalId = (string) ($payload['signal_id'] ?? $payload['workflow_signal_id'] ?? '');
+            switch ($event['event_type'] ?? $event['type'] ?? null) {
+                case 'SignalReceived':
+                    if ($signalId === '') {
+                        $signals[$position] = $event;
+                    } else {
+                        $received[$signalId] = $event;
+                    }
+                    break;
+                case 'SignalApplied':
+                case 'ConditionWaitSatisfied':
+                    if (isset($received[$signalId])) {
+                        $signals[$position] = $received[$signalId];
+                        unset($received[$signalId]);
+                    }
+                    break;
+                case 'UpdateAccepted':
+                    $updateId = (string) ($payload['update_id'] ?? '');
+                    $accepted[$updateId] = $event;
+                    if (isset($payload['ordering_state'])) {
+                        $updates[$position] = $event;
+                        $seen[$updateId] = true;
+                    }
+                    break;
+                case 'UpdateApplied':
+                    $updateId = (string) ($payload['update_id'] ?? '');
+                    if (!isset($seen[$updateId])) {
+                        $updates[$position] = $accepted[$updateId] ?? $event;
+                        $seen[$updateId] = true;
+                    }
+            }
+        }
+
+        foreach ($history as $position => $event) {
+            // 3.76.0: the end of an ordered condition wait doesn't name its signal.
+            if (($event['payload']['workflow_sequence'] ?? null) !== null && isset($received[$event['payload']['signal_id'] ?? ''])) {
+                $signals[$position] = $event;
+            }
+        }
+
+        return new self(self::byName($signals, 'signal_name'), self::byName($updates, 'update_name'));
+    }
+
+    /** @param Closure(): ?int $nextStep the history position of the next recorded step, null if none follows */
+    public function bind(Closure $nextStep): void
+    {
+        $this->nextStep = $nextStep;
+    }
+
+    /**
+     * Evaluate the condition of a wait that is still open. It sees every applied message.
+     *
+     * @template T
+     * @param Closure(): T $evaluation
+     * @return T
+     */
+    public function live(Closure $evaluation): mixed
+    {
+        $this->live = true;
+        try {
+            return $evaluation();
+        } finally {
+            $this->live = false;
+        }
+    }
+
+    /** @return list<array<string, mixed>> the `SignalReceived` events */
+    public function signals(string $name): array
+    {
+        return $this->visible($this->signals[$name] ?? []);
+    }
+
+    /** @return list<array<string, mixed>> the `UpdateAccepted` events */
+    public function updates(string $name): array
+    {
+        return $this->visible($this->updates[$name] ?? []);
+    }
+
+    /**
+     * The updates that this task has to answer, in the order in which they were applied.
+     *
+     * @param list<array<string, mixed>> $history
+     * @return list<array<string, mixed>> the payloads of their `UpdateApplied`
+     */
+    public static function unanswered(array $history): array
+    {
+        $open = [];
+        foreach ($history as $event) {
+            $type = $event['event_type'] ?? $event['type'] ?? null;
+            if ($type === 'UpdateApplied') {
+                $open[$event['payload']['update_id']] = $event['payload'];
+            } elseif ($type === 'UpdateCompleted') {
+                unset($open[$event['payload']['update_id'] ?? '']);
+            }
+        }
+
+        return array_values($open);
+    }
+
+    /**
+     * The sequences of the version marker that PHP SDK 3.69 recorded.
+     *
+     * @param list<array<string, mixed>> $history
+     * @return array<int, true>
+     */
+    public static function earlierMarkers(array $history): array
+    {
+        $sequences = [];
+        foreach ($history as $event) {
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'VersionMarkerRecorded'
+                && ($event['payload']['change_id'] ?? null) === self::EARLIER_MARKER) {
+                $sequences[$event['payload']['sequence']] = true;
+            }
+        }
+
+        return $sequences;
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $messages
+     * @return list<array<string, mixed>>
+     */
+    private function visible(array $messages): array
+    {
+        $end = $this->live || $this->nextStep === null ? null : ($this->nextStep)();
+
+        return array_values($end === null ? $messages
+            : array_filter($messages, static fn (int $position): bool => $position < $end, ARRAY_FILTER_USE_KEY));
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $events
+     * @return array<string, array<int, array<string, mixed>>>
+     */
+    private static function byName(array $events, string $field): array
+    {
+        ksort($events);
+        $named = [];
+        foreach ($events as $position => $event) {
+            $named[(string) ($event['payload'][$field] ?? '')][$position] = $event;
+        }
+
+        return $named;
+    }
+}

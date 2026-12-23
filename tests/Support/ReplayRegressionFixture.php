@@ -569,17 +569,6 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
-        if ($workflowType === StickySignalSequenceScenario::WORKFLOW_TYPE) {
-            $observed = StickySignalSequenceScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');
-            self::assertMatches($fixture['expected'], $observed['commands'][0] + [
-                'cold_replay_matches' => $observed['commands'] === $observed['cold_commands'],
-                'authoritative_fetches' => $observed['authoritative_fetches'],
-            ], $identity.'.expected');
-
-            return $observed['commands'];
-        }
-
         if (in_array($workflowType, ['golden.local-activity-exact-retry-type','golden.local-activity-argument-mismatch',
             'golden.local-activity-default-start-to-close'], true)) {
             $commands = self::executeLocalActivityFailure($workflowType);
@@ -1357,8 +1346,8 @@ final class ReplayRegressionFixture
         }
         $accepted = array_values(array_filter($history, static fn (array $event): bool =>
             ($event['event_type'] ?? null) === 'UpdateAccepted' && ($event['payload']['update_name'] ?? null) === 'record'))[0];
-        [$claim] = $run(null, ['workflow_update_id' => 'record-1', 'update_name' => 'record',
-            'history_events' => array_slice($history, 0, (int) $accepted['sequence'])]);
+        [$claim] = $run(null, ['history_events' => [
+            ...array_slice($history, 0, (int) $accepted['sequence']), ['event_type' => 'UpdateApplied'] + $accepted]]);
         if (!str_ends_with($claim['uri'], '/worker/workflow-tasks/claim/complete')) {
             throw new RuntimeException('The claimed update was not settled on its workflow task.');
         }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Worker\Interceptor;
 
+use DurableWorkflow\Worker\AppliedMessages;
 use DurableWorkflow\Worker\WorkflowReplayState;
 
 /** Immutable context passed to workflow-task interceptor hooks. */
@@ -30,6 +31,7 @@ final class WorkflowTaskInterceptorContext
      *                        committed prefix before reaching new execution. The commands
      *                        this task submits are still new; a retried task attempt
      *                        (`workflowTaskAttempt > 1`) can repeat them.
+     * @param list<string> $updateIds the updates that this task answers
      * @param bool $observabilitySupported whether the connected Server accepts worker
      *                                     observability context for this task
      */
@@ -45,7 +47,7 @@ final class WorkflowTaskInterceptorContext
         public readonly int $workflowTaskAttempt,
         public readonly int $historyLength,
         public readonly bool $replaying,
-        public readonly ?string $updateId = null,
+        public readonly array $updateIds = [],
         public readonly bool $observabilitySupported = false,
     ) {
     }
@@ -69,8 +71,6 @@ final class WorkflowTaskInterceptorContext
      */
     public static function forTask(string $workerId, string $taskQueue, ?string $namespace, array $task, array $history, bool $observabilitySupported = false): self
     {
-        $updateId = isset($task['workflow_update_id']) ? (string) $task['workflow_update_id'] : null;
-
         return new self(
             $workerId,
             $taskQueue,
@@ -83,7 +83,7 @@ final class WorkflowTaskInterceptorContext
             (int) ($task['workflow_task_attempt'] ?? 1),
             count($history),
             self::replaysCommittedPrefix($history),
-            $updateId === '' ? null : $updateId,
+            array_map(static fn (array $update): string => (string) $update['update_id'], AppliedMessages::unanswered($history)),
             $observabilitySupported,
         );
     }

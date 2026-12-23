@@ -161,7 +161,7 @@ final class WorkerTaskFaultTest extends TestCase
     /** @return iterable<string, array{string, bool}> */
     public static function releasedRefusals(): iterable
     {
-        foreach (['update_queued_behind_wake', 'signal_queued_behind_selection'] as $reason) {
+        foreach (['condition_wait_ended'] as $reason) {
             yield "{$reason}, complete_update" => [$reason, false];
             yield "{$reason}, fail_update" => [$reason, true];
         }
@@ -170,7 +170,8 @@ final class WorkerTaskFaultTest extends TestCase
     #[DataProvider('releasedRefusals')]
     public function testATaskTheServerTookBackIsDroppedWithoutAFailure(string $reason, bool $handlerFails): void
     {
-        $this->tasks['workflow'] = [self::workflow('faulty') + ['workflow_update_id' => 'u1', 'update_name' => $handlerFails ? 'broken' : 'release']];
+        $this->tasks['workflow'] = [['history_events' => [['event_type' => 'UpdateApplied', 'payload' => ['update_id' => 'u1',
+            'update_name' => $handlerFails ? 'broken' : 'release']]]] + self::workflow('faulty')];
         $this->answers['/workflow-tasks/faulty/complete'] = self::refusal(409, $reason, ['task_id' => 'faulty',
             'workflow_task_attempt' => 1, 'recorded' => false, 'run_id' => 'run-faulty', 'task_status' => 'ready', 'resolved_sequence' => 9]);
         $this->runBesideAHealthyWorkflow();

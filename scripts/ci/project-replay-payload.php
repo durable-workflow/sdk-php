@@ -107,7 +107,7 @@ function consumeReplayPayload(string $operation, mixed $value, AvroPayloadCodec 
             '',
             '',
             [[
-                'event_type' => 'UpdateAccepted',
+                'event_type' => 'UpdateApplied',
                 'payload' => [
                     'update_name' => 'projection',
                     'arguments' => $value,

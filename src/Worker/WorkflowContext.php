@@ -269,6 +269,14 @@ final class WorkflowContext
     /** @var array<int, array{DeferredWorkflowOperation, array{function?: string, file?: string, line?: int}}> */
     private array $unusedSteps = [];
 
+    private readonly AppliedMessages $messages;
+
+    /** How many of the visible message-stream signals are read. */
+    private int $messageStreamSignals = 0;
+
+    /** @var array<string, array<string, true>> the positions and IDs of each stream's read messages */
+    private array $messageStreamSeen = [];
+
     /** @var array<string, list<MessageStreamMessage>> */
     private array $messageStreamMessages = [];
 
@@ -312,7 +320,7 @@ final class WorkflowContext
         private bool $hasAuthoredCancellationScopes = false,
         private readonly bool $allowScopedPreparedLocalActivities = false,
         private readonly ?BusinessReplayClock $businessReplayClock = null,
-        private readonly ?AppliedSignals $appliedSignals = null,
+        ?AppliedMessages $messages = null,
         private readonly bool $allowContinueAsNewTargetBuild = false,
         private readonly ?PayloadProtection $payloadProtection = null,
         private readonly string $payloadNamespace = 'default',
@@ -320,7 +328,7 @@ final class WorkflowContext
         private readonly ?HistoryBudget $taskHistoryBudget = null,
     ) {
         $this->execution = $execution;
-        $this->loadMessageStreamMessages();
+        $this->messages = $messages ?? AppliedMessages::fromHistory($history);
     }
 
     /**
@@ -416,11 +424,15 @@ final class WorkflowContext
 
     public function hasPendingMessageStreamMessages(string $name): bool
     {
+        $this->readMessageStreams();
+
         return ($this->messageStreamMessages[$name] ?? []) !== [];
     }
 
     public function messageStreamCursor(string $name): int
     {
+        $this->readMessageStreams();
+
         return $this->messageStreamCursors[$name] ?? 0;
     }
 
@@ -432,6 +444,7 @@ final class WorkflowContext
     /** @return list<MessageStreamMessage> */
     public function consumeMessageStreamMessages(string $name, int $maxItems): array
     {
+        $this->readMessageStreams();
         $queue = $this->messageStreamMessages[$name] ?? [];
         $batch = array_slice($queue, 0, $maxItems);
         $this->messageStreamMessages[$name] = array_slice($queue, count($batch));
@@ -448,6 +461,7 @@ final class WorkflowContext
     /** @return list<array{stream_name: string, through_position: int}> */
     public function messageStreamCursorAcknowledgements(): array
     {
+        $this->readMessageStreams();
         ksort($this->messageStreamCursors);
 
         return array_map(
@@ -1283,17 +1297,13 @@ final class WorkflowContext
     }
 
     /**
-     * The arguments of each signal with this name applied to the run, in the
-     * order the Server received them.
+     * The arguments of each applied signal with this name, in the order in
+     * which the Server applied them.
      *
-     * A signal the Server has received but not yet applied is not included:
-     * the Server applies signals in message order with updates, when the
-     * workflow task that delivers the signal completes, and can still reject
-     * one it has not applied (sdk-php#434). The signal the current workflow
-     * task delivers is included. Runs recorded before this rule keep their
-     * earlier view: the first live call that hides a received signal records
-     * the version marker `durable-workflow.sdk-php.signals-applied-only`
-     * (see {@see AppliedSignals}).
+     * The Server applies a signal when it hands out a workflow task. A read
+     * shows the signals applied before the workflow's next recorded step, so
+     * it returns the same ones each time the workflow is replayed. A signal
+     * that arrives while a worker runs a task is applied for the next one.
      *
      * Pass $kind to declare the first argument's value kind, or a map of field
      * name to kind for a first argument that is a record. A recorded signal
@@ -1307,44 +1317,34 @@ final class WorkflowContext
      */
     public function signals(string $signalName, ActivityResultKind|array|null $kind = null): array
     {
-        return $this->receivedSignals($signalName, $this->appliedSignals, self::argumentBinding($kind));
+        return $this->signalArguments($this->messages->signals($signalName), self::argumentBinding($kind));
     }
 
     /**
+     * @param list<array<string, mixed>> $received
      * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
      * @return list<list<mixed>>
      */
-    private function receivedSignals(string $signalName, ?AppliedSignals $applied, ActivityResultKind|array|null $kind = null): array
+    private function signalArguments(array $received, ActivityResultKind|array|null $kind = null): array
     {
-        $received = [];
-        $sequences = [];
-        foreach ($this->history as $order => $event) {
-            $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
-            if (($event['event_type'] ?? $event['type'] ?? null) === 'SignalReceived'
-                && ($payload['signal_name'] ?? null) === $signalName) {
-                $received[$order] = $payload;
-                $sequences[$order] = is_int($event['sequence'] ?? null) ? $event['sequence'] : null;
-            }
-        }
-        if ($applied !== null) {
-            $received = array_intersect_key($received, $applied->select(array_map(
-                static fn (array $payload): array => ['event_type' => 'SignalReceived', 'payload' => $payload], $received)));
-        }
         $signals = [];
-        foreach ($received as $order => $payload) {
-            $raw = $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null;
-            $signals[] = $this->committedArguments($raw, 'signal_input', 'SignalReceived', $sequences[$order] ?? null, $kind);
+        foreach ($received as $event) {
+            $payload = $event['payload'] ?? [];
+            $signals[] = $this->committedArguments($payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null,
+                'signal_input', 'SignalReceived', is_int($event['sequence'] ?? null) ? $event['sequence'] : null, $kind);
         }
 
         return $signals;
     }
 
     /**
-     * The arguments of each committed update with this name, in history order.
+     * The arguments of each applied update with this name, in the order in
+     * which the Server applied them. It shows the same ones on each replay,
+     * like {@see self::signals()}.
      *
-     * $kind declares the expected value as in {@see self::signals()}. A
-     * committed update whose value does not match faults the workflow task at
-     * its `UpdateAccepted` sequence with `payload_type_mismatch`.
+     * $kind declares the expected value as in {@see self::signals()}. An
+     * update whose value does not match faults the workflow task at its
+     * `UpdateAccepted` sequence with `payload_type_mismatch`.
      *
      * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
      * @return list<list<mixed>>
@@ -1352,33 +1352,10 @@ final class WorkflowContext
     public function updates(string $updateName, ActivityResultKind|array|null $kind = null): array
     {
         $kind = self::argumentBinding($kind);
-        $updates = [];
-        $seen = [];
-        foreach ($this->history as $event) {
-            if (!in_array($event['event_type'] ?? $event['type'] ?? null, ['UpdateAccepted', 'UpdateApplied'], true)) {
-                continue;
-            }
-            $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
-            if (($payload['update_name'] ?? null) !== $updateName || !isset($payload['arguments'])) {
-                continue;
-            }
-            $updateId = isset($payload['update_id']) ? (string) $payload['update_id'] : '';
-            if ($updateId !== '' && isset($seen[$updateId])) {
-                continue;
-            }
-            if ($updateId !== '') {
-                $seen[$updateId] = true;
-            }
-            $updates[] = $this->committedArguments(
-                $payload['arguments'],
-                'update_input',
-                (string) ($event['event_type'] ?? $event['type']),
-                is_int($event['sequence'] ?? null) ? $event['sequence'] : null,
-                $kind,
-            );
-        }
 
-        return $updates;
+        return array_map(fn (array $event): array => $this->committedArguments($event['payload']['arguments'] ?? null, 'update_input',
+            (string) ($event['event_type'] ?? $event['type']), is_int($event['sequence'] ?? null) ? $event['sequence'] : null, $kind),
+            $this->messages->updates($updateName));
     }
 
     /**
@@ -1475,12 +1452,12 @@ final class WorkflowContext
         return $this->historyPayloadFault;
     }
 
-    private function loadMessageStreamMessages(): void
+    /** Read the message-stream signals that became visible since the last read. */
+    private function readMessageStreams(): void
     {
-        $seenPositions = [];
-        $seenMessageIds = [];
-        // Message streams keep their own cursor over every received message.
-        foreach ($this->receivedSignals(self::MESSAGE_STREAM_SIGNAL, null) as $arguments) {
+        $signals = array_slice($this->messages->signals(self::MESSAGE_STREAM_SIGNAL), $this->messageStreamSignals);
+        $this->messageStreamSignals += count($signals);
+        foreach ($this->signalArguments($signals) as $arguments) {
             if (count($arguments) !== 1 || !is_array($arguments[0])) {
                 continue;
             }
@@ -1522,14 +1499,12 @@ final class WorkflowContext
             if (!is_array($values) || !array_is_list($values)) {
                 continue;
             }
-            if ($position <= ($this->messageStreamCursors[$streamName] ?? 0)) {
+            if ($position <= ($this->messageStreamCursors[$streamName] ?? 0)
+                || isset($this->messageStreamSeen[$streamName]["position:{$position}"])
+                || isset($this->messageStreamSeen[$streamName]["id:{$messageId}"])) {
                 continue;
             }
-            if (isset($seenPositions[$streamName][$position]) || isset($seenMessageIds[$streamName][$messageId])) {
-                continue;
-            }
-            $seenPositions[$streamName][$position] = true;
-            $seenMessageIds[$streamName][$messageId] = true;
+            $this->messageStreamSeen[$streamName]["position:{$position}"] = $this->messageStreamSeen[$streamName]["id:{$messageId}"] = true;
             $this->messageStreamMessages[$streamName][] = new MessageStreamMessage(
                 $streamName,
                 $messageId,

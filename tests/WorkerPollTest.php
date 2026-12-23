@@ -674,9 +674,8 @@ final class WorkerPollTest extends TestCase
                         'run_id' => 'run-1',
                         'workflow_type' => 'counter',
                         'payload_codec' => 'avro',
-                        'workflow_update_id' => 'update-1',
                         'history_events' => [[
-                            'event_type' => 'UpdateAccepted',
+                            'event_type' => 'UpdateApplied',
                             'payload' => [
                                 'update_id' => 'update-1',
                                 'update_name' => 'increment',
