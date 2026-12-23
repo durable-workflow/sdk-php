@@ -97,11 +97,6 @@ replay with `NonDeterministicWorkflow` reason `external_signal_mismatch`. The
 call cannot run inside `all()`, `parallel()` or `select()` groups and is not a
 cancellation-scope member.
 
-This needs a runtime that advertises `signal_external_workflow`: native Server
-3.15.0 or later. PHP Server 2.x does not. Without it, the worker abandons the
-task with `signal_external_workflow_unavailable` before it submits anything, so
-nothing is signalled.
-
 Use [inbound Message Streams](/build/message-streams/) instead when one workflow
 instance needs repeated ordered input with stable message identities and a
 replay-safe consumption cursor.

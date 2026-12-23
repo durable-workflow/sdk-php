@@ -168,30 +168,14 @@ final class ChildWorkflowHandleTest extends TestCase
         (new Replayer($this->codec))->replay($workflow, [], [], 'php-workers');
     }
 
-    public function testTheWorkerSubmitsAStartedChildOnlyWhenTheRuntimeAdvertisesTheTurn(): void
+    public function testTheWorkerSubmitsAStartedChildWithAndWithoutItsOwnId(): void
     {
-        [$commands, $failure] = $this->submittedChildStart(['child_workflow_start_turn' => false]);
-        self::assertNull($commands);
-        self::assertStringContainsString('child_workflow_start_turn_unavailable', (string) $failure);
-
-        [$commands, $failure] = $this->submittedChildStart(['child_workflow_start_turn' => true]);
+        [$commands, $failure] = $this->submittedChildStart();
         self::assertNull($failure);
         self::assertSame('started', $commands[0]['await'] ?? null);
         self::assertArrayNotHasKey('workflow_id', $commands[0]);
-    }
 
-    public function testTheWorkerSubmitsAnExplicitIdOnlyToARuntimeWithTheCapability(): void
-    {
-        $capabilities = ['child_workflow_start_turn' => true];
-        $options = ['workflow_id' => 'billing:acct-1'];
-        [$commands, $failure] = $this->submittedChildStart($capabilities, $options);
-        self::assertNull($commands);
-        self::assertStringContainsString('child_workflow_explicit_id_unavailable', (string) $failure);
-
-        [$commands, $failure] = $this->submittedChildStart(
-            [...$capabilities, 'child_workflow_explicit_id' => true],
-            $options,
-        );
+        [$commands, $failure] = $this->submittedChildStart(['workflow_id' => 'billing:acct-1']);
         self::assertNull($failure);
         self::assertSame('billing:acct-1', $commands[0]['workflow_id'] ?? null);
     }
@@ -253,20 +237,18 @@ final class ChildWorkflowHandleTest extends TestCase
     }
 
     /**
-     * @param array<string, bool> $capabilities
      * @param array<string, mixed> $options
      * @return array{null|list<array<string, mixed>>, null|string}
      */
-    private function submittedChildStart(array $capabilities, array $options = []): array
+    private function submittedChildStart(array $options = []): array
     {
         $commands = null;
         $failure = null;
         $transport = new FakeTransport(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
-        ) use ($capabilities, &$commands, &$failure): array {
+        ) use (&$commands, &$failure): array {
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
-                return ['server_capabilities' => $capabilities,
-                    'poll_status' => 'leased', 'task' => ['task_id' => 'parent-task', 'workflow_task_attempt' => 1,
+                return ['poll_status' => 'leased', 'task' => ['task_id' => 'parent-task', 'workflow_task_attempt' => 1,
                         'lease_owner' => 'worker-1', 'workflow_id' => 'parent', 'run_id' => 'parent-run',
                         'workflow_type' => 'billing.parent', 'payload_codec' => 'avro', 'history_events' => []]];
             }

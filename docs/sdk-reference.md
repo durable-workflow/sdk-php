@@ -1236,12 +1236,6 @@ records the outcome, and the call returns an `ExternalSignalResult` whose
 with a `reason`. A failed outcome is a returned value, not an exception. Replay
 returns the recorded result without sending the signal again, and a changed
 target, run, name or arguments fails replay with `external_signal_mismatch`.
-The worker refuses the command with `signal_external_workflow_unavailable`
-before submitting it when the runtime does not advertise
-`signal_external_workflow`; native Server 3.15.0 and later advertise it.
-`Client::signalWithStart()` likewise needs native Server 3.15.0 or later,
-which advertises `signal_with_start`, and throws `ServerCapabilityUnavailable`
-before sending anything on an older Server.
 
 The PHP SDK does not expose update-validator authoring. Worker registration
 therefore declares an empty `update_validators` list for every workflow type;

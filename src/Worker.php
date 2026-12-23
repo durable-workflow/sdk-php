@@ -272,20 +272,12 @@ final class Worker
     private ?array $claimBeingRead = null;
     /** @var array<string, WorkerSessionOptions> */
     private array $activeWorkerSessions = [];
-    /** @var array<string, mixed>|null */
-    private ?array $workflowMemoCapability = null;
-    private bool $serviceOperationsSupported = false;
-    private bool $childStartTurnSupported = false;
-
-    private bool $childWorkflowIdSupported = false;
-    private bool $signalExternalWorkflowSupported = false;
     /** @var (\Closure(string, string, int, list<array<string, mixed>>): void)|null */
     private ?\Closure $deliveredWorkflowHistoryObserver = null;
     private bool $queryTaskAuthoritySupported = false;
     private ?QueryTaskAuthority $queryTaskAuthority = null;
     private bool $activityLeaseRenewalSupported = false;
     private bool $stickyHistorySuffixSupported = false;
-    private bool $selectionChildAwaitAdvertised = false;
     private ?int $localActivityFailureDetailsMaxBytes = null;
     private ?ActivityLeaseProcess $activityLeaseProcess = null;
     private ?ActivityLeaseProcess $activityLeaseHelper = null;
@@ -1921,21 +1913,8 @@ final class Worker
     /** @param array<string, mixed> $response */
     private function rememberWorkflowPollCapabilities(array $response): void
     {
-        $this->rememberWorkflowMemoCapability($response);
-        $capabilities = $response['server_capabilities'] ?? null;
-        $this->localActivityFailureDetailsMaxBytes = LocalActivityFailureDetails::limit($capabilities);
+        $this->localActivityFailureDetailsMaxBytes = LocalActivityFailureDetails::limit($response['server_capabilities'] ?? null);
         $this->rememberCarriedPollCapabilities($response);
-        $supportedCommands = is_array($capabilities) ? ($capabilities['supported_workflow_task_commands'] ?? null) : null;
-        $this->serviceOperationsSupported = is_array($supportedCommands)
-            && in_array('start_service_operation', $supportedCommands, true);
-        $this->childStartTurnSupported = is_array($capabilities)
-            && ($capabilities['child_workflow_start_turn'] ?? null) === true;
-        $this->childWorkflowIdSupported = is_array($capabilities)
-            && ($capabilities['child_workflow_explicit_id'] ?? null) === true;
-        $this->selectionChildAwaitAdvertised = is_array($capabilities)
-            && ($capabilities['selection_child_await'] ?? null) === true;
-        $this->signalExternalWorkflowSupported = is_array($capabilities)
-            && ($capabilities['signal_external_workflow'] ?? null) === true;
     }
 
     /** @param array<string, mixed> $response */
@@ -3133,7 +3112,7 @@ final class Worker
                         $commands = $replay->commands;
                         $messageStreamCursors = $replay->messageStreamCursors;
                         $messageStreamWaits = $replay->messageStreamWaits;
-                        $selectionChildAwait = $this->selectionChildAwaitAdvertised ? $replay->selectionChildAwait : null;
+                        $selectionChildAwait = $replay->selectionChildAwait;
                         if ($replay->terminalFailure instanceof ServerException
                             && $replay->terminalFailure->isStorageAdmissionFailure()) {
                             throw $replay->terminalFailure;
@@ -3168,11 +3147,6 @@ final class Worker
             $this->completionPipeline?->join();
             $this->assertPipelineAuthority();
             $commands = $this->client->sealWorkflowCommands($commands);
-            $this->assertWorkflowMemoUpdatesAvailable($commands);
-            $this->assertServiceOperationsAvailable($commands);
-            $this->assertChildStartTurnAvailable($commands);
-            $this->assertChildWorkflowIdsAvailable($commands);
-            $this->assertSignalExternalWorkflowAvailable($commands);
             $this->assertCancellationScopeCommandsAvailable($commands);
             $this->assertCancellationPoliciesAvailable($commands);
             $stickyClaim = $this->stickyCacheClaim($task);
@@ -4661,7 +4635,6 @@ final class Worker
                 return $this->checkpointPreparedLocalPrefix($task, $replay->commands, $group->baseSequence);
             }
             if (!$group->committed) {
-                $this->assertChildWorkflowIdsAvailable($group->commands);
                 $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $group->baseSequence, $group->commands);
                 $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint-group', [
                     'checkpoint_id' => $checkpointId, 'start_sequence' => $group->baseSequence, 'commands' => $group->commands,
@@ -4736,7 +4709,6 @@ final class Worker
         bool $scopePrefix = false,
         ?RequestBudget $budget = null,
     ): array {
-        $this->assertWorkflowMemoUpdatesAvailable($commands);
         foreach ($commands as $command) {
             if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
                 'open_condition_wait', 'resolve_condition_wait'], true)) {
@@ -4746,7 +4718,6 @@ final class Worker
         $taskId = (string) $task['task_id'];
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
-        $this->assertChildWorkflowIdsAvailable($commands);
         // The end of a condition's wait takes no sequence of its own.
         $start = $nextSequence - count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $commands);
@@ -4980,106 +4951,6 @@ final class Worker
         if (($response['delivered'] ?? null) === false) {
             // Client validation requires an explicit acknowledgement of claim release.
             throw new WorkflowClaimDeferred('Server released this claim until cancellation acknowledgments resolve.');
-        }
-    }
-
-    /** @param array<string, mixed> $poll */
-    private function rememberWorkflowMemoCapability(array $poll): void
-    {
-        $capabilities = $poll['server_capabilities'] ?? null;
-        $memo = is_array($capabilities) ? ($capabilities['workflow_memo_updates'] ?? null) : null;
-        $supportedCommands = is_array($capabilities)
-            ? ($capabilities['supported_workflow_task_commands'] ?? null)
-            : null;
-        $this->workflowMemoCapability = [
-            'supported' => is_array($memo)
-                && ($memo['supported'] ?? null) === true
-                && is_array($supportedCommands)
-                && in_array('upsert_memo', $supportedCommands, true),
-        ];
-    }
-
-    /** @param list<array<string, mixed>> $commands */
-    private function assertWorkflowMemoUpdatesAvailable(array $commands): void
-    {
-        $usesMemo = false;
-        foreach ($commands as $command) {
-            if (($command['type'] ?? null) === 'upsert_memo') {
-                $usesMemo = true;
-                break;
-            }
-        }
-        if (!$usesMemo || ($this->workflowMemoCapability['supported'] ?? null) === true) {
-            return;
-        }
-
-        throw new \RuntimeException(
-            'workflow_memo_updates_unavailable: the connected runtime did not advertise workflow memo update support.',
-        );
-    }
-
-    /** @param list<array<string, mixed>> $commands */
-    private function assertServiceOperationsAvailable(array $commands): void
-    {
-        foreach ($commands as $command) {
-            if (($command['type'] ?? null) === 'start_service_operation' && !$this->serviceOperationsSupported) {
-                throw new WorkflowClaimAborted(
-                    'service_operations_unavailable: the connected runtime did not advertise start_service_operation support.',
-                );
-            }
-        }
-    }
-
-    /**
-     * A runtime without the capability ignores the unknown await field and
-     * would start the child without the parent turn startChildWorkflow() waits
-     * for, so the claim is abandoned before anything is submitted.
-     *
-     * @param list<array<string, mixed>> $commands
-     */
-    private function assertChildStartTurnAvailable(array $commands): void
-    {
-        foreach ($commands as $command) {
-            if (($command['type'] ?? null) === 'start_child_workflow' && ($command['await'] ?? null) === 'started'
-                && !$this->childStartTurnSupported) {
-                throw new WorkflowClaimAborted(
-                    'child_workflow_start_turn_unavailable: startChildWorkflow() needs a runtime that advertises child_workflow_start_turn.',
-                );
-            }
-        }
-    }
-
-    /** @param list<array<string, mixed>> $commands */
-    private function assertChildWorkflowIdsAvailable(array $commands): void
-    {
-        if ($this->childWorkflowIdSupported) {
-            return;
-        }
-
-        foreach ($commands as $command) {
-            if (($command['type'] ?? null) === 'start_child_workflow' && array_key_exists('workflow_id', $command)) {
-                throw new WorkflowClaimAborted(
-                    'child_workflow_explicit_id_unavailable: the runtime did not advertise support for a requested child workflow_id.',
-                );
-            }
-        }
-    }
-
-    /**
-     * A runtime without the capability refuses the command and fails the task,
-     * so the claim is abandoned before anything is submitted. A replayed
-     * signal is never sent again, so only a new signal needs the capability.
-     *
-     * @param list<array<string, mixed>> $commands
-     */
-    private function assertSignalExternalWorkflowAvailable(array $commands): void
-    {
-        foreach ($commands as $command) {
-            if (($command['type'] ?? null) === 'signal_external_workflow' && !$this->signalExternalWorkflowSupported) {
-                throw new WorkflowClaimAborted(
-                    'signal_external_workflow_unavailable: signalExternalWorkflow() needs a runtime that advertises signal_external_workflow.',
-                );
-            }
         }
     }
 

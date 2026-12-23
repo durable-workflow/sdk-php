@@ -315,8 +315,7 @@ original asynchronous result during replay.
 does not start a fresh budget. Keep the service names, request, routing and wait
 options stable for open runs, or guard changes with workflow version markers.
 Service operations currently run sequentially outside cancellation scopes and
-operation groups. The worker reports `service_operations_unavailable` when the
-connected runtime does not advertise the command.
+operation groups.
 
 With cooperative cancellation enabled, a completion-waiting call can deliver
 cancellation at its original service-call boundary. The runtime must advertise
@@ -426,11 +425,8 @@ does. It cannot query, update, cancel or terminate the child. Await it in the
 workflow execution that started it. `startChildWorkflow()` cannot run inside an
 `all()` or `parallel()` group; use `deferChildWorkflow()` there.
 
-This needs a runtime that advertises `child_workflow_start_turn`. Native Server
-3.0.x and PHP Server 2.x do not. On those, the worker abandons the task with
-`child_workflow_start_turn_unavailable` before it submits anything, so no child
-starts. A cancellation-scope checkpoint keeps the parent's claim, so the
-runtime refuses a start there with `child_start_turn_not_at_checkpoint`.
+`startChildWorkflow()` can't run at a cancellation-scope checkpoint either: the
+Server refuses it there with `child_start_turn_not_at_checkpoint`.
 
 ### Run the service-mode child example
 
