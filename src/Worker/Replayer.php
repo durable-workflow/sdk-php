@@ -607,6 +607,12 @@ final class Replayer
                             $suspended->decidedResult($decided['index'], $decided['value'], $context));
                         continue;
                     }
+                    if (!$cancelled && $suspended->mode === 'select' && $recordedStep === null && !$completedHistory
+                        && $appliedSignals->onceApplied(fn (): bool => $this->decidedMember($suspended, $steps, $stepCursor, $nextSequence, $strictSequences) !== null)) {
+                        // A signal that is received but not applied yet decides this race. The Server delivers it in the next
+                        // workflow task, so this one ends here and starts no member.
+                        return $this->result($commands, $context);
+                    }
                     if ($group->operations === []) {
                         $passedCondition ??= $this->passedCondition($recordedStep, $suspended->leafDescriptors($nextSequence)[0]['operation']->command);
                         $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $group->failurePolicy === ParallelGroupPolicies::SETTLE

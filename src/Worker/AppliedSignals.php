@@ -52,6 +52,8 @@ final class AppliedSignals
 
     private bool $liveEvaluation = false;
 
+    private bool $countReceived = false;
+
     private bool $markerRequested = false;
 
     private bool $markerFlushed = false;
@@ -156,6 +158,23 @@ final class AppliedSignals
     }
 
     /**
+     * @internal Evaluate as if the Server had applied every received signal. It records no marker.
+     *
+     * @template T
+     * @param Closure(): T $evaluation
+     * @return T
+     */
+    public function onceApplied(Closure $evaluation): mixed
+    {
+        $this->countReceived = true;
+        try {
+            return $evaluation();
+        } finally {
+            $this->countReceived = false;
+        }
+    }
+
+    /**
      * Keep the received signals workflow code observes, in history order.
      *
      * @param array<int, array<string, mixed>> $received `SignalReceived` events of one name by history position
@@ -163,6 +182,9 @@ final class AppliedSignals
      */
     public function select(array $received): array
     {
+        if ($this->countReceived) {
+            return $received;
+        }
         $applied = array_filter($received, fn (array $event): bool => $this->observes($event));
         if (count($applied) === count($received)) {
             return $received;

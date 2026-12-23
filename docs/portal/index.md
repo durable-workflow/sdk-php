@@ -2,7 +2,7 @@
 layout: layout.njk
 layoutType: home
 title: Durable workflows in PHP
-description: Build, test, deploy, and operate durable PHP workflows with first-party paths for plain PHP, Laravel, Symfony, and self-hosted Server.
+description: Write a process with many steps as ordinary PHP code. After a crash or a deploy, it carries on where it stopped. For plain PHP, Laravel and Symfony.
 ---
 <section class="hero">
   <div class="hero-grid">

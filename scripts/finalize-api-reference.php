@@ -83,9 +83,9 @@ foreach ($iterator as $file) {
     <meta property="og:title" content="Durable Workflow PHP SDK — API Reference">
     <meta property="og:description" content="{$description}">
     <meta property="og:url" content="{$canonical}">
-    <meta property="og:image" content="https://php.durable-workflow.com/assets/social-card.png">
+    <meta property="og:image" content="https://php.durable-workflow.com/assets/php-share.png">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:image" content="https://php.durable-workflow.com/assets/social-card.png">
+    <meta name="twitter:image" content="https://php.durable-workflow.com/assets/php-share.png">
 HTML;
 
     $html = file_get_contents($path);
