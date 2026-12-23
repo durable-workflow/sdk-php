@@ -573,3 +573,10 @@ Set `DURABLE_WORKFLOW_TIMEOUT_CLEANUP_EXPORTS` to a directory to keep each run's
 history export and the workflow worker's claims. The `native-history-budget-*`
 and `native-child-timeout-cleanup-durations` replay fixtures were cut from them.
 The dispatch-only `Connected Native 3.70.1 parity` CI job runs the same cases.
+
+# Payload protection
+
+`UnprotectedStepTest.php` and `ProtectedResultTest.php` run a worker and a client with a key ring against the Server in
+`DURABLE_WORKFLOW_SCOPES_URL`. They check that a step that protection doesn't cover ends the run at once, that the reason
+for cancelling a scope and a side effect before a scope don't leave the worker as plain text, and that the results of
+queries, updates and workflows are read from their encrypted envelopes.

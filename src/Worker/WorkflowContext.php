@@ -205,7 +205,7 @@ final class WorkflowContext
     ): ServiceOperationResult {
         $this->assertActiveFiber();
         if ($this->isCapturing() || $this->cancellationScopeId !== 'root') {
-            $this->refuse(new WorkflowClaimAborted('service_operation_authoring_not_supported: call sequentially outside cancellation scopes and operation groups.'));
+            $this->refuse(new WorkflowClaimAborted('service_operation_authoring_not_supported: call sequentially outside cancellation scopes and operation groups.'), 'start_service_operation');
         }
         $options = $options instanceof ServiceOperationOptions ? $options->toArray() : $options;
         $ordinal = $this->serviceOperationOrdinal++;
@@ -571,16 +571,16 @@ final class WorkflowContext
                 : $this->isCapturing()))) {
             // A local activity from before the first scope is only replayed. It needs no supervision.
             WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
-                'cancellation_scope_local_activity_not_supported: this PHP worker has not qualified selective callback supervision.',
-            ), $activityType));
+                "cancellation_scope_local_activity_not_supported: a local activity can't run in a workflow that has opened a cancellation scope. Use a normal activity.",
+            ), $activityType, 'record_local_activity'));
         }
         if ($this->prepareLocalActivities && $this->isCapturing() && !$this->prepareLocalActivityGroups) {
             $this->refuse(new WorkflowClaimAborted(
                 'prepared_local_parallel_admission_unavailable: the installed prepared-local contract cannot atomically admit this group.',
-            ));
+            ), 'record_local_activity');
         }
         if ($this->localActivityExecutor === null) {
-            $this->refuse(new WorkflowClaimAborted('This worker explicitly refuses local activity execution.'));
+            $this->refuse(new WorkflowClaimAborted('This worker explicitly refuses local activity execution.'), 'record_local_activity');
         }
         foreach (['connection', 'queue', 'worker_session', 'schedule_to_start_timeout'] as $field) {
             if (array_key_exists($field, $options)) {
@@ -600,7 +600,7 @@ final class WorkflowContext
             && !in_array($command->attributes['cancellation_policy'], $this->localActivityCancellationPolicies, true)) {
             $this->refuse(new WorkflowClaimAborted('prepared_local_activity_cancellation_policy_not_supported: requested '.$command->attributes['cancellation_policy']
                 .', installed policies '.($this->localActivityCancellationPolicies === [] ? 'none' : implode(', ', $this->localActivityCancellationPolicies))
-                .'. A negotiated original claim requires prepared_local_activity_cancellation_policies.'));
+                .'. A negotiated original claim requires prepared_local_activity_cancellation_policies.'), 'record_local_activity');
         }
         if ($this->prepareLocalActivities && $this->isCapturing()) {
             $operation = new DeferredWorkflowOperation($command->preparePayloads($this->codec));
@@ -1491,10 +1491,10 @@ final class WorkflowContext
     }
 
     /** End the task at a step that this worker can't do, without showing the workflow an error. See RefusedStep. */
-    private function refuse(WorkflowClaimAborted $refusal): never
+    private function refuse(WorkflowClaimAborted $refusal, string $step = ''): never
     {
         $this->assertActiveFiber();
-        WorkflowFiberSuspension::suspend(new RefusedStep($refusal));
+        WorkflowFiberSuspension::suspend(new RefusedStep($refusal, step: $step));
 
         throw new LogicException('A refused step cannot return to the workflow.');
     }

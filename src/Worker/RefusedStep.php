@@ -12,8 +12,14 @@ namespace DurableWorkflow\Worker;
  */
 final class RefusedStep
 {
-    /** @param string $unlessRecorded the type of a local activity that may go on if history already records it here (sdk-php#829) */
-    public function __construct(public readonly WorkflowClaimAborted $refusal, public readonly string $unlessRecorded = '')
-    {
+    /**
+     * @param string $unlessRecorded the type of a local activity that may go on if history already records it here (sdk-php#829)
+     * @param string $step the command's type, for a step that payload protection may not cover
+     */
+    public function __construct(
+        public readonly WorkflowClaimAborted $refusal,
+        public readonly string $unlessRecorded = '',
+        public readonly string $step = '',
+    ) {
     }
 }

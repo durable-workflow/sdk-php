@@ -154,6 +154,30 @@ query payloads. Child workflows and continue-as-new inherit protection.
 An external payload storage driver receives ciphertext. Operator tools can
 display a protected value and its public key ID.
 
+### Steps that end the workflow
+
+Protection doesn't cover these steps. While it's on, a workflow that reaches one of them fails there, with an error that
+names the step:
+
+- `localActivity()`: use `activity()`, whose input and result are encrypted.
+- `signalExternalWorkflow()`: signal the other workflow from an activity, through a client with the key ring.
+- `serviceOperation()` (Nexus).
+- `appendWorkflowStream()`, `closeWorkflowStream()` and `errorWorkflowStream()`.
+
+A client with a key ring refuses Nexus calls and streams too. If the data may be readable, use a client without one in an
+activity.
+
+Your workflow code can't catch this error, so a saga doesn't compensate the steps before it. Look for these
+calls before you turn protection on. A step that a running workflow has already recorded replays as before.
+
+### Reasons for a cancellation
+
+- `$scope->cancel($reason)`: the worker leaves the reason out, because workflow code writes it and it can name a customer.
+  `$cancelled->context->reason` is `null`, and the worker logs `worker.scope_reason_left_out` once.
+- `$client->cancelWorkflow($id, $reason)`: this reason isn't encrypted. Operators read it in Waterline and `dw`.
+
+### What stays readable
+
 Identifiers, type and command names, queues, namespaces, searchable fields,
 and memo remain visible. Automatic worker failure reports use fixed text and
 omit PHP exception traces. Failure types, retry flags, and history sequences

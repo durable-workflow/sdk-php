@@ -288,6 +288,9 @@ final class Worker
     /** @var array{string, string, string}|null The task, attempt and owner of an activity whose code has ended without a recorded outcome. */
     private ?array $endedActivity = null;
 
+    /** Whether this worker has logged that it leaves the reasons for cancelling a scope out. */
+    private bool $scopeReasonLeftOut = false;
+
     /** Whether the Server closed the ended activity's attempt, so it may wait to hear that the code has stopped. */
     private bool $endedActivityRefused = false;
     private ?WorkflowPollGrant $workflowPollGrant = null;
@@ -2981,7 +2984,7 @@ final class Worker
             $workflowLogs = $this->replayer->takeWorkflowLogs();
             $this->completionPipeline?->join();
             $this->assertPipelineAuthority();
-            $commands = $this->client->sealWorkflowCommands($commands);
+            $commands = $this->client->sealWorkflowCommands($this->withoutScopeReasons($commands));
             $stickyClaim = $this->stickyCacheClaim($task);
             // Server #1181: seed the cache for a v2 continuation of the activity this completion schedules.
             $continuationTail = $this->activityContinuationV2Selected() && isset($stickyClaim['history_last_sequence']);
@@ -4422,13 +4425,14 @@ final class Worker
                 throw new WorkflowClaimAborted('Prepared local prefix contains an unsupported retained-claim command.');
             }
         }
+        $sealed = $this->client->sealWorkflowCommands($commands);
         $taskId = (string) $task['task_id'];
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
         // The end of a condition's wait takes no sequence of its own.
         $start = $nextSequence - count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
-        $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $commands);
-        $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $commands];
+        $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $sealed);
+        $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
         $budget = $scopePrefix ? ($budget ?? new RequestBudget(5)) : null;
         try {
             $receipt = $scopePrefix
@@ -6088,6 +6092,34 @@ final class Worker
         );
     }
 
+    /**
+     * With payload protection, the reason for cancelling a scope stays here: workflow code writes it, so it can name a customer.
+     *
+     * @param list<array<string, mixed>> $commands
+     * @return list<array<string, mixed>>
+     */
+    private function withoutScopeReasons(array $commands): array
+    {
+        if ($this->client->payloadProtection() === null) {
+            return $commands;
+        }
+        foreach ($commands as &$command) {
+            if (($command['type'] ?? null) !== 'request_scope_cancellation' || !isset($command['reason'])) {
+                continue;
+            }
+            unset($command['reason']);
+            if (!$this->scopeReasonLeftOut) {
+                $this->scopeReasonLeftOut = true;
+                $this->diagnostic('worker.scope_reason_left_out', [
+                    'worker_id' => $this->workerId,
+                    'message' => "Payload protection is on, so the reason that workflows give for cancelling a scope isn't sent or recorded.",
+                ], 'warning');
+            }
+        }
+
+        return $commands;
+    }
+
     /** Key or protection outages belong to this worker, not to the recorded payload. */
     private static function isPayloadProtectionUnavailable(Throwable $exception): bool
     {
@@ -7723,7 +7755,8 @@ final class Worker
         $protected = $this->client->payloadProtection() !== null;
         $command = [
             'type' => 'fail_workflow',
-            'message' => $protected ? 'Protected workflow failed.' : $exception->getMessage(),
+            'message' => $protected && !($exception instanceof PayloadProtectionException && $exception->namesStep())
+                ? 'Protected workflow failed.' : $exception->getMessage(),
             'exception_type' => $exception::class,
         ];
         if (!$protected) {

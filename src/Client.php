@@ -128,6 +128,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         'record_side_effect' => ['result', 'side_effect_result'],
     ];
 
+    /** What the Server and this client show instead of a protected value. */
+    private const PROTECTED_VALUE = ['$type' => 'protected', 'version' => 1];
+
     private const EXTERNAL_PAYLOAD_REFERENCE_SCHEMA = 'durable-workflow.v2.external-payload-reference.v1';
     private const WORKFLOW_TASK_WAITING_FOR_HISTORY_MESSAGE = 'Workflow task waiting for scheduled history.';
     private const WORKFLOW_TASK_WAITING_FOR_HISTORY_TYPE = 'WorkflowTaskWaitingForHistory';
@@ -1555,7 +1558,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $path = $this->workflowOperationPath($workflowId, $runId, 'query/'.$this->segment($queryName));
         $response = $this->control('POST', $path, ['input' => $this->encodePayload($arguments, 'query_input')], 'query');
 
-        return $this->resultFromResponse($response, 'query_result');
+        return $this->resultFromResponse($response, 'query_result',
+            ['workflow_id' => $workflowId, 'run_id' => $runId, 'query_name' => $queryName]);
     }
 
     /**
@@ -1597,7 +1601,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             );
         }
 
-        return $this->resultFromResponse($receipt, 'update_result');
+        return $this->resultFromResponse($receipt, 'update_result',
+            ['workflow_id' => $workflowId, 'run_id' => $runId, 'update_name' => $updateName]);
     }
 
     /**
@@ -1636,7 +1641,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             );
         }
 
-        return $this->resultFromResponse($receipt, 'update_result');
+        return $this->resultFromResponse($receipt, 'update_result', ['workflow_id' => $workflowId, 'update_id' => $updateId]);
     }
 
     /**
@@ -1671,7 +1676,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             return $this->control('GET', $query === [] ? $path : $path.'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986), null, 'update');
         };
         $receipt = $waits ? $this->outliveOutage($subject, $deadline, $read) : $read();
-        $this->validateProtectedResult($receipt);
+        $this->validateProtectedResult($receipt, ['workflow_id' => $workflowId, 'update_id' => $updateId]);
 
         return $receipt;
     }
@@ -1808,7 +1813,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             throw new PayloadProtectionException('payload_envelope_unsupported');
         }
         if ($operation === 'update') {
-            $this->validateProtectedResult($receipt);
+            $this->validateProtectedResult($receipt, ['workflow_id' => $record['workflow_id'], 'run_id' => $record['run_id'], 'update_name' => $record['name']]);
         }
 
         return $receipt + ['request_id' => $requestId];
@@ -5102,26 +5107,49 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $body;
     }
 
-    /** @param array<string, mixed> $response */
-    private function validateProtectedResult(array $response): void
+    /**
+     * The value comes only from the encrypted envelope. The Server puts a placeholder beside it, and nothing else may be there.
+     *
+     * @param array<string, mixed> $response
+     * @param array<string, string|null> $asked what the answer has to be about, by field; null leaves a field open
+     */
+    private function validateProtectedResult(array $response, array $asked): void
     {
         if ($this->payloadProtection === null) {
             return;
         }
         $this->assertPayloadNamespace($response);
-        if (($response['result'] ?? null) !== null || ($response['control_plane']['result'] ?? null) !== null) {
-            throw new PayloadProtectionException('payload_protection_required');
+        foreach ($asked as $field => $value) {
+            if ($value !== null && ($response[$field] ?? $value) !== $value) {
+                throw new PayloadProtectionException('payload_authentication_failed');
+            }
+        }
+        foreach ([$response['result'] ?? null, $response['control_plane']['result'] ?? null] as $readable) {
+            self::refuseReadableValue($readable);
         }
         if (($response['update_status'] ?? null) === 'completed' && ! is_array($response['result_envelope'] ?? null)) {
             throw new PayloadProtectionException('payload_protection_required');
         }
     }
 
-    /** @param array<string, mixed> $response */
-    private function resultFromResponse(array $response, string $boundary): mixed
+    private static function refuseReadableValue(mixed $value): void
+    {
+        if (is_array($value)) {
+            ksort($value);
+        }
+        if ($value !== null && $value !== self::PROTECTED_VALUE) {
+            throw new PayloadProtectionException('payload_protection_required');
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     * @param array<string, string|null> $asked
+     */
+    private function resultFromResponse(array $response, string $boundary, array $asked): mixed
     {
         if ($this->payloadProtection !== null) {
-            $this->validateProtectedResult($response);
+            $this->validateProtectedResult($response, $asked);
             if ($boundary === 'update_result' && ($response['update_status'] ?? null) === 'accepted') {
                 return $response;
             }
@@ -5258,7 +5286,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             if (is_string($blob) && PayloadProtection::hasFrame($blob)) {
                 unset($response[$field], $response[$field.'_envelope']);
 
-                return ['$type' => 'protected', 'version' => 1];
+                return self::PROTECTED_VALUE;
             }
 
             return $this->codec->decodeEnvelope($envelope);
@@ -5273,6 +5301,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $envelope = $response[$field.'_envelope'] ?? null;
         if ($this->payloadProtection !== null) {
             if ($envelope !== null) {
+                $blob = is_array($envelope) ? ($envelope['blob'] ?? null) : $envelope;
+                if (is_string($blob) && PayloadProtection::hasFrame($blob)) {
+                    self::refuseReadableValue($response[$field] ?? null);
+                }
+
                 return $this->decodePayload($envelope, $field === 'input' ? 'workflow_input' : 'workflow_result');
             }
             if (($response[$field] ?? null) !== null) {

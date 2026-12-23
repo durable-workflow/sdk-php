@@ -450,6 +450,10 @@ final class Replayer
                 if ($suspended instanceof RefusedStep) {
                     if ($suspended->unlessRecorded === '' || ($recordedStep['shape'] ?? null) !== 'activity' || $recordedStep['sequence'] !== $nextSequence
                         || $recordedStep['detail'] !== 'local:'.$suspended->unlessRecorded) {
+                        $uncovered = $this->uncoveredStep($suspended->step);
+                        if ($uncovered !== null) {
+                            return $this->result($commands, $context, $uncovered);
+                        }
                         throw $suspended->refusal;
                     }
                     // This local activity ran before the workflow opened a scope. No step lies in between, so the clock stays.
@@ -668,8 +672,12 @@ final class Replayer
                     $descriptors = $suspended->leafDescriptors($baseSequence);
                     $preparedGroup = false;
                     if ($prepareLocalActivities) {
-                        foreach ($descriptors as $descriptor) {
+                        foreach ($descriptors as $offset => $descriptor) {
                             if ($descriptor['operation']->command->type === 'record_local_activity') {
+                                $uncovered = $this->uncoveredStep('record_local_activity');
+                                if ($uncovered !== null && ($steps[$stepCursor + $offset]['resolved'] ?? false) === false) {
+                                    return $this->result($commands, $context, $uncovered);
+                                }
                                 if (!$prepareLocalActivityGroups || $suspended->mode !== 'all') {
                                     throw new WorkflowClaimAborted(
                                         'prepared_local_parallel_admission_unavailable: a complete all group requires the negotiated atomic admission capability.',
@@ -1163,6 +1171,10 @@ final class Replayer
                     }
                     if ($step['resolved'] === false) {
                         if ($prepareLocalActivities && $suspended->type === 'record_local_activity') {
+                            $uncovered = $this->uncoveredStep($suspended->type);
+                            if ($uncovered !== null) {
+                                return $this->result($commands, $context, $uncovered);
+                            }
                             return $this->result($commands, $context, preparedLocalActivity: $this->preparedLocalCall(
                                 $suspended, $step['sequence'], PreparedLocalActivityCall::needsRecovery($history, $step['sequence']),
                                 $history, $cancellation, $context, $cancellationConsumed,
@@ -1199,6 +1211,11 @@ final class Replayer
                     continue;
                 }
 
+                // Only a new step sends a payload. One from before protection was turned on is in history and replays.
+                $uncovered = $this->uncoveredStep(isset($suspended->attributes['workflow_stream']) ? 'workflow_stream' : $suspended->type);
+                if ($uncovered !== null) {
+                    return $this->result($commands, $context, $uncovered);
+                }
                 if ($suspended->type === 'record_side_effect') {
                     if (!$allowNewSideEffects) {
                         // A speculative continuation cannot record this callback's result.
@@ -1624,6 +1641,11 @@ final class Replayer
         $commands[] = $wire;
 
         return null;
+    }
+
+    private function uncoveredStep(string $step): ?PayloadProtectionException
+    {
+        return $this->payloadProtection === null ? null : PayloadProtectionException::uncoveredStep($step);
     }
 
     /** @param list<array<string, mixed>> $commands */
