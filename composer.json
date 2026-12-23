@@ -1,9 +1,9 @@
 {
     "name": "durable-workflow/sdk",
-    "description": "PHP client and worker SDK for Durable Workflow Server",
+    "description": "Write long-running processes as ordinary PHP code that survives crashes, restarts and deployments. SDK for the self-hosted Durable Workflow Server.",
     "type": "library",
     "license": "MIT",
-    "keywords": ["durable", "laravel", "orchestration", "php", "sdk", "symfony", "worker", "workflow"],
+    "keywords": ["background-jobs", "durable-execution", "laravel", "orchestration", "saga", "symfony", "workflow", "workflow-engine"],
     "homepage": "https://php.durable-workflow.com/",
     "support": {
         "docs": "https://php.durable-workflow.com/",
