@@ -366,6 +366,29 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.decided-selection') {
+            $codec = new AvroPayloadCodec();
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
+                static function (WorkflowContext $context): array {
+                    $context->activity('golden.activity-one');
+                    $winners = [];
+                    for ($i = 0; $i < 2; ++$i) {
+                        $winners[] = $context->select(['timeout' => $context->deferTimer(2),
+                            'more' => $context->deferCondition(static fn (): bool => count($context->signals('go')) > $i, 'more')])->key;
+                        $context->activity('golden.activity-two');
+                    }
+
+                    return $winners;
+                },
+                $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']],
+            )->commands);
+            // The wait that lost opens again with every task until the run ends; the Server ignores it.
+            $commands = array_values(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'open_condition_wait'));
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.staged-patch-claim-release') {
             return self::executeStagedPatchRelease($fixture, $history);
         }
