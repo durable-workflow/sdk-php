@@ -3809,6 +3809,7 @@ restarting a `waitCondition()` timeout (#269).
 - Generated API reference and supported PHP-version CI.
 
 [Unreleased]: https://github.com/durable-workflow/sdk-php/compare/3.66.1...HEAD
+[3.67.0]: https://github.com/durable-workflow/sdk-php/compare/3.66.1...3.67.0
 [3.66.1]: https://github.com/durable-workflow/sdk-php/compare/3.66.0...3.66.1
 [3.66.0]: https://github.com/durable-workflow/sdk-php/compare/3.65.2...3.66.0
 [3.65.2]: https://github.com/durable-workflow/sdk-php/compare/3.65.1...3.65.2
