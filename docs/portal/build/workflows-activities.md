@@ -951,6 +951,23 @@ ambiguous response before retrying. A stable key alone does not establish
 once-only signal admission or external effects. Do not substitute a task or
 attempt ID when an owning workflow identity is unavailable.
 
+## Log from workflow code
+
+The worker runs workflow code again from the start for every step, so an ordinary log call writes the same line many times. `$context->logger()` writes each line once:
+
+```php
+$context->logger()->info('Approval started', ['order_id' => $orderId]);
+$decision = $context->activity('review', [$orderId]);
+$context->logger()->info('Review finished', ['decision' => $decision]);
+```
+
+- It's a PSR-3 logger. The lines go to the `logger` that you gave the `Worker`, with the namespace, workflow type, workflow ID and run ID.
+- A line is written after the Server has accepted the step. If the worker dies in between, the line is lost, so don't use the log for anything that has to happen.
+- Keep the log handler fast. While it waits, the worker waits too.
+- In `sideEffect()`, the logger writes nothing.
+
+`$context->isReplaying()` says whether the code is running again. Use it for diagnostics only, never to decide what the workflow does.
+
 ## Use durable commands for workflow time
 
 The context provides these replay-aware commands:
