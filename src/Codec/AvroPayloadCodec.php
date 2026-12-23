@@ -106,11 +106,14 @@ final class AvroPayloadCodec implements PayloadCodec
     /**
      * @internal Re-encode one frame with every map's entries in UTF-8 key order.
      *
-     * Avro maps carry no order. Replay compares two encodings of the same
-     * value through this form, so map order never reads as a change.
+     * Avro maps carry no order. Native 3.53.0 to 3.56.0 store a payload they
+     * received as Avro JSON with canonical (sorted) map entries, while this
+     * codec writes PHP insertion order (later Servers keep the writer's order,
+     * server#1794). Replay compares two encodings of the same value through
+     * this form, so map order never reads as a change.
      *
      * The blob is always the SDK's own encoding of a value it already holds,
-     * so it is read without the decode limits.
+     * so it is read without the decode limits, as before.
      */
     public static function canonicalize(string $blob): string
     {
