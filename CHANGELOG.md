@@ -45,12 +45,17 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
   true. Until now, it kept the time from before the wait.
 - `signals()` and `updates()` return what had arrived when the workflow task began, also during a replay.
 - A worker answers all updates that have arrived in one task.
+- You can change the options of a step while runs are open: timeouts, retry and cancellation policies, the duration of
+  a timer, the time limit of a condition, and whether a scope is shielded. A recorded step keeps its recorded options.
+  Until now, some of these changes stopped every open run with `NonDeterministicWorkflow`.
 - `enableActivityContinuation: true` now does the same as leaving it out. Only `false` turns it off.
 
 ### Fixed
 
 - A cancelled run that waits in `select()` or `all()` for a condition or a child workflow can clean up. Until now,
   it closed without its cleanup after the cleanup time (#865). The way through a cancellation scope isn't needed any more.
+- A cancellation that arrives while a worker finds a condition true goes to the workflow's next step. Until now, it
+  went back to the condition, although the workflow had already continued, and the run closed without its cleanup.
 
 ## [3.69.2] - 2026-12-23
 

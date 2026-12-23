@@ -313,8 +313,8 @@ contains the recorded diagnostics. A later completion cannot replace that
 original asynchronous result during replay.
 
 `wait_timeout_seconds` is the Server wait budget, not a sleep in the SDK. Replay
-does not start a fresh budget. Keep the service names, request, routing and wait
-options stable for open runs, or guard changes with workflow version markers.
+does not start a fresh budget. Keep the service names, the request, the routing
+and `wait_for` stable for open runs, or guard changes with workflow version markers.
 Service operations currently run sequentially outside cancellation scopes and
 operation groups.
 
@@ -494,6 +494,14 @@ The runnable example uses sequential children and committed start handles; it
 does not demonstrate a deferred group.
 
 ## Evolve workflow code with version markers
+
+You can change a workflow's code while runs are open. What a run has already recorded has to stay the same: which steps there are, their order, their names and their arguments.
+
+**You can change options without a version:** timeouts, retry policies, task queues, cancellation policies, the duration of a timer, the time limit of a condition, and whether a scope is shielded. A step that a run has already started keeps its recorded options. The next steps get the new ones.
+
+Three things look like options and still have to stay: the `workflow_id` that you give a child workflow, the key and the code of a condition, and whether `all()` waits for every member (`settle`) or ends at the first failure.
+
+For every other change, use a version marker.
 
 Give each long-lived code change a stable ID and keep the old branch while histories can still reach it. `getVersion()` records the maximum supported version for a new run and returns that same decision after redelivery, worker restart, or cold replay. Including `-1` in the first range lets histories that passed this point before the marker existed stay on the legacy branch:
 

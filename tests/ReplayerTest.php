@@ -854,7 +854,7 @@ final class ReplayerTest extends TestCase
         ]], $result->commands);
     }
 
-    public function testReplayRejectsChangedConditionIdentityPredicateAndTimeout(): void
+    public function testReplayRejectsChangedConditionIdentityAndPredicate(): void
     {
         $codec = new AvroPayloadCodec();
         $workflow = static function (WorkflowContext $context): mixed {
@@ -864,10 +864,9 @@ final class ReplayerTest extends TestCase
         $fingerprint = $initial->commands[0]['condition_definition_fingerprint'];
 
         foreach ([
-            ['recorded', $fingerprint, 20],
-            ['current', 'sha256:'.str_repeat('0', 64), 20],
-            ['current', $fingerprint, 19],
-        ] as [$recordedKey, $recordedFingerprint, $recordedTimeout]) {
+            ['recorded', $fingerprint],
+            ['current', 'sha256:'.str_repeat('0', 64)],
+        ] as [$recordedKey, $recordedFingerprint]) {
             try {
                 (new Replayer($codec))->replay($workflow, [[
                     'event_type' => 'ConditionWaitOpened',
@@ -876,7 +875,7 @@ final class ReplayerTest extends TestCase
                         'condition_wait_id' => 'wait-mismatch',
                         'condition_key' => $recordedKey,
                         'condition_definition_fingerprint' => $recordedFingerprint,
-                        'timeout_seconds' => $recordedTimeout,
+                        'timeout_seconds' => 20,
                     ],
                 ]], [], 'php-workers');
                 self::fail('Changed condition wait definitions must fail replay.');

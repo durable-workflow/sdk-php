@@ -99,7 +99,7 @@ final class ServiceOperationHistory
                     $this->reject("Authored service {$field} changed during replay.");
                 }
             }
-            foreach (['wait_timeout_seconds', 'target_workflow_instance_id', 'target_workflow_run_id'] as $field) {
+            foreach (['target_workflow_instance_id', 'target_workflow_run_id'] as $field) {
                 if (isset($command->attributes[$field], $surface[$field])
                     && $surface[$field] !== $command->attributes[$field]) {
                     $this->reject("Authored service {$field} changed during replay.");

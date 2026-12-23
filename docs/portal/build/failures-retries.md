@@ -138,11 +138,6 @@ handler's parameter type is reported as the non-retryable
 and its expected and received types. Exceptions raised inside the activity
 body, including a `TypeError`, keep the usual retry behavior.
 
-Older SDKs forwarded unsupported names and the runtime applied its defaults.
-Correcting those names changes the durable activity policy. For existing runs,
-keep the previously recorded policy in a replay-compatible version branch, or
-finish those runs before deploying the changed policy.
-
 ## Handle activity timeouts
 
 Catch `ActivityTimedOut` in workflow code to act on the deadline that expired.

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Worker\CancellationPolicy;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -45,13 +44,13 @@ final class PreparedLocalActivityCancellationPolicyTest extends TestCase
     }
 
     #[DataProvider('policies')]
-    public function test_changed_policy_is_refused_during_cold_replay(CancellationPolicy $recorded): void
+    public function test_an_admitted_local_activity_is_recovered_when_its_policy_changes(CancellationPolicy $recorded): void
     {
         $changed = $recorded === CancellationPolicy::TryCancel ? CancellationPolicy::WaitCancellationCompleted : CancellationPolicy::TryCancel;
-        $this->expectException(NonDeterministicWorkflow::class);
-        $this->expectExceptionMessage('cancellation_policy changed');
-        $this->replay(static fn (WorkflowContext $context) => $context->localActivity('effect', [], ['cancellation_policy' => $changed]),
+        $result = $this->replay(static fn (WorkflowContext $context) => $context->localActivity('effect', [], ['cancellation_policy' => $changed]),
             $this->history($recorded), $changed);
+        self::assertTrue($result->preparedLocalActivity?->recover);
+        self::assertSame([], $result->commands);
     }
 
     #[DataProvider('policies')]

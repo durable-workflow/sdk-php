@@ -101,14 +101,12 @@ final class CancellationScopeAuthoringTest extends TestCase
         self::assertSame('root-sibling', (new AvroPayloadCodec())->decodeEnvelope($this->replay($handler, $history)->commands[0]['result']));
     }
 
-    #[DataProvider('changedOpenings')]
-    public function test_changed_authoring_fails_before_entering_changed_body(string $parent, bool $shield): void
+    public function test_changed_parent_fails_before_entering_changed_body(): void
     {
         $entered = false;
-        $history = [self::opening(1), self::opening(2, 'scope-two', $parent, $shield)];
+        $history = [self::opening(1), self::opening(2, 'scope-two', 'root', true)];
         try {
-            $this->replay(static fn (WorkflowContext $context) => $context->cancellationScope(static fn () =>
-                $context->cancellationScope(static function () use (&$entered): void { $entered = true; }, shieldParent: true)), $history);
+            $this->replay(self::nested($entered), $history);
             self::fail('Changed scope must not enter its body.');
         } catch (NonDeterministicWorkflow $error) {
             self::assertSame('cancellation_scope_opening_changed', $error->reason);
@@ -116,9 +114,21 @@ final class CancellationScopeAuthoringTest extends TestCase
         }
     }
 
-    public static function changedOpenings(): array
+    private static function nested(bool &$entered): callable
     {
-        return ['parent' => ['root', true], 'shield' => ['scope-one', false]];
+        return static function (WorkflowContext $context) use (&$entered): void {
+            $context->cancellationScope(static function () use ($context, &$entered): void {
+                $context->cancellationScope(static function () use (&$entered): void { $entered = true; }, shieldParent: true);
+            });
+        };
+    }
+
+    public function test_changed_shielding_enters_the_recorded_scope(): void
+    {
+        $entered = false;
+        $history = [self::opening(1), self::opening(2, 'scope-two', 'scope-one', false)];
+        $this->replay(self::nested($entered), $history);
+        self::assertTrue($entered);
     }
 
     #[DataProvider('invalidOpenings')]

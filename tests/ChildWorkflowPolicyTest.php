@@ -92,34 +92,13 @@ final class ChildWorkflowPolicyTest extends TestCase
     }
 
     #[DataProvider('changedPolicies')]
-    public function testHistoricalDefaultsCannotBeChangedToCooperativePolicies(string $mode, string $field): void
+    public function testAScheduledChildKeepsItsPoliciesWhenTheCodeChanges(string $mode, string $field): void
     {
-        $codec = new AvroPayloadCodec();
-        $commands = (new Replayer($codec))->replay(self::workflow($mode, []), [], [], 'php-workers')->commands;
-        try {
-            (new Replayer($codec))->replay(self::workflow($mode, [$field => self::cooperativeOptions()[$field]]), self::scheduledHistory($commands), [], 'php-workers');
-            self::fail('Old histories must retain their original defaults.');
-        } catch (NonDeterministicWorkflow $error) {
-            self::assertSame('child_workflow_policy_changed', $error->reason);
-            self::assertSame('abandon', $error->expected);
-        }
-    }
-
-    #[DataProvider('changedPolicies')]
-    public function testColdReplayRejectsChangedPoliciesInEveryAuthoringForm(string $mode, string $field): void
-    {
-        $codec = new AvroPayloadCodec();
+        $replayer = new Replayer(new AvroPayloadCodec());
         $options = self::cooperativeOptions();
-        $commands = (new Replayer($codec))->replay(self::workflow($mode, $options), [], [], 'php-workers')->commands;
-        $options[$field] = 'abandon';
-
-        try {
-            (new Replayer($codec))->replay(self::workflow($mode, $options), self::scheduledHistory($commands), [], 'php-workers');
-            self::fail('A restarted workflow must retain its recorded child policy.');
-        } catch (NonDeterministicWorkflow $error) {
-            self::assertSame('child_workflow_policy_changed', $error->reason);
-            self::assertSame(1, $error->sequence);
-            self::assertSame('abandon', $error->actual);
+        foreach ([[[], [$field => $options[$field]]], [$options, [$field => 'abandon'] + $options]] as [$before, $after]) {
+            $history = self::scheduledHistory($replayer->replay(self::workflow($mode, $before), [], [], 'php-workers')->commands);
+            self::assertSame([], $replayer->replay(self::workflow($mode, $after), $history, [], 'php-workers')->commands);
         }
     }
 
@@ -133,7 +112,7 @@ final class ChildWorkflowPolicyTest extends TestCase
     }
 
     #[DataProvider('changedPolicies')]
-    public function testCancellationDeliveryAlsoRejectsChangedChildPolicies(string $mode, string $field): void
+    public function testACancellationArrivesAtAChildWithOtherPolicies(string $mode, string $field): void
     {
         $codec = new AvroPayloadCodec();
         $options = self::cooperativeOptions();
@@ -146,23 +125,17 @@ final class ChildWorkflowPolicyTest extends TestCase
             'workflow_run_id' => 'run-1', 'workflow_command_id' => 'request-1',
             'sequence' => 1, 'call_kind' => $mode === 'sequential' ? 'child' : 'parallel', 'sequence_span' => count($commands),
         ]];
-        $handler = static function (WorkflowContext $context) use ($mode, $options): string {
-            try {
-                (self::workflow($mode, $options))($context);
-            } catch (WorkflowCancelled $cancelled) {
-                return $cancelled->requestId ?? 'missing';
-            }
-            return 'not-cancelled';
-        };
-        $result = (new Replayer($codec))->replay($handler, $history, [], 'php-workers', ['run_id' => 'run-1']);
-        self::assertSame('request-1', $codec->decodeEnvelope($result->commands[0]['result']));
-
-        $options[$field] = 'abandon';
-        try {
-            (new Replayer($codec))->replay(self::workflow($mode, $options), $history, [], 'php-workers', ['run_id' => 'run-1']);
-            self::fail('Cancellation must not bypass recorded policy comparison.');
-        } catch (NonDeterministicWorkflow $error) {
-            self::assertSame('child_workflow_policy_changed', $error->reason);
+        foreach ([$options, [$field => 'abandon'] + $options] as $current) {
+            $handler = static function (WorkflowContext $context) use ($mode, $current): string {
+                try {
+                    (self::workflow($mode, $current))($context);
+                } catch (WorkflowCancelled $cancelled) {
+                    return $cancelled->requestId ?? 'missing';
+                }
+                return 'not-cancelled';
+            };
+            $result = (new Replayer($codec))->replay($handler, $history, [], 'php-workers', ['run_id' => 'run-1']);
+            self::assertSame('request-1', $codec->decodeEnvelope($result->commands[0]['result']));
         }
     }
 
@@ -209,13 +182,7 @@ final class ChildWorkflowPolicyTest extends TestCase
             ]);
             return $selected->handles['second']->await();
         };
-        try {
-            (new Replayer($codec))->replay($changed, $history, [], 'php-workers');
-            self::fail('A handle must retain the child policy captured by its selection.');
-        } catch (NonDeterministicWorkflow $error) {
-            self::assertSame('child_workflow_policy_changed', $error->reason);
-            self::assertSame(2, $error->sequence);
-        }
+        self::assertSame([], (new Replayer($codec))->replay($changed, $history, [], 'php-workers')->commands);
     }
 
     #[DataProvider('historyConflicts')]

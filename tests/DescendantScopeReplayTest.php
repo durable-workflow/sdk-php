@@ -93,7 +93,26 @@ final class DescendantScopeReplayTest extends TestCase
 
     public static function changes(): iterable
     {
-        foreach (['shield', 'prefix', 'activity', 'activity-policy', 'timer', 'child', 'child-policy', 'layout', 'size'] as $change) {
+        foreach (['prefix', 'activity', 'child', 'layout', 'size'] as $change) {
+            yield $change => [$change];
+        }
+    }
+
+    #[DataProvider('changedOptions')]
+    public function test_a_committed_delivery_arrives_at_members_with_other_options(string $change): void
+    {
+        $fixture = self::fixture('group');
+        $before = $after = [];
+        $original = $this->replay(self::workflow($fixture, $before), $fixture);
+        $changed = $this->replay(self::workflow($fixture, $after, $change), $fixture);
+        self::assertEquals($original->commands, $changed->commands);
+        self::assertSame(['grandchild', 'child', 'parent'], array_keys($after));
+        self::assertSame(array_keys($before), array_keys($after));
+    }
+
+    public static function changedOptions(): iterable
+    {
+        foreach (['shield', 'activity-policy', 'timer', 'child-policy'] as $change) {
             yield $change => [$change];
         }
     }

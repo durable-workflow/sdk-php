@@ -103,7 +103,6 @@ final class ImmediateConditionReplayTest extends TestCase
     public static function changedWaits(): iterable
     {
         yield 'key' => ['changed', 30, null];
-        yield 'timeout' => ['original', 31, null];
         yield 'fingerprint' => ['original', 30, 'sha256:'.str_repeat('a', 64)];
     }
 
@@ -118,6 +117,15 @@ final class ImmediateConditionReplayTest extends TestCase
 
         $this->expectException(NonDeterministicWorkflow::class);
         (new Replayer(new AvroPayloadCodec()))->replay($workflow, [$event], [], 'php-workers');
+    }
+
+    public function testATrueConditionResolvesItsRecordedWaitWithAnotherTimeLimit(): void
+    {
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context): bool => $context->waitCondition(
+            static fn (): bool => true, key: 'original', timeout: 31,
+        ), [self::recordedWait('original', 30)], [], 'php-workers');
+
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($result->commands, 'type'));
     }
 
     public function testFalseConditionCannotSkipRecordedActivity(): void

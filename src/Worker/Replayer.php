@@ -493,6 +493,9 @@ final class Replayer
                             !$strictSequences && $recordedStep !== null ? $recordedStep['sequence'] : $nextSequence);
                     }
                 }
+                if ($suspended instanceof ParallelWorkflowCommand && $recordedStep !== null) {
+                    $suspended = $suspended->withRecordedFailurePolicy($recordedStep['parallel_path'][0][ParallelGroupPolicies::FIELD] ?? null);
+                }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'open_condition_wait' && !isset($cancelledCalls[$nextSequence])
                     && $recordedStep !== null && $recordedStep['shape'] === 'condition_wait' && !$recordedStep['resolved']
                     && $recordedStep['parallel_path'] === [] && (!$strictSequences || $recordedStep['sequence'] === $nextSequence)) {
@@ -1012,9 +1015,8 @@ final class Replayer
                         ));
                     }
                     if ($step['shape'] !== 'cancellation_scope' || $step['sequence'] !== $nextSequence
-                        || ($step['scope_parent'] ?? null) !== $suspended->attributes['parent_scope_id']
-                        || !in_array($step['scope_shield'] ?? null, [$suspended->attributes['shield_parent'], $suspended->attributes['authored_shield_parent']], true)) {
-                        throw new NonDeterministicWorkflow('Authored scope opening, parent or shielding changed.', $nextSequence,
+                        || ($step['scope_parent'] ?? null) !== $suspended->attributes['parent_scope_id']) {
+                        throw new NonDeterministicWorkflow('Authored scope opening or parent changed.', $nextSequence,
                             reason: 'cancellation_scope_opening_changed');
                     }
                     ++$stepCursor;
@@ -1838,8 +1840,7 @@ final class Replayer
         array $history,
         array $deliveryEvent,
     ): bool {
-        if ($boundary->callKind !== 'activity' || !$command instanceof WorkflowCommand || $command->type !== 'schedule_activity'
-            || ($command->attributes['cancellation_policy'] ?? null) !== CancellationPolicy::Abandon->value) {
+        if ($boundary->callKind !== 'activity' || !$command instanceof WorkflowCommand || $command->type !== 'schedule_activity') {
             return false;
         }
         $step = $stepsBySequence[$boundary->sequence] ?? null;
@@ -2086,12 +2087,9 @@ final class Replayer
      *     open_sequence?: int,
      *     occurrence_id?: ?string,
      *     reopened_sequences?: array<int, true>,
-     *     child_policies?: array<string, string>,
-     *     activity_cancellation_policy?: string,
      *     cancellation_scope_id?: string,
      *     cancellation_cleanup?: array<string, string>,
      *     scope_parent?: string,
-     *     scope_shield?: bool,
      *     external_signal?: array{workflow_id: string, run_id: ?string, signal_name: string, arguments: string}
      * }>
      * @param (Closure(): DateTimeImmutable)|null $scopedWaitClock
@@ -2284,7 +2282,7 @@ final class Replayer
                 $opening = $scopes->openings[$sequence] ?? throw new NonDeterministicWorkflow('Unvalidated scope opening.', $sequence);
                 $steps[$key] = [
                     ...$this->resolvedStep($sequence, 'cancellation_scope', $opening['scope_id'], resolutionOrder: $resolutionOrder),
-                    'scope_parent' => $opening['parent_scope_id'], 'scope_shield' => $opening['shield_parent'],
+                    'scope_parent' => $opening['parent_scope_id'],
                 ];
             } elseif (in_array($type, ['ActivityScheduled', 'ActivityStarted'], true)) {
                 $steps[$key] ??= $this->step(
@@ -2711,16 +2709,6 @@ final class Replayer
         foreach ($scopes->memberships as $sequence => $membership) {
             if (isset($steps[(string) $sequence])) {
                 $steps[(string) $sequence]['cancellation_scope_id'] = $membership;
-            }
-        }
-        foreach ($childPolicies as $key => $policies) {
-            if (($steps[$key]['shape'] ?? null) === 'child_workflow') {
-                $steps[$key]['child_policies'] = $policies;
-            }
-        }
-        foreach ($activityPolicies as $key => $policy) {
-            if (($steps[$key]['shape'] ?? null) === 'activity') {
-                $steps[$key]['activity_cancellation_policy'] = $policy;
             }
         }
         foreach ($timerCleanup as $key => $proof) {
@@ -3850,39 +3838,7 @@ final class Replayer
             );
         }
         if ($command->historyShape === 'activity') {
-            $actualPolicy = $command->attributes['cancellation_policy'] ?? CancellationPolicy::TryCancel->value;
-            $recordedPolicy = $step['activity_cancellation_policy'] ?? CancellationPolicy::TryCancel->value;
-            if ($actualPolicy !== $recordedPolicy) {
-                throw new NonDeterministicWorkflow(
-                    'Activity cancellation_policy changed during replay.',
-                    $step['sequence'],
-                    $recordedPolicy,
-                    $actualPolicy,
-                    'activity_cancellation_policy_changed',
-                );
-            }
             $this->argumentCheck?->activity($command, $step, $this->argumentHistory, $this->codec, $this->payloadProtection, $this->namespace);
-        }
-        if ($command->historyShape === 'child_workflow') {
-            $actualPolicies = array_merge(
-                ['parent_close_policy' => ParentClosePolicy::Abandon->value, 'cancellation_policy' => CancellationPolicy::Abandon->value],
-                WorkflowCommand::canonicalChildWorkflowPolicies($command->attributes),
-            );
-            $recordedPolicies = $step['child_policies'] ?? [
-                'parent_close_policy' => ParentClosePolicy::Abandon->value,
-                'cancellation_policy' => CancellationPolicy::Abandon->value,
-            ];
-            foreach ($recordedPolicies as $field => $value) {
-                if ($actualPolicies[$field] !== $value) {
-                    throw new NonDeterministicWorkflow(
-                        "Child workflow {$field} changed during replay.",
-                        $step['sequence'],
-                        $value,
-                        $actualPolicies[$field],
-                        'child_workflow_policy_changed',
-                    );
-                }
-            }
         }
     }
 
@@ -4191,7 +4147,6 @@ final class Replayer
         }
 
         $value = match ($command->historyShape) {
-            'timer' => $command->attributes['delay_seconds'] ?? null,
             'child_workflow' => $command->attributes['workflow_type'] ?? null,
             'version_marker' => $command->attributes['change_id'] ?? null,
             'scope_cancellation' => $command->attributes['scope_id'] ?? null,
@@ -4741,7 +4696,6 @@ final class Replayer
         $currentFingerprint = $this->stringValue(
             $command->attributes['condition_definition_fingerprint'] ?? null,
         );
-        $currentTimeout = $this->intValue($command->attributes['timeout_seconds'] ?? null);
 
         if ($step['condition_key'] !== $currentKey) {
             throw new NonDeterministicWorkflow(
@@ -4762,18 +4716,6 @@ final class Replayer
                 $step['sequence'],
                 $step['condition_definition_fingerprint'],
                 $currentFingerprint,
-            );
-        }
-        if ($step['timeout_seconds'] !== $currentTimeout) {
-            throw new NonDeterministicWorkflow(
-                sprintf(
-                    'Condition wait timeout changed from %s to %s during replay.',
-                    $step['timeout_seconds'] === null ? '<none>' : (string) $step['timeout_seconds'],
-                    $currentTimeout === null ? '<none>' : (string) $currentTimeout,
-                ),
-                $step['sequence'],
-                $step['timeout_seconds'] === null ? null : (string) $step['timeout_seconds'],
-                $currentTimeout === null ? null : (string) $currentTimeout,
             );
         }
     }

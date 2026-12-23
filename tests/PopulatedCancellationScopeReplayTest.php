@@ -121,17 +121,34 @@ final class PopulatedCancellationScopeReplayTest extends TestCase
     public static function changedCalls(): iterable
     {
         yield 'Activity type' => ['activity-try_cancel', 'type'];
-        yield 'Activity policy' => ['activity-try_cancel', 'policy'];
-        yield 'timer delay' => ['timer', 'delay'];
         yield 'child type' => ['child-try_cancel', 'type'];
-        yield 'child policy' => ['child-try_cancel', 'policy'];
-        yield 'child parent policy' => ['child-try_cancel', 'parent-policy'];
         yield 'condition key' => ['condition', 'key'];
-        yield 'condition timeout' => ['condition', 'timeout'];
         yield 'condition predicate' => ['condition', 'predicate'];
         yield 'omitted completed prefix' => ['timer', 'prefix'];
         yield 'changed call kind' => ['timer', 'kind'];
         yield 'new shield at delivery' => ['timer', 'shield'];
+    }
+
+    #[DataProvider('changedOptions')]
+    public function test_a_committed_delivery_arrives_at_a_call_with_other_options(string $scenario, string $change): void
+    {
+        $fixture = self::fixture($scenario);
+        $context = null;
+        $prior = null;
+        $original = $this->replay(self::workflow($fixture, $context, $prior), $fixture);
+        $context = null;
+        $changed = $this->replay(self::workflow($fixture, $context, $prior, $change), $fixture);
+        self::assertInstanceOf(ScopedCancellationContext::class, $context);
+        self::assertEquals($original->commands, $changed->commands);
+    }
+
+    public static function changedOptions(): iterable
+    {
+        yield 'Activity policy' => ['activity-try_cancel', 'policy'];
+        yield 'timer delay' => ['timer', 'delay'];
+        yield 'child policy' => ['child-try_cancel', 'policy'];
+        yield 'child parent policy' => ['child-try_cancel', 'parent-policy'];
+        yield 'condition timeout' => ['condition', 'timeout'];
     }
 
     public function test_descendant_marker_still_requires_its_original_authored_boundary(): void

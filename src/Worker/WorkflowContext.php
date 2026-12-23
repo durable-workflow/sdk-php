@@ -372,8 +372,6 @@ final class WorkflowContext
         $parent = $this->stepScope();
         $scopeId = $this->suspend(new WorkflowCommand('open_cancellation_scope', 'cancellation_scope', [
             'parent_scope_id' => $parent, 'shield_parent' => $shieldParent || $this->isShieldedFrom($parent),
-            // Only the call's own argument must match history: earlier workers recorded it without the shield around it.
-            'authored_shield_parent' => $shieldParent,
         ]));
         if (!is_string($scopeId) || $scopeId === '' || $scopeId === 'root') {
             $this->refuse(new WorkflowClaimAborted('Scope body requires its original canonical opening identity.'));

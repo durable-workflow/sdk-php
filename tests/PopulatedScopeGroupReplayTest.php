@@ -209,9 +209,34 @@ final class PopulatedScopeGroupReplayTest extends TestCase
 
     public static function changes(): iterable
     {
-        foreach (['activity-type', 'activity-policy', 'child-type', 'child-policy', 'parent-policy',
-            'timer', 'condition-key', 'condition-timeout', 'condition-predicate', 'layout', 'size', 'shield', 'prefix'] as $change) {
+        foreach (['activity-type', 'child-type', 'condition-key', 'condition-predicate', 'layout', 'size', 'shield', 'prefix'] as $change) {
             yield $change => [$change];
+        }
+    }
+
+    #[DataProvider('changedOptions')]
+    public function test_a_group_with_other_options_gets_its_committed_or_prepared_delivery(string $change, bool $committed): void
+    {
+        $fixture = self::fixture('nested');
+        if (!$committed) {
+            $fixture['history'] = array_values(array_filter($fixture['history'], static fn (array $event): bool =>
+                $event['event_type'] !== 'CancellationScopeDelivered'));
+        }
+        $context = null;
+        $prior = null;
+        $original = $this->replay(self::workflow($fixture, $context, $prior), $fixture);
+        $context = null;
+        $changed = $this->replay(self::workflow($fixture, $context, $prior, $change), $fixture);
+        self::assertSame($committed, $context !== null);
+        self::assertEquals($original->commands, $changed->commands);
+        self::assertEquals($original->cancellationScopeDelivery, $changed->cancellationScopeDelivery);
+    }
+
+    public static function changedOptions(): iterable
+    {
+        foreach (['activity-policy', 'child-policy', 'parent-policy', 'timer', 'condition-timeout'] as $change) {
+            yield $change.', committed' => [$change, true];
+            yield $change.', prepared' => [$change, false];
         }
     }
 

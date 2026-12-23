@@ -92,6 +92,38 @@ class ParallelWorkflowCommand
         $this->keys = $keys;
     }
 
+    /**
+     * The same group with the failure policy that history recorded. What a failure does to the other members is an
+     * option. Whether the group waits for all of them, or ends at the first failure, still has to match.
+     *
+     * @internal
+     */
+    public function withRecordedFailurePolicy(mixed $recorded): self
+    {
+        $settles = $this->failurePolicy === ParallelGroupPolicies::SETTLE;
+        if ($this->mode !== 'all' || $recorded === $this->failurePolicy || ($recorded !== null && !ParallelGroupPolicies::supports($recorded))
+            || $settles !== ($recorded === ParallelGroupPolicies::SETTLE)) {
+            return $this;
+        }
+        $operations = [];
+        foreach ($this->operations as $index => $operation) {
+            $operations[$this->keys[$index]] = match (true) {
+                $operation instanceof self => $operation->withRecordedFailurePolicy($recorded),
+                // Under this policy, a member can't have been recorded as one that has to end first.
+                $recorded === ParallelGroupPolicies::CANCEL_REMAINING
+                    && ($operation->command->attributes['cancellation_policy'] ?? null) === 'wait_cancellation_completed'
+                    => new DeferredWorkflowOperation($operation->command->withAttributes(['cancellation_policy' => 'try_cancel'])),
+                default => $operation,
+            };
+        }
+
+        $group = new self($operations, $this->mode, $recorded);
+        $group->authored = $this->authored?->withRecordedFailurePolicy($recorded);
+        $group->authoredOffsets = $this->authoredOffsets;
+
+        return $group;
+    }
+
     public function leafCount(): int
     {
         $count = 0;

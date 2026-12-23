@@ -649,11 +649,6 @@ try {
 }
 ```
 
-Older Servers (PHP Server 2.x and native up to 3.8) don't compare input under a
-key: a repeated signal key records a second signal, and an update retried with
-changed arguments returns the original receipt. Keep business-event handling
-idempotent there.
-
 ### Updates that are still running
 
 `$handle->update()` and `Client::updateWorkflow()` wait for the update to
