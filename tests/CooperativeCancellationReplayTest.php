@@ -277,6 +277,21 @@ final class CooperativeCancellationReplayTest extends TestCase
         self::assertSame([2, 'timer'], [$next->cancellationDelivery?->sequence, $next->cancellationDelivery?->callKind]);
     }
 
+    /** The request and the signal come with one task. The condition hadn't ended before the request, so it gets it. */
+    public function testAnOpenConditionGetsTheCancellationAlthoughItIsTrueByNow(): void
+    {
+        $history = [
+            self::event('ConditionWaitOpened', ['sequence' => 1, 'condition_key' => 'ready', 'condition_wait_id' => 'wait-1']),
+            self::request(),
+        ];
+        $condition = static fn (WorkflowContext $context): bool => $context->waitCondition(static fn () => true, 'ready');
+        $result = $this->replay($condition, $history);
+        self::assertSame([[], 1], [$result->commands, $result->cancellationDelivery?->sequence]);
+
+        $shielded = $this->replay(static fn (WorkflowContext $context): bool => $context->cancellationShield(static fn (): bool => $condition($context)), $history);
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($shielded->commands, 'type'));
+    }
+
     /** The condition would open a wait, so the cancellation is delivered there. */
     public function testANewConditionIsACancellationBoundaryEvenIfItIsTrue(): void
     {

@@ -480,19 +480,6 @@ final class Replayer
                 if ($suspended instanceof ParallelWorkflowCommand && $recordedStep !== null) {
                     $suspended = $suspended->withRecordedFailurePolicy($recordedStep['parallel_path'][0][ParallelGroupPolicies::FIELD] ?? null);
                 }
-                if ($suspended instanceof WorkflowCommand && $suspended->type === 'open_condition_wait' && !isset($cancelledCalls[$nextSequence])
-                    && $recordedStep !== null && $recordedStep['shape'] === 'condition_wait' && !$recordedStep['resolved']
-                    && $recordedStep['parallel_path'] === [] && (!$strictSequences || $recordedStep['sequence'] === $nextSequence)) {
-                    $this->assertCommandMatchesStep($suspended, $recordedStep);
-                    $this->assertConditionWaitCompatible($recordedStep, $suspended);
-                    if (self::conditionHolds($suspended, $messages)) {
-                        $commands[] = self::resolveConditionWait($recordedStep['open_sequence'] ?? $recordedStep['sequence']);
-                        ++$stepCursor;
-                        $nextSequence = max($nextSequence, $recordedStep['sequence'] + 1);
-                        $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task, true);
-                        continue;
-                    }
-                }
                 if (!$cancellationConsumed && $cancellation->delivery?->sequence === $nextSequence
                     && !$this->isRootCancellationBoundary($suspended, $cancellation->delivery, $stepsBySequence, $context)) {
                     throw new NonDeterministicWorkflow('Committed root cancellation cannot replace a scoped operation.', $nextSequence,
@@ -649,6 +636,19 @@ final class Replayer
                         if ($context->currentCancellationScopeId() === 'root') {
                             throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: root delivery cannot replace deferred scoped group or selection members.');
                         }
+                    }
+                }
+                if ($suspended instanceof WorkflowCommand && $suspended->type === 'open_condition_wait' && !isset($cancelledCalls[$nextSequence])
+                    && $recordedStep !== null && $recordedStep['shape'] === 'condition_wait' && !$recordedStep['resolved']
+                    && $recordedStep['parallel_path'] === [] && (!$strictSequences || $recordedStep['sequence'] === $nextSequence)) {
+                    $this->assertCommandMatchesStep($suspended, $recordedStep);
+                    $this->assertConditionWaitCompatible($recordedStep, $suspended);
+                    if (self::conditionHolds($suspended, $messages)) {
+                        $commands[] = self::resolveConditionWait($recordedStep['open_sequence'] ?? $recordedStep['sequence']);
+                        ++$stepCursor;
+                        $nextSequence = max($nextSequence, $recordedStep['sequence'] + 1);
+                        $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task, true);
+                        continue;
                     }
                 }
                 if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select') {
