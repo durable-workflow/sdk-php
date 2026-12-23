@@ -126,6 +126,6 @@ remain failures. An earlier worker error retains precedence.
 4. Wait for active tasks and registrations to drain.
 5. Force-stop only after the documented grace window.
 
-If a poll returns a typed terminal status such as draining, stopped, or stale registration, the managed worker stops its loop instead of treating that response as idle work.
+If a poll says that the Server is draining or stopped the worker, `run()` ends. If the registration is gone, it [registers again](/build/workers/#when-the-registration-on-the-server-is-gone).
 
 <div class="outcome"><strong>Shutdown check</strong><p>Send <code>SIGTERM</code> while the worker is idle and during a bounded test activity. In both cases it should stop within the supervisor window without leaving an unreported completed side effect.</p></div>

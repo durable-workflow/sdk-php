@@ -111,6 +111,52 @@ final class TransportConnectionFailureTest extends TestCase
         }
     }
 
+    #[DataProvider('answersThatBreakOff')]
+    public function testAnAnswerThatBreaksOff(int $status, bool $reset, bool $retryable): void
+    {
+        if (!extension_loaded('curl') || !function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+            self::markTestSkipped('Real cURL and process control are required.');
+        }
+        $listener = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        self::assertIsResource($listener);
+        $address = stream_socket_get_name($listener, false);
+        $pid = pcntl_fork();
+        self::assertGreaterThanOrEqual(0, $pid);
+        if ($pid === 0) {
+            $connection = stream_socket_accept($listener, 3);
+            if ($connection !== false) {
+                while (!$reset && ($line = fgets($connection)) !== false && $line !== "\r\n") {}
+                if (!$reset) {
+                    fread($connection, 8192);
+                }
+                fwrite($connection, "HTTP/1.1 {$status} Fixture\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"acknowledged\":");
+                usleep(200_000);
+                fclose($connection); // With the request unread, the system resets the connection.
+            }
+            posix_kill(getmypid(), SIGKILL);
+        }
+        fclose($listener);
+        try {
+            (new Client('http://'.$address))->heartbeatWorker('worker-1');
+            self::fail('The incomplete answer should fail the request.');
+        } catch (ServerException $exception) {
+            self::assertStringContainsString($reset ? 'cURL error 56' : 'cURL error 18', (string) $exception->getPrevious()?->getMessage());
+            self::assertSame($retryable, $exception->isTransientConnectionFailure());
+        } finally {
+            posix_kill($pid, SIGKILL);
+            self::assertSame($pid, pcntl_waitpid($pid, $status));
+        }
+    }
+
+    /** @return iterable<string, array{int, bool, bool}> */
+    public static function answersThatBreakOff(): iterable
+    {
+        yield 'closed' => [200, false, true];
+        yield 'reset' => [201, true, true];
+        yield 'a proxy without the Server' => [502, false, true];
+        yield 'a refusal is certain without its text' => [401, false, false];
+    }
+
     public function testAConnectionThatTheServerResetsIsClassifiedByTheDefaultTransport(): void
     {
         if (!extension_loaded('curl') || !function_exists('pcntl_fork') || !function_exists('posix_kill')) {

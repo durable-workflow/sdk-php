@@ -853,13 +853,12 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
 
         // A successful status can arrive before the claim or payload is complete.
         // The managed worker retries with the original poll identity in either case.
-        $brokenOff = in_array($curlError, [18, 56], true);
         $incompleteResponse = ($hasPollRequestIdentity || $supervisedPayloadDownload)
-            && ($timedOut || $brokenOff) && $transfer->getResponse()?->getStatusCode() === 200;
+            && $timedOut && $transfer?->getResponse()?->getStatusCode() === 200;
         $message = 'HTTP request failed: '.$exception->getMessage();
         if ($incompleteResponse) {
-            $message = ($hasPollRequestIdentity ? 'The worker poll response ' : 'The supervised payload download ')
-                .($brokenOff ? 'broke off before completion.' : 'timed out before completion.');
+            $message = $hasPollRequestIdentity ? 'The worker poll response timed out before completion.'
+                : 'The supervised payload download timed out before completion.';
         }
         // Accept only cURL DNS/connect/timeout/closed-connection failures.
         // Guzzle reports a connection that was reset (55, 56) as a request error, not as a network error.
@@ -867,7 +866,11 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             && ($exception instanceof NetworkExceptionInterface
                 || ($exception instanceof ClientExceptionInterface && in_array($curlError, [55, 56], true)));
 
+        // An answer that broke off is as uncertain as one that never came. A refusal's status is certain.
+        $brokenOff = in_array(intdiv($transfer?->getResponse()?->getStatusCode() ?? 0, 100), [2, 5], true)
+            && in_array($curlError, [18, 56], true) && $exception instanceof ClientExceptionInterface;
+
         return new TransportException($message, previous: $exception,
-            transientConnectionFailure: $incompleteResponse || $connectionFailure);
+            transientConnectionFailure: $incompleteResponse || $connectionFailure || $brokenOff);
     }
 }

@@ -8,32 +8,35 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [3.68.0] - 2026-12-23
 
-**A worker keeps running when the Server doesn't know it anymore, and when its connection is reset.**
+**An ordinary restart of the Server no longer ends a worker.**
 
-- **Who is affected:** every worker without a supervisor, for example `php artisan
-  durable-workflow:work` in a terminal. Before, `run()` ended after `docker compose down -v`, or
-  after the computer had slept for more than a day. Under a supervisor, the processes ended and
-  started again.
-- **What you'll see:** one line that the registration is gone, then `Registered and polling`.
+- **Who is affected:** applications with Guzzle 7, for example Laravel applications whose
+  `composer.lock` has `guzzlehttp/guzzle` 7. If the Server or a proxy cut the connection during a
+  request, `run()` ended with `cURL error 56: Recv failure: Connection reset by peer`. That
+  happened by chance: the worker survived when the connection was refused.
+- **Also fixed, whatever the Guzzle version:** `run()` ended when the Server started with an empty
+  database, for example after `docker compose down -v`, or when the computer had slept for more
+  than a day.
+- **What to do:** upgrade the workers. A supervisor started them again before. Without one, such as
+  `php artisan durable-workflow:work` in a terminal, the worker was gone.
+
+### Fixed
+
+- With Guzzle 7, the worker tries again after a connection that was reset. With every Guzzle version,
+  it also tries again after an answer that breaks off halfway (#861).
 
 ### Changed
 
-- `Worker::run()` registers again after `worker_not_registered`. If the Server then refuses
-  it again, the worker waits longer each time, up to a minute. It empties its workflow cache.
-  `stopOnStaleRegistration: true` applies only when the worker stood still, not when the Server has
-  no record of it ([.github#954](https://github.com/durable-workflow/.github/issues/954)).
+- `Worker::run()` registers again after `worker_not_registered`, and prints one line about it. If the
+  Server then refuses it again, the worker waits longer each time, up to a minute. It empties its
+  workflow cache. `stopOnStaleRegistration: true` applies only when the worker stood still, not when
+  the Server has no record of it ([.github#954](https://github.com/durable-workflow/.github/issues/954)).
 - An activity that is running when the registration disappears finishes, and the worker sends its
   result. If the Server has no record of the activity either, the worker logs
   `worker.activity_unknown` once. With `enableCooperativeCancellation: true`, it stops such an
   activity early.
 - `worker.reregistering` has a `message` that the console shows. `worker.reregistered` is now logged
   at the level `info` instead of `warning`.
-
-### Fixed
-
-- With Guzzle 7, a connection that was reset during a request, for example while the Server
-  restarted, ended the worker. It tries again now, as it does when the connection is refused. The
-  same goes for the answer to a poll that breaks off halfway (#861).
 
 ## [3.67.1] - 2026-12-23
 
