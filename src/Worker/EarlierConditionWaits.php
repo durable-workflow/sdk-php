@@ -40,6 +40,28 @@ final class EarlierConditionWaits
     }
 
     /**
+     * Whether the await() of a condition that had lost its race returned at once, because the condition was true. It
+     * left nothing then: the workflow's next step was recorded before the condition's wait ended.
+     *
+     * @param list<array<string, mixed>> $history
+     * @param array<string, mixed>|null $lost the condition's step in the race
+     * @param array<string, mixed>|null $next the next recorded step
+     */
+    public static function awaitedWhileTrue(array $history, ?array $lost, ?array $next): bool
+    {
+        if (($lost['occurrence_id'] ?? null) === null || $next === null) {
+            return false;
+        }
+        foreach (array_slice($history, 0, $lost['resolution_order']) as $event) {
+            if (($event['payload']['sequence'] ?? null) === $next['sequence']) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * The time at which a satisfied wait resumed the workflow, or null if the run kept its earlier time.
      *
      * @param array<string, mixed> $satisfied
@@ -69,25 +91,22 @@ final class EarlierConditionWaits
     }
 
     /**
-     * The member of a select() that was already decided when the select() began, so that it left nothing.
+     * Whether the next recorded steps are the waits of these conditions.
      *
-     * @param list<array<string, mixed>> $steps the recorded steps from here on
-     * @return array{index: int, value: bool}|null
+     * @param list<array<string, mixed>> $leaves
+     * @param list<array<string, mixed>> $steps
      */
-    public static function decided(ParallelWorkflowCommand $selection, array $steps, int $sequence): ?array
+    public static function recordsConditions(array $leaves, array $steps): bool
     {
-        if ($steps !== [] && self::recordsGroup($selection->leafDescriptors($sequence), $steps, false)) {
-            return null;
-        }
-        foreach ($selection->operations as $index => $operation) {
-            $value = $operation instanceof DeferredWorkflowOperation && $operation->command->type === 'open_condition_wait'
-                ? self::result($operation->command, null) : null;
-            if ($value !== null) {
-                return ['index' => $index, 'value' => $value];
+        foreach ($leaves as $offset => $leaf) {
+            $step = $steps[$offset] ?? null;
+            $command = $leaf['operation']->command;
+            if ($step === null || $command->type !== 'open_condition_wait' || $step['parallel_path'] !== $leaf['group_path'] || !self::records($step, $command)) {
+                return false;
             }
         }
 
-        return null;
+        return true;
     }
 
     /**
@@ -152,16 +171,14 @@ final class EarlierConditionWaits
      * @param list<array<string, mixed>> $leaves
      * @param list<array<string, mixed>> $steps
      */
-    private static function recordsGroup(array $leaves, array $steps, bool $wholePath = true): bool
+    public static function recordsGroup(array $leaves, array $steps): bool
     {
         foreach ($leaves as $offset => $leaf) {
             $step = $steps[$offset] ?? null;
             if ($step === null) {
                 break;
             }
-            $samePath = $wholePath ? $step['parallel_path'] === $leaf['group_path']
-                : ($step['parallel_path'][0]['parallel_group_id'] ?? null) === $leaf['group_path'][0]['parallel_group_id'];
-            if (!$samePath || !self::recordsLeaf($step, $leaf['operation']->command)) {
+            if ($step['parallel_path'] !== $leaf['group_path'] || !self::recordsLeaf($step, $leaf['operation']->command)) {
                 return false;
             }
         }

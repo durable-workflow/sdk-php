@@ -56,10 +56,7 @@ final class ImmediateConditionReplayTest extends TestCase
         };
         $result = (new Replayer($codec))->replay($workflow, [self::recordedWait('later', 30)], [], 'php-workers');
 
-        self::assertCount(1, $result->commands);
-        self::assertSame('open_condition_wait', $result->commands[0]['type']);
-        self::assertSame('later', $result->commands[0]['condition_key']);
-        self::assertSame(30, $result->commands[0]['timeout_seconds']);
+        self::assertSame([], $result->commands);
     }
 
     public function testImmediateConditionBeforeRecordedTimer(): void

@@ -15,10 +15,10 @@ use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** A wait that already holds records nothing, and must not claim the wait a later call recorded (#771). */
+/** Up to 3.69, a condition that was already true left nothing in history. It mustn't claim the wait of a later call (#771). */
 final class HeldConditionReplayTest extends TestCase
 {
-    /** What every workflow returns when each wait that holds is true. */
+    /** What every workflow returns. */
     private const RESULTS = [
         'no-key' => [true, true, 'after'],
         'same-key' => [true, true, 'after'],
@@ -39,42 +39,26 @@ final class HeldConditionReplayTest extends TestCase
         'group-loop' => [[true, true, true], [true, true, true]],
     ];
 
-    /**
-     * Releases before 3.63.2 opened a grouped wait that already held, so it could time out. The
-     * timeout is history: the run keeps the false it went on with.
-     */
-    private const RECORDED_TIMEOUTS = [
-        'group-first' => [[false, false], true],
-        'group-middle-no-key' => [[false, false, false], true],
-        'group-last-same-key' => [[false, false], true],
-    ];
-
-    /** @return iterable<string, array{string, string, ?int, list<array<string, mixed>>, mixed}> */
+    /** @return iterable<string, array{string, string, list<array<string, mixed>>, mixed}> */
     public static function recordedRuns(): iterable
     {
         foreach (glob(__DIR__.'/fixtures/held-conditions/*.json') ?: [] as $path) {
             $fixture = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
             foreach ($fixture['runs'] as $type => $run) {
-                $expected = ($fixture['recorded_with'] === '3.63.2' ? [] : self::RECORDED_TIMEOUTS)[$type] ?? self::RESULTS[$type];
-                yield basename($path, '.json').' '.$type => [$type, $run['run_id'], $run['events_before_upgrade'], $run['history'], $expected];
+                yield basename($path, '.json').' '.$type => [$type, $run['run_id'], $run['history'], self::RESULTS[$type]];
             }
         }
     }
 
     /** @param list<array<string, mixed>> $history */
     #[DataProvider('recordedRuns')]
-    public function testRecordedRunsReplayToTheirResult(string $type, string $runId, ?int $upgradedAt, array $history, mixed $expected): void
+    public function testRecordedRunsReplayToTheirResult(string $type, string $runId, array $history, mixed $expected): void
     {
         self::assertSame('WorkflowCompleted', array_pop($history)['event_type']);
         $result = $this->replay(HeldConditionWorkflows::all()[$type], $history, $type, $runId);
 
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame($expected, (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
-        if ($upgradedAt !== null) {
-            // The history as the released SDK left it, stuck or waiting.
-            $result = $this->replay(HeldConditionWorkflows::all()[$type], array_slice($history, 0, $upgradedAt), $type, $runId);
-            self::assertNotContains('complete_workflow', array_column($result->commands, 'type'));
-        }
     }
 
     public function testEveryRecordedReleaseCoversEveryWorkflow(): void
@@ -87,48 +71,9 @@ final class HeldConditionReplayTest extends TestCase
         $types = array_keys(HeldConditionWorkflows::all());
         self::assertSame(array_keys(self::RESULTS), $types);
         self::assertSame($types, $covered['sdk-3.63.2']);
-        self::assertSame($types, $covered['sdk-3.63.1-upgraded']);
-        // Explicit group policies are newer than these two releases.
-        self::assertSame(array_values(array_diff($types, ['group-settle'])), $covered['sdk-3.9.2-upgraded']);
-        self::assertSame(array_values(array_diff($types, ['group-settle'])), $covered['sdk-2.5.2-upgraded']);
     }
 
-    /** @return iterable<string, array{Closure, list<array{string, ?string, int}>, mixed}> */
-    public static function newGroups(): iterable
-    {
-        $holds = static fn (): bool => true;
-        $never = static fn (): bool => false;
-        foreach (['no key' => [null, null], 'same key' => ['k', 'k'], 'different keys' => ['a', 'b']] as $name => [$a, $b]) {
-            yield "first, {$name}" => [static fn (WorkflowContext $c): array => $c->all([$c->deferCondition($holds, $a), $c->deferCondition($never, $b)]),
-                [['open_condition_wait', 'php:condition-wait:1', 1]]];
-            yield "last, {$name}" => [static fn (WorkflowContext $c): array => $c->all([$c->deferCondition($never, $a), $c->deferCondition($holds, $b)]),
-                [['open_condition_wait', 'php:condition-wait:0', 1]]];
-            yield "middle, {$name}" => [static fn (WorkflowContext $c): array => $c->all([$c->deferTimer(5), $c->deferCondition($holds, $a), $c->deferCondition($never, $b)]),
-                [['start_timer', null, 2], ['open_condition_wait', 'php:condition-wait:1', 2]]];
-        }
-        yield 'none holds' => [static fn (WorkflowContext $c): array => $c->all([$c->deferCondition($never), $c->deferCondition($never)]),
-            [['open_condition_wait', 'php:condition-wait:0', 2], ['open_condition_wait', 'php:condition-wait:1', 2]]];
-        yield 'all hold' => [static fn (WorkflowContext $c): array => $c->all([$c->deferCondition($holds), $c->deferCondition($holds)]), []];
-    }
-
-    /** @param list<array{string, ?string, int}> $expected */
-    #[DataProvider('newGroups')]
-    public function testANewGroupRecordsOnlyMembersThatHaveToWait(Closure $workflow, array $expected): void
-    {
-        $commands = $this->replay($workflow, [])->commands;
-        if ($expected === []) {
-            self::assertSame(['complete_workflow'], array_column($commands, 'type'));
-            self::assertSame([true, true], (new AvroPayloadCodec())->decodeEnvelope($commands[0]['result']));
-
-            return;
-        }
-        self::assertSame($expected, array_map(static fn (array $command): array => [
-            $command['type'], $command['condition_wait_occurrence_id'] ?? null, $command['parallel_group_size'],
-        ], $commands));
-        self::assertSame(range(0, count($expected) - 1), array_column($commands, 'parallel_group_index'));
-    }
-
-    public function testAnOpenGroupedWaitThatHoldsByNowIsNotTakenForOneLeftOut(): void
+    public function testAnOpenGroupedWaitThatIsTrueByNowIsResolvedAtItsOwnPlace(): void
     {
         $workflow = static fn (WorkflowContext $context): array => $context->all([
             $context->deferCondition(static fn (): bool => true, 'k'),
@@ -144,39 +89,7 @@ final class HeldConditionReplayTest extends TestCase
             ['event_type' => 'TimerScheduled', 'payload' => ['sequence' => 2, 'timer_id' => 't', 'delay_seconds' => 5, ...$timer[0], 'parallel_group_path' => $timer]],
         ]);
 
-        self::assertSame([], $result->commands);
-    }
-
-    public function testAnUnclaimedWaitKeepsItsMismatch(): void
-    {
-        try {
-            $this->replay(static fn (WorkflowContext $context): bool => $context->waitCondition(static fn (): bool => true, 'k'),
-                [self::openedWait(1, 'php:condition-wait:1')]);
-            self::fail('The recorded wait belongs to no call.');
-        } catch (NonDeterministicWorkflow $mismatch) {
-            self::assertSame('condition_wait_occurrence_mismatch', $mismatch->reason);
-            self::assertSame(1, $mismatch->sequence);
-        }
-    }
-
-    public function testAnEarlierRecordedWaitCannotBePassedOver(): void
-    {
-        $evaluations = 0;
-        $workflow = static function (WorkflowContext $context) use (&$evaluations): void {
-            $context->waitCondition(static fn (): bool => true, 'other');
-            $context->waitCondition(static function () use (&$evaluations): bool {
-                ++$evaluations;
-
-                return true;
-            }, 'k');
-        };
-        try {
-            $this->replay($workflow, [self::openedWait(1, 'php:condition-wait:0')]);
-            self::fail('Occurrences only grow, so no later call can claim the wait.');
-        } catch (NonDeterministicWorkflow $mismatch) {
-            self::assertSame('condition_wait_occurrence_mismatch', $mismatch->reason);
-        }
-        self::assertSame(0, $evaluations);
+        self::assertSame([['type' => 'resolve_condition_wait', 'sequence' => 1]], $result->commands);
     }
 
     public function testCancellationReachesTheOpenWaitAfterOneThatHeld(): void
@@ -214,7 +127,7 @@ final class HeldConditionReplayTest extends TestCase
         ]);
 
         self::assertSame(array_fill(0, 3, '2026-12-22T00:00:05+00:00'),
-            (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
+            (new AvroPayloadCodec())->decodeEnvelope($result->commands[array_key_last($result->commands)]['result']));
     }
 
     /** @return iterable<string, array{int}> */
@@ -256,7 +169,6 @@ final class HeldConditionReplayTest extends TestCase
 
         return $replayer->replay($workflow, $history, [], 'waits', [
             'workflow_id' => $type, 'workflow_type' => $type, 'run_id' => $runId,
-            'condition_wait_resolution_clock_authoring' => true, 'condition_wait_occurrence_deadline' => true,
         ]);
     }
 

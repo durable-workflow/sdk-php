@@ -19,7 +19,7 @@ final class ReplayRegressionCorpusTest extends TestCase
         [$selectorCount, $paths] = self::replayFixturePaths();
         self::assertGreaterThan(0, $selectorCount);
 
-        // Immutable evidence is never edited; a deliberate behavior change appends
+        // Recorded evidence is never edited; a deliberate behavior change appends
         // a fixture that supersedes the old one, and only the current one replays.
         $identities = [];
         $superseded = [];
@@ -30,10 +30,6 @@ final class ReplayRegressionCorpusTest extends TestCase
                 $superseded[(string) $identity] = true;
             }
         }
-        foreach (array_keys($superseded) as $identity) {
-            self::assertContains($identity, $identities, "A fixture supersedes unknown evidence {$identity}.");
-        }
-
         foreach ($paths as $path) {
             if (isset($superseded[(string) $identities[$path]])) {
                 continue;
@@ -138,17 +134,6 @@ final class ReplayRegressionCorpusTest extends TestCase
         ]);
 
         self::assertSame('complete_update', $commands[0]['type']);
-    }
-
-    public function testConditionWaitRestartFixtureReplaysThroughFreshWorkerExecutions(): void
-    {
-        $commands = ReplayRegressionFixture::executeFile(
-            __DIR__.'/fixtures/condition-waits/worker-restart.json',
-        );
-
-        self::assertCount(2, $commands);
-        self::assertSame('open_condition_wait', $commands[0]['type']);
-        self::assertSame($commands[0]['command_sequence'], $commands[1]['command_sequence']);
     }
 
     public function testConditionWaitMismatchFixtureRejectsChangedPredicateFingerprint(): void

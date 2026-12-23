@@ -70,15 +70,12 @@ final class ScopedAbandonReplayTest extends TestCase
         self::assertSame(['scope opened', 'returned done after', 'finished', 'after'], self::completion($history, $fixture));
     }
 
-    /** A late outcome wakes the run; replay authors nothing new for it and the wait reopens as before. */
+    /** A late outcome wakes the run. It changes nothing, and the wait after the scope stays open. */
     public function test_a_late_outcome_leaves_the_cancellation_and_the_next_wait_unchanged(): void
     {
-        $woken = self::fixture('after-late-result');
-        $delivered = self::fixture('after-delivered');
+        $woken = self::fixture('late-result');
 
-        self::assertSame(array_column($delivered['expected']['command_sequence'], 'condition_wait_occurrence_id'),
-            array_column(self::replay($woken['history'], $woken), 'condition_wait_occurrence_id'));
-        self::assertSame(['open_condition_wait'], array_column(self::replay($woken['history'], $woken), 'type'));
+        self::assertSame([], self::replay($woken['history'], $woken));
     }
 
     /**

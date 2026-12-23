@@ -3562,5 +3562,26 @@ raise SystemExit(0 if "$history = ['changed'];" in source else 1)
             self.assertNotEqual(0, result.returncode, result.stdout)
             self.assertIn("immutable fixture", result.stderr)
 
+    def test_a_case_goes_whole_once_the_release_that_recorded_it_is_older_than_the_previous_one(self) -> None:
+        (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
+        path = self.root / "tests/fixtures/replay-regressions/base.json"
+        self.write_json(str(path.relative_to(self.root)), self.replay_fixture("base-replay-case", ["php"]))
+        self.commit_replay_base("record-a-case")
+        for tag in ("1.4.0", "1.4.1", "1.5.0"):
+            self.git("tag", tag)
+        worker = self.root / "src/Worker.php"
+        worker.write_text(worker.read_text().replace("$history = [];", "$history = ['changed'];"))
+
+        recorded = path.read_text()
+        path.write_text(recorded.replace("Ada", "Grace"))
+        self.assertIn("was changed, moved, or removed", self.validate().stderr)
+        path.unlink()
+        result = self.validate()
+        self.assertEqual(0, result.returncode, result.stderr)
+
+        self.git("tag", "--delete", "1.4.0", "1.4.1")
+        self.assertIn("was changed, moved, or removed", self.validate().stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

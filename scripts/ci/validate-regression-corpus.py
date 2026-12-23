@@ -2289,6 +2289,25 @@ def _ref_files(root: Path, ref: str) -> dict[str, bytes]:
     }
 
 
+def _older_than_the_previous_release(root: Path, base_ref: str, paths: set[str]) -> set[str]:
+    """The paths that a release before the previous one already had.
+
+    A running workflow survives the step from one minor release to the next. A
+    recorded case proves nothing after that, so it may go, whole.
+    """
+    tags = [
+        tuple(int(part) for part in tag.split("."))
+        for tag in _run(["git", "tag", "--merged", base_ref], root).split()
+        if re.fullmatch(r"\d+\.\d+\.\d+", tag)
+    ]
+    older = [tag for tag in tags if tag[:2] < max(tags)[:2]]
+    if not older:
+        return set()
+    release = ".".join(str(part) for part in max(older))
+    recorded = _run(["git", "ls-tree", "-r", "--name-only", "-z", release], root).split("\0")
+    return paths.intersection(recorded)
+
+
 def _matches(path: str, pattern: str) -> bool:
     path_segments = path.split("/")
     pattern_segments = pattern.split("/")
@@ -2617,6 +2636,7 @@ def validate(
     added_paths: set[str] = set()
     base_files: dict[str, bytes] = {}
     base_evidence: list[Evidence] = []
+    retired: set[str] = set()
     if base_ref and not ZERO_COMMIT.fullmatch(base_ref):
         _run(["git", "rev-parse", "--verify", f"{base_ref}^{{commit}}"], root)
         changed, added_paths = _changed_paths(root, base_ref)
@@ -2629,6 +2649,14 @@ def validate(
         )
         if raw_base_policy is not None:
             _require_policy_extension(base_policy, policy, str(policy_path))
+        replay_policy = {"categories": {
+            name: category for name, category in policy["categories"].items() if name == "replay"
+        }}
+        retired = _older_than_the_previous_release(
+            root, base_ref, _fixture_paths(replay_policy, base_files) - set(current_files)
+        )
+        for path in retired:
+            del base_files[path]
         # Apply current coverage to both revisions so selector expansion cannot
         # manufacture growth from pre-existing fixture evidence.
         for path in _fixture_paths(policy, base_files):
@@ -2667,6 +2695,8 @@ def validate(
         for superseded in item.supersedes:
             previous = current_by_id.get(superseded)
             if previous is None:
+                if item.path not in added_paths:
+                    continue  # the case it replaced is retired
                 raise CorpusError(f"{item.identity} supersedes unknown fixture {superseded}")
             # protocol_version names the protocol the evidence was recorded
             # under. A replacement at the same protocol raises fixture_revision.
@@ -2690,6 +2720,8 @@ def validate(
                 _guard_matches(root, base_ref, changed, guard)
                 for guard in _list(category["guards"], f"categories.{category_name}.guards")
             )
+            if category_name == "replay" and retired and current_count == base_count:
+                related = False  # code and the cases that needed it go together
             if related and current_count <= base_count:
                 raise CorpusError(
                     f"{category_name} implementation changed but its corpus did not grow "

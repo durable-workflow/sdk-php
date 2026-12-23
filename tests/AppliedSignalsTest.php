@@ -39,17 +39,13 @@ final class AppliedSignalsTest extends TestCase
         ];
 
         $updateTask = $this->replayCondition($history, ['workflow_update_id' => 'update-1', 'update_name' => 'change']);
-        self::assertSame('record_version_marker', $updateTask->commands[0]['type']);
-        self::assertSame(AppliedSignals::CHANGE_ID, $updateTask->commands[0]['change_id']);
-        self::assertSame(1, $updateTask->commands[0]['version']);
-        self::assertNotContains('complete_workflow', array_column($updateTask->commands, 'type'));
+        self::assertSame([], $updateTask->commands);
 
-        // The update task recorded the marker; the signal's own task delivers it.
-        $history[] = $this->marker(2);
+        // The signal's own task delivers it.
         $signalTask = $this->replayCondition($history, ['resume_source_kind' => 'workflow_signal',
             'workflow_signal_id' => 'signal-release', 'workflow_command_id' => 'command-release', 'signal_name' => 'release']);
-        self::assertSame(['complete_workflow'], array_column($signalTask->commands, 'type'));
-        self::assertSame(['released' => [['go']]], $this->codec->decodeEnvelope($signalTask->commands[0]['result']));
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($signalTask->commands, 'type'));
+        self::assertSame(['released' => [['go']]], $this->codec->decodeEnvelope($signalTask->commands[1]['result']));
     }
 
     public function testARejectedSignalIsNeverObservedByANewDecision(): void
@@ -198,8 +194,8 @@ final class AppliedSignalsTest extends TestCase
     /**
      * durable-workflow/server#1750: one task delivers one signal that wakes a
      * condition wait while another signal is received but not yet applied.
-     * The predicate hides the unapplied signal, so the task records the
-     * marker between the satisfied open and the reopen of the same wait.
+     * Up to 3.69, the task then recorded the marker between the satisfied
+     * open and the reopen of the same wait.
      * Replay must keep those opens one wait instead of letting the marker
      * split them, whether the wait reopened before (a run carried across a
      * Server upgrade) or not.
@@ -223,9 +219,8 @@ final class AppliedSignalsTest extends TestCase
         $nudgeTask = ['resume_source_kind' => 'workflow_signal', 'workflow_signal_id' => 'signal-nudge-last',
             'workflow_command_id' => 'command-nudge-last', 'signal_name' => 'nudge'];
 
-        // The live task: the release signal is not applied yet, so the wait reopens.
-        $live = $this->replayNudged($history, $nudgeTask);
-        self::assertSame(['record_version_marker', 'open_condition_wait'], array_column($live->commands, 'type'));
+        // The live task: the release signal is not applied yet, so the wait stays open.
+        self::assertSame([], $this->replayNudged($history, $nudgeTask)->commands);
 
         $history[] = $this->applied('signal-nudge-last', 'command-nudge-last', 'nudge', 'nudge-last');
         $history[] = $this->satisfied($sequence, "wait-{$sequence}", 'signal-nudge-last');
@@ -235,11 +230,11 @@ final class AppliedSignalsTest extends TestCase
         // The release signal's own task replays the one wait and completes the run.
         $result = $this->replayNudged($history, ['resume_source_kind' => 'workflow_signal',
             'workflow_signal_id' => 'signal-release', 'workflow_command_id' => 'command-release', 'signal_name' => 'release']);
-        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($result->commands, 'type'));
         $nudges = array_map(static fn (int $wake): array => ["nudge-{$wake}"], range(1, $earlierWakes + 1));
         $nudges[$earlierWakes] = ['nudge-last'];
         self::assertSame(['nudges' => $earlierWakes === 0 ? [['nudge-last']] : $nudges, 'released' => [['go']]],
-            $this->codec->decodeEnvelope($result->commands[0]['result']));
+            $this->codec->decodeEnvelope($result->commands[1]['result']));
     }
 
     /** @return iterable<string, array{int}> */

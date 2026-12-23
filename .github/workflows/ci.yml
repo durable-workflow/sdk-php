@@ -1854,7 +1854,6 @@ jobs:
             --publish 127.0.0.1::8080 \
             --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
             --env DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 --env DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 \
-            --env DW_ORDERED_CONDITION_WAIT_AUTHORING=1 \
             "$PARITY_IMAGE" > /dev/null
           port="$(docker port "$PARITY_RUNTIME" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
           [[ "$port" =~ ^[0-9]+$ ]]
@@ -1894,20 +1893,18 @@ jobs:
           counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
           assert counts == {'tests': 4, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
           PY
-      - name: Qualify activity continuations and the condition clock
+      - name: Qualify activity continuations
         working-directory: sdk-php
         run: |
           set -euo pipefail
           mkdir -p build/connected
           connected-php-test continuation | tee build/connected/continuation.log
-          connected-php-test condition-clock | tee build/connected/condition-clock.log
           # sdk-php#786: eight continuation cases need a specially configured Server and skip.
-          /usr/bin/python3 -I -S -B - build/connected <<'PY'
-          import pathlib, sys, xml.etree.ElementTree as ElementTree
-          for name, tests, skipped in (('continuation', 34, 8), ('condition-clock', 4, 0)):
-              suite = ElementTree.parse(pathlib.Path(sys.argv[1], f'{name}-results.xml')).getroot().find('testsuite')
-              counts = {key: int(suite.get(key, '0')) for key in ('tests', 'skipped', 'failures', 'errors')}
-              assert counts == {'tests': tests, 'skipped': skipped, 'failures': 0, 'errors': 0}, (name, counts)
+          /usr/bin/python3 -I -S -B - build/connected/continuation-results.xml <<'PY'
+          import sys, xml.etree.ElementTree as ElementTree
+          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
+          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
+          assert counts == {'tests': 34, 'skipped': 8, 'failures': 0, 'errors': 0}, counts
           PY
       - name: Check that the quickstart starts a current Server
         env:

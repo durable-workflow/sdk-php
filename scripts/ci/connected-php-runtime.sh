@@ -110,7 +110,6 @@ case "$program" in
             sessions) suite=NativeWorkerSessionCapabilityTest; result=session-capability-results.xml ;;
             timeout-cleanup) suite=NativeTimeoutCleanupHistoryBudgetTest; result=timeout-cleanup-results.xml ;;
             continuation) suite=ActivityContinuationV2Test; result=continuation-results.xml ;;
-            condition-clock) suite=ConditionWaitResolutionClockTest; result=condition-clock-results.xml ;;
             *) exit 2 ;;
         esac
         network=host
@@ -144,13 +143,9 @@ case "$program" in
             variables+=(--env DURABLE_WORKFLOW_TIMEOUT_CLEANUP_URL)
             skips=(--fail-on-skipped)
         fi
-        case "$suite" in
-            ActivityContinuationV2Test) variables+=(--env DURABLE_WORKFLOW_CONTINUATION_V2_QUALIFICATION=1) ;;
-            ConditionWaitResolutionClockTest)
-                variables+=(--env DURABLE_WORKFLOW_CONDITION_CLOCK_QUALIFICATION=1)
-                skips=(--fail-on-skipped)
-                ;;
-        esac
+        if [[ "$suite" == ActivityContinuationV2Test ]]; then
+            variables+=(--env DURABLE_WORKFLOW_CONTINUATION_V2_QUALIFICATION=1)
+        fi
         if [[ "${DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION:-}" == 1 ]]; then
             binary="$state/rust-worker/target/debug/dw-polyglot-cancellation-activity"
             [[ -x "$binary" && "$(realpath -e -- "$binary")" == "$binary" ]]

@@ -139,8 +139,8 @@ final class CancellationScopeWaitTest extends TestCase
     /** @return array<string, array{string}> */
     public static function fixtures(): array
     {
-        $names = ['signal-delivery', 'signal-completed', 'condition-completed', 'resolved-completed', 'kept-delivery', 'kept-completed',
-            'handle-delivery', 'handle-completed', 'timer-delivery', 'timer-completed'];
+        $names = ['signal-delivery', 'signal-completed', 'condition-completed', 'resolved', 'kept-delivery', 'kept-completed',
+            'handle-completed', 'timer-delivery', 'timer-completed'];
 
         return array_combine($names, array_map(static fn (string $name): array => [$name], $names));
     }
@@ -169,22 +169,6 @@ final class CancellationScopeWaitTest extends TestCase
             self::assertGreaterThan(0.0, Scenario::$observed[0]['remaining']);
         }
         Scenario::$observed = [];
-    }
-
-    public function test_a_selection_handle_boundary_needs_the_capability(): void
-    {
-        $fixture = self::fixture('handle-delivery');
-        try {
-            $descriptor = self::NATIVE_363;
-            unset($descriptor['delivery_call_kinds']);
-            $capability = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => $descriptor]);
-            self::assertNotNull($capability);
-            NativeCancellationScopeScenario::replayWith(Scenario::workflow(...), $capability,
-                $fixture['history'], $fixture['workflow']['input'], $fixture['workflow']['task']);
-            self::fail('A Server that does not list selection_handle never receives a handle boundary.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringStartsWith('cancellation_scope_execution_not_supported:', $error->getMessage());
-        }
     }
 
     /** @return array<string, array{string, string}> */
@@ -268,7 +252,7 @@ final class CancellationScopeWaitTest extends TestCase
 
     public function test_deliver_receipts_name_each_frozen_waits_outcome(): void
     {
-        foreach (['signal-completed' => [true], 'resolved-completed' => [false], 'handle-completed' => [true], 'kept-completed' => [true]] as $name => $cancelled) {
+        foreach (['signal-completed' => [true], 'resolved' => [false], 'handle-completed' => [true], 'kept-completed' => [true]] as $name => $cancelled) {
             $history = self::fixture($name)['history'];
             $preparation = self::event_of($history, 'CancellationScopeDeliveryPrepared');
             $members = $preparation['payload']['wait_members'];

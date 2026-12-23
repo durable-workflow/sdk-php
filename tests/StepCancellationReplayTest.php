@@ -93,11 +93,9 @@ final class StepCancellationReplayTest extends TestCase
     private function replay(string $type, string $runId, array $history): ReplayResult
     {
         $replayer = new Replayer(new AvroPayloadCodec());
-        $replayer->useConditionOccurrenceDeadline(true);
 
         return $replayer->replay(StepCancellationWorkflows::all()[$type], $history, [], 'workflows', [
             'workflow_id' => $type, 'workflow_type' => $type, 'run_id' => $runId,
-            'condition_wait_resolution_clock_authoring' => true,
         ], allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
             cancellationScopes: CancellationScopeCapability::version1WithAbandon());
     }

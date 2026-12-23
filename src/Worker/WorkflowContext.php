@@ -933,8 +933,9 @@ final class WorkflowContext
      * Schedule every durable member and resume with the first committed winner.
      * Non-winning operations continue and remain available through durable handles.
      *
-     * If several conditions are true at the same time, the first one in the list wins. A condition that loses is
-     * over. Awaiting its handle waits for it anew, with its whole time limit.
+     * If a condition is already true, it wins at once, and no other member starts until you await its handle. If
+     * several conditions are true at the same time, the first one in the list wins. A condition that loses is over.
+     * Awaiting its handle waits for it anew, with its whole time limit.
      *
      * @param iterable<int|string, callable(): mixed|DeferredWorkflowOperation|ParallelWorkflowCommand> $operations
      */
@@ -962,14 +963,18 @@ final class WorkflowContext
             ));
         }
 
+        $result = $this->suspend($group);
+        if (is_int($result)) {
+            $member = $group->operations[$result];
+            $result = $group->decidedResult($result,
+                $this->suspend($member instanceof DeferredWorkflowOperation ? $member->command : $member), $this);
+        }
+
         /** @var SelectionResult */
-        return $this->suspend($group);
+        return $result;
     }
 
-    /**
-     * @internal Start a select() member that an earlier SDK didn't start, because another one had already won. It
-     * goes away with {@see EarlierConditionWaits}.
-     */
+    /** @internal Start a select() member that didn't start with the others, because one of them had already won. */
     public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation): mixed
     {
         if ($operation instanceof ParallelWorkflowCommand) {

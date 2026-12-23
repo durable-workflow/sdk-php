@@ -193,9 +193,7 @@ against `ghcr.io/durable-workflow/server@sha256:84fb7f55…` (3.67.0, whose
 `selection_member_pairs` lists child/timer, group/timer and timer/condition,
 and whose `cancellation_scopes` lists `abandon` among the activity policies)
 with `DURABLE_WORKFLOW_SELECTION_PAIRS_URL` and
-`DURABLE_WORKFLOW_SCOPED_ABANDON_URL`. The two receipt-ordered condition cases
-need a 3.67.0 Server started with `DW_ORDERED_CONDITION_WAIT_AUTHORING=1`, named
-by `DURABLE_WORKFLOW_ORDERED_SELECTION_PAIRS_URL`. The refusal cases need a
+`DURABLE_WORKFLOW_SCOPED_ABANDON_URL`. The refusal cases need a
 Server without the pairs and without scoped `abandon` (3.65.0), named by
 `DURABLE_WORKFLOW_PRE_SELECTION_PAIRS_URL` and
 `DURABLE_WORKFLOW_PRE_SCOPED_ABANDON_URL`. The connected job does not run them
@@ -442,26 +440,6 @@ SDK or Server version finishes them. `replay` replays every prefix of each run
 that ends in an activity result with the loading SDK's `Replayer` and checks the
 command the Server recorded next and the run's result.
 
-# Condition-wait resolution clock
-
-`ConditionWaitResolutionClockTest.php` runs managed PHP workers against a
-disposable Native Server that carries the v1 resolution clock
-(server#1424, .github#525). Start it with `DW_ORDERED_CONDITION_WAIT_AUTHORING=1`
-so the ordered-update case runs, then:
-
-```sh
-export DURABLE_WORKFLOW_CONDITION_CLOCK_QUALIFICATION=1
-export DURABLE_WORKFLOW_RUNTIME_URL=http://127.0.0.1:8080
-export DURABLE_WORKFLOW_AUTH_TOKEN=test-token
-vendor/bin/phpunit tests/Integration/ConditionWaitResolutionClockTest.php
-```
-
-The cases cover the registered capability and authored policy, a signal
-confirmation read on the first execution by a replacement worker, a cold
-replacement and an offline replay of the exported history reading the same
-instant, the Server refusing `complete_workflow` without the confirmation, an
-unconfirmed `fail_workflow` from a throwing predicate, and an ordered update
-resolution. Each case uses its own task queue and reaps its forked workers.
 # PHP and Rust typed activity failures
 
 Run the two fixtures in `polyglot-activity-failure` against the same disposable

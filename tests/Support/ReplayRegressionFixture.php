@@ -383,7 +383,6 @@ final class ReplayRegressionFixture
         if ($workflowType === 'golden.limited-condition-race') {
             // sdk-php#873: two signals left the condition false. The third opening still ends when the first would have.
             $replayer = new Replayer(new AvroPayloadCodec());
-            $replayer->useConditionOccurrenceDeadline(true);
             $commands = $replayer->replay(static fn (WorkflowContext $context): string => $context->select([
                 'late' => $context->deferTimer(40),
                 'approved' => $context->deferCondition(static fn (): bool => in_array(['yes'], $context->signals('go'), true), 'approved', 8),
@@ -976,7 +975,6 @@ final class ReplayRegressionFixture
         self::$sideEffectCalls = 0;
         try {
             $replayer = new Replayer($codec);
-            $replayer->useConditionOccurrenceDeadline(self::occurrenceDeadlineAdvertised($workflowType, $history));
             if (in_array($workflowType, ['golden.parallel-failure-policy', 'golden.explicit-parallel-failure-clock'], true)) {
                 $replayer->useParallelGroupPolicies(['propagate', 'cancel_remaining', 'settle']);
             }
@@ -1514,29 +1512,6 @@ final class ReplayRegressionFixture
         self::assertMatches($expected, ['workflow_tasks' => $observedTasks], "{$identity}.expected");
 
         return $observedTasks;
-    }
-
-    /**
-     * Whether the replayed Server advertises condition_wait_occurrence_deadline
-     * (#269). The rollback fixtures withdraw it; otherwise only a history that
-     * already holds an anchored condition-wait record (which only a capable
-     * Server can produce) replays against a capable Server.
-     *
-     * @param list<array<string, mixed>> $history
-     */
-    private static function occurrenceDeadlineAdvertised(string $workflowType, array $history): bool
-    {
-        if (in_array($workflowType, ['golden.signal-occurrence-unavailable', 'golden.signal-occurrence-deferred'], true)) {
-            return false;
-        }
-        foreach ($history as $event) {
-            if (is_array($event) && ($event['event_type'] ?? $event['type'] ?? null) === 'ConditionWaitOpened'
-                && is_array($event['payload'] ?? null) && array_key_exists('deadline_policy', $event['payload'])) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /** @return callable(WorkflowContext, mixed ...$input): mixed */

@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
   "fixture_schema": "durable-workflow.replay-regression/v1",
-  "id": "php-redrive-reused-signal-wait-clock",
+  "id": "php-redrive-reused-signal-wait",
   "protocol_version": "1.20",
   "bindings": [
     "php"
@@ -87,6 +87,14 @@
     "workflow_tasks": [
       {
         "command_sequence": [
+          {
+            "type": "open_condition_wait",
+            "condition_key": "approve"
+          },
+          {
+            "type": "resolve_condition_wait",
+            "sequence": 2
+          },
           {
             "type": "schedule_activity",
             "activity_type": "Tests\\Fixtures\\V2\\TestRedriveFirstActivity",

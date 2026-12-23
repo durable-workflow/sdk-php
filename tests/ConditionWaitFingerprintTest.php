@@ -128,21 +128,9 @@ final class ConditionWaitFingerprintTest extends TestCase
         }
     }
 
-    public function testLegacyWaitsKeepTheirFirstFingerprintOnReopen(): void
+    public function testAWaitWithoutARecordedFingerprintStaysOpen(): void
     {
-        $predicate = $this->load('return static fn (): bool => false;');
-        $legacy = ConditionWaitDefinition::legacyFingerprint($predicate);
-        $commands = $this->replay($predicate, $legacy);
-
-        self::assertSame($legacy, $commands[0]['condition_definition_fingerprint']);
-        self::assertSame('php:condition-wait:0', $commands[0]['condition_wait_occurrence_id']);
-    }
-
-    public function testAWaitWithoutARecordedFingerprintKeepsItsAbsence(): void
-    {
-        $commands = $this->replay($this->load('return static fn (): bool => false;'), null);
-
-        self::assertArrayNotHasKey('condition_definition_fingerprint', $commands[0]);
+        self::assertSame([], $this->replay($this->load('return static fn (): bool => false;'), null));
     }
 
     public function testV2HistoryAcceptsFormattingChangesAndKeepsItsIdentity(): void
@@ -151,7 +139,7 @@ final class ConditionWaitFingerprintTest extends TestCase
         $formatted = $this->load('return static fn ( ): bool => /* pending */ false ;');
         $fingerprint = ConditionWaitDefinition::fingerprint($first);
 
-        self::assertSame($fingerprint, $this->replay($formatted, $fingerprint)[0]['condition_definition_fingerprint']);
+        self::assertSame([], $this->replay($formatted, $fingerprint));
     }
 
     public function testLegacyHistoryDoesNotGainFormattingToleranceRetroactively(): void
@@ -182,7 +170,6 @@ final class ConditionWaitFingerprintTest extends TestCase
         $commands = (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers')->commands;
 
         self::assertSame('second', $commands[0]['condition_key']);
-        self::assertSame('php:condition-wait:1', $commands[0]['condition_wait_occurrence_id']);
         self::assertSame(ConditionWaitDefinition::fingerprint($predicate), $commands[0]['condition_definition_fingerprint']);
     }
 

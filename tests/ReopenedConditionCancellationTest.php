@@ -14,8 +14,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * A cancellation that arrives after a signal left the conditions of a group false (sdk-php#865). The Server
- * then ended each wait and opened it again at a later sequence, so the group itself is still open.
+ * A cancellation that arrives after a signal left the conditions of a group false (sdk-php#865). Up to 3.76, the Server
+ * ended each wait and opened it again at a later sequence. The group itself is still open.
  */
 final class ReopenedConditionCancellationTest extends TestCase
 {
@@ -24,14 +24,14 @@ final class ReopenedConditionCancellationTest extends TestCase
     {
         yield 'all() of two conditions' => ['all', 'parallel', 1, 2];
         yield 'select() with a timer' => ['select', 'parallel', 1, 2];
-        yield 'await() on the condition that lost' => ['lost', 'selection_handle', 2, 1];
+        yield 'await() on the condition that lost' => ['lost', 'condition', 5, 1];
     }
 
     #[DataProvider('waits')]
     public function testTheCancellationArrives(string $wait, string $kind, int $sequence, int $span): void
     {
         $workflow = self::workflow($wait);
-        $history = $this->signalled($workflow, $this->started($wait, $workflow), 2);
+        $history = $this->signalled($this->started($wait, $workflow), 2);
         $history[] = self::requested();
 
         $delivery = $this->replay($workflow, $history)->cancellationDelivery;
@@ -46,10 +46,21 @@ final class ReopenedConditionCancellationTest extends TestCase
         self::assertNull($cleanup->cancellationDelivery);
     }
 
+    /** Up to 3.69, awaiting the condition that lost was a wait for its handle. */
+    public function testACancellationThatWasDeliveredAtTheHandleStaysThere(): void
+    {
+        $workflow = self::workflow('lost');
+        $history = [...$this->signalled($this->started('lost', $workflow), 2), self::requested()];
+        $history[] = self::event('CooperativeCancellationDelivered', ['workflow_run_id' => 'run-1', 'workflow_command_id' => 'request-1',
+            'sequence' => 5, 'call_kind' => 'selection_handle', 'sequence_span' => 1, 'operation_sequence' => 2, 'operation_sequence_span' => 1]);
+
+        self::assertSame(['schedule_activity'], array_column($this->replay($workflow, $history)->commands, 'type'));
+    }
+
     public function testAConditionThatEndedForGoodKeepsItsResult(): void
     {
         $workflow = self::workflow('lost');
-        $history = $this->signalled($workflow, $this->started('lost', $workflow), 1);
+        $history = $this->signalled($this->started('lost', $workflow), 1);
         $last = $history[array_key_last($history)]['payload'];
         $history[] = self::event('ConditionWaitTimedOut', $last);
         $history[] = self::requested();
@@ -96,27 +107,28 @@ final class ReopenedConditionCancellationTest extends TestCase
     }
 
     /**
-     * What each signal's workflow task records: every open condition ends, then opens again.
+     * What each signal's workflow task recorded: every open condition ends, then opens again.
      *
      * @param list<array<string, mixed>> $history
      * @return list<array<string, mixed>>
      */
-    private function signalled(\Closure $workflow, array $history, int $signals): array
+    private function signalled(array $history, int $signals): array
     {
         for ($signal = 0; $signal < $signals; ++$signal) {
-            $commands = $this->replay($workflow, $history, ['resume_source_kind' => 'workflow_signal'])->commands;
-            self::assertNotSame([], $commands);
-            self::assertSame(['open_condition_wait'], array_values(array_unique(array_column($commands, 'type'))));
             $open = [];
             foreach ($history as $event) {
                 if ($event['event_type'] === 'ConditionWaitOpened') {
                     $open[$event['payload']['condition_wait_occurrence_id']] = $event['payload'];
                 }
             }
+            $sequence = max(array_column(array_column($history, 'payload'), 'sequence'));
             foreach ($open as $payload) {
                 $history[] = self::event('ConditionWaitSatisfied', $payload);
             }
-            $history = [...$history, ...$this->opened($commands, max(array_column(array_column($history, 'payload'), 'sequence')) + 1)];
+            foreach ($open as $payload) {
+                ++$sequence;
+                $history[] = self::event('ConditionWaitOpened', [...$payload, 'sequence' => $sequence, 'condition_wait_id' => 'step-'.$sequence]);
+            }
         }
 
         return $history;
@@ -129,8 +141,12 @@ final class ReopenedConditionCancellationTest extends TestCase
     private function opened(array $commands, int $sequence): array
     {
         $events = [];
+        $conditions = 0;
         foreach ($commands as $offset => $command) {
             $condition = $command['type'] === 'open_condition_wait';
+            if ($condition) {
+                $command['condition_wait_occurrence_id'] = 'php:condition-wait:'.$conditions++;
+            }
             $payload = [...$command, 'sequence' => $sequence + $offset,
                 $condition ? 'condition_wait_id' : 'timer_id' => 'step-'.($sequence + $offset)];
             unset($payload['type']);
@@ -140,12 +156,10 @@ final class ReopenedConditionCancellationTest extends TestCase
         return $events;
     }
 
-    /** @param list<array<string, mixed>> $history
-     * @param array<string, mixed> $task
-     */
-    private function replay(\Closure $workflow, array $history, array $task = []): ReplayResult
+    /** @param list<array<string, mixed>> $history */
+    private function replay(\Closure $workflow, array $history): ReplayResult
     {
-        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers', ['run_id' => 'run-1', ...$task]);
+        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers', ['run_id' => 'run-1']);
     }
 
     /** @return array<string, mixed> */

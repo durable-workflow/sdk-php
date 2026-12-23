@@ -458,11 +458,11 @@ class ParallelWorkflowCommand
     }
 
     /**
-     * The result of a select() whose condition at $winnerIndex was decided when it began. No member was started.
+     * The result of a select() whose member at $winnerIndex was already decided when it began. No other one started.
      *
-     * @internal It goes away with {@see EarlierConditionWaits}.
+     * @internal
      */
-    public function decidedResult(int $winnerIndex, bool $value, WorkflowContext $context): SelectionResult
+    public function decidedResult(int $winnerIndex, mixed $value, WorkflowContext $context): SelectionResult
     {
         $handles = [];
         foreach ($this->operations as $index => $operation) {
@@ -479,7 +479,7 @@ class ParallelWorkflowCommand
                 $context->workflowId,
                 $context->runId,
                 new UnstartedOperation($index === $winnerIndex
-                    ? static fn (): bool => $value
+                    ? static fn (): mixed => $value
                     : static fn (): mixed => $context->startAfterSelection($operation)),
             );
         }

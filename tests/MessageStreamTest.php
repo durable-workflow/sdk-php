@@ -35,7 +35,7 @@ final class MessageStreamTest extends TestCase
         self::assertSame([
             ['message-1', 1, ['one']],
             ['message-2', 2, ['two']],
-        ], $codec->decodeEnvelope($result->commands[0]['result']));
+        ], $codec->decodeEnvelope($result->commands[array_key_last($result->commands)]['result']));
         self::assertSame([
             ['stream_name' => 'orders', 'through_position' => 2],
         ], $result->messageStreamCursors);
@@ -55,7 +55,7 @@ final class MessageStreamTest extends TestCase
             self::messageEvent($codec, 'message-2', 2, ['two']),
         ], [], 'php-workers');
 
-        self::assertSame(2, $codec->decodeEnvelope($result->commands[0]['result']));
+        self::assertSame(2, $codec->decodeEnvelope($result->commands[array_key_last($result->commands)]['result']));
         self::assertSame(2, $result->messageStreamCursors[0]['through_position']);
     }
 
@@ -98,8 +98,8 @@ final class MessageStreamTest extends TestCase
         $resumedWorker = $replayer->replay($workflow, $history, [], 'php-workers');
         $replacementWorker = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
 
-        self::assertSame('complete_workflow', $resumedWorker->commands[0]['type']);
-        self::assertSame(['message-1'], $codec->decodeEnvelope($resumedWorker->commands[0]['result']));
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($resumedWorker->commands, 'type'));
+        self::assertSame(['message-1'], $codec->decodeEnvelope($resumedWorker->commands[array_key_last($resumedWorker->commands)]['result']));
         self::assertSame($resumedWorker->commands, $replacementWorker->commands);
         self::assertSame([
             ['stream_name' => 'orders', 'through_position' => 1],
@@ -149,8 +149,8 @@ final class MessageStreamTest extends TestCase
 
         $firstWorker = $replayer->replay($workflow, $history, [], 'php-workers');
         $replacementWorker = $replayer->replay($workflow, $history, [], 'php-workers');
-        $firstResult = $codec->decodeEnvelope($firstWorker->commands[0]['result']);
-        $replacementResult = $codec->decodeEnvelope($replacementWorker->commands[0]['result']);
+        $firstResult = $codec->decodeEnvelope($firstWorker->commands[array_key_last($firstWorker->commands)]['result']);
+        $replacementResult = $codec->decodeEnvelope($replacementWorker->commands[array_key_last($replacementWorker->commands)]['result']);
 
         self::assertEquals($firstResult, $replacementResult);
         self::assertEquals($values, $replacementResult[0]);

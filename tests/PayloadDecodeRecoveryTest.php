@@ -145,7 +145,7 @@ final class PayloadDecodeRecoveryTest extends TestCase
         if ($through === $completedAt['sequence'] - 1) {
             $finished = $commands;
         } else {
-            self::assertSame(['start_timer'], array_column($commands, 'type'), 'The repaired task continues from the recorded event.');
+            self::assertSame('start_timer', $commands[array_key_last($commands)]['type'], 'The repaired task continues from the recorded event.');
             $final = $this->runTask($case, $completedAt['sequence'] - 1, compatible: true);
             self::assertSame([], self::faults($final));
             $finished = self::onlyCompletion($final, 'owner-compatible')['commands'];

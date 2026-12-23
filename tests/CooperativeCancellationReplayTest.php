@@ -178,9 +178,11 @@ final class CooperativeCancellationReplayTest extends TestCase
             return 'not cancelled';
         };
         $history = [
-            self::event('ConditionWaitOpened', ['sequence' => 1, 'condition_key' => 'ready', 'condition_wait_id' => 'wait-1']),
+            self::event('ConditionWaitOpened', ['sequence' => 1, 'condition_key' => 'ready', 'condition_wait_id' => 'wait-1',
+                'condition_wait_occurrence_id' => 'php:condition-wait:0']),
             self::event('ConditionWaitSatisfied', ['sequence' => 1, 'condition_wait_id' => 'wait-1']),
-            self::event('ConditionWaitOpened', ['sequence' => 2, 'condition_key' => 'ready', 'condition_wait_id' => 'wait-2']),
+            self::event('ConditionWaitOpened', ['sequence' => 2, 'condition_key' => 'ready', 'condition_wait_id' => 'wait-2',
+                'condition_wait_occurrence_id' => 'php:condition-wait:0']),
             self::request(), self::delivery(2, 'condition'),
             $this->completedActivity(3, 'cleanup', 'cleaned'),
         ];
@@ -189,13 +191,14 @@ final class CooperativeCancellationReplayTest extends TestCase
         self::assertSame('request-1', $this->codec()->decodeEnvelope($result->commands[0]['result']));
     }
 
-    public function testSatisfiedNewConditionDoesNotConsumeACancellationBoundary(): void
+    /** The condition would open a wait, so the cancellation is delivered there. */
+    public function testANewConditionIsACancellationBoundaryEvenIfItIsTrue(): void
     {
         $result = $this->replay(static function (WorkflowContext $context): void {
             $context->waitCondition(static fn () => true, 'already-ready');
             $context->sleep(10);
         }, [self::request()]);
-        self::assertSame('timer', $result->cancellationDelivery?->callKind);
+        self::assertSame('condition', $result->cancellationDelivery?->callKind);
         self::assertSame(1, $result->cancellationDelivery?->sequence);
     }
 

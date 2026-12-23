@@ -24,9 +24,6 @@ final class NativeSelectionPairScenario
 
     public const SIGNAL = 'go';
 
-    /** The modes a Server with receipt-ordered condition authoring runs. */
-    public const ORDERED_MODES = ['ordered-timer-beats-condition', 'ordered-condition-beats-timer'];
-
     /**
      * Replay a Native 3.67.0 history of this workflow as a Worker on that Server does.
      *
@@ -65,12 +62,6 @@ final class NativeSelectionPairScenario
      * - `timer-beats-condition`: a one-second timer wins against a wait for `go`.
      * - `condition-beats-timer`: `go` satisfies the wait before an hour's timer, which is
      *   cancelled.
-     * - `ordered-timer-beats-condition`: as `timer-beats-condition`, with a receipt-ordered
-     *   condition (an hour's timeout): the timer's fire is a SelectionCandidateReady, and the wait, unsatisfied,
-     *   names it as the competing resolution.
-     * - `ordered-condition-beats-timer`: a receipt-ordered wait for `go` against a five-second
-     *   timer, with `go` received before the fire and no worker running until after it. The
-     *   fire is only a candidate, and the wait is satisfied by the earlier signal.
      *
      * @return list<string>
      */
@@ -78,7 +69,7 @@ final class NativeSelectionPairScenario
     {
         // PHP authors a receipt-ordered condition only for a timed wait, under Native's occurrence deadline.
         $wait = static fn (): DeferredWorkflowOperation => $context->deferCondition(
-            static fn (): bool => $context->signals(self::SIGNAL) !== [], 'go', in_array($mode, self::ORDERED_MODES, true) ? 3600 : null);
+            static fn (): bool => $context->signals(self::SIGNAL) !== [], 'go');
         $selection = $context->select(match ($mode) {
             'child-beats-timer' => ['child' => $context->deferChildWorkflow(self::CHILD, [0]), 'timer' => $context->deferTimer(3600)],
             'timer-beats-child' => ['timer' => $context->deferTimer(1), 'child' => $context->deferChildWorkflow(self::CHILD, [3])],
@@ -89,9 +80,8 @@ final class NativeSelectionPairScenario
                 ]),
                 'timer' => $context->deferTimer(3600),
             ],
-            'timer-beats-condition', 'ordered-timer-beats-condition' => ['timer' => $context->deferTimer(1), 'wait' => $wait()],
+            'timer-beats-condition' => ['timer' => $context->deferTimer(1), 'wait' => $wait()],
             'condition-beats-timer' => ['timer' => $context->deferTimer(3600), 'wait' => $wait()],
-            'ordered-condition-beats-timer' => ['wait' => $wait(), 'timer' => $context->deferTimer(5)],
             default => throw new RuntimeException("Unknown selection pair mode {$mode}."),
         });
         $events = ['winner '.$selection->key.' '.json_encode($selection->value, JSON_THROW_ON_ERROR)];

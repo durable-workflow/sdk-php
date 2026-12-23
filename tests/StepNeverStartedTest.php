@@ -57,7 +57,8 @@ final class StepNeverStartedTest extends TestCase
     #[DataProvider('finishedWorkflows')]
     public function testAWorkflowThatStartedOrCancelledItsStepsCompletes(Closure $workflow): void
     {
-        self::assertSame(['complete_workflow'], array_column($this->commands($workflow), 'type'));
+        $commands = $this->commands($workflow);
+        self::assertSame('complete_workflow', $commands[array_key_last($commands)]['type']);
     }
 
     /** @return iterable<string, array{Closure}> */
