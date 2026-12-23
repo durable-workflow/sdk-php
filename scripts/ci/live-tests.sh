@@ -10,6 +10,7 @@ dw="$1"; shift
 url=http://127.0.0.1:8080
 work="$(mktemp -d)"
 printf 'test-token\n' > "$work/token"
+chmod 600 "$work/token"
 
 # SQLITE_TMPDIR: on a busy disk, SQLite's temporary files stop all writes for
 # seconds (durable-workflow/server#2102).
