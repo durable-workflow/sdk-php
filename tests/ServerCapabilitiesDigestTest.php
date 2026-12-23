@@ -180,11 +180,10 @@ final class ServerCapabilitiesDigestTest extends TestCase
 
     public function testAGarbledDigestOnAMutatingAnswerKeepsTheBodyAndReadsCapabilitiesInstead(): void
     {
-        // A Server before Native 3.72.0 publishes only server_capabilities, which stands in.
         $http = $this->http([
             [200, [], json_encode(['outcome' => 'completed', 'recorded' => true, 'next' => 'kept',
                 'server_capabilities' => 'sha256:'.str_repeat('e', 64)], JSON_THROW_ON_ERROR)],
-            [200, [], json_encode(['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::CAPABILITIES]], JSON_THROW_ON_ERROR)],
+            [200, [], json_encode(['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'answer_capabilities' => self::CAPABILITIES]], JSON_THROW_ON_ERROR)],
         ]);
         $answer = (new Psr18Transport(client: $http))->send('POST', 'https://runtime.test/api/worker/workflow-tasks/t/complete',
             ['X-Durable-Workflow-Protocol-Version' => '1.20', 'Authorization' => 'Bearer w'], ['commands' => []]);
@@ -209,8 +208,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
 
     public function testAnUnknownDigestTakesTheAnswerCapabilitiesNotTheFullSet(): void
     {
-        // Native 3.72.0 and later: cluster info names another digest for its
-        // answer capabilities, so the object stands in and is not held.
+        // Cluster info names another digest for its answer capabilities, so the object stands in and is not held.
         $http = $this->http([
             [200, [], json_encode(['outcome' => 'completed', 'next' => 'kept',
                 'workflow_poll' => ['answer' => ['task' => null, 'server_capabilities' => 'sha256:'.str_repeat('e', 64)]],
