@@ -13,6 +13,7 @@ use GuzzleHttp\Psr7\HttpFactory;
 use GuzzleHttp\Psr7\Utils;
 use GuzzleHttp\TransferStats;
 use JsonException;
+use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Client\NetworkExceptionInterface;
 use Psr\Http\Message\RequestFactoryInterface;
@@ -852,17 +853,21 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
 
         // A successful status can arrive before the claim or payload is complete.
         // The managed worker retries with the original poll identity in either case.
+        $brokenOff = in_array($curlError, [18, 56], true);
         $incompleteResponse = ($hasPollRequestIdentity || $supervisedPayloadDownload)
-            && $timedOut && $transfer->getResponse()?->getStatusCode() === 200;
+            && ($timedOut || $brokenOff) && $transfer->getResponse()?->getStatusCode() === 200;
         $message = 'HTTP request failed: '.$exception->getMessage();
         if ($incompleteResponse) {
-            $message = $hasPollRequestIdentity ? 'The worker poll response timed out before completion.'
-                : 'The supervised payload download timed out before completion.';
+            $message = ($hasPollRequestIdentity ? 'The worker poll response ' : 'The supervised payload download ')
+                .($brokenOff ? 'broke off before completion.' : 'timed out before completion.');
         }
         // Accept only cURL DNS/connect/timeout/closed-connection failures.
-        $connectionFailure = $transfer?->hasResponse() === false && in_array($curlError, [5, 6, 7, 28, 52, 55, 56], true);
+        // Guzzle reports a connection that was reset (55, 56) as a request error, not as a network error.
+        $connectionFailure = $transfer?->hasResponse() === false && in_array($curlError, [5, 6, 7, 28, 52, 55, 56], true)
+            && ($exception instanceof NetworkExceptionInterface
+                || ($exception instanceof ClientExceptionInterface && in_array($curlError, [55, 56], true)));
 
         return new TransportException($message, previous: $exception,
-            transientConnectionFailure: $incompleteResponse || ($connectionFailure && $exception instanceof NetworkExceptionInterface));
+            transientConnectionFailure: $incompleteResponse || $connectionFailure);
     }
 }

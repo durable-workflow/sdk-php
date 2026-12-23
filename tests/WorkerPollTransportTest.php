@@ -191,7 +191,8 @@ final class WorkerPollTransportTest extends TestCase
 
     public static function retryablePollTransportFailures(): array
     {
-        return ['connect failure' => [null, 7], 'response timeout' => [200, 28]];
+        return ['connect failure' => [null, 7], 'response timeout' => [200, 28],
+            'response that broke off' => [200, 18], 'response with a reset connection' => [200, 56]];
     }
 
     #[DataProvider('realPollDeadlineCases')]

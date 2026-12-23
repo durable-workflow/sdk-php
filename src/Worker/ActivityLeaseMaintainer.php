@@ -14,6 +14,9 @@ use Throwable;
 /** @internal Private metadata-only helper. Never dispatches an activity callback. */
 final class ActivityLeaseMaintainer
 {
+    /** Why a claim ended whose activity the Server has no record of. */
+    public const UNKNOWN_ACTIVITY = 'activity_unknown_to_server';
+
     private string $buffer = '';
     private ?string $lostReason = null;
     private float $nextRenewal = 0;
@@ -89,7 +92,7 @@ final class ActivityLeaseMaintainer
                 // bounded protocol reason is ever written to the parent pipe.
                 // A Server refusal is the Server's decision, not a lost Worker.
                 self::write(['id' => $start['id'] ?? 0, 'can_continue' => false,
-                    'reason' => self::serverRefusal($error) ? 'activity_server_refused' : 'activity_maintenance_bootstrap_failed']);
+                    'reason' => self::refusalReason($error) ?? 'activity_maintenance_bootstrap_failed']);
                 return;
             }
         }
@@ -315,10 +318,11 @@ final class ActivityLeaseMaintainer
         return ($this->start['registered'] ?? false) === true && !$this->presenceEnded;
     }
 
-    /** Another worker took over this Worker's workflow tasks. Its activity attempts keep their leases. */
-    public static function registrationSuperseded(Throwable $error): bool
+    /** Another worker took over this Worker's workflow tasks, or the Server doesn't know the Worker. Its activity attempts keep their leases. */
+    public static function registrationEnded(Throwable $error): bool
     {
-        return $error instanceof ServerException && $error->status === 409 && $error->reason === 'worker_registration_superseded';
+        return $error instanceof ServerException && ($error->reason === 'worker_not_registered'
+            || ($error->status === 409 && $error->reason === 'worker_registration_superseded'));
     }
 
     /** The Server answered with a refusal (4xx other than 429): it owns the outcome. */
@@ -395,7 +399,7 @@ final class ActivityLeaseMaintainer
                     throw new WorkflowClaimRevoked('activity_worker_unconfirmed', 'Original Worker presence was not acknowledged.');
                 }
             } catch (ServerException $error) {
-                if (!self::registrationSuperseded($error)) {
+                if (!self::registrationEnded($error)) {
                     throw $error;
                 }
                 // The registration is over, but this attempt and its lease are not: renewals decide
@@ -421,6 +425,21 @@ final class ActivityLeaseMaintainer
         $this->nextRenewal = hrtime(true) / 1e9 + min(10, $this->authority->remaining() / 3);
     }
 
+    /** The Server's answer about an activity that it has no record of. */
+    public static function unknownActivity(ServerException $error): bool
+    {
+        return $error->status === 404 && $error->reason === 'task_not_found';
+    }
+
+    private static function refusalReason(Throwable $error): ?string
+    {
+        return match (true) {
+            !self::serverRefusal($error) => null,
+            $error instanceof ServerException && self::unknownActivity($error) => self::UNKNOWN_ACTIVITY,
+            default => 'activity_server_refused',
+        };
+    }
+
     private function recordMaintenanceError(Throwable $error): void
     {
         if (($error instanceof ServerException && ($error->isTransientConnectionFailure()
@@ -434,8 +453,7 @@ final class ActivityLeaseMaintainer
         $this->lostReason = match (true) {
             $error instanceof WorkflowClaimRevoked => $error->reason,
             // The Server refused (cancelled run or activity, lease gone): its decision.
-            self::serverRefusal($error) => 'activity_server_refused',
-            default => 'activity_maintenance_refused',
+            default => self::refusalReason($error) ?? 'activity_maintenance_refused',
         };
     }
 
