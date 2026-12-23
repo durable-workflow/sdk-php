@@ -205,8 +205,8 @@ doubling to 60 s), and the backoff resets after a healthy heartbeat interval.
 Pass `stopOnStaleRegistration: true` to stop instead. HTTP `409` or `404`
 `worker_not_registered`, the answer of a Server without a record of the worker,
 is recovered the same way, whatever that option says. A stale answer to a query
-poll alone decides nothing, because Servers up to 3.75 also send it in that
-case: the next workflow poll, activity poll or heartbeat decides. `empty`, `timeout`, `workflow_task_pending`, and
+poll alone decides nothing: the next workflow poll, activity poll or heartbeat
+decides. `empty`, `timeout`, `workflow_task_pending`, and
 other non-terminal no-task outcomes remain idle. A terminal HTTP `409` poll body
 is returned as the same response envelope; unrelated conflicts remain
 `ServerException` failures.

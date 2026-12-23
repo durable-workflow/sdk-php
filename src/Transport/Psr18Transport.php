@@ -156,10 +156,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
      * call; null when they cannot be read.
      *
      * That is `worker_protocol.answer_capabilities` with its
-     * `answer_capabilities_digest` (Native 3.72.0 and later), or null in
-     * place of a malformed digest. A Server before 3.72.0 publishes only
-     * `worker_protocol.server_capabilities`, the full set, which is used in
-     * its place with no digest.
+     * `answer_capabilities_digest`, or null in place of a malformed digest.
      *
      * @param array<string, string> $headers
      * @return array{0: ?string, 1: array<string, mixed>}|null
@@ -181,19 +178,13 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             return null;
         }
         $answer = $protocol['answer_capabilities'] ?? null;
-        if (is_array($answer) && ($answer === [] || !array_is_list($answer))) {
-            $digest = $protocol['answer_capabilities_digest'] ?? null;
-
-            /** @var array<string, mixed> $answer */
-            return [is_string($digest) && preg_match('/\Asha256:[0-9a-f]{64}\z/', $digest) === 1 ? $digest : null, $answer];
-        }
-        $capabilities = $protocol['server_capabilities'] ?? null;
-        if (!is_array($capabilities) || array_is_list($capabilities)) {
+        if (!is_array($answer) || ($answer !== [] && array_is_list($answer))) {
             return null;
         }
+        $digest = $protocol['answer_capabilities_digest'] ?? null;
 
-        /** @var array<string, mixed> $capabilities */
-        return [null, $capabilities];
+        /** @var array<string, mixed> $answer */
+        return [is_string($digest) && preg_match('/\Asha256:[0-9a-f]{64}\z/', $digest) === 1 ? $digest : null, $answer];
     }
 
     /** Inflate a gzip body, refusing to produce more than the decoded-size limit. */

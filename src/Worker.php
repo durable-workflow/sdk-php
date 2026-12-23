@@ -1740,8 +1740,7 @@ final class Worker
             return $handled;
         }
         if ($this->managedRun && self::reportsStaleRegistration($queryPoll)) {
-            // Servers up to 3.75 also answer this when they have no record of the worker. The next workflow poll,
-            // which starts every tick, or a heartbeat says which of the two it is (durable-workflow/.github#954).
+            // The next workflow poll, which starts every tick, or a heartbeat decides (durable-workflow/.github#954).
             return $handled;
         }
         if ($this->stopForTerminalPoll($queryPoll)) {
@@ -3140,7 +3139,7 @@ final class Worker
         } catch (Throwable $exception) {
             if ($exception instanceof WorkflowClaimDeferred) {
                 // A deferral the replay itself requires names its stable reason
-                // (such as condition_wait_occurrence_deadline_unavailable); the
+                // (such as parallel_group_policy_not_supported); the
                 // claim is kept, not released, until its lease or authority ends.
                 $deferredReason = preg_match('/\A([a-z][a-z0-9_]*): /', $exception->getMessage(), $match) === 1 ? $match[1] : null;
                 $this->diagnostic('worker.claim_deferred', [

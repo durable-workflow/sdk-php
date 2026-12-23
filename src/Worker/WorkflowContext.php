@@ -346,9 +346,7 @@ final class WorkflowContext
      * Needs a Server that advertises `cancellation_scopes` version 1 and a
      * worker that enables cooperative cancellation. Otherwise the workflow
      * task fails with `cancellation_scope_execution_not_supported` and nothing
-     * is recorded. A member kind or cancellation_policy the Server's
-     * `cancellation_scopes` does not list cannot join a scope: condition waits
-     * need Native 3.63.0 and activities with the Abandon policy Native 3.67.0.
+     * is recorded.
      *
      * The scope's delivery leaves an Abandon activity running. Awaiting it returns
      * its outcome when history records that outcome before the delivery, and the

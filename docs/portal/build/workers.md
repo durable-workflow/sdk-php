@@ -282,6 +282,8 @@ try {
 }
 ```
 
+`$cancelled->context` tells the cleanup more: `reason` is what the caller gave, `deadline()` is when the run closes at the latest, and `remaining()` is how many seconds are left.
+
 A step with the cancellation policy `wait_cancellation_completed` has to end first. Until then, the workflow waits.
 
 It needs the `pcntl` and `posix` extensions, so it doesn't work on Windows. It also turns on [cancellation scopes](/build/workflows-activities/).
