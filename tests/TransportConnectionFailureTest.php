@@ -125,9 +125,11 @@ final class TransportConnectionFailureTest extends TestCase
         if ($pid === 0) {
             $connection = stream_socket_accept($listener, 3);
             if ($connection !== false) {
-                while (!$reset && ($line = fgets($connection)) !== false && $line !== "\r\n") {}
-                if (!$reset) {
-                    fread($connection, 8192);
+                for ($length = 0; !$reset && ($line = fgets($connection)) !== false && $line !== "\r\n";) {
+                    $length = sscanf(strtolower($line), 'content-length: %d')[0] ?? $length;
+                }
+                if (!$reset && $length > 0) {
+                    stream_get_contents($connection, $length);
                 }
                 fwrite($connection, "HTTP/1.1 {$status} Fixture\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"acknowledged\":");
                 usleep(200_000);
