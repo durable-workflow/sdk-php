@@ -157,6 +157,7 @@ final class TransportConnectionFailureTest extends TestCase
         yield 'reset' => [201, true, true];
         yield 'a proxy without the Server' => [502, false, true];
         yield 'a refusal is certain without its text' => [401, false, false];
+        yield 'a conflict says in its text what it is about' => [409, false, true];
     }
 
     public function testAConnectionThatTheServerResetsIsClassifiedByTheDefaultTransport(): void

@@ -119,6 +119,11 @@ final class ConsoleLogger extends AbstractLogger
                     : 'The Server counts the attempt as failed, and the retry policy decides whether the activity runs again.';
 
                 return "{$what} finished, but its result couldn't be sent: ".($error ?? 'unknown error')." {$next}".$this->ids($context);
+            case 'worker.task_unfinished':
+                $of = isset($context['activity_type']) ? 'activity "'.self::text($context['activity_type']).'"'
+                    : 'workflow "'.self::text($context['workflow_type'] ?? '').'"';
+
+                return "The worker couldn't finish a task of {$of}: ".($error ?? 'unknown error').' The Server hands it out again.'.$this->ids($context);
             case 'worker.limit_reached':
                 return 'The worker reached its limit '.self::text($context['limit'] ?? '').' and stops.';
             case 'worker.retrying':
