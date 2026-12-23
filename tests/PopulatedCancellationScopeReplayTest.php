@@ -9,7 +9,6 @@ use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ScopedCancellationContext;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -135,19 +134,6 @@ final class PopulatedCancellationScopeReplayTest extends TestCase
         yield 'new shield at delivery' => ['timer', 'shield'];
     }
 
-    public function test_worker_default_still_refuses_populated_scope_delivery_before_entry(): void
-    {
-        $entered = false;
-        $fixture = self::fixture('activity-try_cancel');
-        $this->expectException(WorkflowClaimAborted::class);
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true);
-        } finally {
-            self::assertFalse($entered);
-        }
-    }
-
     public function test_descendant_marker_still_requires_its_original_authored_boundary(): void
     {
         $fixture = json_decode(file_get_contents(__DIR__.'/fixtures/committed-scope-operation-projections.json'), true, flags: JSON_THROW_ON_ERROR)['descendants'];
@@ -165,7 +151,7 @@ final class PopulatedCancellationScopeReplayTest extends TestCase
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
             localActivityExecutor: $prepared ? static function (): never { self::fail('Replay cannot execute an unadmitted cleanup callback.'); } : null,
-            prepareLocalActivities: $prepared, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            prepareLocalActivities: $prepared);
     }
 
     private static function workflow(array $fixture, ?ScopedCancellationContext &$context, mixed &$prior, string $change = ''): callable

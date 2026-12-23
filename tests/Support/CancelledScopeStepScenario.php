@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests\Support;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -24,9 +23,7 @@ final class CancelledScopeStepScenario
      */
     public static function replay(callable $workflow, array $history, array $input, array $task): ReplayResult
     {
-        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, $input, 'queue', ['cancel_requested' => false, ...$task],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            cancellationScopes: CancellationScopeCapability::version1());
+        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, $input, 'queue', ['cancel_requested' => false, ...$task]);
     }
 
     public static function saga(WorkflowContext $context): void

@@ -675,17 +675,9 @@ $context->activity('order.notify', [$orderId]);
 - Cancel a scope only once if the workflow then opens another scope without an
   activity, a timer or another wait in between. After a second `cancel()`, the worker
   fails such a task with `cancellation_scope_repeated_request`.
-- Activities with the `Abandon` policy join a scope on Native 3.67.0 and later.
-  Older Servers refuse one inside a scope with
-  `cancellation_scope_activity_abandon_not_supported` before anything is
-  recorded. See below.
-- Condition waits join a scope on Native 3.63.0 and later. Older Servers refuse
-  a condition wait inside a scope with `cancellation_scope_condition_wait_not_supported`
-  before anything is recorded. See below.
 - An update handler can cancel a scope; a query handler cannot. See below.
 
-Scopes need a worker with `enableCooperativeCancellation: true` and a Server
-that advertises `server_capabilities.cancellation_scopes` version 1.
+Scopes need a worker with `enableCooperativeCancellation: true`.
 
 **Set up every worker of the queue first.** Before you deploy a workflow with cancellation
 scopes, give all workers on its task queue the same settings, with
@@ -696,9 +688,7 @@ then ran its compensation although nothing had failed.
 
 ### Condition waits in a scope
 
-On a Server that lists `condition_wait` in the `cancellation_scopes` descriptor
-(Native 3.63.0 and later), `waitCondition()` and `deferCondition()` inside a
-scope join it. The condition's timeout joins it too. A PHP workflow waits for a
+`waitCondition()` and `deferCondition()` inside a scope join it. The condition's timeout joins it too. A PHP workflow waits for a
 signal with a condition over `signals()`, so this covers signal waits as well:
 
 ```php
@@ -727,16 +717,13 @@ try {
   and the next wait reads it through `signals()`.
 - When a scoped `select()` has resolved and the scope is cancelled, awaiting
   another member's handle inside the scope receives the cancellation there.
-  The Server must list `selection_handle` in `delivery_call_kinds`.
 - A `select()` that is still waiting when its scope is cancelled throws
   `WorkflowCancelled`, and the Server cancels its open activities, timers and
   waits.
 
 ### Abandon activities in a scope
 
-On a Server that lists `abandon` in the `cancellation_scopes` descriptor's
-`activity_cancellation_policies` (Native 3.67.0 and later), an activity with the
-`Abandon` policy can run inside a scope. Like any `Abandon` activity, it needs a
+An activity with the `Abandon` policy can run inside a scope. Like any `Abandon` activity, it needs a
 `schedule_to_close_timeout`:
 
 ```php
@@ -787,9 +774,7 @@ $worker->registerUpdate('order.workflow', 'stopShipping', static function (Query
 - Replay recognises the request as the update's, not the workflow's, so the
   workflow code doesn't author it.
 - A query handler that calls `requestScopeCancellation()` gets a
-  `LogicException`; queries stay read-only. Without a Server that advertises
-  `cancellation_scopes` version 1, the call throws
-  `cancellation_scope_execution_not_supported` and the update fails.
+  `LogicException`; queries stay read-only.
 
 ## Compensate completed work with a saga
 

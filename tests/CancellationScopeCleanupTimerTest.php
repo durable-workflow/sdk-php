@@ -13,7 +13,6 @@ use DurableWorkflow\Worker\CommittedCancellationScopeHistory;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ScopedCancellationContext;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -116,7 +115,7 @@ final class CancellationScopeCleanupTimerTest extends TestCase
     private function replay(array $fixture, ?callable $workflow = null): ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow ?? self::workflow(), $fixture['history'], [],
-            'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            'php-workers', $fixture['task']);
     }
 
     private static function workflow(bool $shield = true): callable

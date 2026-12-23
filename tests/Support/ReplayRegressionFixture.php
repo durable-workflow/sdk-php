@@ -27,7 +27,6 @@ use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\QueryContext;
@@ -351,7 +350,7 @@ final class ReplayRegressionFixture
         if ($workflowType === 'golden.reopened-scope-wait') {
             // The input names the workflow (sdk-php#776).
             $commands = NativeCancellationScopeScenario::replayWith(HeldConditionWorkflows::reopened()[$input[0]],
-                CancellationScopeCapability::version1WithWaits(), $history, [], $workflow['task']);
+                $history, [], $workflow['task']);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -360,7 +359,7 @@ final class ReplayRegressionFixture
         if ($workflowType === 'golden.step-cancellation') {
             // The input names the workflow (sdk-php#779).
             $commands = NativeCancellationScopeScenario::replayWith(StepCancellationWorkflows::all()[$input[0]],
-                CancellationScopeCapability::version1WithAbandon(), $history, [], $workflow['task']);
+                $history, [], $workflow['task']);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -414,7 +413,7 @@ final class ReplayRegressionFixture
                 $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 2, 'two');
 
                 return 'done';
-            }, CancellationScopeCapability::version1WithAbandon(), $history, [], ['workflow_type' => $workflowType, ...$workflow['task']]);
+            }, $history, [], ['workflow_type' => $workflowType, ...$workflow['task']]);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -947,8 +946,7 @@ final class ReplayRegressionFixture
                 $localActivityExecutor,
                 in_array($workflowType, ['golden.prepared-local-cleanup', 'golden.prepared-local-group', 'golden.prepared-local-scoped-cleanup'], true),
                 $workflowType === 'golden.prepared-local-group',
-                allowCancellationScopeAuthoring: $scopedCleanup,
-                replayCommittedCancellationScopes: $scopedCleanup,
+                cancellationScopes: $scopedCleanup,
             );
             $result = $workflowType === 'golden.telemetry-context'
                 ? (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->task('workflow', $task,

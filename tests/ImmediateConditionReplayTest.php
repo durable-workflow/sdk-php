@@ -237,8 +237,7 @@ final class ImmediateConditionReplayTest extends TestCase
                 });
             });
         };
-        $result = (new Replayer($codec))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: $prepared);
+        $result = (new Replayer($codec))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task']);
 
         if ($prepared) {
             self::assertSame([], $result->commands);

@@ -316,15 +316,13 @@ final class WorkflowContext
         private readonly bool $prepareLocalActivities = false,
         private readonly bool $prepareLocalActivityGroups = false,
         private readonly array $localActivityCancellationPolicies = [],
-        private readonly bool $allowCancellationScopeAuthoring = false,
+        private readonly bool $cancellationScopes = false,
         private bool $hasAuthoredCancellationScopes = false,
-        private readonly bool $allowScopedPreparedLocalActivities = false,
         private readonly ?BusinessReplayClock $businessReplayClock = null,
         ?AppliedMessages $messages = null,
         private readonly bool $allowContinueAsNewTargetBuild = false,
         private readonly ?PayloadProtection $payloadProtection = null,
         private readonly string $payloadNamespace = 'default',
-        private readonly ?CancellationScopeCapability $cancellationScopeCapability = null,
         private readonly ?HistoryBudget $taskHistoryBudget = null,
     ) {
         $this->execution = $execution;
@@ -365,9 +363,9 @@ final class WorkflowContext
     {
         $this->assertActiveFiber();
         $this->leaveToTheTask();
-        if (!$this->allowCancellationScopeAuthoring) {
-            $this->refuse(new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need a Server that '
-                .'advertises cancellation_scopes version 1 and a worker that enables cooperative cancellation.'));
+        if (!$this->cancellationScopes) {
+            $this->refuse(new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need '
+                .'enableCooperativeCancellation on this worker.'));
         }
         $this->raisePendingScopeCancellation();
         if ($this->isCapturing()) {
@@ -400,10 +398,6 @@ final class WorkflowContext
         $this->assertActiveFiber();
         if (!$scope->belongsTo($this)) {
             throw new LogicException('A cancellation scope can only be cancelled by the workflow execution that opened it.');
-        }
-        if ($this->cancellationScopeCapability === null) {
-            $this->refuse(new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancelling a scope needs a Server that '
-                .'advertises cancellation_scopes version 1.'));
         }
         if ($this->isCapturing()) {
             throw new LogicException('CancellationScope::cancel() cannot run inside an all(), parallel() or select() group.');
@@ -589,7 +583,7 @@ final class WorkflowContext
             || ($this->cancellationScopeId === 'root' && $this->deliveredCancellationContext !== null);
         if ($this->hasAuthoredCancellationScopes && (!$this->prepareLocalActivities
             || ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId)
-                : (!$this->allowScopedPreparedLocalActivities || $this->isCapturing())))) {
+                : $this->isCapturing()))) {
             // A local activity from before the first scope is only replayed. It needs no supervision.
             WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
                 'cancellation_scope_local_activity_not_supported: this PHP worker has not qualified selective callback supervision.',
@@ -1594,42 +1588,8 @@ final class WorkflowContext
         if (!$this->isScopeCleanup($command)) {
             $scope = $this->stepScope();
         }
-        if ($scope !== 'root' && !$this->isScopeCleanup($command)) {
-            $this->assertScopeMemberSupported($command);
-        }
 
         return $scope === 'root' ? $command : $command->withAttributes(['cancellation_scope_id' => $scope]);
-    }
-
-    /** Refuse, before any command is sent, an operation the Server cannot run inside a scope. */
-    private function assertScopeMemberSupported(WorkflowCommand $command): void
-    {
-        $capability = $this->cancellationScopeCapability;
-        if ($capability === null) {
-            // The earlier source opt-in keeps its unchecked profile; the Worker refuses a new
-            // scoped child before submitting it to a Server without the capability.
-            return;
-        }
-        [$kind, $policy, $policies] = match ($command->type) {
-            'schedule_activity' => ['activity', $command->attributes['cancellation_policy'] ?? CancellationPolicy::TryCancel->value,
-                $capability->activityCancellationPolicies],
-            'start_timer' => ['timer', null, []],
-            'start_child_workflow' => ['child_workflow', $command->attributes['cancellation_policy'] ?? CancellationPolicy::Abandon->value,
-                $capability->childCancellationPolicies],
-            'open_condition_wait' => ['condition_wait', null, []],
-            'open_signal_wait' => ['signal_wait', null, []],
-            'record_local_activity' => ['local_activity', null, []],
-            default => [$command->type, null, []],
-        };
-        if (!$capability->admitsMember($kind)) {
-            $this->refuse(new WorkflowClaimAborted("cancellation_scope_{$kind}_not_supported: a {$kind} cannot join a cancellation scope. "
-                .'Start it outside the scope, before cancellationScope().'));
-        }
-        if ($policy !== null && !in_array($policy, $policies, true)) {
-            $this->refuse(new WorkflowClaimAborted($kind === 'activity' && $policy === CancellationPolicy::Abandon->value
-                ? 'cancellation_scope_activity_abandon_not_supported: an activity with the Abandon cancellation_policy cannot join a cancellation scope.'
-                : "cancellation_scope_{$kind}_policy_not_supported: the Server does not run a scoped {$kind} with the {$policy} cancellation_policy."));
-        }
     }
 
     /** Whether the suspended code writes such a record in a scope whose cancellation it already received. */

@@ -148,7 +148,7 @@ final class AnsweredUpdatesTest extends TestCase
                     return ['task_id' => 'task-1', 'lease_owner' => 'worker-1', 'workflow_task_attempt' => 1, 'renewed' => true];
                 }
                 if (str_ends_with($uri, '/register')) {
-                    return ['registered' => true, 'server_capabilities' => ['cancellation_scopes' => CancellationScopeExecutionTest::DESCRIPTOR]];
+                    return ['registered' => true, 'server_capabilities' => []];
                 }
 
                 return str_ends_with($uri, '/cluster/info')
@@ -157,7 +157,7 @@ final class AnsweredUpdatesTest extends TestCase
             }
         };
         $worker = $this->worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
-            enableCooperativeCancellation: true, enableCancellationScopes: true);
+            enableCooperativeCancellation: true);
         $worker->registerWorkflow('answers', $workflow);
         $worker->registerUpdate('answers', 'set', static function (QueryContext $context, string $value): string {
             return $value === 'throw' ? throw new \RuntimeException('the handler threw') : 'set '.$value;

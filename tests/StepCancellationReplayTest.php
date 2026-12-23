@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\StepCancellationWorkflows;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -96,7 +95,6 @@ final class StepCancellationReplayTest extends TestCase
 
         return $replayer->replay(StepCancellationWorkflows::all()[$type], $history, [], 'workflows', [
             'workflow_id' => $type, 'workflow_type' => $type, 'run_id' => $runId,
-        ], allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            cancellationScopes: CancellationScopeCapability::version1WithAbandon());
+        ]);
     }
 }

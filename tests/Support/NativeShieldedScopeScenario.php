@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests\Support;
 
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\WorkflowContext;
 
 /**
@@ -28,7 +27,7 @@ final class NativeShieldedScopeScenario
     public static function replay(array $history, array $input, array $task): array
     {
         try {
-            return NativeCancellationScopeScenario::replayWith(self::workflow(...), CancellationScopeCapability::version1WithWaits(),
+            return NativeCancellationScopeScenario::replayWith(self::workflow(...),
                 $history, $input, $task);
         } catch (WorkflowCancelled) {
             // The run's own cancellation, which the workflow doesn't catch.

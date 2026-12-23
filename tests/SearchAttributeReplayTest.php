@@ -336,7 +336,6 @@ final class SearchAttributeReplayTest extends TestCase
                 [],
                 'search-attribute-replay',
                 ['run_id' => 'run-1'],
-                allowCancellationScopeAuthoring: true,
             );
             self::fail('A scope opening must not share an upsert sequence.');
         } catch (NonDeterministicWorkflow $exception) {
@@ -546,8 +545,6 @@ final class SearchAttributeReplayTest extends TestCase
                 [],
                 'php-workers',
                 $fixture['task'],
-                allowCancellationScopeAuthoring: true,
-                replayCommittedCancellationScopes: true,
             );
             self::fail('A scope delivery must not share an upsert sequence.');
         } catch (NonDeterministicWorkflow $exception) {

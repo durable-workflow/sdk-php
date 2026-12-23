@@ -31,8 +31,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         $context = null; $prior = null;
         $workflow = self::workflow($fixture, $context, $prior);
         $replay = static fn () => (new Replayer(new AvroPayloadCodec()))->replay($workflow,
-            $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+            $fixture['history'], [], 'php-workers', $fixture['task']);
         $result = $replay();
         self::assertSame('prior-value', $prior);
         self::assertNull($context);
@@ -45,8 +44,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         self::assertSame(4, $intent->boundary->sequenceSpan);
         self::assertSame($prepared ? $fixture['history'][array_key_last($fixture['history'])]['id'] : null, $intent->preparationHistoryEventId);
         $fixture['task'] += ['workflow_task_attempt' => 17, 'lease_owner' => 'replacement'];
-        $again = (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+        $again = (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task']);
         self::assertEquals($intent, $again->cancellationScopeDelivery);
         self::assertNull($context);
     }
@@ -68,8 +66,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         $this->expectException(NonDeterministicWorkflow::class);
         try {
             (new Replayer(new AvroPayloadCodec()))->replay(self::workflow($fixture, $context, $prior, $change),
-                $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true,
-                replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+                $fixture['history'], [], 'php-workers', $fixture['task']);
         } finally { self::assertNull($context); }
     }
 
@@ -87,8 +84,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         $this->expectException(WorkflowClaimAborted::class);
         try {
             (new Replayer(new AvroPayloadCodec()))->replay(self::workflow($fixture, $context, $prior),
-                $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true,
-                replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+                $fixture['history'], [], 'php-workers', $fixture['task']);
         } finally { self::assertNull($context); }
     }
 
@@ -106,8 +102,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         unset($row);
         $context = null; $prior = null;
         $result = (new Replayer(new AvroPayloadCodec()))->replay(self::workflow($fixture, $context, $prior),
-            $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+            $fixture['history'], [], 'php-workers', $fixture['task']);
         self::assertSame([], $result->commands);
         self::assertSame(4, $result->cancellationScopeDelivery->boundary->sequence);
         self::assertSame(4, $result->cancellationScopeDelivery->boundary->sequenceSpan);
@@ -144,8 +139,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
                 });
             });
         };
-        $result = (new Replayer(new AvroPayloadCodec()))->replay($handler, $fixture['history'], [], 'php-workers', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+        $result = (new Replayer(new AvroPayloadCodec()))->replay($handler, $fixture['history'], [], 'php-workers', $fixture['task']);
         self::assertSame([null, null], $values);
         self::assertSame([], $result->commands);
         self::assertSame(6, $result->cancellationScopeDelivery->boundary->sequence);
@@ -265,7 +259,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         $replayer = new Replayer(new AvroPayloadCodec());
         $run = static fn () => $replayer->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
             localActivityExecutor: static function (): never { self::fail('Unadmitted cleanup callback cannot run.'); },
-            prepareLocalActivities: true, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            prepareLocalActivities: true);
         $result = $run();
         self::assertSame([], $result->commands);
         $call = $result->preparedLocalActivity;
@@ -281,14 +275,13 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         $fixture['task'] += ['workflow_task_attempt' => 23, 'lease_owner' => 'replacement'];
         $replacement = $replayer->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
             localActivityExecutor: static function (): never { self::fail('Replacement cannot execute an unadmitted cleanup callback.'); },
-            prepareLocalActivities: true, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            prepareLocalActivities: true);
         self::assertSame($snapshot, $replacement->preparedLocalActivity->cleanupSnapshot());
     }
 
     private function replay(callable $workflow, array $fixture): \DurableWorkflow\Worker\ReplayResult
     {
-        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task']);
     }
 
     public static function workflow(array $fixture, ?ScopedCancellationContext &$context, mixed &$prior, string $change = ''): callable

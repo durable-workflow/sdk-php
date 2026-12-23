@@ -8,7 +8,6 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -88,7 +87,7 @@ final class ChildGroupBusinessReplayClockTest extends TestCase
         }
 
         if (in_array($mutation, ['opening-path', 'opening-scope'], true)) {
-            $this->expectException($mutation === 'opening-path' ? NonDeterministicWorkflow::class : WorkflowClaimAborted::class);
+            $this->expectException(NonDeterministicWorkflow::class);
         }
         self::assertSame([['child-1', null], null], $this->replay($handler, $history));
     }

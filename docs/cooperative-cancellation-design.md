@@ -1,12 +1,8 @@
 # Cooperative cancellation source design
 
 Workers use protocol 1.20 by default. Cooperative cancellation still requires
-`enableCooperativeCancellation: true` and a compatible runtime that explicitly
-advertises the capability. Cancellation scopes run when the Server also
-advertises `server_capabilities.cancellation_scopes` version 1 (sdk-php#702);
-the sections below describe the scope replay and delivery they use. The
-earlier `enableCancellationScopes` source opt-in still enables scope replay and
-run-cancellation delivery on a Server without the capability.
+`enableCooperativeCancellation: true`. Such a worker also runs cancellation
+scopes; the sections below describe the scope replay and delivery they use.
 
 ## Recorded context
 
@@ -399,8 +395,7 @@ supervision checkpoints each result only after joining its callback, while
 maintaining the original shared claim and deadline. Selection groups and groups
 containing turn-closing waits still refuse before callbacks start. Connected
 Source qualification covers physical stop and cleanup SIGKILL recovery for the
-PHP-parent, Python-child, Rust-activity and PHP-local-activity cascade. The default
-protocol remains 1.19.
+PHP-parent, Python-child, Rust-activity and PHP-local-activity cascade.
 
 ## Remaining qualification
 
@@ -512,13 +507,7 @@ retain the original group range, while groups completed before the request keep
 their results before cancellation at the next call. Incomplete and local group
 delivery remain refused.
 
-## Managed Worker scope source profile
-
-`enableCancellationScopes: true` explicitly enables scalar and admitted all-group preparation/delivery
-and committed scope replay in a protocol 1.20 cooperative Worker. It is an
-unfrozen source profile, defaults to false, and does not advertise complete
-portable cancellation-scope capability. Ordinary cooperative workers continue
-refusing scope requests and deliveries.
+## How the Worker delivers a scope's cancellation
 
 The managed claim loop retains one original task, owner, attempt, selected
 request and bounded request budget. Any retained prefix checkpoint uses that

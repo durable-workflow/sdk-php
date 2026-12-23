@@ -7,7 +7,6 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\Saga;
@@ -262,8 +261,8 @@ final class ReplayAheadOfTheTaskTest extends TestCase
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, $input, 'queue',
             ['workflow_type' => 'workflow', 'workflow_id' => 'workflow', 'run_id' => 'run', 'cancel_requested' => false],
             static fn (string $type): array => ['outcome' => 'completed', 'result' => "local {$type}", 'attempts' => []],
-            prepareLocalActivities: $prepared, prepareLocalActivityGroups: $prepared, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            allowContinueAsNewTargetBuild: true, cancellationScopes: CancellationScopeCapability::version1WithAbandon())->commands;
+            prepareLocalActivities: $prepared, prepareLocalActivityGroups: $prepared,
+            allowContinueAsNewTargetBuild: true)->commands;
     }
 
     /** @return list<array<string, mixed>> */

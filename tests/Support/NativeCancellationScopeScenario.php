@@ -7,7 +7,6 @@ namespace DurableWorkflow\Tests\Support;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -41,7 +40,7 @@ final class NativeCancellationScopeScenario
         }
         $workflow = ($task['workflow_type'] ?? self::PARENT) === self::UPDATED ? self::updated(...) : self::parent(...);
 
-        return self::replayWith($workflow, CancellationScopeCapability::version1(), $history, $input, $task);
+        return self::replayWith($workflow, $history, $input, $task);
     }
 
     /**
@@ -53,12 +52,10 @@ final class NativeCancellationScopeScenario
      * @param array<string, mixed> $task
      * @return list<array<string, mixed>>
      */
-    public static function replayWith(callable $workflow, CancellationScopeCapability $capability, array $history, array $input, array $task): array
+    public static function replayWith(callable $workflow, array $history, array $input, array $task): array
     {
         $codec = new AvroPayloadCodec();
-        $result = (new Replayer($codec))->replay($workflow, $history, $input, 'regression-corpus', $task,
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true,
-            prepareCancellationScopeDelivery: true, cancellationScopes: $capability);
+        $result = (new Replayer($codec))->replay($workflow, $history, $input, 'regression-corpus', $task);
         $commands = [];
         foreach ($result->commands as $command) {
             if (is_array($command['result'] ?? null) && isset($command['result']['codec'], $command['result']['blob'])) {

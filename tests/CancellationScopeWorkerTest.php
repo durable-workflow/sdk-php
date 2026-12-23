@@ -122,20 +122,6 @@ final class CancellationScopeWorkerTest extends TestCase
         self::assertSame([1, 1, 1], array_column($bounded, 'timeout'));
     }
 
-    public function test_scope_coordination_is_disabled_by_default(): void
-    {
-        $transport = new ScopeWorkerTransport(self::fixture());
-        $seen = [];
-        $worker = self::worker($transport, scopes: false);
-        $worker->registerWorkflow('scoped', self::handler($seen, $transport));
-        self::assertTrue($worker->tick(0));
-        self::assertSame([], $seen);
-        self::assertSame([], $transport->completions);
-        self::assertSame([], $transport->scopeRequests());
-        self::assertSame(WorkflowClaimAborted::class, $transport->failures[0]['failure']['type']);
-        self::assertStringContainsString('cancellation_scope_execution_not_supported', $transport->failures[0]['failure']['message']);
-    }
-
     #[DataProvider('prefixReplies')]
     public function test_retained_prefix_uses_the_original_scope_budget_before_preparation(bool $lostReply): void
     {
@@ -220,7 +206,6 @@ final class CancellationScopeWorkerTest extends TestCase
     public function test_a_scope_request_before_another_opening_ends_the_task(int $count, array $completed, array $failures): void
     {
         $transport = new ScopeWorkerTransport(self::fixture(), $count);
-        $transport->capabilities = ['cancellation_scopes' => CancellationScopeExecutionTest::DESCRIPTOR];
         $worker = self::worker($transport);
         $worker->registerWorkflow('scoped', static fn (WorkflowContext $context): mixed => $context->cancellationScope(
             static fn (): mixed => $context->cancellationScope(static fn (CancellationScope $scope): mixed => $context->cancellationShield(
@@ -243,17 +228,11 @@ final class CancellationScopeWorkerTest extends TestCase
             .'a scope again and then opened a scope or started a local activity in the same workflow task. Remove the second cancel()']];
     }
 
-    public function test_scope_opt_in_requires_explicit_cooperative_worker_authority(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        new Worker(new Client('https://server.example'), 'queue', enableCancellationScopes: true);
-    }
-
-    private static function worker(ScopeWorkerTransport $transport, bool $scopes = true): Worker
+    private static function worker(ScopeWorkerTransport $transport): Worker
     {
         return new Worker(new Client('https://server.example', namespace: 'sdk-scope-fixture', workerToken: 'worker', controlToken: 'control',
             transport: $transport), 'default', workerId: 'replacement-owner',
-            enableCooperativeCancellation: true, enableCancellationScopes: $scopes);
+            enableCooperativeCancellation: true);
     }
 
     private static function handler(array &$seen, ScopeWorkerTransport $transport, bool $prefix = false): \Closure

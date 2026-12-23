@@ -1727,7 +1727,7 @@ final class CooperativeCancellationTest extends TestCase
                 $failureReported = false;
                 $worker = new Worker($this->client($transport, $namespace), $queue,
                     workerId: $queue.'-'.getmypid(), enableCooperativeCancellation: true, enablePreparedLocalActivities: $preparedLocal,
-                    enableCancellationScopes: $scopes, shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
+                    shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
                     diagnosticListener: function (string $event, array $context) use ($notify, &$failureReported, $blockCleanup): void {
                         if (in_array($event, ['worker.claim_aborted', 'worker.claim_deferred',
                             'worker.activity_cancellation_acknowledged', 'worker.activity_cancellation_acknowledgement_failed',

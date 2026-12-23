@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests\Support;
 
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use RuntimeException;
@@ -48,7 +47,7 @@ final class NativeCancellationScopeWaitScenario
             throw new RuntimeException('A Native scope fixture names its recorded workflow_id and run_id in workflow.task.');
         }
 
-        return NativeCancellationScopeScenario::replayWith(self::workflow(...), CancellationScopeCapability::version1WithWaits(),
+        return NativeCancellationScopeScenario::replayWith(self::workflow(...),
             $history, $input, $task);
     }
 

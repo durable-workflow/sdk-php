@@ -14,7 +14,7 @@ use PHPUnit\Framework\TestCase;
 final class CancellationScopeReplayAdmissionTest extends TestCase
 {
     #[DataProvider('unsupportedScopeHistory')]
-    public function test_unqualified_worker_refuses_scoped_history_before_entering_workflow_code(array $event): void
+    public function test_a_worker_without_scopes_refuses_scoped_history_before_entering_workflow_code(array $event): void
     {
         $entered = false;
         try {
@@ -22,11 +22,11 @@ final class CancellationScopeReplayAdmissionTest extends TestCase
                 $entered = true;
 
                 return 'must not run';
-            }, [$event], [], 'php-workers');
-            self::fail('An unqualified worker must not skip a scope boundary or silently execute scoped work as root.');
+            }, [$event], [], 'php-workers', cancellationScopes: false);
+            self::fail('A worker without scopes must not skip a scope boundary or silently execute scoped work as root.');
         } catch (WorkflowClaimAborted $error) {
             self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());
-            self::assertStringContainsString('PHP worker', $error->getMessage());
+            self::assertStringContainsString('enableCooperativeCancellation', $error->getMessage());
             self::assertFalse($entered);
         }
     }

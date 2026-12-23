@@ -8,7 +8,6 @@ use Closure;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\HeldConditionWorkflows;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -141,7 +140,6 @@ final class ConditionCancellationReplayTest extends TestCase
 
         return $replayer->replay($workflow, $history, [], 'waits', [
             'workflow_id' => $type, 'workflow_type' => $type, 'run_id' => $runId,
-        ], allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            cancellationScopes: CancellationScopeCapability::version1WithWaits());
+        ]);
     }
 }

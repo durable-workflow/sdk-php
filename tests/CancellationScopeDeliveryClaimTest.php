@@ -40,8 +40,7 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
             });
         };
         $replayer = new Replayer(new AvroPayloadCodec());
-        $replay = static fn (array $history) => $replayer->replay($handler, $history, [], 'default', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+        $replay = static fn (array $history) => $replayer->replay($handler, $history, [], 'default', $fixture['task']);
         $selected = $replay(array_slice($fixture['history'], 0, 5))->cancellationScopeDelivery;
         self::assertInstanceOf(CancellationScopeDeliveryIntent::class, $selected);
         $claim = self::claim($transport, $fixture, $selected, new RequestBudget(5, hrtime(true) / 1e9 + 1.9));

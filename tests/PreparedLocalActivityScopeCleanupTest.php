@@ -303,7 +303,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         };
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers', $fixture['task'],
             localActivityExecutor: static function (): never { throw new LogicException('Replay must never execute a cleanup callback inline.'); },
-            prepareLocalActivities: true, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            prepareLocalActivities: true);
     }
 
     private static function history(array $fixture, string $stage): array

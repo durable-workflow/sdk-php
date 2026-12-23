@@ -205,7 +205,7 @@ final class CancellationScopeAuthoringTest extends TestCase
     }
 
     #[DataProvider('unsupportedCancellationHistories')]
-    public function test_authoring_candidate_still_refuses_unqualified_delivery_before_workflow_entry(?string $eventKind, array $task): void
+    public function test_a_replay_without_scopes_refuses_them_before_workflow_entry(?string $eventKind, array $task): void
     {
         $history = [self::opening(1)];
         if ($eventKind !== null) {
@@ -214,8 +214,8 @@ final class CancellationScopeAuthoringTest extends TestCase
         $entered = false;
         try {
             (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                $history, [], 'php-workers', ['run_id' => 'run-one', ...$task], allowCancellationScopeAuthoring: true);
-            self::fail('Authored scopes do not qualify cancellation delivery.');
+                $history, [], 'php-workers', ['run_id' => 'run-one', ...$task], cancellationScopes: false);
+            self::fail('A history with scopes needs a worker that runs them.');
         } catch (WorkflowClaimAborted $error) {
             self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());
             self::assertFalse($entered);
@@ -242,8 +242,7 @@ final class CancellationScopeAuthoringTest extends TestCase
                 $context->cancellationScope(static fn () => $insideScope ? $context->localActivity('local') : null);
                 return $context->localActivity('local');
             }, [self::opening(1)], [], 'php-workers',
-                ['run_id' => 'run-one'], localActivityExecutor: static function () use (&$executed): array { $executed = true; return []; },
-                allowCancellationScopeAuthoring: true);
+                ['run_id' => 'run-one'], localActivityExecutor: static function () use (&$executed): array { $executed = true; return []; });
             self::fail('Scoped local work needs selective supervision.');
         } catch (WorkflowClaimAborted $error) {
             self::assertStringContainsString('cancellation_scope_local_activity_not_supported', $error->getMessage());
@@ -353,7 +352,7 @@ final class CancellationScopeAuthoringTest extends TestCase
             }
         };
         $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true, enableCancellationScopes: true);
+            'queue', workerId: 'owner', enableCooperativeCancellation: true);
         $entered = false;
         $effects = 0;
         $worker->registerWorkflow('scope-workflow', static function (WorkflowContext $context) use (&$entered, &$effects): void {
@@ -376,7 +375,7 @@ final class CancellationScopeAuthoringTest extends TestCase
     private function replay(callable $handler, array $history): \DurableWorkflow\Worker\ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($handler, $history, [], 'php-workers',
-            ['run_id' => 'run-one'], allowCancellationScopeAuthoring: true);
+            ['run_id' => 'run-one']);
     }
 
     /** @return array<string, mixed> */

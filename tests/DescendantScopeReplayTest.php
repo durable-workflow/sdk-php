@@ -132,16 +132,6 @@ final class DescendantScopeReplayTest extends TestCase
         }
     }
 
-    public function test_pending_ancestor_delivery_cannot_run_cleanup(): void
-    {
-        $fixture = self::fixture('timer');
-        array_pop($fixture['history']);
-        $entered = false;
-        $this->expectException(WorkflowClaimAborted::class);
-        try { $this->replay(static function () use (&$entered): void { $entered = true; }, $fixture); }
-        finally { self::assertFalse($entered); }
-    }
-
     #[DataProvider('pendingRequests')]
     public function test_pending_ancestor_prepares_before_inherited_requests_exist(string $layout, bool $inherited): void
     {
@@ -153,8 +143,7 @@ final class DescendantScopeReplayTest extends TestCase
         $observed = [];
         $workflow = self::workflow($fixture, $observed);
         $replay = static fn () => (new Replayer(new AvroPayloadCodec()))->replay($workflow,
-            $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+            $fixture['history'], [], 'php-workers', $fixture['task']);
         $result = $replay();
         self::assertSame([], $observed);
         self::assertSame([], $result->commands);
@@ -210,7 +199,7 @@ final class DescendantScopeReplayTest extends TestCase
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
             localActivityExecutor: static function (): never { self::fail('An unadmitted callback cannot execute.'); },
-            prepareLocalActivities: $prepare, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            prepareLocalActivities: $prepare);
     }
 
     private static function workflow(array $fixture, array &$observed, string $change = '', string $cleanup = ''): callable

@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests\Support;
 
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\WorkflowContext;
 
 /** What code records in a cancelled scope before the cancellation leaves it (sdk-php#819), recorded on Native 3.74.0. */
@@ -24,7 +23,7 @@ final class NativeScopeLeaveScenario
      */
     public static function replay(array $history, array $input, array $task): array
     {
-        return NativeCancellationScopeScenario::replayWith(self::workflow(...), CancellationScopeCapability::version1WithWaits(),
+        return NativeCancellationScopeScenario::replayWith(self::workflow(...),
             $history, $input, $task);
     }
 

@@ -133,19 +133,6 @@ final class ScopedPreparedLocalReplayTest extends TestCase
         } finally { self::assertSame([], $seen); }
     }
 
-    public function testOrdinaryScopeProfileCannotStartTheCallbackWithoutItsLocalOptIn(): void
-    {
-        $fixture = self::fixture();
-        $seen = [];
-        $this->expectException(WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('cancellation_scope_local_activity_not_supported');
-        (new Replayer(new AvroPayloadCodec()))->replay(self::handler($seen),
-            array_slice($fixture['history'], 0, $fixture['history_ranges']['opened']), [], 'workers', $fixture['task'],
-            localActivityExecutor: static fn () => throw new \LogicException('No inline execution.'),
-            prepareLocalActivities: true, localActivityCancellationPolicies: ['wait_cancellation_completed'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
-    }
-
     public function testUnqualifiedScopedGroupRefusesBeforeAdmittingAnyMember(): void
     {
         $fixture = self::fixture();
@@ -183,9 +170,7 @@ final class ScopedPreparedLocalReplayTest extends TestCase
         return (new Replayer(new AvroPayloadCodec()))->replay($handler, $history, [], 'workers', $task,
             localActivityExecutor: static fn () => throw new \LogicException('Prepared or recorded callbacks never execute inline.'),
             prepareLocalActivities: true, prepareLocalActivityGroups: true,
-            localActivityCancellationPolicies: ['wait_cancellation_completed'], allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            allowScopedPreparedLocalActivities: true);
+            localActivityCancellationPolicies: ['wait_cancellation_completed']);
     }
 
     private static function fixture(): array

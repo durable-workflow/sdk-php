@@ -40,7 +40,7 @@ final class WorkflowFiberMemoryTest extends TestCase
         for ($replay = 0; $replay < 5; ++$replay) {
             try {
                 $replayer->replay($handler, $history, [], 'php-workers', ['run_id' => 'run-1'],
-                    localActivityExecutor: static fn (): array => ['status' => 'completed', 'result' => null], allowCancellationScopeAuthoring: true);
+                    localActivityExecutor: static fn (): array => ['status' => 'completed', 'result' => null]);
             } catch (\DomainException) {
                 // The failed run.
             }
