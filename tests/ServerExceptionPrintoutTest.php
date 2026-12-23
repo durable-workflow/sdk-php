@@ -17,7 +17,7 @@ final class ServerExceptionPrintoutTest extends TestCase
     #[DataProvider('failures')]
     public function testItIsShortWhenTheMessageSaysWhatToDo(TransportException $failure, string $message, bool $short): void
     {
-        $client = new Client('http://localhost:8080', transport: new FakeTransport(handler: static fn (): never => throw $failure));
+        $client = new Client('http://localhost:8080', transport: new FakeTransport(handler: static function () use ($failure): never { throw $failure; }));
         try {
             $client->describeWorkflow('order-1');
             self::fail('The request must fail.');
