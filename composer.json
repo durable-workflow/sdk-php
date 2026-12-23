@@ -99,18 +99,10 @@
             }
         },
         "durable-workflow": {
-            "product-train": "3.69.2",
-            "supported-server-versions": "2.5.0",
-            "supported-server-release-baselines": {
-                "2": "2.5.0",
-                "3": "3.0.0"
-            },
+            "product-train": "3.70.0",
+            "minimum-server-version": "3.77.0",
             "worker-protocol-version": "1.20",
             "control-plane-version": "2",
-            "durable-selection": true,
-            "durable-selection-minimum-worker-protocol-version": "1.19",
-            "message-streams": true,
-            "message-streams-minimum-worker-protocol-version": "1.15",
             "payload-codecs": ["avro"],
             "version-markers": true,
             "version-marker-command": "record_version_marker",

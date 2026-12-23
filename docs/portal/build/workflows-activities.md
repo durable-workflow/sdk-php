@@ -688,10 +688,8 @@ try {
   another call of the scope.
 - A wait that was satisfied or timed out before the cancellation keeps its
   result.
-- A cancelled wait is never evaluated or reopened again. A signal that arrives
-  after the cancellation, or that the Server received just before it, does not
-  satisfy the cancelled wait. The Server applies it on its own workflow task,
-  and the next wait reads it through `signals()`.
+- A signal that arrives after the cancellation doesn't satisfy the cancelled
+  wait. The next wait reads it through `signals()`.
 - When a scoped `select()` has resolved and the scope is cancelled, awaiting
   another member's handle inside the scope receives the cancellation there.
 - A `select()` that is still waiting when its scope is cancelled throws
@@ -958,13 +956,13 @@ Do not use PHP's process sleep, random-number functions, current wall-clock time
 
 ### Read replay-safe workflow time
 
-`$context->replayNow()` returns a UTC `DateTimeImmutable` that replays identically. At workflow entry it is the run's start, from the workflow task's `replay_clock`. After an activity, timer, child workflow or validated all-group of those, it is that step's recorded time. After `waitCondition()` returns `true`, it keeps the value it had before the wait, on the first execution and on replay. After a condition wait times out, it is the recorded time of the wait's fired timeout timer. An ordered-input wait and a zero timeout keep the value from before the wait. Repeated reads between durable steps return the same value, so a deadline loop around `sleep()` terminates and the difference between two reads after two durable steps is their recorded elapsed time.
+`$context->replayNow()` returns a UTC `DateTimeImmutable` that replays identically. At workflow entry it is the run's start, from the workflow task's `replay_clock`. After an activity, timer, child workflow or validated all-group of those, it is that step's recorded time. After `waitCondition()` returns `true`, it is the time when the workflow task began that found the condition true. After its time limit, it is the time when the limit ended the wait. Repeated reads between durable steps return the same value, so a deadline loop around `sleep()` terminates and the difference between two reads after two durable steps is their recorded elapsed time.
 
 After `select()`, the clock reads the recorded selection decision. A later
 completion from another member leaves that read unchanged. The decision needs
 its own valid recorded timestamp.
 
-Where no recorded time is proved, it throws `ReplayClockUnavailable`, and an unhandled throw fails the workflow. That covers entry without a `replay_clock`; the steps after `sideEffect()`, version markers, local activities, memo or search-attribute upserts and any other command that is not a supported durable step (unavailable until the platform defines a persisted time for them); `waitCondition()` predicates and `parallel()`/`all()` builder closures; other group modes; a condition timeout without a matching timeout timer; query, update and validator handlers; and cancellation. Order emitted events by stream offset, outbox sequence or a workflow-local counter, not by this timestamp.
+Where no recorded time is proved, it throws `ReplayClockUnavailable`, and an unhandled throw fails the workflow. That covers entry without a `replay_clock`; the steps after `sideEffect()`, version markers, local activities, memo or search-attribute upserts and any other command that is not a supported durable step (unavailable until the platform defines a persisted time for them); `waitCondition()` predicates and `parallel()`/`all()` builder closures; other group modes; query, update and validator handlers; and cancellation. Order emitted events by stream offset, outbox sequence or a workflow-local counter, not by this timestamp.
 
 ### Read the schedule fire that started a run
 

@@ -155,9 +155,6 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
 
     public static function refusals(): iterable
     {
-        // Native 3.58 and 3.59 at a group (sdk-php#779).
-        yield 'a call the Server cannot deliver at' => ['cancellation_scope_delivery_unavailable',
-            "cancellation_scope_execution_not_supported: this Server cannot deliver a scope's cancellation at this call. Upgrade the Server."];
         yield 'any other refusal' => ['cancellation_scope_authority_expired', 'The Server answered cancellation_scope_authority_expired.'];
     }
 

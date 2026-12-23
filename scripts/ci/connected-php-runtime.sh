@@ -120,13 +120,9 @@ case "$program" in
             --env DURABLE_WORKFLOW_COOPERATIVE_QUALIFICATION --env DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION)
         skips=()
         if [[ "$suite" == NativeCancellationScopeTest ]]; then
-            # The published Native scope pair: one Server that advertises
-            # cancellation_scopes and one that refuses it, each on loopback.
-            # A case skipped for a missing endpoint fails the lane.
+            # The published Server on loopback. A case skipped for a missing endpoint fails the lane.
             [[ "${DURABLE_WORKFLOW_SCOPES_URL:?}" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
-            [[ "${DURABLE_WORKFLOW_PRE_SCOPES_URL:?}" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
-            [[ "$DURABLE_WORKFLOW_SCOPES_URL" != "$DURABLE_WORKFLOW_PRE_SCOPES_URL" ]]
-            variables+=(--env DURABLE_WORKFLOW_SCOPES_URL --env DURABLE_WORKFLOW_PRE_SCOPES_URL)
+            variables+=(--env DURABLE_WORKFLOW_SCOPES_URL)
             skips=(--fail-on-skipped)
         fi
         if [[ "$suite" == NativeWorkerSessionCapabilityTest ]]; then

@@ -948,10 +948,15 @@ final class ReplayRegressionFixture
                 $workflowType === 'golden.prepared-local-group',
                 cancellationScopes: $scopedCleanup,
             );
-            $result = $workflowType === 'golden.telemetry-context'
-                ? (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->task('workflow', $task,
-                    'default', 'regression-corpus', $execute)
-                : $execute();
+            $leaveTask = $workflowType === 'golden.telemetry-context'
+                ? (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->enterTask('workflow', $task, 'default', 'regression-corpus')
+                : static function (): void {
+                };
+            try {
+                $result = $execute();
+            } finally {
+                $leaveTask();
+            }
             gc_collect_cycles();
             $commands = array_map(
                 static fn (array $command): array => self::decodeEnvelopes($command, $codec),

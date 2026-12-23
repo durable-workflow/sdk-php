@@ -15,8 +15,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * Workflow-requested cancellation scopes against a real Server (sdk-php#702).
  *
- * DURABLE_WORKFLOW_SCOPES_URL names a Server that advertises cancellation_scopes v1;
- * DURABLE_WORKFLOW_PRE_SCOPES_URL names one that does not (for example 3.57.0).
+ * DURABLE_WORKFLOW_SCOPES_URL names the Server.
  * Workflows and activities run in separate forked workers so a running activity never
  * holds up the workflow task that cancels it.
  */
@@ -44,10 +43,6 @@ final class NativeCancellationScopeTest extends TestCase
     public function testScopeCancelStopsItsMembersAndTheParentContinues(string $policy): void
     {
         $client = $this->client('DURABLE_WORKFLOW_SCOPES_URL');
-        $descriptor = $client->clusterInfo()->raw['worker_protocol']['server_capabilities']['cancellation_scopes'] ?? null;
-        self::assertIsArray($descriptor);
-        self::assertTrue($descriptor['supported']);
-        self::assertSame(1, $descriptor['version']);
         $queue = 'php-scope-'.bin2hex(random_bytes(4));
         $this->spawn($queue, 'workflows');
         $this->spawn($queue, 'activities');
@@ -117,30 +112,6 @@ final class NativeCancellationScopeTest extends TestCase
         }
     }
 
-    public function testAServerWithoutScopesRefusesBeforeAnythingIsRecorded(): void
-    {
-        $client = $this->client('DURABLE_WORKFLOW_PRE_SCOPES_URL');
-        self::assertNull($client->clusterInfo()->raw['worker_protocol']['server_capabilities']['cancellation_scopes'] ?? null);
-        $queue = 'php-scope-'.bin2hex(random_bytes(4));
-        $log = tempnam(sys_get_temp_dir(), 'dw-scope-refusal-');
-        $this->spawn($queue, 'workflows', $log);
-
-        $handle = $client->startWorkflow(NativeCancellationScopeScenario::PARENT, $queue, $queue, ['try_cancel']);
-        $deadline = microtime(true) + 60;
-        while (!str_contains((string) file_get_contents($log), 'cancellation_scope_execution_not_supported') && microtime(true) < $deadline) {
-            usleep(200_000);
-        }
-        self::assertStringContainsString('cancellation_scope_execution_not_supported', (string) file_get_contents($log));
-        $kinds = array_column($client->workflowHistory($queue, $handle->selectedRunId, 500)['events'], 'event_type');
-        self::assertNotContains('CancellationScopeOpened', $kinds);
-        self::assertNotContains('ChildWorkflowScheduled', $kinds);
-        // Nothing was recorded, so the run is still open: Native reports it pending
-        // in the running bucket until a workflow task completes.
-        self::assertSame('running', strtolower((string) $handle->describe()->statusBucket));
-        $handle->terminateSelectedRun('scope refusal check complete');
-        unlink($log);
-    }
-
     private function client(string $variable): Client
     {
         $url = getenv($variable);
@@ -164,7 +135,7 @@ final class NativeCancellationScopeTest extends TestCase
         return new Client($this->url, token: is_string($token) && $token !== '' ? $token : 'test-token');
     }
 
-    private function spawn(string $queue, string $role, ?string $log = null): void
+    private function spawn(string $queue, string $role): void
     {
         $pid = pcntl_fork();
         self::assertNotSame(-1, $pid);
@@ -175,16 +146,7 @@ final class NativeCancellationScopeTest extends TestCase
         }
         try {
             $worker = new Worker($this->connect(), $queue,
-                workerId: $queue.'-'.$role.'-'.getmypid(), enableCooperativeCancellation: true,
-                diagnosticListener: static function (string $event, array $context) use ($log): void {
-                    if ($log !== null && in_array($event, ['worker.claim_aborted', 'worker.task_failed', 'worker.handler_failed'], true)) {
-                        // An opening refused by the worker surfaces as a failed workflow handler
-                        // whose exception carries the reason.
-                        $exception = $context['exception'] ?? null;
-                        $message = $context['message'] ?? ($exception instanceof \Throwable ? $exception->getMessage() : null);
-                        file_put_contents($log, json_encode(['event' => $event, 'message' => $message])."\n", FILE_APPEND);
-                    }
-                });
+                workerId: $queue.'-'.$role.'-'.getmypid(), enableCooperativeCancellation: true);
             if ($role === 'workflows') {
                 $worker->registerWorkflow(NativeCancellationScopeScenario::PARENT, NativeCancellationScopeScenario::parent(...));
                 $worker->registerWorkflow(NativeCancellationScopeScenario::UPDATED, NativeCancellationScopeScenario::updated(...));

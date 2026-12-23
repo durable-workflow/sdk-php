@@ -6,6 +6,52 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+**This release needs Server 3.77.0 or later. Upgrade the Server and all workers together.**
+
+- **How to upgrade:** upgrade the Server to 3.77.0, stop all workers, and start them with this SDK. Server 3.77.0
+  gives no workflow tasks to workers with an earlier SDK, and this SDK doesn't start with an earlier Server. The
+  worker then ends with "This SDK needs Durable Workflow Server 3.77.0 or later", and the version that it found.
+- **Workflows that are running** wait meanwhile and go on where they were. Runs from Server 3.76 with PHP SDK 3.69 are tested.
+- **What it brings:** a cancelled workflow can clean up wherever it waits, also in `select()` and `all()`. A
+  condition ends its wait once, at a time that doesn't change. All signals and updates that have arrived
+  come with one task, in the order in which they arrived.
+
+### Removed
+
+These public names are gone. Most of them asked whether the Server can do something. Server 3.77.0 can do all of it.
+
+| Gone | Instead |
+| --- | --- |
+| `ServerCapabilityUnavailable`, `TaskDeliveryUncertain` | Nothing throws them any more. Catch `ServerException`. |
+| `ClusterInfo::supportsCommandRequestKeys()`, `supportsSignalWithStart()`, `supportsTaskQueueActivityDispatchPause()`, `supportsWorkflowStreamDirectives()`, `supportsWorkflowTaskAttentionFilter()`, `supportsWorkflowVersionUsage()`, and the constants for them | Leave the check out. |
+| `Version::supportsCooperativeCancellation()`, `supportsDurableSelection()`, `supportsMessageStreams()`, and the constants of `Version` for minimum protocols | Leave the check out. |
+| `Client`: the parameter `workerProtocolVersion` | Leave it out. There is one worker protocol. |
+| `Client::supportsContinueAsNewTargetBuild()`, `claimedTaskReadyAgeAvailable()`, `observabilityContextAvailable()`, `WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE` | Leave the check out. |
+| `Client::activityContinuationHistory()` | The worker reads this history itself. |
+| `Worker`: the parameter `enableCancellationScopes` | `enableCooperativeCancellation: true` turns scopes on. |
+| `CancellationScopeCapability`, and the parameters of `Replayer::replay()` for it | A replay runs scopes, unless you pass `cancellationScopes: false`. |
+| `ExecutionTelemetry::task()`, `TraceCarrier::supported()` | The worker opens the span of a task itself. In your own code, use `ExecutionTelemetry::activity()`. |
+| `WorkflowTaskInterceptorContext::$updateId` | `$updateIds`: a task can carry several updates. |
+| `$observabilitySupported` of the interceptor contexts | Leave the check out. |
+
+In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `supported-server-versions` and
+`supported-server-release-baselines`.
+
+### Changed
+
+- A member of `select()` that is decided when the race begins wins at once, and nothing else starts. If you
+  race a payment against an approval that is already there, the payment doesn't start.
+- After `waitCondition()`, `replayNow()` returns the time when the workflow task began that found the condition
+  true. Until now, it kept the time from before the wait.
+- `signals()` and `updates()` return what had arrived when the workflow task began, also during a replay.
+- A worker answers all updates that have arrived in one task.
+- `enableActivityContinuation: true` now does the same as leaving it out. Only `false` turns it off.
+
+### Fixed
+
+- A cancelled run that waits in `select()` or `all()` for a condition or a child workflow can clean up. Until now,
+  it closed without its cleanup after the cleanup time (#865). The way through a cancellation scope isn't needed any more.
+
 ## [3.69.2] - 2026-12-23
 
 **Exported history files with an empty map are accepted.** Since 3.0, the Server computes a wrong checksum for

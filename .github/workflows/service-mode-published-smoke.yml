@@ -217,8 +217,8 @@ jobs:
                   throw new RuntimeException('Published SDK release metadata does not identify the installed package version.');
               }
           }
-          if (($packageManifest['extra']['durable-workflow']['supported-server-versions'] ?? null) !== getenv('SERVER_VERSION')) {
-              throw new RuntimeException('Requested Server version does not match the published SDK compatibility baseline.');
+          if (($packageManifest['extra']['durable-workflow']['minimum-server-version'] ?? null) !== getenv('SERVER_VERSION')) {
+              throw new RuntimeException('Requested Server version is not the minimum of the published SDK.');
           }
           PHP
 

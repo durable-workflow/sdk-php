@@ -267,22 +267,22 @@ DurableWorkflow::requestCancellation($workflowId, 'Customer cancelled');
 
 **`cancel()` is different:** it closes the run at once, without its cleanup. So does `cancelWorkflow()` on the client.
 
-**When the workflow waits in `select()` or `all()` for a condition or a child workflow,** put a cancellation scope around the wait, and the cleanup into a shield. Without the scope, the Server can't deliver the cancellation, and the run closes without its cleanup:
+Wherever the workflow waits, it then gets `WorkflowCancelled` and can clean up. This is the same for a single
+step, for `select()` and for `all()`. Put the cleanup into a shield, because the run is already being cancelled:
 
 ```php
 try {
-    $first = $context->cancellationScope(fn () => $context->select([
+    $first = $context->select([
         'approved' => $context->deferCondition(fn (): bool => $context->signals('approve') !== [], 'approved'),
         'too late' => $context->deferTimer('2 days'),
-    ]))->key;
+    ])->key;
 } catch (WorkflowCancelled $cancelled) {
     $context->cancellationShield(fn () => $context->activity('release-order', [$orderId]));
     throw $cancelled;
 }
 ```
 
-- **One condition with a time limit needs no scope:** `$context->waitCondition($condition, 'approved', '2 days')`.
-- **An `all()` of conditions only** can't be cancelled after a signal, not even in a scope. Wait for one condition that checks everything.
+A step with the cancellation policy `wait_cancellation_completed` has to end first. Until then, the workflow waits.
 
 It needs the `pcntl` and `posix` extensions, so it doesn't work on Windows. It also turns on [cancellation scopes](/build/workflows-activities/).
 

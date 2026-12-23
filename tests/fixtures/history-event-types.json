@@ -63,10 +63,10 @@
     "SdkBehaviorFlagsActivated",
     "SelectionResolved",
     "SelectionOperationCancelled",
-    "ServiceOperationScheduled"
+    "ServiceOperationScheduled",
+    "MessageCursorAdvanced"
   ],
   "skipped": [
-    "MessageCursorAdvanced",
     "SelectionCandidateReady",
     "StartRejected",
     "UpdateRejected",

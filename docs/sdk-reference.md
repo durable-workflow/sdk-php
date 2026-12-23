@@ -235,11 +235,8 @@ composer init --name=acme/durable-php-quickstart --no-interaction
 composer require durable-workflow/sdk
 ```
 
-The package declares its supported Server baseline in Composer metadata. In its `composer.json`,
-`supported-server-release-baselines` under `extra.durable-workflow` maps each Server major to the
-first release that this SDK supports. A tool that reads the map should refuse it when a major is
-missing or a floor's major differs from its key. `supported-server-versions` holds the 2.x floor
-for tools that don't know the map.
+The package's `composer.json` names the first Server that it works with: `minimum-server-version` under
+`extra.durable-workflow`. A worker checks it when it starts.
 
 Contributors testing the current source branch can install it directly:
 
@@ -1317,26 +1314,11 @@ the same values, so workflow code can use it for deadlines and elapsed time.
   workflow or a validated all-group of those) it returns that step's recorded
   time. After `select()`, it returns the recorded time of the validated
   selection decision.
-- **After `waitCondition()`** returns `true`, it keeps the value it had before
-  the wait. This holds when the predicate is already true, when a signal or
-  update satisfies it, and on every replay. If the clock was unavailable before
-  the wait, it stays unavailable. The Server records the satisfied time only
-  when the next workflow task completes, so the first execution cannot read
-  it, and replay never uses it.
-- **With the condition-wait resolution clock** (a Server that offers
-  `condition_wait_resolution_clock`, durable-workflow/.github#525), a new root
-  wait records the `task_start_v1` policy. The task that first runs past that
-  wait confirms it, and the clock returns the instant the Server bound to that
-  wait for the task, or keeps its value when none is bound. An ordered-input wait resolved by an update returns
-  that task's instant too. Replay reads the same instant from the
-  `ConditionWaitSatisfied` event. An event without that instant keeps the
-  previous value; an invalid one makes the clock unavailable.
-- **After a condition wait times out**, it returns the recorded time of the
-  wait's fired timeout timer. That timer fires before the workflow task that
-  resumes the workflow, so the first execution and every replay read the same
-  instant. An ordered-input wait, a zero timeout and a timeout whose recorded
-  `ConditionWaitTimedOut` time differs from the timer keep the value from
-  before the wait.
+- **After `waitCondition()`** returns `true`, it is the time when the workflow
+  task began that found the condition true. The Server records it as
+  `resolved_at`, so every replay reads the same instant.
+- **After a condition's time limit**, it is the recorded time at which the limit
+  ended the wait.
 - **Repeated reads** between two durable steps return the same value.
 
 A deadline loop around a durable timer therefore terminates, and the difference
@@ -1359,8 +1341,7 @@ Where the SDK cannot prove a time, `replayNow()` throws
 any other value. An unhandled `ReplayClockUnavailable` fails the workflow. The
 clock is unavailable:
 
-- at entry when the task carries no valid `replay_clock` (Servers older than
-  3.6.0, or a run whose start the Server cannot prove);
+- at entry when the Server cannot prove the run's start;
 - after inline and local operations: `sideEffect()`, version markers
   (`getVersion()`), local activities, memo or search-attribute upserts and any
   other command that is not a supported durable step (for example the
@@ -1369,8 +1350,6 @@ clock is unavailable:
 - inside `waitCondition()` predicates and `parallel()`/`all()` builder
   closures;
 - after other group modes and when the selection decision has no valid recorded time;
-- after a condition timeout whose timeout timer is missing, duplicated or
-  does not match the wait;
 - inside query, update and update-validator handlers;
 - once cancellation is requested, and inside a cancellation scope.
 

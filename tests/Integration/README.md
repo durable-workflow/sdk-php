@@ -152,21 +152,13 @@ cooperative cleanup scenarios fail: Native refuses local activity commands in
 cooperative cleanup (`cancellation_cleanup_command_not_available`,
 durable-workflow/server#1821).
 
-The same dispatch also runs `Connected Native scope cancellation`, which
-qualifies workflow-requested scope cancellation (#705) on the immutable
-published Native images rather than a source overlay. It starts
-`ghcr.io/durable-workflow/server@sha256:fed9099a…` (3.58.0, which advertises
-`cancellation_scopes` v1) and `ghcr.io/durable-workflow/server@sha256:50e353f1…`
-(3.57.0), each alone on loopback with SQLite, checks each one's reported
-version and scope capability, and runs `NativeCancellationScopeTest` through
-the same pinned PHP runner with `DURABLE_WORKFLOW_SCOPES_URL` and
-`DURABLE_WORKFLOW_PRE_SCOPES_URL`. On 3.58.0 the workflow authors the real
+The same dispatch also runs `Connected Native scope cancellation` (#705). It starts the
+published Server alone on loopback with SQLite and runs `NativeCancellationScopeTest` through
+the same pinned PHP runner with `DURABLE_WORKFLOW_SCOPES_URL`. The workflow authors the real
 `request_scope_cancellation` command for each child policy (`try_cancel`,
 `wait_cancellation_completed`, `abandon`), and the scope's timer, activity and
-child stop before delivery while the parent continues. On 3.57.0 the Worker
-refuses the scope before anything is recorded. All four cases must run: a skip
-fails the job. The JUnit results and the scenario log are retained, and both
-containers are removed. The earlier testing-only `native-scope-request.php`
+child stop before delivery while the parent continues. All four cases must run: a skip
+fails the job. The JUnit results and the scenario log are retained. The earlier testing-only `native-scope-request.php`
 stand-in, which admitted a request through the Laravel overlay before Server
 had a per-scope request command, is gone, along with the boundary cases that
 depended on it.
