@@ -23,7 +23,6 @@ final class WorkflowPatchReplay
         private readonly array $states,
         private readonly array $stagedMarkers,
         private readonly array $applyingTurns,
-        private readonly ?int $pendingAt,
         private readonly ?SdkBehaviorFlags $behaviorFlags,
     ) {
     }
@@ -89,8 +88,7 @@ final class WorkflowPatchReplay
             }
         }
 
-        return new self($projection, $states, $stagedMarkers, $applyingTurns,
-            $pending === null ? null : $pending['history_sequence'] - 1, $behaviorFlags);
+        return new self($projection, $states, $stagedMarkers, $applyingTurns, $behaviorFlags);
     }
 
     /**
@@ -190,11 +188,26 @@ final class WorkflowPatchReplay
         }
     }
 
-    public function resumePendingCondition(): void
+    /**
+     * The code after a condition's wait. The end of the wait names no turn: the worker can stop there. So the code
+     * ran in the turn that recorded the workflow's next step, or it runs now.
+     */
+    public function resumeAfterCondition(?int $nextStep): void
     {
-        if ($this->pendingAt !== null) {
-            $this->resumeAt($this->pendingAt);
+        $turns = $this->projection->turns;
+        $turn = $turns[array_key_last($turns)]['turn_sequence'];
+        foreach ($nextStep === null ? [] : $this->projection->events as $index => $event) {
+            if (($event['payload']['sequence'] ?? null) === $nextStep) {
+                foreach ($turns as $candidate) {
+                    if ($index + 1 <= ($candidate['history_end_sequence'] ?? PHP_INT_MAX)) {
+                        $turn = $candidate['turn_sequence'];
+                        break;
+                    }
+                }
+                break;
+            }
         }
+        $this->turn = max($this->turn, $turn);
     }
 
     /** @param array<string, mixed> $event */

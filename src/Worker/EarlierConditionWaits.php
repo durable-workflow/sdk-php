@@ -1,0 +1,195 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DurableWorkflow\Worker;
+
+use DateTimeImmutable;
+
+/**
+ * @internal Reads the condition waits that PHP SDK 3.69 and Server 3.76.0 recorded. This class goes away with
+ * Server 3.78.0, and so does `condition_wait_occurrence_id`, which nothing else reads.
+ *
+ * They differ from today's in two ways:
+ *
+ * - A signal that left a condition false closed its wait, and the workflow opened it again with the same
+ *   occurrence ID. Such a wait never ended: its first opening keeps its place, and its last one is open.
+ * - A condition that was already true when the workflow reached it left nothing in history. The next recorded
+ *   step belongs to a later call then. Such a history always has a next step, or it is complete: from here on
+ *   every condition records its wait.
+ */
+final class EarlierConditionWaits
+{
+    /** @param array<string, mixed> $payload */
+    public static function occurrence(array $payload): ?string
+    {
+        $occurrence = $payload['condition_wait_occurrence_id'] ?? null;
+
+        return is_string($occurrence) && $occurrence !== '' ? $occurrence : null;
+    }
+
+    /**
+     * Whether a race's condition opened again, at a sequence behind the race.
+     *
+     * @param array<string, mixed> $opened
+     */
+    public static function reopened(array $opened): bool
+    {
+        return ($opened['parallel_group_mode'] ?? null) === 'select' && isset($opened['selection_member_base_sequence'])
+            && ($opened['sequence'] ?? 0) > $opened['selection_member_base_sequence'];
+    }
+
+    /**
+     * The time at which a satisfied wait resumed the workflow, or null if the run kept its earlier time.
+     *
+     * @param array<string, mixed> $satisfied
+     */
+    public static function resolvedAt(array $satisfied): ?DateTimeImmutable
+    {
+        $clock = $satisfied['condition_wait_resolution_clock'] ?? null;
+
+        return ReplayClockHistory::parseTime(is_array($clock) ? ($clock['resolved_at'] ?? null) : null);
+    }
+
+    /**
+     * What a condition returned that left nothing in history, or null if the condition has its own wait.
+     *
+     * @param array<string, mixed>|null $next the next recorded step
+     */
+    public static function result(WorkflowCommand $condition, ?array $next): ?bool
+    {
+        if ($next !== null && self::records($next, $condition)) {
+            return null;
+        }
+        if ($condition->conditionSatisfied()) {
+            return true;
+        }
+
+        return ($condition->attributes['timeout_seconds'] ?? null) === 0 ? false : null;
+    }
+
+    /**
+     * The member of a select() that was already decided when the select() began, so that it left nothing.
+     *
+     * @param list<array<string, mixed>> $steps the recorded steps from here on
+     * @return array{index: int, value: bool}|null
+     */
+    public static function decided(ParallelWorkflowCommand $selection, array $steps, int $sequence): ?array
+    {
+        if ($steps !== [] && self::recordsGroup($selection->leafDescriptors($sequence), $steps, false)) {
+            return null;
+        }
+        foreach ($selection->operations as $index => $operation) {
+            $value = $operation instanceof DeferredWorkflowOperation && $operation->command->type === 'open_condition_wait'
+                ? self::result($operation->command, null) : null;
+            if ($value !== null) {
+                return ['index' => $index, 'value' => $value];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The group as it was recorded: without its conditions that were already true when it began.
+     *
+     * @param list<array<string, mixed>> $steps the recorded steps from here on
+     */
+    public static function recordedGroup(ParallelWorkflowCommand $group, array $steps, int $sequence): ParallelWorkflowCommand
+    {
+        $leaves = $group->leafDescriptors($sequence);
+        $conditions = array_filter($leaves, static fn (array $leaf): bool => $leaf['operation']->command->type === 'open_condition_wait');
+        if ($conditions === [] || ($steps !== [] && self::recordsGroup($leaves, $steps))) {
+            return $group;
+        }
+        $missing = $steps === [] ? null : self::missing($leaves, $steps);
+        if ($missing === null && count($conditions) !== count($leaves)) {
+            return $group;
+        }
+        $missing ??= $conditions;
+        foreach ($missing as $leaf) {
+            if (!$leaf['operation']->command->conditionSatisfied()) {
+                return $group;
+            }
+        }
+
+        return $group->withoutHeldConditions(array_fill_keys(array_keys($missing), true));
+    }
+
+    /**
+     * The conditions that a smaller recorded group leaves out, or null if the next steps aren't this group's.
+     *
+     * @param list<array<string, mixed>> $leaves
+     * @param list<array<string, mixed>> $steps
+     * @return array<int, array<string, mixed>>|null
+     */
+    private static function missing(array $leaves, array $steps): ?array
+    {
+        $size = $steps[0]['parallel_path'][0]['parallel_group_size'] ?? null;
+        if (!is_int($size) || $size >= count($leaves)) {
+            return null;
+        }
+        $missing = [];
+        $matched = 0;
+        foreach ($leaves as $offset => $leaf) {
+            $command = $leaf['operation']->command;
+            $step = $matched < $size ? ($steps[$matched] ?? null) : null;
+            if ($step !== null && self::recordsLeaf($step, $command)) {
+                ++$matched;
+            } elseif ($command->type === 'open_condition_wait') {
+                $missing[$offset] = $leaf;
+            } else {
+                return null;
+            }
+        }
+
+        return $matched === $size && $missing !== [] ? $missing : null;
+    }
+
+    /**
+     * Whether the next recorded steps are this group's members.
+     *
+     * @param list<array<string, mixed>> $leaves
+     * @param list<array<string, mixed>> $steps
+     */
+    private static function recordsGroup(array $leaves, array $steps, bool $wholePath = true): bool
+    {
+        foreach ($leaves as $offset => $leaf) {
+            $step = $steps[$offset] ?? null;
+            if ($step === null) {
+                break;
+            }
+            $samePath = $wholePath ? $step['parallel_path'] === $leaf['group_path']
+                : ($step['parallel_path'][0]['parallel_group_id'] ?? null) === $leaf['group_path'][0]['parallel_group_id'];
+            if (!$samePath || !self::recordsLeaf($step, $leaf['operation']->command)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** @param array<string, mixed> $step */
+    private static function recordsLeaf(array $step, WorkflowCommand $command): bool
+    {
+        return $step['shape'] === $command->historyShape
+            && ($command->type !== 'open_condition_wait' || self::records($step, $command));
+    }
+
+    /**
+     * Whether a recorded step is this condition's own wait. Two conditions can share a key, or have none. The
+     * number in the occurrence ID counts the workflow's conditions, so a higher one belongs to a later call.
+     *
+     * @param array<string, mixed> $step
+     */
+    private static function records(array $step, WorkflowCommand $condition): bool
+    {
+        if ($step['shape'] !== 'condition_wait' || $step['condition_key'] !== ($condition->attributes['condition_key'] ?? null)) {
+            return false;
+        }
+
+        return ($step['occurrence_id'] ?? null) === null
+            || sscanf($step['occurrence_id'], 'php:condition-wait:%d', $recorded) !== 1
+            || $recorded <= $condition->conditionNumber;
+    }
+}

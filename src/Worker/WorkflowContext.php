@@ -188,26 +188,7 @@ final class WorkflowContext
 
     public const MAX_PARALLEL_OPERATIONS = 1000;
 
-    /** @var array<int, true>|null */
-    private ?array $conditionInputReceipts = null;
-
     private ?HistoryPayloadTypeMismatch $historyPayloadFault = null;
-
-    /**
-     * @internal Limit only a condition predicate's observations to the applied input prefix.
-     * @param array<int, true> $receipts
-     * @param Closure(): bool $predicate
-     */
-    public function withConditionInputReceipts(array $receipts, Closure $predicate): bool
-    {
-        $previous = $this->conditionInputReceipts;
-        $this->conditionInputReceipts = $receipts;
-        try {
-            return $predicate();
-        } finally {
-            $this->conditionInputReceipts = $previous;
-        }
-    }
 
     /**
      * Call a registered service through a durable workflow command, without HTTP in workflow code.
@@ -250,7 +231,8 @@ final class WorkflowContext
     /** @var Fiber<mixed, mixed, mixed, mixed>|null */
     private readonly ?Fiber $execution;
 
-    private int $conditionWaitOccurrences = 0;
+    /** How many conditions the workflow has. Only {@see EarlierConditionWaits} reads their numbers. */
+    private int $conditions = 0;
 
     private int $workflowStreamCommandOrdinal = 0;
     private int $serviceOperationOrdinal = 0;
@@ -711,17 +693,12 @@ final class WorkflowContext
             default => WorkflowDuration::seconds($timeout, 'condition wait timeout'),
         };
 
-        // One authored call is one logical wait. The ordinal follows deterministic
-        // workflow code, so every replay and every physical reopen of this call
-        // sends the same id, which lets the Server recognize a repeated open.
-        $occurrenceId = 'php:condition-wait:'.$this->conditionWaitOccurrences++;
-
         return $this->prepared(new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::conditionWait(
             $condition,
             self::conditionKey($key),
             ConditionWaitDefinition::fingerprint($condition),
             $timeoutSeconds,
-            $occurrenceId,
+            $this->conditions++,
         ))));
     }
 
@@ -956,8 +933,8 @@ final class WorkflowContext
      * Schedule every durable member and resume with the first committed winner.
      * Non-winning operations continue and remain available through durable handles.
      *
-     * A condition that is already true when select() begins wins at once, the first one in the list if there
-     * are several, and select() starts no member. Awaiting the handle of such a member starts it.
+     * If several conditions are true at the same time, the first one in the list wins. A condition that loses is
+     * over. Awaiting its handle waits for it anew, with its whole time limit.
      *
      * @param iterable<int|string, callable(): mixed|DeferredWorkflowOperation|ParallelWorkflowCommand> $operations
      */
@@ -989,7 +966,10 @@ final class WorkflowContext
         return $this->suspend($group);
     }
 
-    /** @internal Start a select() member that was not started, because another one had already won. */
+    /**
+     * @internal Start a select() member that an earlier SDK didn't start, because another one had already won. It
+     * goes away with {@see EarlierConditionWaits}.
+     */
     public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation): mixed
     {
         if ($operation instanceof ParallelWorkflowCommand) {
@@ -997,8 +977,8 @@ final class WorkflowContext
         }
         $command = $operation->command;
         if ($command->type === 'open_condition_wait') {
-            // The IDs of condition waits grow in the order in which they're opened.
-            $command = $command->withAttributes(['condition_wait_occurrence_id' => 'php:condition-wait:'.$this->conditionWaitOccurrences++]);
+            // The numbers of conditions grow in the order in which they're opened.
+            $command = $command->withConditionNumber($this->conditions++);
         }
 
         return $this->suspend($command);
@@ -1336,13 +1316,12 @@ final class WorkflowContext
         foreach ($this->history as $order => $event) {
             $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
             if (($event['event_type'] ?? $event['type'] ?? null) === 'SignalReceived'
-                && ($payload['signal_name'] ?? null) === $signalName
-                && $this->includesConditionReceipt($event)) {
+                && ($payload['signal_name'] ?? null) === $signalName) {
                 $received[$order] = $payload;
                 $sequences[$order] = is_int($event['sequence'] ?? null) ? $event['sequence'] : null;
             }
         }
-        if ($applied !== null && $this->conditionInputReceipts === null) {
+        if ($applied !== null) {
             $received = array_intersect_key($received, $applied->select(array_map(
                 static fn (array $payload): array => ['event_type' => 'SignalReceived', 'payload' => $payload], $received)));
         }
@@ -1371,8 +1350,7 @@ final class WorkflowContext
         $updates = [];
         $seen = [];
         foreach ($this->history as $event) {
-            if (!in_array($event['event_type'] ?? $event['type'] ?? null, ['UpdateAccepted', 'UpdateApplied'], true)
-                || !$this->includesConditionReceipt($event)) {
+            if (!in_array($event['event_type'] ?? $event['type'] ?? null, ['UpdateAccepted', 'UpdateApplied'], true)) {
                 continue;
             }
             $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
@@ -1490,15 +1468,6 @@ final class WorkflowContext
     public function historyPayloadFault(): ?HistoryPayloadTypeMismatch
     {
         return $this->historyPayloadFault;
-    }
-
-    /** @param array<string, mixed> $event */
-    private function includesConditionReceipt(array $event): bool
-    {
-        $sequence = $event['sequence'] ?? null;
-
-        return $this->conditionInputReceipts === null
-            || (is_int($sequence) && isset($this->conditionInputReceipts[$sequence]));
     }
 
     private function loadMessageStreamMessages(): void

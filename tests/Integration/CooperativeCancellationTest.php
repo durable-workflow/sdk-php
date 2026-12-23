@@ -1296,7 +1296,9 @@ final class CooperativeCancellationTest extends TestCase
                     // receipt reads stopped before the worker's retry arrives.
                     $until = microtime(true) + 5;
                     do {
-                        $lines = file($this->directory.'/remote-receipt-requests.jsonl', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+                        // The worker may still be writing the last line, which then has no line break yet.
+                        $lines = array_filter(file($this->directory.'/remote-receipt-requests.jsonl') ?: [],
+                            static fn (string $line): bool => str_ends_with($line, "\n"));
                         if (count($lines) >= 2) { break; }
                         usleep(50_000);
                     } while (microtime(true) < $until);

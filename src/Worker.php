@@ -86,9 +86,6 @@ use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\QueryTaskAuthority;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
-use DurableWorkflow\Worker\ConditionInputOrder;
-use DurableWorkflow\Worker\ConditionClockCompletionRequired;
-use DurableWorkflow\Worker\ConditionWaitResolutionClock;
 use DurableWorkflow\Worker\ScopeRefusal;
 use DurableWorkflow\Worker\ScopedActivityCancellationObserved;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -133,13 +130,12 @@ final class Worker
      */
     private const RESERVED_SESSION_CAPABILITIES = [
         'query_tasks', 'workflow_updates', 'protected_query_tasks_v1', 'protected_update_tasks_v1',
-        'protected_signal_validation_v1', 'durable_history_replay', 'condition_wait_input_order',
-        'condition_wait_resolution_clock', 'lease_registration_token', 'grouped_condition_wait_replay',
+        'protected_signal_validation_v1', 'durable_history_replay', 'lease_registration_token', 'grouped_condition_wait_replay',
         'graceful_shutdown', 'message_streams', 'memo_upserts', 'typed_search_attributes', 'durable_selection',
         'local_activities', 'sticky_execution', 'cross_kind_poll_wake', 'sticky_history_suffix',
         'parallel_group_policies', 'task_delivery_offers', 'cooperative_cancellation',
         'nexus_cooperative_cancellation', 'timeout_cleanup', 'update_validation_tasks',
-        'continue_as_new_target_build', 'staged_workflow_patches', 'condition_wait_occurrence_deadline',
+        'continue_as_new_target_build', 'staged_workflow_patches',
     ];
     private const RESERVED_SESSION_CAPABILITY_PREFIXES = [
         'prepared_local_', 'cancellation_scope', 'avro_json_', 'worker_session', 'activity_', 'sdk_', 'workflow_',
@@ -286,9 +282,6 @@ final class Worker
     private ?QueryTaskAuthority $queryTaskAuthority = null;
     private bool $activityLeaseRenewalSupported = false;
     private bool $stickyHistorySuffixSupported = false;
-    /** Lazily discovered: false = not native, string = native Server description (sdk-php#278). */
-    private string|false|null $nativeServerVersion = null;
-    private bool $groupedConditionWaitsAdvertised = false;
     private bool $selectionChildAwaitAdvertised = false;
     private ?int $localActivityFailureDetailsMaxBytes = null;
     private ?ActivityLeaseProcess $activityLeaseProcess = null;
@@ -933,11 +926,6 @@ final class Worker
                     } elseif ($tokenRefused && $expired === null) {
                         $this->waitForTransientRetry($this->goOnAfterRefusedToken($exception));
                         $this->replaceRefusedPipeline();
-                    } elseif (($refusal = self::conditionClockRefusal($exception)) !== null) {
-                        // A resolution-clock refusal concerns one run, never this Worker (.github#525).
-                        $this->diagnostic('worker.condition_wait_resolution_clock_refused', ['worker_id' => $this->workerId,
-                            'task_queue' => $this->taskQueue, 'status' => $refusal->status, 'reason' => $refusal->reason,
-                            'exception' => $exception], 'warning');
                     } elseif (TransientFailure::is($exception)) {
                         // The Server or network was briefly unavailable (for
                         // example a database warming up or failing over, or a
@@ -1031,7 +1019,7 @@ final class Worker
         $this->cancellationScopeCapability = $this->enableCooperativeCancellation
             && Version::supportsCooperativeCancellation($this->client->workerProtocolVersion)
             ? CancellationScopeCapability::fromServerCapabilities($registration['server_capabilities'] ?? null) : null;
-        $this->discoverGroupedConditionWaitSupport($registration);
+        $this->assertServerVersion($registration);
         $this->queryTaskAuthoritySupported = $this->client->workerProtocolVersion === '1.20'
             && ($registration['server_capabilities']['query_task_authority'] ?? null) === true
             && $this->client->supportsSupervisedQueryRequests();
@@ -1103,48 +1091,14 @@ final class Worker
         $this->startCompletionPipeline();
     }
 
-    /**
-     * Native Server refuses condition waits inside all()/parallel() until it advertises
-     * grouped_condition_waits (server#1142). The replayer asks this only when it is about to
-     * send such a wait, so ordinary workers never make the extra cluster-info request.
-     *
-     * @param array<string, mixed> $registration
-     */
-    private function discoverGroupedConditionWaitSupport(array $registration): void
+    /** @param array<string, mixed> $registration */
+    private function assertServerVersion(array $registration): void
     {
-        $this->nativeServerVersion = null;
-        $this->groupedConditionWaitsAdvertised = self::advertisesGroupedConditionWaits($registration['server_capabilities'] ?? null);
-        $this->replayer->refuseNewGroupedConditionWaits($this->groupedConditionWaitRefusal(...));
-    }
-
-    private function groupedConditionWaitRefusal(): ?string
-    {
-        if ($this->groupedConditionWaitsAdvertised) {
-            return null;
+        $commands = $registration['server_capabilities']['supported_workflow_task_commands'] ?? null;
+        if (is_array($commands) && !in_array('resolve_condition_wait', $commands, true)) {
+            throw new \RuntimeException('This SDK needs Durable Workflow Server 3.77.0 or later. The Server at '
+                .$this->client->displayUrl().' is '.($this->client->workerClusterInfo()->version ?? 'an earlier one').'.');
         }
-        if ($this->nativeServerVersion === null) {
-            $this->nativeServerVersion = false;
-            try {
-                $info = $this->client->workerClusterInfo();
-                if (($info->raw['implementation'] ?? null) === 'rust') {
-                    $this->nativeServerVersion = 'native '.($info->version ?? 'unknown version');
-                }
-                $this->groupedConditionWaitsAdvertised = self::advertisesGroupedConditionWaits(
-                    $info->raw['worker_protocol']['server_capabilities'] ?? null);
-            } catch (Throwable $exception) {
-                // Unknown identity keeps today's behavior; the Server still validates every completion.
-                $this->diagnostic('worker.cluster_info_unavailable', ['worker_id' => $this->workerId, 'exception' => $exception], 'warning');
-            }
-        }
-
-        return is_string($this->nativeServerVersion) && !$this->groupedConditionWaitsAdvertised ? $this->nativeServerVersion : null;
-    }
-
-    private static function advertisesGroupedConditionWaits(mixed $capabilities): bool
-    {
-        $capability = is_array($capabilities) ? ($capabilities['grouped_condition_waits'] ?? null) : null;
-
-        return is_array($capability) && ($capability['supported'] ?? null) === true;
     }
 
     /**
@@ -1514,8 +1468,6 @@ final class Worker
                         ...($protectedUpdates ? [self::PROTECTED_UPDATE_TASKS_CAPABILITY] : []),
                         ...($protectedSignals ? [self::PROTECTED_SIGNAL_VALIDATION_CAPABILITY] : []),
                         'durable_history_replay',
-                        ConditionInputOrder::CAPABILITY,
-                        ConditionWaitResolutionClock::CAPABILITY,
                         self::LEASE_REGISTRATION_TOKEN_CAPABILITY,
                         'grouped_condition_wait_replay',
                         'workflow_entry_arguments_validation',
@@ -2064,11 +2016,6 @@ final class Worker
             && ($capabilities['selection_child_await'] ?? null) === true;
         $this->signalExternalWorkflowSupported = is_array($capabilities)
             && ($capabilities['signal_external_workflow'] ?? null) === true;
-        $this->replayer->useConditionOccurrenceDeadline(is_array($capabilities)
-            && ($capabilities['condition_wait_occurrence_deadline'] ?? null) === true);
-        if (self::advertisesGroupedConditionWaits($capabilities)) {
-            $this->groupedConditionWaitsAdvertised = true;
-        }
     }
 
     /** @param array<string, mixed> $response */
@@ -2885,7 +2832,7 @@ final class Worker
      */
     private function containTaskFault(string $taskKind, array $task, Throwable $fault): void
     {
-        if (!$this->managedRun || TaskFaults::stopsWorker($fault) || self::conditionClockRefusal($fault) !== null) {
+        if (!$this->managedRun || TaskFaults::stopsWorker($fault)) {
             throw $fault;
         }
         $context = $this->taskContext($taskKind, $task) + [
@@ -3217,7 +3164,6 @@ final class Worker
         $messageStreamCursors = [];
         $messageStreamWaits = [];
         $selectionChildAwait = null;
-        $conditionClockConfirmation = null;
         try {
             if (array_key_exists('cancellation_request', $task) && $task['cancellation_request'] !== null) {
                 $this->observeClaimCancellation($task['cancellation_request']);
@@ -3243,9 +3189,10 @@ final class Worker
                 fn (): WorkflowTaskInterceptorContext => WorkflowTaskInterceptorContext::forTask(
                     $this->workerId, $this->taskQueue, $this->client->namespace, $task, $history,
                     $this->client->observabilityContextAvailable()),
-                function () use ($task, $history, $workflowType, $updateId, &$messageStreamCursors, &$messageStreamWaits, &$selectionChildAwait, &$conditionClockConfirmation): array {
+                function () use ($task, $history, $workflowType, $updateId, &$messageStreamCursors, &$messageStreamWaits, &$selectionChildAwait): array {
                     if ($updateId !== null && $updateId !== '') {
-                        $commands = $this->executeUpdate($workflowType, $updateId, $history, $task);
+                        $commands = [...$this->executeUpdate($workflowType, $updateId, $history, $task),
+                            ...$this->conditionsEndedByUpdate($workflowType, $history, $task)];
                     } else {
                         $handler = $this->workflows[$workflowType] ?? null;
                         if ($handler === null) {
@@ -3266,7 +3213,6 @@ final class Worker
                             $messageStreamCursors = $replay->messageStreamCursors;
                             $messageStreamWaits = $replay->messageStreamWaits;
                             $selectionChildAwait = $this->selectionChildAwaitAdvertised ? $replay->selectionChildAwait : null;
-                            $conditionClockConfirmation = $replay->conditionWaitResolutionClockWaitId;
                             if ($replay->terminalFailure instanceof ServerException
                                 && $replay->terminalFailure->isStorageAdmissionFailure()) {
                                 throw $replay->terminalFailure;
@@ -3301,12 +3247,6 @@ final class Worker
             $workflowLogs = $this->replayer->takeWorkflowLogs();
             $this->completionPipeline?->join();
             $this->assertPipelineAuthority();
-            if ($commands === [] && $conditionClockConfirmation === null && array_key_exists(ConditionInputOrder::PENDING_INPUT, $task)) {
-                $this->client->failWorkflowTask($taskId, $leaseOwner, $attempt,
-                    'Workflow task waiting for scheduled history.', 'WorkflowTaskWaitingForHistory');
-
-                return;
-            }
             $commands = $this->client->sealWorkflowCommands($commands);
             $this->assertWorkflowMemoUpdatesAvailable($commands);
             $this->assertServiceOperationsAvailable($commands);
@@ -3339,13 +3279,13 @@ final class Worker
             $this->notifyDeliveredWorkflowHistory('completion', $taskId, $attempt, $commands);
             $complete = fn (array $commands, array $messageStreamCursors, array $messageStreamWaits, ?array $selectionChildAwait = null): array
                 => $this->retryStorageAdmission('workflow_complete', function () use (
-                    $task, $taskId, $leaseOwner, $attempt, $commands, $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried, $workflowCarried, $promotedContinuation, $selectionChildAwait, $conditionClockConfirmation, &$continuationTail,
+                    $task, $taskId, $leaseOwner, $attempt, $commands, $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried, $workflowCarried, $promotedContinuation, $selectionChildAwait, &$continuationTail,
                 ): array {
                     try {
                         try {
                             return $this->client->completeWorkflowTask($taskId, $leaseOwner, $attempt, $commands,
                                 $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried?->request, $workflowCarried?->request, $selectionChildAwait,
-                                $continuationTail ? ['version' => 2] : null, $conditionClockConfirmation);
+                                $continuationTail ? ['version' => 2] : null);
                         } catch (ServerException $error) {
                             if (!$continuationTail || $error->status !== 422 || $error->reason !== 'invalid_continuation_tail') {
                                 throw $error;
@@ -3359,8 +3299,7 @@ final class Worker
                             ], 'warning');
 
                             return $this->client->completeWorkflowTask($taskId, $leaseOwner, $attempt, $commands,
-                                $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried?->request, $workflowCarried?->request, $selectionChildAwait,
-                                conditionWaitResolutionClockWaitId: $conditionClockConfirmation);
+                                $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried?->request, $workflowCarried?->request, $selectionChildAwait);
                         }
                     } catch (ServerException $error) {
                         $carried?->uncertainCompletion();
@@ -3419,7 +3358,7 @@ final class Worker
                     $completion = $complete($commands, [], []);
                 }
             } catch (ServerException $error) {
-                if ($error->status !== 422 || self::conditionClockRefusal($error) !== null || $this->managedRun) {
+                if ($error->status !== 422 || $this->managedRun) {
                     throw $error;
                 }
 
@@ -3486,16 +3425,6 @@ final class Worker
                     'task_id' => $taskId, 'task_kind' => 'workflow', 'workflow_task_attempt' => $attempt,
                     'reason' => $refusal->reason, 'message' => $refusal->getMessage(),
                 ], 'error');
-
-                return;
-            }
-            if (($refusal = self::conditionClockRefusal($exception)) !== null) {
-                // The Server recorded nothing. Leave the claim to its lease rather than
-                // failing the worker, so one refused run cannot stop its queue.
-                $this->diagnostic('worker.claim_aborted', [
-                    'task_id' => $taskId, 'task_kind' => 'workflow', 'workflow_task_attempt' => $attempt,
-                    'reason' => $refusal->reason, 'message' => $refusal->getMessage(),
-                ], 'warning');
 
                 return;
             }
@@ -4562,25 +4491,16 @@ final class Worker
                     cancellationScopes: $this->cancellationScopeCapability, now: new \DateTimeImmutable(),
                     argumentCheck: $this->argumentCheck($task));
             } catch (CooperativeCancellationObserved) {
-                if (($confirmed = $this->replayer->conditionClockConfirmation()) !== null) {
-                    return $this->confirmBeforeClaimBoundary($task, new ReplayResult([], conditionWaitResolutionClockWaitId: $confirmed),
-                        'cooperative_cancellation_refresh');
-                }
                 if (++$cancellationPasses > 3) {
                     throw new WorkflowClaimAborted('Cancellation replay did not converge on its canonical delivery.');
                 }
                 $history = $this->refreshCancellationHistory($task);
                 continue;
             }
-            if (($boundary = self::claimBoundary($replay)) !== null && $replay->commands === []
-                && $replay->conditionWaitResolutionClockWaitId !== null) {
-                return $this->confirmBeforeClaimBoundary($task, $replay, $boundary);
-            }
             if ($replay->terminalFailure instanceof CooperativeCancellationObserved) {
                 if ($replay->commands !== []) {
                     // Earlier local reports must commit before this claim is released.
-                    return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits,
-                        conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
+                    return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits);
                 }
                 $history = $this->refreshCancellationHistory($task);
                 continue;
@@ -4610,7 +4530,7 @@ final class Worker
                             throw new WorkflowClaimAborted('Scope prefix did not advance past its original canonical checkpoint.');
                         }
                         $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix($task, $replay->commands, $intent->boundary->sequence,
-                            scopePrefix: true, budget: $claim['budget'], conditionClockConfirmation: $replay->conditionWaitResolutionClockWaitId));
+                            scopePrefix: true, budget: $claim['budget']));
                         if ($history instanceof ReplayResult) {
                             return $history;
                         }
@@ -4650,8 +4570,7 @@ final class Worker
                 try {
                     if ($replay->commands !== []) {
                         $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
-                            $task, $replay->commands, $opening->sequence, scopePrefix: true,
-                            conditionClockConfirmation: $replay->conditionWaitResolutionClockWaitId));
+                            $task, $replay->commands, $opening->sequence, scopePrefix: true));
                         if ($history instanceof ReplayResult) {
                             return $history;
                         }
@@ -4761,44 +4680,6 @@ final class Worker
     }
 
     /**
-     * The mid-claim boundary this replay pass stops at, if any: a cooperative
-     * cancellation refresh, a scope delivery, a scope opening, a prepared local
-     * activity or group, or a root cancellation delivery.
-     */
-    private static function claimBoundary(ReplayResult $replay): ?string
-    {
-        return match (true) {
-            $replay->terminalFailure instanceof CooperativeCancellationObserved => 'cooperative_cancellation_refresh',
-            $replay->cancellationScopeDelivery !== null => 'cancellation_scope_delivery',
-            $replay->cancellationScopeOpening !== null => 'cancellation_scope_opening',
-            $replay->preparedLocalActivityGroup !== null => 'prepared_local_activity_group',
-            $replay->preparedLocalActivity !== null => 'prepared_local_activity',
-            $replay->cancellationDelivery !== null => 'cancellation_delivery',
-            default => null,
-        };
-    }
-
-    /**
-     * A claim that confirmed a marked wait and has no commands yet settles the
-     * wait with a bare confirmation before any mid-claim boundary. A boundary
-     * written first would commit the wait's continuation without it, so no
-     * later pass could confirm (.github#525). The next claim replays the
-     * settled wait and reaches the boundary again.
-     *
-     * @param array<string, mixed> $task
-     */
-    private function confirmBeforeClaimBoundary(array $task, ReplayResult $replay, string $boundary): ReplayResult
-    {
-        $this->diagnostic('worker.condition_wait_resolution_clock_confirmed_before_boundary', [
-            'task_id' => $task['task_id'] ?? null, 'boundary' => $boundary,
-            'condition_wait_id' => $replay->conditionWaitResolutionClockWaitId,
-        ], 'info');
-
-        return new ReplayResult([], $replay->messageStreamCursors, $replay->messageStreamWaits,
-            conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
-    }
-
-    /**
      * Run a retained-claim operation, or complete the task with its commands so
      * far and the confirmation when Core requires completion first (.github#525).
      *
@@ -4824,19 +4705,10 @@ final class Worker
                     .'or started a local activity in the same workflow task. Remove the second cancel(), or run an activity after it.');
             }
 
-            return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits,
-                conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
+            return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits);
         }
         try {
             return $operation();
-        } catch (ConditionClockCompletionRequired $required) {
-            $this->diagnostic('worker.condition_wait_resolution_clock_completion_required', [
-                'task_id' => $task['task_id'] ?? null, 'reason' => ConditionClockCompletionRequired::REASON,
-                'condition_wait_id' => $replay->conditionWaitResolutionClockWaitId, 'message' => $required->getMessage(),
-            ], 'info');
-
-            return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits,
-                conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
         } catch (ServerException $error) {
             // The Server takes no scope checkpoint once the run's cancellation is requested. The
             // ordinary completion records the prefix, and the next task delivers the cancellation.
@@ -4844,8 +4716,7 @@ final class Worker
                 throw $error;
             }
 
-            return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits,
-                conditionWaitResolutionClockWaitId: $replay->conditionWaitResolutionClockWaitId);
+            return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits);
         }
     }
 
@@ -4872,9 +4743,9 @@ final class Worker
             if (!$group->committed) {
                 $this->assertChildWorkflowIdsAvailable($group->commands);
                 $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $group->baseSequence, $group->commands);
-                $receipt = self::clockGuarded(fn (): array => $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint-group', [
+                $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint-group', [
                     'checkpoint_id' => $checkpointId, 'start_sequence' => $group->baseSequence, 'commands' => $group->commands,
-                ]));
+                ]);
                 if (($receipt['checkpointed'] ?? null) !== true || !is_bool($receipt['duplicate'] ?? null)
                     || ($receipt['checkpoint_id'] ?? null) !== $checkpointId
                     || ($receipt['task_id'] ?? null) !== $taskId || ($receipt['workflow_run_id'] ?? null) !== $runId
@@ -4944,11 +4815,11 @@ final class Worker
         int $nextSequence,
         bool $scopePrefix = false,
         ?RequestBudget $budget = null,
-        ?string $conditionClockConfirmation = null,
     ): array {
         $this->assertWorkflowMemoUpdatesAvailable($commands);
         foreach ($commands as $command) {
-            if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes'], true)) {
+            if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
+                'open_condition_wait', 'resolve_condition_wait'], true)) {
                 throw new WorkflowClaimAborted('Prepared local prefix contains an unsupported retained-claim command.');
             }
         }
@@ -4956,26 +4827,21 @@ final class Worker
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
         $this->assertChildWorkflowIdsAvailable($commands);
-        $start = $nextSequence - count($commands);
+        // The end of a condition's wait takes no sequence of its own.
+        $start = $nextSequence - count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $commands);
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $commands];
-        if ($scopePrefix && $conditionClockConfirmation !== null) {
-            // Native's retained scope prefix is the first write after the wait, so it
-            // carries the confirmation; the refreshed history then records the wait.
-            $body[ConditionWaitResolutionClock::WAIT_FIELD] = $conditionClockConfirmation;
-        }
         $budget = $scopePrefix ? ($budget ?? new RequestBudget(5)) : null;
         try {
-            $receipt = self::clockGuarded(fn (): array => $scopePrefix
+            $receipt = $scopePrefix
                 ? $this->client->cancellationScopeOperation($taskId, $owner, $epoch, 'checkpoint', $body, $budget)
-                : $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint', $body));
+                : $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint', $body);
         } catch (ServerException $error) {
             if (!$scopePrefix || (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure())) {
                 throw $error;
             }
             $budget->remainingSeconds();
-            $receipt = self::clockGuarded(fn (): array
-                => $this->client->cancellationScopeOperation($taskId, $owner, $epoch, 'checkpoint', $body, $budget));
+            $receipt = $this->client->cancellationScopeOperation($taskId, $owner, $epoch, 'checkpoint', $body, $budget);
         }
         if (($receipt['checkpointed'] ?? null) !== true || !is_bool($receipt['duplicate'] ?? null)
             || ($receipt['checkpoint_id'] ?? null) !== $checkpointId
@@ -4995,17 +4861,16 @@ final class Worker
         }
         $history = $this->refreshWorkflowClaimHistory($task, $token, budget: $budget);
         $expected = [];
-        foreach ($commands as $offset => $command) {
-            $expected[$start + $offset] = match ($command['type']) {
+        $sequence = $start;
+        foreach ($commands as $command) {
+            $expected[$command['type'] === 'resolve_condition_wait' ? $command['sequence'].':ConditionWaitSatisfied' : $sequence++.':'.match ($command['type']) {
                 'record_side_effect' => 'SideEffectRecorded', 'record_version_marker' => 'VersionMarkerRecorded',
                 'upsert_memo' => 'MemoUpserted', 'upsert_search_attributes' => 'SearchAttributesUpserted',
-            };
+                'open_condition_wait' => 'ConditionWaitOpened',
+            }] = true;
         }
         foreach ($history as $event) {
-            $sequence = $event['payload']['sequence'] ?? null;
-            if (is_int($sequence) && ($expected[$sequence] ?? null) === ($event['event_type'] ?? $event['type'] ?? null)) {
-                unset($expected[$sequence]);
-            }
+            unset($expected[($event['payload']['sequence'] ?? '').':'.($event['event_type'] ?? $event['type'] ?? '')]);
         }
         if ($expected !== []) {
             throw new WorkflowClaimAborted('Scope prefix commands are absent from the original canonical history.');
@@ -5039,9 +4904,9 @@ final class Worker
                         $original = $event['payload'];
                     }
                 }
-                $receipt = self::clockGuarded(fn (): array => $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'recover', [
+                $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'recover', [
                     'sequence' => $call->sequence, 'descriptor' => $descriptor,
-                ]));
+                ]);
                 $kind = $receipt['event_type'] ?? null;
                 if (($receipt['recovered'] ?? null) !== true || !is_bool($receipt['duplicate'] ?? null)
                     || !array_key_exists('reason', $receipt) || $receipt['reason'] !== null
@@ -5138,9 +5003,9 @@ final class Worker
         $descriptor = $call->descriptor($this->client->payloadCodec());
         $nonce = hash('sha256', json_encode([$taskId, $runId, $owner, $epoch, $call->sequence], JSON_THROW_ON_ERROR));
         $started = hrtime(true) / 1e9;
-        $receipt = self::clockGuarded(fn (): array => $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'prepare', [
+        $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'prepare', [
             'sequence' => $call->sequence, 'worker_attempt_id' => $nonce, 'descriptor' => $descriptor,
-        ]));
+        ]);
         $attempt = PreparedLocalActivityAttempt::fromPreparation($receipt, $taskId, $runId, $owner, $epoch, $nonce,
             $call->command->attributes['heartbeat_timeout'] ?? null, $call->cleanupSnapshot(),
             $call->command->attributes['cancellation_scope_id'] ?? 'root');
@@ -6609,44 +6474,6 @@ final class Worker
         return null;
     }
 
-    /** The condition_wait_resolution_clock_* refusal behind a task failure, if any (.github#525). */
-    private static function conditionClockRefusal(Throwable $exception): ?ServerException
-    {
-        for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
-            if ($current instanceof ServerException && is_string($current->reason)
-                && str_starts_with($current->reason, 'condition_wait_resolution_clock_')) {
-                return $current;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Run one retained-claim checkpoint or local preparation. Core refuses it
-     * while a signal task has an open marked wait; the replay then completes
-     * with the confirmation instead (.github#525).
-     *
-     * @param callable(): array<string, mixed> $operation
-     * @return array<string, mixed>
-     */
-    private static function clockGuarded(callable $operation): array
-    {
-        try {
-            $receipt = $operation();
-        } catch (ServerException $error) {
-            if ($error->reason === ConditionClockCompletionRequired::REASON) {
-                throw new ConditionClockCompletionRequired($error->getMessage(), previous: $error);
-            }
-            throw $error;
-        }
-        if (($receipt['reason'] ?? null) === ConditionClockCompletionRequired::REASON) {
-            throw new ConditionClockCompletionRequired('The Server requires the workflow task completion before this retained-claim operation.');
-        }
-
-        return $receipt;
-    }
-
     /**
      * Another claim of this workflow task is open. That happens after a lost answer: the Server had
      * refused or released the first copy of a completion, and by the time the second copy arrives
@@ -6826,6 +6653,40 @@ final class Worker
                 'non_retryable' => true,
             ]];
         }
+    }
+
+    /**
+     * The ends of the open condition waits that are true now. An update's task doesn't advance the workflow, so this
+     * replay only evaluates them, and the Server creates the task in which the workflow goes on.
+     *
+     * @param list<array<string, mixed>> $history
+     * @param array<string, mixed> $task
+     * @return list<array<string, mixed>>
+     */
+    private function conditionsEndedByUpdate(string $workflowType, array $history, array $task): array
+    {
+        $open = [];
+        foreach ($history as $event) {
+            $waitId = $event['payload']['condition_wait_id'] ?? null;
+            $type = $event['event_type'] ?? $event['type'] ?? null;
+            if ($type === 'ConditionWaitOpened') {
+                $open[$waitId] = true;
+            } elseif (is_string($waitId) && $type !== 'TimerScheduled') {
+                unset($open[$waitId]);
+            }
+        }
+        $handler = $this->workflows[$workflowType] ?? null;
+        if ($open === [] || $handler === null) {
+            return [];
+        }
+        $task = $this->taskWithTrackedWorkflowHistory($task);
+        $task['cancellation_request'] = $this->claimCancellation === null ? null : $this->claimCancellationObservation();
+        $scopes = $this->cancellationScopesEnabled();
+
+        return $this->replayer->replay($handler, $history, $this->decodeArguments($task['arguments'] ?? $task['input'] ?? null, 'workflow_input'),
+            $this->taskQueue, $task, allowCancellationScopeAuthoring: $scopes, replayCommittedCancellationScopes: $scopes,
+            prepareCancellationScopeDelivery: $scopes, stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false,
+            cancellationScopes: $this->cancellationScopeCapability, argumentCheck: $this->argumentCheck($task), conditionsOnly: true)->commands;
     }
 
     /**

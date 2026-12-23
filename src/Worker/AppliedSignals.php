@@ -30,9 +30,8 @@ use Closure;
  * {@see self::CHANGE_ID}:
  *
  * - The marker is recorded the first time the applied-only view changes what
- *   `signals()` returns to a live decision: a call at the end of the recorded
- *   history, or the predicate of a condition wait whose outcome is not
- *   recorded. The applied-only view applies from that call on.
+ *   `signals()` returns to a live decision, which is a call at the end of the
+ *   recorded history. The applied-only view applies from that call on.
  * - With the marker in the history, live decisions and replayed calls at or
  *   after the marker's sequence use the applied-only view. Replayed calls
  *   before it keep the earlier view, so the decisions recorded before the
@@ -51,8 +50,6 @@ final class AppliedSignals
     private ?Closure $position = null;
 
     private bool $liveEvaluation = false;
-
-    private bool $countReceived = false;
 
     private bool $markerRequested = false;
 
@@ -140,7 +137,8 @@ final class AppliedSignals
     }
 
     /**
-     * @internal Evaluate a condition predicate whose outcome is not recorded.
+     * @internal Evaluate the predicate of an open condition wait. It sees the applied signals only, and needs no
+     * marker for that, because the end of the wait is recorded.
      *
      * @template T
      * @param Closure(): T $evaluation
@@ -158,23 +156,6 @@ final class AppliedSignals
     }
 
     /**
-     * @internal Evaluate as if the Server had applied every received signal. It records no marker.
-     *
-     * @template T
-     * @param Closure(): T $evaluation
-     * @return T
-     */
-    public function onceApplied(Closure $evaluation): mixed
-    {
-        $this->countReceived = true;
-        try {
-            return $evaluation();
-        } finally {
-            $this->countReceived = false;
-        }
-    }
-
-    /**
      * Keep the received signals workflow code observes, in history order.
      *
      * @param array<int, array<string, mixed>> $received `SignalReceived` events of one name by history position
@@ -182,15 +163,12 @@ final class AppliedSignals
      */
     public function select(array $received): array
     {
-        if ($this->countReceived) {
-            return $received;
-        }
         $applied = array_filter($received, fn (array $event): bool => $this->observes($event));
         if (count($applied) === count($received)) {
             return $received;
         }
 
-        return $this->appliedOnly() || $this->requestMarker() ? $applied : $received;
+        return $this->liveEvaluation || $this->appliedOnly() || $this->requestMarker() ? $applied : $received;
     }
 
     /** @param array<string, mixed> $event a `SignalReceived` event */
@@ -248,9 +226,7 @@ final class AppliedSignals
     /** @return array{int, bool} */
     private function position(): array
     {
-        [$sequence, $end] = $this->position === null ? [PHP_INT_MAX, false] : ($this->position)();
-
-        return [$sequence, $end || ($this->liveEvaluation && $this->position !== null)];
+        return $this->position === null ? [PHP_INT_MAX, false] : ($this->position)();
     }
 
     /**

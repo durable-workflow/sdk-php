@@ -107,7 +107,7 @@ class ParallelWorkflowCommand
      * group started and so have nothing to record. Its results still have every
      * authored member, with true for each one left out.
      *
-     * @internal
+     * @internal It goes away with {@see EarlierConditionWaits}.
      * @param array<int, true> $offsets
      */
     public function withoutHeldConditions(array $offsets): self
@@ -460,20 +460,18 @@ class ParallelWorkflowCommand
     /**
      * The result of a select() whose condition at $winnerIndex was decided when it began. No member was started.
      *
-     * @internal
+     * @internal It goes away with {@see EarlierConditionWaits}.
      */
     public function decidedResult(int $winnerIndex, bool $value, WorkflowContext $context): SelectionResult
     {
         $handles = [];
         foreach ($this->operations as $index => $operation) {
             $key = $this->keys[$index];
-            $identity = $operation instanceof DeferredWorkflowOperation
-                ? ($operation->command->attributes['condition_wait_occurrence_id'] ?? null) : null;
             $handles[$key] = new DurableOperationHandle(
                 $key,
                 $index,
                 self::operationKind($operation),
-                is_string($identity) ? $identity : "not-started:{$index}",
+                "not-started:{$index}",
                 0,
                 $operation instanceof self ? $operation->leafCount() : 1,
                 '',
