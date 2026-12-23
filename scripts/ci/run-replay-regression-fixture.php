@@ -605,6 +605,7 @@ final class ReplayRegressionConsumer
             'golden.decided-selection',
             'golden.first-step-selection',
             'golden.forgotten-step',
+            'golden.limited-condition-race',
             'golden.lost-race-condition',
             'golden.race-then-scope',
             'golden.reopened-scope-wait',

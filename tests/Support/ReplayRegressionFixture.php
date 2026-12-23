@@ -380,6 +380,19 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.limited-condition-race') {
+            // sdk-php#873: two signals left the condition false. The third opening still ends when the first would have.
+            $replayer = new Replayer(new AvroPayloadCodec());
+            $replayer->useConditionOccurrenceDeadline(true);
+            $commands = $replayer->replay(static fn (WorkflowContext $context): string => $context->select([
+                'late' => $context->deferTimer(40),
+                'approved' => $context->deferCondition(static fn (): bool => in_array(['yes'], $context->signals('go'), true), 'approved', 8),
+            ])->key, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->commands;
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.first-step-selection') {
             $commands = (new Replayer(new AvroPayloadCodec()))->replay(
                 static fn (WorkflowContext $context): string => $context->select(['timeout' => $context->deferTimer(5),
