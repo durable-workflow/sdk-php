@@ -3338,8 +3338,6 @@ raise SystemExit(0 if "$history = ['changed'];" in source else 1)
         self.commit_replay_base("record-a-case")
         for tag in ("1.4.0", "1.4.1", "1.5.0"):
             self.git("tag", tag)
-        worker = self.root / "src/Worker.php"
-        worker.write_text(worker.read_text().replace("$history = [];", "$history = ['changed'];"))
 
         recorded = path.read_text()
         path.write_text(recorded.replace("Ada", "Grace"))
@@ -3347,6 +3345,13 @@ raise SystemExit(0 if "$history = ['changed'];" in source else 1)
         path.unlink()
         result = self.validate()
         self.assertEqual(0, result.returncode, result.stderr)
+
+        # Retiring a case is no evidence for changed replay code.
+        worker = self.root / "src/Worker.php"
+        released = worker.read_text()
+        worker.write_text(released.replace("$history = [];", "$history = ['changed'];"))
+        self.assertIn("implementation changed but its corpus did not grow", self.validate().stderr)
+        worker.write_text(released)
 
         self.git("tag", "--delete", "1.4.0", "1.4.1")
         self.assertIn("was changed, moved, or removed", self.validate().stderr)
