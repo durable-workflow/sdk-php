@@ -22,6 +22,7 @@ PRESENTATION_FILES = frozenset({
 OPTIONAL_PRESENTATION_FILES = frozenset({
     ".phpdoc/template/components/header.html.twig",
     ".phpdoc/template/analytics/analytics.js",
+    "docs/examples/order.php",
 })
 PACKET_FILE = "presentation.json"
 TEMPLATE_DIRECTORY = ".phpdoc/template"
