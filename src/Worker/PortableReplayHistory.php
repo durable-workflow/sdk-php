@@ -216,8 +216,10 @@ final class PortableReplayHistory
     }
 
     /**
-     * The form that Servers 3.0 to 3.76 compute the checksum over: each object is an array, so an empty one is a
-     * list, although the file says {}.
+     * What Servers 3.0 to 3.76.0 compute the checksum over, wrongly: an empty map is a list there, and so is a map
+     * with the keys "0", "1" and so on, although the file shows maps.
+     *
+     * Delete this in the first release after the one for Server 3.77.0. Then no supported Server writes such files.
      */
     private static function orderedArrays(mixed $value): mixed
     {
