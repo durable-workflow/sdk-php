@@ -62,6 +62,28 @@ final class PortableReplayHistoryTest extends TestCase
         self::assertSame($expected, $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
+    /** The run's argument and memo hold an empty map and a map with the keys 0 and 1. */
+    public function testAnExportWithEmptyAndNumberedMapsReplays(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $replayer = new Replayer($codec);
+        $echo = static fn (WorkflowContext $context, mixed $value): mixed => $value;
+        foreach (['3.76.0', '3.77.0'] as $server) {
+            $export = (string) file_get_contents(__DIR__."/Fixtures/HistoryExports/server-$server-portable.json");
+            $result = $replayer->replayPortableHistory($echo, $export, 'shared-echo');
+            self::assertSame(['complete_workflow'], array_column($result->commands, 'type'), $server);
+
+            $changed = str_replace('"empty_map": {}', '"empty_map": null', $export);
+            self::assertNotSame($export, $changed);
+            try {
+                $replayer->replayPortableHistory($echo, $changed, 'shared-echo');
+                self::fail("A changed export of $server was accepted.");
+            } catch (UnexpectedValueException $error) {
+                self::assertSame('Portable history checksum verification failed.', $error->getMessage());
+            }
+        }
+    }
+
     public function testChangedOrAmbiguousEnvelopeIsRefusedBeforeTheCallback(): void
     {
         $export = self::fixture('untracked');
