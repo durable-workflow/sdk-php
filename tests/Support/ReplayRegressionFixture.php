@@ -394,6 +394,23 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.awaited-lost-condition') {
+            $codec = new AvroPayloadCodec();
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
+                static function (WorkflowContext $context): bool {
+                    $race = $context->select(['timer' => $context->deferTimer(1),
+                        'two' => $context->deferCondition(static fn (): bool => count($context->signals('go')) >= 2, 'two', 6)]);
+                    $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 3, 'three');
+                    $held = $race->handles['two']->await();
+                    $context->sleep(8);
+
+                    return $context->activity('golden.activity-one', [$held]);
+                }, $history, [], 'golden', ['workflow_type' => $workflowType, ...$workflow['task']])->commands);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.decided-selection') {
             $codec = new AvroPayloadCodec();
             $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(

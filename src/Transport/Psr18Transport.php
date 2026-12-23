@@ -866,8 +866,10 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             && ($exception instanceof NetworkExceptionInterface
                 || ($exception instanceof ClientExceptionInterface && in_array($curlError, [55, 56], true)));
 
-        // An answer that broke off is as uncertain as one that never came. A refusal's status is certain.
-        $brokenOff = in_array(intdiv($transfer?->getResponse()?->getStatusCode() ?? 0, 100), [2, 5], true)
+        // An answer that broke off is as uncertain as one that never came. A refusal's status is certain,
+        // except for a conflict: only its text says whether the Server already has this request.
+        $status = $transfer?->getResponse()?->getStatusCode() ?? 0;
+        $brokenOff = ($status === 409 || in_array(intdiv($status, 100), [2, 5], true))
             && in_array($curlError, [18, 56], true) && $exception instanceof ClientExceptionInterface;
 
         return new TransportException($message, previous: $exception,

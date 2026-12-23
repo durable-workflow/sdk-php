@@ -183,16 +183,18 @@ final class ActivityDeliveryTest extends TestCase
         self::assertSame([], $this->sent('/worker/activity-tasks/at-1/release'));
     }
 
-    public function testAnAmbiguousAdmitIsRetriedOnceWithTheSameFence(): void
+    #[\PHPUnit\Framework\Attributes\TestWith([1])]
+    #[\PHPUnit\Framework\Attributes\TestWith([4])]
+    public function testAnAmbiguousAdmitIsRetriedWithTheSameFence(int $lost): void
     {
         $this->activityPolls = [self::reservation()];
-        $this->admits = [new TransportException('reset', transientConnectionFailure: true)];
+        $this->admits = array_fill(0, $lost, new TransportException('reset', transientConnectionFailure: true));
         $seen = null;
         $this->runWorker($this->client(), $seen);
 
         $admits = $this->sent('/worker/activity-tasks/at-1/admit');
-        self::assertCount(2, $admits);
-        self::assertSame($admits[0]['body'], $admits[1]['body']);
+        self::assertCount($lost + 1, $admits);
+        self::assertCount(1, array_unique(array_map(static fn (array $admit): string => json_encode($admit['body'], JSON_THROW_ON_ERROR), $admits)));
         self::assertSame(['b', 'a'], $seen);
     }
 
