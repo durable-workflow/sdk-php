@@ -31,6 +31,8 @@ final class QueryContext
     /** @var list<WorkflowCommand>|null Null for a query, which is read-only. */
     private ?array $scopeRequests = null;
 
+    /** @var list<array<string, mixed>> A query sees everything recorded, and an update what came before it. */
+    public readonly array $history;
 
     /** Committed applications in a tracked snapshot, when supplied by the Server. */
     public readonly ?WorkflowTaskTurnProjection $workflowTaskTurns;
@@ -44,13 +46,16 @@ final class QueryContext
     /**
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
+     * @param int|null $end the number of events that the handler sees, null for all
      */
     public function __construct(
         public readonly string $workflowId,
         public readonly string $runId,
-        public readonly array $history,
+        array $history,
         public readonly array $task,
+        ?int $end = null,
     ) {
+        $this->history = $end === null ? $history : array_slice($history, 0, $end);
         if (!array_key_exists('workflow_task_turns', $task) && !array_key_exists('workflow_task_turn_inputs', $task)) {
             $this->workflowTaskTurns = null;
 

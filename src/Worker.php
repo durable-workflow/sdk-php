@@ -5974,8 +5974,8 @@ final class Worker
             }
         }
         $before = count($requested);
-        foreach (AppliedMessages::unanswered($history) as $update) {
-            foreach ($this->answerUpdate($workflowType, $update, $history, $task) as $command) {
+        foreach (AppliedMessages::unanswered($history) as $position => $update) {
+            foreach ($this->answerUpdate($workflowType, $update, $position, $history, $task) as $command) {
                 if ($command['type'] === 'request_scope_cancellation') {
                     if (isset($requested[$command['scope_id']]) || $this->claimCancellation !== null) {
                         // That scope is being cancelled already, or the whole run is.
@@ -5992,11 +5992,12 @@ final class Worker
 
     /**
      * @param array<string, mixed> $update the payload of its `UpdateApplied`
+     * @param int $position the position of that event in history; the handler sees what came before it
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
      * @return list<array<string, mixed>> The update's scope requests, then its outcome.
      */
-    private function answerUpdate(string $workflowType, array $update, array $history, array $task): array
+    private function answerUpdate(string $workflowType, array $update, int $position, array $history, array $task): array
     {
         $updateId = (string) $update['update_id'];
         $updateName = (string) ($update['update_name'] ?? '');
@@ -6015,6 +6016,7 @@ final class Worker
             (string) ($task['run_id'] ?? ''),
             $history,
             $task,
+            $position,
         );
         // sdk-php#704: an update handler may cancel a scope in its completion.
         $context->allowScopeRequests();

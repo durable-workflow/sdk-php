@@ -141,21 +141,23 @@ final class AppliedMessages
      * The updates that this task has to answer, in the order in which they were applied.
      *
      * @param list<array<string, mixed>> $history
-     * @return list<array<string, mixed>> the payloads of their `UpdateApplied`
+     * @return array<int, array<string, mixed>> the payloads of their `UpdateApplied`, by its position in history
      */
     public static function unanswered(array $history): array
     {
-        $open = [];
-        foreach ($history as $event) {
+        $open = $positions = [];
+        foreach ($history as $position => $event) {
             $type = $event['event_type'] ?? $event['type'] ?? null;
+            $updateId = $event['payload']['update_id'] ?? '';
             if ($type === 'UpdateApplied') {
-                $open[$event['payload']['update_id']] = $event['payload'];
-            } elseif ($type === 'UpdateCompleted') {
-                unset($open[$event['payload']['update_id'] ?? '']);
+                $open[$position] = $event['payload'];
+                $positions[$updateId] = $position;
+            } elseif ($type === 'UpdateCompleted' && isset($positions[$updateId])) {
+                unset($open[$positions[$updateId]]);
             }
         }
 
-        return array_values($open);
+        return $open;
     }
 
     /**

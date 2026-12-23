@@ -59,6 +59,25 @@ final class AnsweredUpdatesTest extends TestCase
         self::assertSame([['complete_update', 'two']], array_map(static fn (array $command): array => [$command['type'], $command['update_id']], $commands));
     }
 
+    /** The Server records an update before its handler runs, but the handler sees only what came before it. */
+    public function testAHandlerSeesTheHistoryBeforeItsUpdate(): void
+    {
+        $workflow = static function (WorkflowContext $context): void {
+            $context->waitCondition(static fn (): bool => false, 'never');
+        };
+        $open = [
+            self::event('WorkflowStarted', []),
+            self::event('ConditionWaitOpened', ['sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'never']),
+        ];
+        $results = fn (array $history): array => array_map(
+            static fn (array $command): string => self::decoded($command['result']), $this->answer($history, $workflow));
+
+        self::assertSame([' and 0 signals'], $results([...$open, ...self::applied('one', 'before')]));
+        self::assertSame([' and 0 signals', 'one and 1 signals'], $results([
+            ...$open, ...self::applied('one', 'before'), ...self::signal('tell'), ...self::applied('two', 'before'), ...self::signal('late'),
+        ]));
+    }
+
     public function testAScopeIsCancelledOnce(): void
     {
         $history = [
@@ -162,6 +181,9 @@ final class AnsweredUpdatesTest extends TestCase
         $worker->registerUpdate('answers', 'set', static function (QueryContext $context, string $value): string {
             return $value === 'throw' ? throw new \RuntimeException('the handler threw') : 'set '.$value;
         });
+        $worker->registerUpdate('answers', 'before', static fn (QueryContext $context, string $value): string => implode(',',
+            array_map(static fn (array $event): string => $event['payload']['update_id'], $context->events('UpdateApplied')))
+            .' and '.count($context->events('SignalApplied')).' signals');
         $worker->registerUpdate('answers', 'stop', static function (QueryContext $context, string $value): void {
             $requested = $context->events('CancellationScopeRequested')[0]['payload']['scope_id'] ?? null;
             $context->requestScopeCancellation($requested ?? (string) $context->cancellationScopeId(), $value);
