@@ -935,7 +935,6 @@ final class ReplayRegressionFixture
         try {
             $replayer = new Replayer($codec);
             if (in_array($workflowType, ['golden.parallel-failure-policy', 'golden.explicit-parallel-failure-clock'], true)) {
-                $replayer->useParallelGroupPolicies(['propagate', 'cancel_remaining', 'settle']);
             }
             $execute = static fn () => $replayer->replay(
                 self::workflow($workflowType),

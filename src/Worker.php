@@ -253,8 +253,6 @@ final class Worker
     private readonly MetricsObserver $metricsObserver;
     private readonly WorkerInterceptorChain $interceptors;
     /** @var list<string> */
-    private readonly array $requestedParallelGroupPolicies;
-    /** @var list<string> */
     private readonly array $sessionCapabilities;
     private ?WorkerTaskObservation $taskObservation = null;
     /** True while run() polls: a fault of one claimed task then never ends the Worker (.github#881). */
@@ -328,7 +326,6 @@ final class Worker
 
     /**
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
-     * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
      * @param list<string> $sessionCapabilities Requirement names a worker session may need, such as `gpu:nvidia-l4`.
@@ -377,7 +374,6 @@ final class Worker
          * resolve through $container when one is given.
          */
         iterable $interceptors = [],
-        array $parallelGroupPolicies = [],
         private readonly ?array $supportedPatchIds = null,
         /**
          * What this worker offers worker sessions, such as `gpu:nvidia-l4` or `fs:documents`. The Server
@@ -418,7 +414,6 @@ final class Worker
         if ($maxConcurrentWorkerSessions !== null && $maxConcurrentWorkerSessions < 1) {
             throw new \InvalidArgumentException('The worker session limit must be at least 1.');
         }
-        $this->requestedParallelGroupPolicies = ParallelGroupPolicies::canonical($parallelGroupPolicies);
         if ($enablePreparedLocalActivities && !$activityProcesses) {
             throw new \InvalidArgumentException('enablePreparedLocalActivities needs activityProcesses: true.');
         }
@@ -490,7 +485,6 @@ final class Worker
      *
      * @param (callable(string, array<string, mixed>): void)|null $diagnosticListener
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
-     * @param list<string> $parallelGroupPolicies Explicit all/parallel policies to negotiate with the Server.
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
      * @param bool|null $enableActivityContinuation Send the next workflow commands with an activity's completion. Only false turns it off.
@@ -514,7 +508,6 @@ final class Worker
         ?MetricsRecorder $metrics = null,
         bool $enableCompletionPipelining = false,
         iterable $interceptors = [],
-        array $parallelGroupPolicies = [],
         ?bool $enableActivityContinuation = null,
         ?array $supportedPatchIds = null,
         array $sessionCapabilities = [],
@@ -537,7 +530,6 @@ final class Worker
             metrics: $metrics,
             enableCompletionPipelining: $enableCompletionPipelining,
             interceptors: $interceptors,
-            parallelGroupPolicies: $parallelGroupPolicies,
             enableActivityContinuation: $enableActivityContinuation,
             supportedPatchIds: $supportedPatchIds,
             sessionCapabilities: $sessionCapabilities,
@@ -926,7 +918,6 @@ final class Worker
             $this->completionPipeline = null;
             $this->managedRun = false;
             $this->client->observeWorkerAnswers(null);
-            $this->replayer->useParallelGroupPolicies([]);
             $this->stopActivityLease();
             $this->activityLeaseHelper?->stop();
             $this->activityLeaseHelper = null;
@@ -1331,8 +1322,6 @@ final class Worker
     /** @return array<string, mixed>|null */
     private function registerWithRetry(): ?array
     {
-        $groupPolicies = $this->requestedParallelGroupPolicies;
-        $this->replayer->useParallelGroupPolicies($groupPolicies);
         if ($this->requireQueryTaskAuthority && !$this->client->supportsSupervisedQueryRequests()) {
             throw new WorkflowClaimAborted('Query authority requires bounded Worker transport.');
         }
@@ -1376,7 +1365,7 @@ final class Worker
                         ...($this->activities !== [] ? [ActivityDelivery::CAPABILITY] : []),
                         // Server #1477: this worker replays and presents retained activity failure causes.
                         ...($this->workflows !== [] ? [ActivityFailureCauses::READER_CAPABILITY] : []),
-                        ...($groupPolicies !== [] ? [ParallelGroupPolicies::CAPABILITY] : []),
+                        ParallelGroupPolicies::CAPABILITY,
                         'cooperative_cancellation', 'nexus_cooperative_cancellation',
                         // The Server accepts a start with timeout cleanup as soon as one worker names it.
                         ...($this->workflows !== [] ? [TimeoutCleanup::CAPABILITY] : []),
@@ -1390,9 +1379,7 @@ final class Worker
                     workflowCommandContracts: $this->workflowCommandContracts(),
                     capabilityManifest: [
                         ...CapabilityManifest::portableWorkerAffinity(),
-                        ...($groupPolicies !== [] ? [
-                            ParallelGroupPolicies::CAPABILITY => ParallelGroupPolicies::descriptor($groupPolicies),
-                        ] : []),
+                        ParallelGroupPolicies::CAPABILITY => ParallelGroupPolicies::descriptor(),
                         ContinueAsNewTargetBuild::CAPABILITY => [
                             'supported' => true,
                             'minimum_protocol_version' => Version::CONTINUE_AS_NEW_TARGET_BUILD_PROTOCOL,
@@ -3047,16 +3034,6 @@ final class Worker
                         if ($this->completionPipeline?->abandoningCurrent() ?? false) {
                             throw new WorkflowClaimDeferred('The owned completion request was abandoned during pipeline cleanup.');
                         }
-                        $refusedPolicy = $error->details[ParallelGroupPolicies::FIELD] ?? null;
-                        if ($error->status === 409 && $error->reason === 'parallel_group_policy_not_supported'
-                            && ($error->details['recorded'] ?? null) === false
-                            && ($error->details['worker_id'] ?? null) === $leaseOwner
-                            && ($error->details['required_capability'] ?? null) === ParallelGroupPolicies::CAPABILITY
-                            && ParallelGroupPolicies::supports($refusedPolicy)
-                            && in_array($refusedPolicy, array_column($commands, ParallelGroupPolicies::FIELD), true)) {
-                            throw new WorkflowClaimDeferred('parallel_group_policy_not_supported: Server refused the group before recording it.',
-                                previous: $error);
-                        }
                         if ($promotedContinuation
                             && $error->status === 409 && $error->reason === PromotedBuildUnavailable::REASON
                             && ($error->details['request_admitted'] ?? null) === false
@@ -3127,13 +3104,9 @@ final class Worker
             }
         } catch (Throwable $exception) {
             if ($exception instanceof WorkflowClaimDeferred) {
-                // A deferral the replay itself requires names its stable reason
-                // (such as parallel_group_policy_not_supported); the
-                // claim is kept, not released, until its lease or authority ends.
-                $deferredReason = preg_match('/\A([a-z][a-z0-9_]*): /', $exception->getMessage(), $match) === 1 ? $match[1] : null;
                 $this->diagnostic('worker.claim_deferred', [
                     'task_id' => $taskId, 'task_kind' => 'workflow',
-                    'reason' => $deferredReason ?? ($this->shutdownRequested ? 'shutdown_requested' : 'claim_released'),
+                    'reason' => $this->shutdownRequested ? 'shutdown_requested' : 'claim_released',
                     'message' => $exception->getMessage(),
                 ], 'info');
 

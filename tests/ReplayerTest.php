@@ -1905,7 +1905,6 @@ final class ReplayerTest extends TestCase
             ];
         };
         $replayer = new Replayer($codec);
-        $replayer->useParallelGroupPolicies(['settle']);
         [$first, $second, $third] = $replayer->replay($workflow, [], [], 'php-workers')->commands;
         foreach ([$first, $second, $third] as $command) {
             self::assertSame('settle', $command['parallel_group_policy']);
@@ -1925,7 +1924,6 @@ final class ReplayerTest extends TestCase
 
         $history[] = self::parallelEvent('ActivityCompleted', 1, 'first', $first['parallel_group_path'], $codec->envelope(null));
         $cold = new Replayer($codec);
-        $cold->useParallelGroupPolicies(['settle']);
         $result = $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame([[true, null], [false, 'second failed'], [true, null]],
@@ -1954,7 +1952,6 @@ final class ReplayerTest extends TestCase
             return 'unexpected';
         };
         $replayer = new Replayer($codec);
-        $replayer->useParallelGroupPolicies(['cancel_remaining']);
         [$abandoned, $failing, $timer] = $replayer->replay($workflow, [], [], 'php-workers')->commands;
         $failure = self::parallelEvent('ActivityFailed', 2, 'failing', $failing['parallel_group_path']);
         $failure['payload']['message'] = 'original failure';
@@ -1985,7 +1982,6 @@ final class ReplayerTest extends TestCase
         $late['payload']['message'] = 'late failure';
         $history[] = $late;
         $cold = new Replayer($codec);
-        $cold->useParallelGroupPolicies(['cancel_remaining']);
         $result = $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame('original failure', $codec->decodeEnvelope($result->commands[0]['result']));
@@ -1994,18 +1990,6 @@ final class ReplayerTest extends TestCase
         $this->expectException(NonDeterministicWorkflow::class);
         $this->expectExceptionMessage('does not identify its first member failure');
         $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
-    }
-
-    public function testParallelExplicitPolicyCannotAuthorWithoutRegistration(): void
-    {
-        $replayer = new Replayer(new AvroPayloadCodec());
-        $workflow = static fn (WorkflowContext $context): array => $context->all([
-            $context->deferTimer(5),
-        ], failurePolicy: 'settle');
-
-        $this->expectException(\DurableWorkflow\Worker\WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('settle requires a qualified worker registration');
-        $replayer->replay($workflow, [], [], 'php-workers');
     }
 
     /** @param list<array<string, mixed>> $history

@@ -1042,14 +1042,6 @@ final class ReplayRegressionConsumer
                 }
                 : null,
         );
-        if ($parallelFailurePolicies) {
-            $worker = new Worker(
-                new Client('https://replay.invalid', transport: $transport, codec: $codec),
-                'regression-corpus',
-                workerId: 'regression-consumer',
-                parallelGroupPolicies: ['propagate', 'cancel_remaining', 'settle'],
-            );
-        }
         if ($workflowType === 'golden.telemetry-context') {
             $worker = new Worker(new Client('https://replay.invalid', transport: $transport, codec: $codec),
                 'regression-corpus', workerId: 'regression-consumer', clock: static fn (): float => 0,

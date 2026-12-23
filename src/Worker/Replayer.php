@@ -198,17 +198,6 @@ final class Replayer
             'progress' => $this->durableProgress === null ? '' : ($this->durableProgress)()];
     }
 
-    /** @var list<string> */
-    private array $parallelGroupPolicies = [];
-
-    /** @internal
-     *  @param list<string> $policies Policies acknowledged by the Server for this worker incarnation.
-     */
-    public function useParallelGroupPolicies(array $policies): void
-    {
-        $this->parallelGroupPolicies = ParallelGroupPolicies::canonical($policies);
-    }
-
     private ?BusinessReplayClock $lastBusinessReplayClock = null;
 
     /**
@@ -674,9 +663,6 @@ final class Replayer
                 if ($suspended instanceof ParallelWorkflowCommand) {
                     $policy = $suspended->failurePolicy;
                     $settle = $policy === ParallelGroupPolicies::SETTLE;
-                    if ($policy !== null && !in_array($policy, $this->parallelGroupPolicies, true)) {
-                        throw new WorkflowClaimDeferred("parallel_group_policy_not_supported: {$policy} requires a qualified worker registration.");
-                    }
                     $baseSequence = !$strictSequences && isset($steps[$stepCursor])
                         ? $steps[$stepCursor]['sequence'] : $nextSequence;
                     $descriptors = $suspended->leafDescriptors($baseSequence);
@@ -3899,9 +3885,6 @@ final class Replayer
             if (!is_string($group) || !is_string($policy)) {
                 throw new NonDeterministicWorkflow('Explicit parallel group metadata is missing its root policy.',
                     $slot, reason: 'parallel_group_metadata_invalid');
-            }
-            if (!in_array($policy, $this->parallelGroupPolicies, true)) {
-                throw new WorkflowClaimDeferred('parallel_group_policy_not_supported: explicit history requires a qualified policy consumer.');
             }
             foreach ($path as $frame) {
                 $id = $frame['parallel_group_id'];

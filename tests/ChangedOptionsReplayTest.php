@@ -120,7 +120,6 @@ final class ChangedOptionsReplayTest extends TestCase
     private function replay(Closure $workflow, array $history, array $task = []): ReplayResult
     {
         $replayer = new Replayer(new AvroPayloadCodec());
-        $replayer->useParallelGroupPolicies(['propagate', 'cancel_remaining', 'settle']);
 
         return $replayer->replay($workflow, $history, [], 'orders', $task + ['workflow_id' => 'order-1', 'run_id' => 'run-1', 'workflow_type' => 'order']);
     }

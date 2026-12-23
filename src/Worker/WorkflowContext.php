@@ -867,7 +867,6 @@ final class WorkflowContext
      * Closures are captured without suspending, so ordinary activity(), childWorkflow(),
      * and sleep() calls remain straight-line. Nested all()/parallel() calls preserve their
      * result shape. The default raises the first durable failure and leaves siblings running.
-     * Explicit policies require a Worker registered for that policy.
      *
      * @param iterable<int, callable(): mixed|DeferredWorkflowOperation> $operations
      * @return list<mixed>

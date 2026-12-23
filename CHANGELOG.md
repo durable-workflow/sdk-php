@@ -41,6 +41,7 @@ These public names are gone. Most of them asked whether the Server can do someth
 | `$withCleanup` of `assertCancellationRequested()` in the test fakes | `assertCancellationRequested()` for `cancel()`, `assertTerminated()` for `terminate()`. |
 | `Worker`: the parameter `enableCooperativeCancellation`; in Laravel `worker.cooperative_cancellation` and `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION`, in Symfony `worker.cooperative_cancellation` | Leave it out: every worker lets a workflow clean up. To run each activity in its own process, as this setting also did, use `activityProcesses: true`, `DURABLE_WORKFLOW_ACTIVITY_PROCESSES` or `worker.activity_processes`. |
 | `Worker`: the parameter `enableCancellationScopes` | Leave it out. Scopes always work. |
+| `Worker`: the parameter `parallelGroupPolicies` | Leave it out. `all()` takes every `failurePolicy`. |
 | `CancellationScopeCapability`, and the parameters of `Replayer::replay()` for it | Leave them out. A replay runs scopes. |
 | `ExecutionTelemetry::task()`, `TraceCarrier::supported()` | The worker opens the span of a task itself. In your own code, use `ExecutionTelemetry::activity()`. |
 | `WorkflowTaskInterceptorContext::$updateId` | `$updateIds`: a task can carry several updates. |

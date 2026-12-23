@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Worker;
 
-use InvalidArgumentException;
-
-/** @internal Version 1 of the Server's parallel-group discovery and registration contract. */
+/** @internal What all() and parallel() do when a member fails. */
 final class ParallelGroupPolicies
 {
     public const CAPABILITY = 'parallel_group_policies';
@@ -22,44 +20,9 @@ final class ParallelGroupPolicies
         return in_array($policy, self::NAMES, true);
     }
 
-    /** @param array<mixed> $policies
-     *  @return list<string>
-     */
-    public static function canonical(array $policies): array
+    /** @return array{supported: true, version: 1, policies: non-empty-list<string>} */
+    public static function descriptor(): array
     {
-        $requested = [];
-        foreach ($policies as $policy) {
-            if (!is_string($policy) || !self::supports($policy) || isset($requested[$policy])) {
-                throw new InvalidArgumentException('parallel_group_policies requires distinct version 1 policy names.');
-            }
-            $requested[$policy] = true;
-        }
-
-        return array_values(array_filter(self::NAMES, static fn (string $name): bool => isset($requested[$name])));
-    }
-
-    /** @return non-empty-list<string> */
-    public static function readDescriptor(mixed $descriptor): array
-    {
-        if (!is_array($descriptor) || count($descriptor) !== 3 || ($descriptor['supported'] ?? null) !== true
-            || ($descriptor['version'] ?? null) !== 1 || !is_array($descriptor['policies'] ?? null)
-            || !array_is_list($descriptor['policies']) || $descriptor['policies'] === []) {
-            throw new InvalidArgumentException('parallel_group_policies has an invalid version 1 descriptor.');
-        }
-
-        $policies = self::canonical($descriptor['policies']);
-        if ($policies === []) {
-            throw new InvalidArgumentException('parallel_group_policies has an invalid version 1 descriptor.');
-        }
-
-        return $policies;
-    }
-
-    /** @param non-empty-list<string> $policies
-     *  @return array{supported: true, version: 1, policies: non-empty-list<string>}
-     */
-    public static function descriptor(array $policies): array
-    {
-        return ['supported' => true, 'version' => 1, 'policies' => $policies];
+        return ['supported' => true, 'version' => 1, 'policies' => self::NAMES];
     }
 }

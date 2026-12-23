@@ -5,25 +5,22 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
-use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\WorkflowContext;
-use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ParallelGroupRegistrationTest extends TestCase
 {
-    #[DataProvider('registrationCases')]
-    public function testAWorkerRegistersItsParallelPoliciesAndSendsThem(string $case): void
+    public function testAWorkerRegistersTheParallelPoliciesAndSendsThem(): void
     {
         $worker = null;
         $registration = null;
         $commands = null;
         $polls = 0;
-        $descriptor = ['supported' => true, 'version' => 1, 'policies' => ['cancel_remaining', 'settle']];
+        $descriptor = ['supported' => true, 'version' => 1, 'policies' => ['propagate', 'cancel_remaining', 'settle']];
         $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (
-            $case, &$worker, &$registration, &$commands, &$polls,
+            &$worker, &$registration, &$commands, &$polls,
         ): array {
             if (str_ends_with($uri, '/worker/register')) {
                 $registration = $body;
@@ -51,26 +48,16 @@ final class ParallelGroupRegistrationTest extends TestCase
             }
             if (str_ends_with($uri, '/workflow-tasks/task/complete')) {
                 $commands = $body['commands'];
-                if ($case === 'refused') {
-                    throw new ServerException('Parallel group policy no longer supported.', 409, 'parallel_group_policy_not_supported', [
-                        'recorded' => false,
-                        'worker_id' => 'worker-1',
-                        'required_capability' => 'parallel_group_policies',
-                        'parallel_group_policy' => 'settle',
-                        'unsupported_by' => 'server',
-                    ]);
-                }
-
                 return ['completed' => true];
             }
             if (str_ends_with($uri, '/workflow-tasks/task/fail')) {
-                self::fail('An unqualified policy was recorded as a workflow failure.');
+                self::fail('The task failed.');
             }
 
             return ['task' => null, 'poll_status' => 'empty'];
         });
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue',
-            workerId: 'worker-1', parallelGroupPolicies: ['cancel_remaining', 'settle']);
+            workerId: 'worker-1');
         $worker->registerWorkflow('grouped', static fn (WorkflowContext $context): array =>
             $context->all([$context->deferTimer(5)], failurePolicy: 'settle'));
 
@@ -80,12 +67,5 @@ final class ParallelGroupRegistrationTest extends TestCase
         self::assertSame($descriptor, $registration['capability_manifest']['parallel_group_policies']);
         self::assertSame(['start_timer'], array_column($commands, 'type'));
         self::assertSame('settle', $commands[0]['parallel_group_policy']);
-    }
-
-    /** @return iterable<string, array{string}> */
-    public static function registrationCases(): iterable
-    {
-        yield 'recorded' => ['accepted'];
-        yield 'unrecorded completion refusal' => ['refused'];
     }
 }

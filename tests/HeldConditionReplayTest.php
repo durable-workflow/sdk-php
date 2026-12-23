@@ -164,7 +164,6 @@ final class HeldConditionReplayTest extends TestCase
     private function replay(Closure $workflow, array $history, string $type = 'held', string $runId = 'run-1'): ReplayResult
     {
         $replayer = new Replayer(new AvroPayloadCodec());
-        $replayer->useParallelGroupPolicies(['settle']);
 
         return $replayer->replay($workflow, $history, [], 'waits', [
             'workflow_id' => $type, 'workflow_type' => $type, 'run_id' => $runId,
