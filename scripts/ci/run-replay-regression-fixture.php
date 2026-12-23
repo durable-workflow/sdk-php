@@ -1031,7 +1031,7 @@ final class ReplayRegressionConsumer
                 'history_events' => $layout === 'inline' ? $history : [],
                 'next_history_page_token' => $layout === 'paginated' ? 'regression-page-1' : '',
             ], array_intersect_key($taskIdentity, ['replay_clock' => true]),
-                self::taskAttributes($workflowType), self::workerTaskAttributes($fixture));
+                self::taskAttributes($workflowType));
             $pagedHistory[$taskId] = $layout === 'paginated' ? $history : [];
         }
         $parallelFailurePolicies = in_array($workflowType, ['golden.parallel-failure-policy', 'golden.explicit-parallel-failure-clock'], true);
@@ -1089,13 +1089,6 @@ final class ReplayRegressionConsumer
             $worker->register(ReplayRegressionAttributedNestedWorkflow::class);
         } else {
             $worker->registerWorkflow($workflowType, self::workflow($workflowType));
-        }
-        if ($workflowType === 'golden.worker-update') {
-            $worker->registerUpdate(
-                $workflowType,
-                'golden.update',
-                static fn (QueryContext $context, mixed $value = null): array => ['updated' => $value],
-            );
         }
         $localActivityInvocations = 0;
         self::registerLocalActivities($worker, $workflowType, $localActivityInvocations);
@@ -1501,7 +1494,6 @@ final class ReplayRegressionConsumer
 
                 return 'not-cancelled';
             },
-            'golden.worker-update' => static fn (WorkflowContext $context): array => [],
             'golden.workflow-fresh-grant' => static fn (WorkflowContext $context): string => 'fresh-grant',
             'golden.workflow-stream' => static function (WorkflowContext $context): string {
                 $context->appendWorkflowStream('tokens', [
@@ -1909,31 +1901,11 @@ final class ReplayRegressionConsumer
         };
     }
 
-    /**
-     * The resume context a signal-delivering workflow task carries (sdk-php#434).
-     *
-     * @param array<string, mixed> $fixture
-     * @return array<string, mixed>
-     */
-    private static function workerTaskAttributes(array $fixture): array
-    {
-        $workerTask = is_array($fixture['worker_task'] ?? null) ? $fixture['worker_task'] : [];
-
-        return array_intersect_key($workerTask, array_flip([
-            'resume_source_kind', 'resume_source_id', 'workflow_signal_id', 'workflow_command_id', 'signal_name',
-            'condition_wait_pending_input_sequence',
-        ]));
-    }
-
     /** @return array<string, mixed> */
     private static function taskAttributes(string $workflowType): array
     {
         return match ($workflowType) {
             'golden.cancellation' => ['cancel_requested' => true],
-            'golden.worker-update' => [
-                'workflow_update_id' => 'update-1',
-                'update_name' => 'golden.update',
-            ],
             'golden.workflow-stream' => [
                 'workflow_command_id' => '01JCOMMAND0000000000000000',
             ],

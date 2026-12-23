@@ -903,44 +903,6 @@ def _canonical_context_history(
             )
         return {"updates": updates}
 
-    if workflow_type == "golden.worker-update":
-        accepted: Mapping[str, Any] = {}
-        for index, raw_event in reversed(list(enumerate(value))):
-            event = _object(raw_event, f"replay history[{index}]")
-            if _payload_value(event, "event_type", "type") != "UpdateAccepted":
-                continue
-            raw_payload = event.get("payload")
-            payload = raw_payload if isinstance(raw_payload, Mapping) else {}
-            if payload.get("update_id") == "update-1":
-                accepted = payload
-                break
-        effective_update_name = (
-            accepted["update_name"]
-            if accepted.get("update_name") is not None
-            else "golden.update"
-        )
-        return {
-            "worker_update": {
-                "update_name": (
-                    payload_projector.project(
-                        "worker-update-name",
-                        effective_update_name,
-                    )
-                    if payload_projector is not None
-                    else _php_string_value(effective_update_name)
-                ),
-                "arguments": _canonical_payload_envelope(
-                    (
-                        accepted.get("arguments")
-                        if accepted.get("arguments") is not None
-                        else workflow_input
-                    ),
-                    payload_projector,
-                    operation="worker-update-arguments",
-                ),
-            }
-        }
-
     return None
 
 

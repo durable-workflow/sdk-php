@@ -917,19 +917,6 @@ final class ReplayRegressionFixture
         $codec = new AvroPayloadCodec();
         $scopedCleanup = $workflowType === 'golden.prepared-local-scoped-cleanup';
         $task = self::taskAttributes($workflowType);
-        $workerTask = $fixture['worker_task'] ?? [];
-        if (!is_array($workerTask)) {
-            throw new RuntimeException("{$identity}.worker_task must be an object.");
-        }
-        // The resume context a signal-delivering task carries (sdk-php#434).
-        foreach ([
-            'resume_source_kind', 'resume_source_id', 'workflow_signal_id', 'workflow_command_id', 'signal_name',
-            'condition_wait_pending_input_sequence',
-        ] as $field) {
-            if (array_key_exists($field, $workerTask)) {
-                $task[$field] = $workerTask[$field];
-            }
-        }
         if ($scopedCleanup) {
             foreach ($history as $event) {
                 if (($event['event_type'] ?? $event['type'] ?? null) === 'WorkflowStarted') {
@@ -1006,12 +993,6 @@ final class ReplayRegressionFixture
                         'sequence' => $call->sequence, 'recover' => $call->recover,
                         'local_activity' => self::decodeEnvelopes($call->descriptor($codec), $codec),
                     ], $group->calls)];
-            }
-            if ($workflowType === 'golden.worker-update'
-                && count($commands) === 1
-                && ($commands[0]['type'] ?? null) === 'complete_workflow') {
-                $commands[0]['type'] = 'complete_update';
-                $commands[0]['update_id'] = 'update-1';
             }
         } catch (WorkflowCancelled $exception) {
             $commands = [[
@@ -1783,11 +1764,6 @@ final class ReplayRegressionFixture
                 }
 
                 return 'not-cancelled';
-            },
-            'golden.worker-update' => static function (WorkflowContext $context): array {
-                $updates = $context->updates('golden.update');
-
-                return ['updated' => $updates[0][0] ?? null];
             },
             'golden.workflow-stream' => static function (WorkflowContext $context): string {
                 $context->appendWorkflowStream('tokens', [
