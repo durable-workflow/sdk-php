@@ -4,6 +4,7 @@
 #   scripts/ci/live-tests.sh DW [phpunit arguments]
 #
 # DW is the program. Tests that need a specially prepared Server skip themselves.
+# With SDK_PHP_CI_IMAGE, which setup-php-container.sh sets, PHP runs in that image.
 set -euo pipefail
 
 dw="$1"; shift
@@ -36,4 +37,10 @@ for name in ACTIVITY_FAILURE CHILD_POLICY CONDITION_CLOCK CONTINUATION_V2 COOPER
   export "DURABLE_WORKFLOW_${name}_QUALIFICATION=1"
 done
 
-vendor/bin/phpunit --testdox --display-skipped "$@" tests/Integration
+php=(php)
+if [[ -n "${SDK_PHP_CI_IMAGE:-}" ]]; then
+  env | grep '^DURABLE_WORKFLOW_' > "$work/env"
+  php=(docker run --rm --init --network host --memory 4g --user "$(id -u):$(id -g)" --env HOME=/tmp
+    --env-file "$work/env" --volume "$PWD:$PWD" --volume "$work:$work" --workdir "$PWD" "$SDK_PHP_CI_IMAGE" php)
+fi
+"${php[@]}" vendor/bin/phpunit --testdox --display-skipped "$@" tests/Integration
