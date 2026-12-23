@@ -678,16 +678,18 @@ spec:
               memory: 384Mi
 ```
 
-### Recover from a stale registration
+### When the registration on the Server is gone
 
-If the worker process stalls longer than the Server's registration-freshness
-window (a host pause, a long garbage-collection stop or a network partition),
-the Server fences its registration. `run()` then drops every task it held,
-registers again and keeps polling. The Server redelivers the dropped tasks.
-Repeated recoveries back off up to 60 seconds. Each one logs
-`worker.reregistered` and increments `durable_workflow_worker_reregistrations`.
-Construct the worker with `stopOnStaleRegistration: true` to stop instead and
-let your supervisor restart it.
+A worker can lose its registration while it runs:
+
+- The process stood still for too long, for example because the computer slept or the network was cut.
+- The Server started with an empty database, for example after `docker compose down -v`.
+
+`run()` then drops the tasks it held, registers again and goes on. It prints one line about it, logs `worker.reregistering` and `worker.reregistered`, and increments `durable_workflow_worker_reregistrations`. If that happens several times in a row, it waits longer each time, up to 60 seconds.
+
+An activity that is running at that moment finishes, and the worker sends its result. If the Server has no record of the activity anymore, the worker logs `worker.activity_unknown`, and the result isn't recorded. With `enableCooperativeCancellation: true`, the worker stops such an activity early.
+
+With `stopOnStaleRegistration: true`, the worker stops after it stood still, and your supervisor starts it again. If the Server doesn't know the worker at all, it registers again in any case.
 
 ## Observe worker health
 

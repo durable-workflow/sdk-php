@@ -13,6 +13,7 @@ use GuzzleHttp\Psr7\HttpFactory;
 use GuzzleHttp\Psr7\Utils;
 use GuzzleHttp\TransferStats;
 use JsonException;
+use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Client\NetworkExceptionInterface;
 use Psr\Http\Message\RequestFactoryInterface;
@@ -860,9 +861,16 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
                 : 'The supervised payload download timed out before completion.';
         }
         // Accept only cURL DNS/connect/timeout/closed-connection failures.
-        $connectionFailure = $transfer?->hasResponse() === false && in_array($curlError, [5, 6, 7, 28, 52, 55, 56], true);
+        // Guzzle reports a connection that was reset (55, 56) as a request error, not as a network error.
+        $connectionFailure = $transfer?->hasResponse() === false && in_array($curlError, [5, 6, 7, 28, 52, 55, 56], true)
+            && ($exception instanceof NetworkExceptionInterface
+                || ($exception instanceof ClientExceptionInterface && in_array($curlError, [55, 56], true)));
+
+        // An answer that broke off is as uncertain as one that never came. A refusal's status is certain.
+        $brokenOff = in_array(intdiv($transfer?->getResponse()?->getStatusCode() ?? 0, 100), [2, 5], true)
+            && in_array($curlError, [18, 56], true) && $exception instanceof ClientExceptionInterface;
 
         return new TransportException($message, previous: $exception,
-            transientConnectionFailure: $incompleteResponse || ($connectionFailure && $exception instanceof NetworkExceptionInterface));
+            transientConnectionFailure: $incompleteResponse || $connectionFailure || $brokenOff);
     }
 }

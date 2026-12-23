@@ -923,7 +923,7 @@ final class Worker
                     $tokenRefused = $this->refusedTokens->refusal($exception) !== null;
                     $expired = $tokenRefused ? $this->refusedTokens->expired($this->now(), $exception) : null;
                     $exception = $expired ?? $exception;
-                    if ($this->recoversFromStaleRegistration($exception)) {
+                    if ($this->recoversFromLostRegistration($exception)) {
                         $this->staleRegistrationObserved = true;
                     } elseif ($tokenRefused && $expired === null) {
                         $this->waitForTransientRetry($this->goOnAfterRefusedToken($exception));
@@ -1142,14 +1142,20 @@ final class Worker
         return is_array($capability) && ($capability['supported'] ?? null) === true;
     }
 
-    /** Only run() recovers, only from the Server's own stale-registration answer, and never past a requested shutdown. */
-    private function recoversFromStaleRegistration(Throwable $exception): bool
+    /**
+     * Only run() recovers, only from the Server's own answer about this registration, and never past a requested
+     * shutdown. `worker_not_registered` means that the Server doesn't know the worker anymore: it started with an
+     * empty database, or it heard nothing from the worker for a day. No other process holds the ID then, so
+     * stopOnStaleRegistration doesn't apply.
+     */
+    private function recoversFromLostRegistration(Throwable $exception): bool
     {
-        if ($this->stopOnStaleRegistration || $this->shutdownByRequest || !$this->registered) {
+        if ($this->shutdownByRequest || !$this->registered) {
             return false;
         }
         for ($error = $exception; $error !== null; $error = $error->getPrevious()) {
-            if ($error instanceof ServerException && $error->status === 409 && $error->reason === 'stale_worker_registration') {
+            if ($error instanceof ServerException && ($error->reason === 'worker_not_registered'
+                || ($error->status === 409 && $error->reason === 'stale_worker_registration' && !$this->stopOnStaleRegistration))) {
                 return true;
             }
         }
@@ -1160,9 +1166,14 @@ final class Worker
     /** @param array<string, mixed> $response */
     private function staleRegistrationPoll(array $response): bool
     {
-        return !$this->stopOnStaleRegistration && !$this->shutdownByRequest && $this->registered
-            && (($response['poll_status'] ?? null) === 'stale_worker_registration'
-                || in_array($response['reason'] ?? null, ['stale_worker_registration', 'worker_heartbeat_stale'], true));
+        return !$this->stopOnStaleRegistration && !$this->shutdownByRequest && $this->registered && self::reportsStaleRegistration($response);
+    }
+
+    /** @param array<string, mixed> $response */
+    private static function reportsStaleRegistration(array $response): bool
+    {
+        return ($response['poll_status'] ?? null) === 'stale_worker_registration'
+            || in_array($response['reason'] ?? null, ['stale_worker_registration', 'worker_heartbeat_stale'], true);
     }
 
     /**
@@ -1198,6 +1209,8 @@ final class Worker
         $delaySeconds = $attempt === 1 ? 0.0
             : min(self::MAX_STALE_REGISTRATION_BACKOFF_SECONDS, 2 ** min($attempt - 2, 6)) * (0.8 + 0.2 * random_int(0, 1000) / 1000);
         $this->diagnostic('worker.reregistering', [
+            'message' => 'The worker\'s registration on the Server is gone, for example because the Server started with an empty database '
+                .'or the worker paused for long. Registering again.',
             'worker_id' => $this->workerId,
             'task_queue' => $this->taskQueue,
             'attempt' => $attempt,
@@ -1219,7 +1232,7 @@ final class Worker
             'previous_incarnation' => self::incarnationLabel($previousToken),
             'incarnation' => self::incarnationLabel($this->registrationToken),
             'attempt' => $attempt,
-        ], 'warning');
+        ], 'info');
 
         return true;
     }
@@ -1931,6 +1944,11 @@ final class Worker
             0,
         );
         if ($queryPoll === null) {
+            return $handled;
+        }
+        if ($this->managedRun && self::reportsStaleRegistration($queryPoll)) {
+            // Servers up to 3.75 also answer this when they have no record of the worker. The next workflow poll,
+            // which starts every tick, or a heartbeat says which of the two it is (durable-workflow/.github#954).
             return $handled;
         }
         if ($this->stopForTerminalPoll($queryPoll)) {
@@ -3013,7 +3031,7 @@ final class Worker
                 default => throw new \LogicException("Unsupported polled task kind {$taskKind}."),
             };
         } catch (ServerException $exception) {
-            if ($taskKind === 'activity' && $this->discardClosedActivityAttempt($task, $exception)) {
+            if ($taskKind === 'activity' && ($this->discardUnknownActivity($task, $exception) || $this->discardClosedActivityAttempt($task, $exception))) {
                 return;
             }
             if ($taskKind !== 'workflow' || !$this->isTimedOutWorkflowCompletion($task, $exception)) {
@@ -3021,6 +3039,31 @@ final class Worker
             }
             $this->taskObservation?->outcome('expired');
         }
+    }
+
+    /**
+     * The Server has no such activity anymore, for example because it started with an empty database while the
+     * activity ran. Nothing can be reported, released or tried again.
+     *
+     * @param array<string, mixed> $task
+     */
+    private function discardUnknownActivity(array $task, Throwable $exception): bool
+    {
+        $unknown = false;
+        for ($error = $exception; $error !== null && !$unknown; $error = $error->getPrevious()) {
+            // An activity's own code can fail with such an answer about another task.
+            $unknown = ($error instanceof WorkflowClaimRevoked && $error->reason === ActivityLeaseMaintainer::UNKNOWN_ACTIVITY)
+                || ($error instanceof ServerException && ActivityLeaseMaintainer::unknownActivity($error)
+                    && ($exception instanceof WorkflowClaimAborted || ($error->details['task_id'] ?? null) === ($task['task_id'] ?? '')));
+        }
+        if (!$unknown) {
+            return false;
+        }
+        $this->endedActivity = null;
+        $this->diagnostic('worker.activity_unknown', [...$this->taskContext('activity', $task), 'reason' => ActivityLeaseMaintainer::UNKNOWN_ACTIVITY,
+            'message' => 'The Server no longer knows this activity, for example because it started with an empty database. Its result isn\'t recorded.'], 'warning');
+
+        return true;
     }
 
     /** @param array<string, mixed> $task */
@@ -3871,7 +3914,7 @@ final class Worker
             'task_id' => $task['task_id'] ?? null,
             'activity_attempt_id' => $task['activity_attempt_id'] ?? $task['attempt_id'] ?? null,
             'version' => 2, 'status' => $error->status, 'reason' => $error->reason,
-        ], $corrupt ? 'error' : 'warning');
+        ], $corrupt ? 'error' : (ActivityLeaseMaintainer::unknownActivity($error) ? 'info' : 'warning'));
     }
 
     /**
@@ -5541,7 +5584,8 @@ final class Worker
                 // Not so for code in its own process that wasn't seen to stop.
                 $this->endedActivity = [$taskId, $attemptId, $leaseOwner];
             }
-            if ($exception instanceof ServerException && $this->discardClosedActivityAttempt($task, $exception)) {
+            if ($this->discardUnknownActivity($task, $exception)
+                || ($exception instanceof ServerException && $this->discardClosedActivityAttempt($task, $exception))) {
                 return;
             }
             if ($resultComputed && ($this->continuationV2OutcomeUnknown || TransientFailure::is($exception, acknowledgement: true)
@@ -5862,7 +5906,7 @@ final class Worker
                 $this->heartbeatIfDue($budget);
             } catch (ServerException $error) {
                 // The registration ended; the attempt's own status above did not (sdk-php#773).
-                if (!ActivityLeaseMaintainer::registrationSuperseded($error)) {
+                if (!ActivityLeaseMaintainer::registrationEnded($error)) {
                     throw $error;
                 }
             }
@@ -6465,6 +6509,11 @@ final class Worker
                 : 'This activity attempt is already closed on the Server, so its result was not recorded.');
 
             return;
+        }
+        if ($this->managedRun && !$applicationFailure && $this->recoversFromLostRegistration($taskFailure)) {
+            // Nothing is wrong with the task. run() registers again, and the Server hands the task out again.
+            $this->taskObservation?->outcome('aborted');
+            throw $taskFailure;
         }
         $this->taskObservation?->outcome('failed');
         $this->handlerFailure($taskKind, $taskId, $taskFailure);

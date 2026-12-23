@@ -106,6 +106,12 @@ final class ConsoleLogger extends AbstractLogger
                 return 'Worker stopped.';
             case 'worker.token_refused':
                 return self::text($context['message'] ?? 'The Server refused the worker\'s token.');
+            case 'worker.reregistering':
+                $delay = is_numeric($context['delay_seconds'] ?? null) ? (int) ceil((float) $context['delay_seconds']) : 0;
+
+                return self::text($context['message'] ?? 'Registering again.').($delay > 0 ? " Waiting {$delay} seconds first." : '');
+            case 'worker.activity_unknown':
+                return 'Activity "'.self::text($context['activity_type'] ?? '').'": '.self::text($context['message'] ?? '').$this->ids($context);
             case 'worker.outcome_unpublished':
                 $activity = self::text($context['activity_type'] ?? '');
                 $what = $activity === '' ? 'A workflow task' : "Activity \"{$activity}\"";

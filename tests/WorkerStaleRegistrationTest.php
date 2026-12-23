@@ -148,6 +148,160 @@ final class WorkerStaleRegistrationTest extends TestCase
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('requestsOfAnUnknownWorker')]
+    public function testAWorkerThatTheServerNoLongerKnowsRegistersAgain(string $refused, int $status, bool $stopOnStale): void
+    {
+        $now = 0.0;
+        $registrations = 0;
+        $events = [];
+        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, &$registrations, $refused, $status): array {
+            $now += 1.0;
+            if (str_ends_with($uri, '/api/worker/register')) {
+                ++$registrations;
+
+                return ['registered' => true, 'heartbeat_interval_seconds' => 2];
+            }
+            if ($registrations === 1 && str_ends_with($uri, $refused)) {
+                throw new TransportException('Worker not registered.', $status, ['reason' => 'worker_not_registered', 'error' => 'Worker not registered.']);
+            }
+            if (str_ends_with($uri, '/api/worker/heartbeat')) {
+                return ['acknowledged' => true, 'heartbeat_interval_seconds' => 2];
+            }
+
+            return $registrations > 1 ? self::STOPPED : self::EMPTY;
+        });
+        $worker = new Worker(
+            new Client('https://server.example', transport: $transport),
+            'queue',
+            workerId: 'worker-1',
+            clock: static function () use (&$now): float { return $now; },
+            sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1_000_000; },
+            stopOnStaleRegistration: $stopOnStale,
+            diagnosticListener: static function (string $event) use (&$events): void { $events[] = $event; },
+        );
+
+        $worker->run(0);
+
+        self::assertSame(2, $registrations);
+        self::assertSame(1, count(array_keys($events, 'worker.reregistering', true)));
+        self::assertNotContains('worker.failed', $events);
+    }
+
+    /** @return iterable<string, array{string, int, bool}> */
+    public static function requestsOfAnUnknownWorker(): iterable
+    {
+        yield 'workflow poll' => ['/workflow-tasks/poll', 409, false];
+        yield 'activity poll' => ['/activity-tasks/poll', 409, false];
+        yield 'heartbeat' => ['/api/worker/heartbeat', 404, false];
+        yield 'nobody else holds the ID, so the stop option does not apply' => ['/workflow-tasks/poll', 409, true];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('registrationRefusals')]
+    public function testAWorkflowTaskOfAnUnknownWorkerIsDroppedWithOneLine(string $route, string $reason): void
+    {
+        $registrations = 0;
+        $requests = [];
+        $lines = [];
+        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$registrations, &$requests, $route, $reason): array {
+            $requests[] = $path = (string) parse_url($uri, PHP_URL_PATH);
+            if (str_ends_with($path, '/register')) {
+                ++$registrations;
+
+                return ['registered' => true, 'heartbeat_interval_seconds' => 3600];
+            }
+            if (str_ends_with($path, '/workflow-tasks/poll') && $registrations === 1 && !in_array("/api/worker/workflow-tasks/task-1/{$route}", $requests, true)) {
+                return ['poll_status' => 'leased', 'task' => ['task_id' => 'task-1', 'workflow_id' => 'order-1', 'run_id' => 'run-1',
+                    'workflow_type' => 'order', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'payload_codec' => 'avro',
+                    'history_events' => [], 'next_history_page_token' => $route === 'history' ? 'more' : null]];
+            }
+            if (str_ends_with($path, "/workflow-tasks/task-1/{$route}")) {
+                throw new TransportException('Worker not registered.', 409, ['reason' => $reason, 'error' => 'Worker not registered.']);
+            }
+            if (str_ends_with($path, '/task-1/heartbeat')) {
+                return ['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];
+            }
+
+            return $registrations > 1 ? self::STOPPED : self::EMPTY;
+        });
+        $console = new \DurableWorkflow\ConsoleLogger(static function (string $line) use (&$lines): void { $lines[] = $line; });
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
+            clock: static fn (): float => 0.0, logger: $console);
+        $worker->registerWorkflow('order', static fn (\DurableWorkflow\Worker\WorkflowContext $context): string => 'done');
+
+        $worker->run(0);
+
+        self::assertSame(2, $registrations);
+        $aboutTheTask = array_values(preg_grep('#/task-1/#', $requests) ?: []);
+        self::assertSame("/api/worker/workflow-tasks/task-1/{$route}", end($aboutTheTask), 'Nothing more is sent about the task.');
+        self::assertCount(1, preg_grep('/WARNING|ERROR/', array_filter($lines, static fn (string $line): bool => !str_contains($line, 'stopped_by_server'))) ?: [],
+            implode("\n", $lines));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function registrationRefusals(): iterable
+    {
+        foreach (['heartbeat', 'history', 'complete'] as $route) {
+            yield "{$route} without a record of the worker" => [$route, 'worker_not_registered'];
+            yield "{$route} of an older registration" => [$route, 'stale_worker_registration'];
+        }
+    }
+
+    public function testAQueryPollAloneDoesNotDecideThatTheRegistrationIsStale(): void
+    {
+        foreach ([[self::STOPPED, 1], [['task' => null, 'poll_status' => 'stale_worker_registration'], 2]] as [$next, $expected]) {
+            $registrations = 0;
+            $queryPolled = false;
+            $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$registrations, &$queryPolled, $next): array {
+                if (str_ends_with($uri, '/api/worker/register')) {
+                    ++$registrations;
+
+                    return ['registered' => true, 'heartbeat_interval_seconds' => 3600];
+                }
+                if (str_ends_with($uri, '/query-tasks/poll')) {
+                    $queryPolled = true;
+
+                    return ['task' => null, 'poll_status' => 'stale_worker_registration'];
+                }
+
+                return $registrations > 1 ? self::STOPPED : ($queryPolled ? $next : self::EMPTY);
+            });
+            (new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
+                clock: static fn (): float => 0.0))->run(0);
+
+            self::assertTrue($queryPolled);
+            self::assertSame($expected, $registrations);
+        }
+    }
+
+    public function testAStaleAnswerToEveryQueryPollCausesNoTightLoop(): void
+    {
+        $now = 0.0;
+        $polls = ['workflow' => 0, 'query' => 0];
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers = [], ?array $body = null) use (&$now, &$polls): array {
+            if (str_ends_with($uri, '/api/worker/register')) {
+                return ['registered' => true, 'heartbeat_interval_seconds' => 3600];
+            }
+            if (str_ends_with($uri, '/query-tasks/poll')) {
+                ++$polls['query'];
+
+                return ['task' => null, 'poll_status' => 'stale_worker_registration'];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                ++$polls['workflow'];
+                $now += (int) ($body['timeout_seconds'] ?? 0);
+
+                return $now >= 60 ? self::STOPPED : self::EMPTY;
+            }
+
+            return self::EMPTY;
+        });
+        (new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
+            clock: static function () use (&$now): float { return $now; }))->run(5);
+
+        self::assertGreaterThan(0, $polls['query']);
+        self::assertLessThanOrEqual(12, $polls['query'], 'The worker waits in a workflow poll between two query polls.');
+    }
+
     public function testAHealthyHeartbeatIntervalResetsTheBackoff(): void
     {
         $now = 0.0;
