@@ -6,7 +6,7 @@ final class PhpLintUnavailable extends RuntimeException {}
 
 // One container invocation; each file is linted by this runtime's PHP binary.
 $failed = false;
-foreach (['src', 'tests', 'examples'] as $directory) {
+foreach (['src', 'tests', 'examples', 'docs/examples'] as $directory) {
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS));
     foreach ($files as $file) {
         if ($file->getExtension() !== 'php') {

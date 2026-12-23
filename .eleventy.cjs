@@ -109,6 +109,19 @@ module.exports = function configure(eleventyConfig) {
     return `<div class="code-stage" data-quickstart-source="${escapeHtml(sourcePath)}"><div class="code-stage__bar"><span>${escapeHtml(label)}</span><button class="copy-button" type="button">Copy</button></div><pre><code class="language-${escapeHtml(language)}">${escapeHtml(source)}</code></pre></div>`;
   });
 
+  // The part of an example between its homepage:start and homepage:end lines.
+  eleventyConfig.addShortcode('homepageExample', function homepageExample(file) {
+    // A staged presentation brings its own example: an older source doesn't have the file.
+    const source = fs.readFileSync([path.join(portalDirectory, '../docs/examples', file), path.join(sourceDirectory, 'docs/examples', file)]
+      .find((candidate) => fs.existsSync(candidate)), 'utf8');
+    const excerpt = /^\/\/ homepage:start\n(.*)^\/\/ homepage:end$/ms.exec(source)?.[1].trimEnd();
+    if (!excerpt) throw new Error(`No homepage lines in docs/examples/${file}`);
+    const code = escapeHtml(excerpt)
+      .replace(/\/\/ .*?(?=&#10;|$)/g, '<span class="code-comment">$&</span>')
+      .replace(/&#39;.*?&#39;|'[^']*'/g, '<span class="code-string">$&</span>');
+    return `<div class="code-stage"><div class="code-stage__bar"><span>${escapeHtml(file)}</span><button class="copy-button" type="button">Copy</button></div><pre><code class="language-php">${code}</code></pre></div>`;
+  });
+
   eleventyConfig.addFilter('absoluteUrl', (url) => new URL(url, 'https://php.durable-workflow.com').toString());
 
   return {

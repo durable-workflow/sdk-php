@@ -31,6 +31,7 @@ if (serverVersion === undefined) {
 const serverSeries = serverVersion.split('.').slice(0, 2).join('.');
 const serverChannel = serverSeries;
 
+const phpVersion = /^[\^>=]*(\d+\.\d+)/.exec(composer.require.php)[1];
 const serverImageCommand = `export DW_SERVER_IMAGE="$(
   curl -fsSL https://php.durable-workflow.com/quickstart-contract.json \\
     | php -r '$contract = json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR); echo $contract["runtime_targets"]["server"]["image"];'
@@ -45,6 +46,7 @@ module.exports = Object.freeze({
   workerProtocolVersion: release['worker-protocol-version'],
   composerPackage: `${quickstart.package.name}:${quickstart.package.onboarding_requirement}`,
   composerCommand: `composer require ${quickstart.package.name}:${quickstart.package.onboarding_requirement}`,
+  phpVersion,
   serverImageCommand,
   channel,
   quickstart,

@@ -457,6 +457,39 @@ class ParallelWorkflowCommand
         );
     }
 
+    /**
+     * The result of a select() whose condition at $winnerIndex was decided when it began. No member was started.
+     *
+     * @internal
+     */
+    public function decidedResult(int $winnerIndex, bool $value, WorkflowContext $context): SelectionResult
+    {
+        $handles = [];
+        foreach ($this->operations as $index => $operation) {
+            $key = $this->keys[$index];
+            $identity = $operation instanceof DeferredWorkflowOperation
+                ? ($operation->command->attributes['condition_wait_occurrence_id'] ?? null) : null;
+            $handles[$key] = new DurableOperationHandle(
+                $key,
+                $index,
+                self::operationKind($operation),
+                is_string($identity) ? $identity : "not-started:{$index}",
+                0,
+                $operation instanceof self ? $operation->leafCount() : 1,
+                '',
+                $operation,
+                $context->workflowId,
+                $context->runId,
+                new UnstartedOperation($index === $winnerIndex
+                    ? static fn (): bool => $value
+                    : static fn (): mixed => $context->startAfterSelection($operation)),
+            );
+        }
+        $winner = $handles[$this->keys[$winnerIndex]];
+
+        return new SelectionResult($winner->key, $winnerIndex, $winner->kind, $winner->identity, $value, null, $winner, $handles);
+    }
+
     /** @param array<int, mixed> $flatResults */
     private function memberValue(int $memberIndex, array $flatResults): mixed
     {

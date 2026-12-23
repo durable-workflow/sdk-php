@@ -20,6 +20,7 @@ final class DurableOperationHandle
         public readonly DeferredWorkflowOperation|ParallelWorkflowCommand $operation,
         public readonly string $workflowId,
         public readonly string $runId,
+        private readonly ?UnstartedOperation $unstarted = null,
     ) {
     }
 
@@ -29,7 +30,7 @@ final class DurableOperationHandle
             throw new LogicException('A durable operation handle may only be awaited by an active workflow Fiber.');
         }
 
-        return WorkflowFiberSuspension::suspend($this);
+        return $this->unstarted === null ? WorkflowFiberSuspension::suspend($this) : $this->unstarted->await($this);
     }
 
     public function cancel(): void
@@ -38,6 +39,11 @@ final class DurableOperationHandle
             throw new LogicException('A durable operation handle may only be cancelled by an active workflow Fiber.');
         }
 
+        if ($this->unstarted !== null) {
+            $this->unstarted->cancel();
+
+            return;
+        }
         WorkflowFiberSuspension::suspend(new CancelDurableOperationCommand($this));
     }
 }

@@ -15,6 +15,7 @@ on:
       - 'scripts/prepare-docs-tooling.py'
       - 'scripts/prepare-docs-presentation.py'
       - 'scripts/bind-docs-artifact.py'
+      - 'scripts/version-docs-assets.py'
       - 'README.md'
       - 'composer.json'
       - 'package.json'
@@ -215,6 +216,7 @@ jobs:
           test -s build/site/index.html
           test -s build/site/api/index.html
           test "$(cat build/site/CNAME)" = "php.durable-workflow.com"
+          python "$DOCS_TOOLING_DIRECTORY/scripts/version-docs-assets.py" build/site
       - name: Check rendered links
         uses: docker://lycheeverse/lychee@sha256:e2d19e57cf6ab037026f20b8e449a1f30d9d7f81eef4194763aab2eab20bd28d  # 0.24.2
         with:

@@ -588,16 +588,24 @@ final class Replayer
                 if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
                     return $encodingFailure;
                 }
-                if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'all') {
+                if ($suspended instanceof ParallelWorkflowCommand) {
                     // A cancellation due here is delivered to the complete group, as its span records.
                     $cancelled = ($recordedStep['sequence'] ?? null) !== $nextSequence
                         && ((!$cancellationConsumed && $cancellation->request !== null && !$context->isCancellationShielded())
                             || (isset($scopeDeliveries[$nextSequence]) && !isset($consumedScopeDeliveries[$nextSequence]))
                             || $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor, $nextSequence, $now) !== null);
-                    $group = $cancelled ? $suspended
+                    $decided = $cancelled || $suspended->mode !== 'select' ? null
+                        : $this->decidedMember($suspended, $steps, $stepCursor, $nextSequence, $strictSequences);
+                    $group = $cancelled || $suspended->mode !== 'all' ? $suspended
                         : $this->withoutUnrecordedConditions($suspended, $steps, $stepCursor, $nextSequence, $strictSequences);
                     if (($encodingFailure = $this->recordAppliedSignalMarker($appliedSignals, $commands, $nextSequence, $taskQueue, $context)) !== null) {
                         return $encodingFailure;
+                    }
+                    if ($decided !== null) {
+                        $passedCondition ??= $this->passedCondition($recordedStep, $decided['command']);
+                        $suspended = $this->resumeUnrecorded($execution, $businessReplayClock,
+                            $suspended->decidedResult($decided['index'], $decided['value'], $context));
+                        continue;
                     }
                     if ($group->operations === []) {
                         $passedCondition ??= $this->passedCondition($recordedStep, $suspended->leafDescriptors($nextSequence)[0]['operation']->command);
@@ -1604,6 +1612,61 @@ final class Replayer
 
         return $remaining->operations !== [] && $first !== null
             && !$this->recordsGroup($remaining->leafDescriptors($base), $steps, $stepCursor) ? $group : $remaining;
+    }
+
+    /**
+     * The first condition of a select() that is decided when the select() begins. Opened, its wait would miss
+     * the signal or update that has already arrived, because the Server only wakes a run for a later one.
+     *
+     * Up to 3.66.0, select() opened every member. A race that was recorded that way replays as it was recorded.
+     *
+     * @param list<array<string, mixed>> $steps
+     * @return ?array{index: int, value: bool, command: WorkflowCommand}
+     */
+    private function decidedMember(
+        ParallelWorkflowCommand $selection,
+        array $steps,
+        int $stepCursor,
+        int $nextSequence,
+        bool $strictSequences,
+    ): ?array {
+        $first = $steps[$stepCursor] ?? null;
+        $descriptors = $selection->leafDescriptors(!$strictSequences && $first !== null ? $first['sequence'] : $nextSequence);
+        if ($this->recordsSelection($descriptors, $steps, $stepCursor)) {
+            return null;
+        }
+        foreach ($selection->operations as $index => $operation) {
+            $value = $operation instanceof DeferredWorkflowOperation ? $this->unrecordedConditionResult($operation->command, null) : null;
+            if ($value !== null) {
+                return ['index' => $index, 'value' => $value, 'command' => $operation->command];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether the next recorded steps are the members of this select(). The group's ID alone doesn't tell: after a
+     * select() that recorded nothing, the next one has the same ID. The IDs of its condition waits tell them apart.
+     *
+     * @param list<array<string, mixed>> $descriptors
+     * @param list<array<string, mixed>> $steps
+     */
+    private function recordsSelection(array $descriptors, array $steps, int $stepCursor): bool
+    {
+        if (($steps[$stepCursor]['parallel_path'][0]['parallel_group_id'] ?? null) !== $descriptors[0]['group_path'][0]['parallel_group_id']) {
+            return false;
+        }
+        foreach ($descriptors as $offset => $leaf) {
+            $step = $steps[$stepCursor + $offset] ?? null;
+            $command = $leaf['operation']->command;
+            if ($step !== null && $step['shape'] === 'condition_wait' && $command->type === 'open_condition_wait'
+                && !$this->recordsConditionCall($step, $command)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

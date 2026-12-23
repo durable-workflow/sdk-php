@@ -463,17 +463,17 @@ caller waits for a result.
 
 ### Start the worker, workflow, and result read
 
-Run the worker in the first terminal with only its role credential:
+Run the worker in the first terminal:
 
 ```bash
-env -u DURABLE_WORKFLOW_CLIENT_TOKEN php worker.php
+php worker.php
 ```
 
 In a second terminal with the same runtime, namespace, and task queue, start the
-workflow and read the result with only the client credential:
+workflow and read the result:
 
 ```bash
-env -u DURABLE_WORKFLOW_WORKER_TOKEN php client.php
+php client.php
 ```
 
 The output contains a new workflow ID and this result shape:

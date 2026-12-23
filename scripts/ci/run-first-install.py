@@ -119,6 +119,30 @@ class Reader:
                 self.terminals.remove((process, path, command))
 
 
+def order(reader):
+    """Run the example of the start pages, and restart its worker while the workflow waits."""
+    def printed(line):
+        until = time.monotonic() + WAIT
+        while line not in reader.terminals[-1][1].read_text():
+            if time.monotonic() > until:
+                sys.exit(f"The worker of order.php never printed \"{line}\":\n{reader.terminals[-1][1].read_text()}")
+            time.sleep(0.2)
+        reader.say(line)
+
+    reader.say("## docs/examples/order.php")
+    source = pathlib.Path(__file__).resolve().parents[2] / "docs/examples/order.php"
+    (reader.directory / "order.php").write_text(source.read_text())
+    reader.keep_running("php order.php\n", "Registered and polling")
+    reader.run("php order.php 1001\n")
+    printed("Charging for order 1001")
+    reader.stop("order.php")
+    reader.keep_running("php order.php\n", "Registered and polling")
+    printed("Shipping order 1001")
+    if "Charging" in reader.terminals[-1][1].read_text():
+        sys.exit("The order was charged twice.")
+    reader.stop("order.php")
+
+
 def follow(page, guide, root):
     reader, blocks = Reader(root), sections(page)
     missing = [name for name in [*guide["sections"], guide["last"]] if name and not blocks.get(name)]
@@ -155,6 +179,8 @@ def follow(page, guide, root):
             reader.say("a second time: " + again.strip())
             if expected not in again:
                 sys.exit(f"Expected {expected}")
+            reader.directory = root / guide["directory"]
+            order(reader)
     finally:
         reader.stop()
         if guide["last"]:
