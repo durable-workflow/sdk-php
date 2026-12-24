@@ -53,7 +53,7 @@ final class WorkerStartCheckTest extends TestCase
 
     public function testAWorkerThatIsStoppedWhileTheServerIsDownJustStops(): void
     {
-        [$worker, $transport] = $this->worker(static fn (): never => throw new TransportException('Connection refused', 503, []));
+        [$worker, $transport] = $this->worker(static fn (): array => throw new TransportException('Connection refused', 503, []));
         $worker->run(0);
 
         self::assertNotContains('http://localhost:8080/api/worker/register', array_column($transport->requests, 'uri'));

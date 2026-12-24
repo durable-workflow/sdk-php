@@ -65,6 +65,10 @@ final class ConfiguredHistoryCacheTransport implements Transport
             return ['poll_status' => 'empty', 'task' => null];
         }
 
+        if (str_ends_with($uri, '/cluster/info')) {
+            return ['version' => '3.77.0'];
+        }
+
         throw new RuntimeException("Unexpected configured cache request: {$method} {$uri}");
     }
 }

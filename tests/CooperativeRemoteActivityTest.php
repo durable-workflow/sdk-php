@@ -12,6 +12,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\CooperativeActivityExecutor;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -299,6 +300,36 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertCount(1, $transport->completions);
         self::assertSame([], $transport->failures);
         self::assertGreaterThan(1, $transport->supersededAnswers);
+    }
+
+    /** Registering again takes the worker's running activities back, so the report of this one has to come first. */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testASupersededWorkerReportsItsActivityBeforeItRegistersAgain(bool $activityProcesses): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $transport->supersededHeartbeats = true;
+        $entered = $this->directory.'/entered';
+        $worker = null;
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
+            'queue', workerId: 'owner', activityProcesses: $activityProcesses,
+            diagnosticListener: static function (string $event) use (&$worker, $transport): void {
+                if ($event === 'worker.reregistered') {
+                    $transport->supersededHeartbeats = false;
+                    $worker->requestShutdown();
+                }
+            },
+            clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
+            file_put_contents($entered, 'entered');
+            usleep(1_500_000);
+            return 'finished';
+        });
+        $worker->run(0);
+
+        self::assertCount(1, $transport->completions);
+        self::assertSame([], $transport->failures);
+        self::assertSame(['register', 'complete', 'register'], $transport->order);
     }
 
     public static function invalidReceiptProvider(): array
@@ -732,6 +763,8 @@ final class RemoteOwnerTransport implements BoundedTransport
     public array $heartbeatFaults = [];
     /** Answer worker heartbeats as the Server does after another worker took over this worker's tasks. */
     public bool $supersededHeartbeats = false;
+    /** @var list<string> The registrations and the outcomes, in the order of their arrival. */
+    public array $order = [];
     public int $supersededAnswers = 0;
     /** Refuse the activity's outcome as Server 3.74.0 does after the attempt was "cancelled" or "expired". */
     public ?string $closedAttempt = null;
@@ -771,6 +804,7 @@ final class RemoteOwnerTransport implements BoundedTransport
         if (str_ends_with($uri, '/cluster/info')) {
             return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
+        if (in_array(basename($uri), ['register', 'complete'], true)) { $this->order[] = basename($uri); }
         if (str_ends_with($uri, '/worker/register')) { return ['registered' => true]; }
         if (str_ends_with($uri, '/activity-tasks/poll')) {
             if ($this->polled) { return ['task' => null]; }

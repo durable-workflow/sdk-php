@@ -194,6 +194,9 @@ final class LaravelBridgeTransport implements Transport
 
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
+        if (str_ends_with($uri, '/cluster/info')) {
+            return ['version' => '3.77.0'];
+        }
         $this->requests[] = ['uri' => $uri, 'body' => $body];
 
         return array_shift($this->responses);
