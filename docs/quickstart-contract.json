@@ -76,8 +76,8 @@
     "subject_base": "published_sdk",
     "evidence": {
       "kind": "github_actions_workflow",
-      "api_url": "https://api.github.com/repos/durable-workflow/sdk-php/actions/workflows/service-mode-published-smoke.yml",
-      "web_url": "https://github.com/durable-workflow/sdk-php/actions/workflows/service-mode-published-smoke.yml",
+      "api_url": "https://api.github.com/repos/durable-workflow/sdk-php/actions/workflows/published-worker-lifecycle.yml",
+      "web_url": "https://github.com/durable-workflow/sdk-php/actions/workflows/published-worker-lifecycle.yml",
       "version_input": {
         "name": "sdk_version",
         "value_pointer": "/package/published_version"
