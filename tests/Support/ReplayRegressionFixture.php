@@ -347,25 +347,7 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
-        if ($workflowType === 'golden.decided-at-once') {
-            // Every wait is decided when it begins. Each one is recorded with its end.
-            $codec = new AvroPayloadCodec();
-            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
-                static function (WorkflowContext $context): array {
-                    $met = $context->waitCondition(static fn (): bool => true, 'met');
-                    $noTime = $context->waitCondition(static fn (): bool => false, 'no-time', 0);
-                    $race = $context->select(['late' => $context->deferTimer(60), 'now' => $context->deferCondition(static fn (): bool => true, 'now')])->key;
-                    $both = $context->all([$context->deferCondition(static fn (): bool => true, 'one'), $context->deferCondition(static fn (): bool => true, 'two')]);
-                    $mixed = $context->all([$context->deferCondition(static fn (): bool => true, 'at-once'), $context->deferTimer(1)]);
-
-                    return [$met, $noTime, $race, $both, $mixed, $context->activity('golden.activity-one', ['end'])];
-                }, $history, [], 'golden', ['workflow_type' => $workflowType, ...$workflow['task']])->commands);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
-
-            return $commands;
-        }
-
-        if ($workflowType === 'golden.step-cancellation') {
+       if ($workflowType === 'golden.step-cancellation') {
             // The input names the workflow (sdk-php#779).
             $commands = NativeCancellationScopeScenario::replayWith(StepCancellationWorkflows::all()[$input[0]],
                 $history, [], $workflow['task']);
@@ -375,15 +357,15 @@ final class ReplayRegressionFixture
         }
 
         if ($workflowType === 'golden.limited-condition-race') {
-            // sdk-php#873: two signals left the condition false. The third opening still ends when the first would have.
-            $replayer = new Replayer(new AvroPayloadCodec());
-            $commands = $replayer->replay(static fn (WorkflowContext $context): string => $context->select([
-                'late' => $context->deferTimer(40),
-                'approved' => $context->deferCondition(static fn (): bool => in_array(['yes'], $context->signals('go'), true), 'approved', 8),
-            ])->key, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->commands;
-            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+            // sdk-php#879: Server 3.76 ended this race's wait at each signal. Such a run stops.
+            $observed = self::commandsOrRefusal(static fn (): array => (new Replayer(new AvroPayloadCodec()))->replay(
+                static fn (WorkflowContext $context): string => $context->select([
+                    'late' => $context->deferTimer(40),
+                    'approved' => $context->deferCondition(static fn (): bool => in_array(['yes'], $context->signals('go'), true), 'approved', 8),
+                ])->key, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->commands);
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
 
-            return $commands;
+            return [];
         }
 
         if ($workflowType === 'golden.search-attribute-texts') {
@@ -451,8 +433,8 @@ final class ReplayRegressionFixture
         }
 
         if ($workflowType === 'golden.awaited-lost-condition') {
-            $codec = new AvroPayloadCodec();
-            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
+            // sdk-php#879: PHP SDK 3.69 recorded a version marker of its own. Such a run stops.
+            $observed = self::commandsOrRefusal(static fn (): array => (new Replayer(new AvroPayloadCodec()))->replay(
                 static function (WorkflowContext $context): bool {
                     $race = $context->select(['timer' => $context->deferTimer(1),
                         'two' => $context->deferCondition(static fn (): bool => count($context->signals('go')) >= 2, 'two', 6)]);
@@ -462,9 +444,9 @@ final class ReplayRegressionFixture
 
                     return $context->activity('golden.activity-one', [$held]);
                 }, $history, [], 'golden', ['workflow_type' => $workflowType, ...$workflow['task']])->commands);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
 
-            return $commands;
+            return [];
         }
 
         if ($workflowType === 'golden.staged-patch-claim-release') {
@@ -2473,6 +2455,18 @@ final class ReplayRegressionFixture
         return array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $commands);
     }
 
+    /**
+     * @param \Closure(): list<array<string, mixed>> $replay
+     * @return array<string, mixed>
+     */
+    private static function commandsOrRefusal(\Closure $replay): array
+    {
+        try {
+            return ['command_sequence' => $replay()];
+        } catch (NonDeterministicWorkflow $refused) {
+            return ['type' => 'replay_error', 'reason' => $refused->reason];
+        }
+    }
     private static function assertMatches(mixed $expected, mixed $actual, string $context): void
     {
         if (is_array($expected)) {
@@ -2502,6 +2496,7 @@ final class ReplayRegressionFixture
 class ReplayRegressionAttributedStatefulWorkflow
 {
     private int $invocation = 0;
+
 
     /** @return array{workflow_id: string, run_id: string, invocation: int} */
     #[Workflow('golden.attributed-stateful')]

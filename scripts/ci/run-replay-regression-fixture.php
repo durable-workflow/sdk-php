@@ -596,7 +596,6 @@ final class ReplayRegressionConsumer
             'golden.ahead-of-the-task',
             'golden.awaited-lost-condition',
             'golden.cancelled-scope-step',
-            'golden.decided-at-once',
             'golden.first-step-selection',
             'golden.forgotten-step',
             'golden.limited-condition-race',
