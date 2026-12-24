@@ -8,8 +8,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 **This release needs Server 3.77.0 or later. Upgrade the Server and all workers together.**
 
-- **How to upgrade:** upgrade the Server to 3.77.0, stop all workers, and start them with this SDK. Server 3.77.0
-  gives no workflow tasks to workers with an earlier SDK, and this SDK doesn't start with an earlier Server. The
+- **How to upgrade:** stop all workers, upgrade the Server to 3.77.0, and start the workers with this SDK. Server 3.77.0
+  refuses workers with an earlier SDK, and this SDK doesn't start with an earlier Server. The
   worker then ends with "This SDK needs Durable Workflow Server 3.77.0 or later", and the version that it found.
 - **Workflows that are running** wait meanwhile and go on where they were. Runs from Server 3.76 with PHP SDK 3.69 are tested.
 - **`cancel()` now lets the workflow clean up.** To close a run at once, as `cancel()` did until now, use `terminate()`.
