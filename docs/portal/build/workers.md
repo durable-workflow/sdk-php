@@ -457,6 +457,14 @@ An activity that is running at that moment finishes, and the worker sends its re
 
 With `stopOnStaleRegistration: true`, the worker stops after it stood still, and your supervisor starts it again. If the Server doesn't know the worker at all, it registers again in any case.
 
+### When two processes have the same worker ID
+
+Each worker process needs a worker ID of its own. If you leave the ID out, the SDK makes one up for each process.
+
+If you choose the ID yourself, for example with `--worker-id`, and a second process starts with the same one, that process takes over. The first one finishes the activity that it's running and stops with "Another process has registered the worker ID". If your supervisor starts it again, it takes the ID back, and the two take turns. So include something in the ID that only one process has, such as the name of the pod or `%(process_num)s` under Supervisor.
+
+A rolling restart that starts the new process before it stops the old one does the same once: the old process may end with this error, and nothing is lost.
+
 ## See whether a worker works
 
 On the command line, a worker prints one line when it's ready, with the Server, the namespace, the task queue and the registered types. After that it prints warnings, errors and one line for each task that failed, on standard error. It prints nothing for a task that worked. Pass your own `logger` to replace this output, or a `Psr\Log\NullLogger` to turn it off.

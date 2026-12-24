@@ -29,7 +29,7 @@ final class TaskFaults
     public const CONFLICT = 'conflicting_completion';
 
     private const REGISTRATION_REASONS = ['stale_worker_registration', 'worker_registration_fenced',
-        'worker_registration_superseded', 'worker_registration_lost_authority', 'worker_not_registered', 'worker_not_found'];
+        'worker_registration_superseded', 'worker_registration_lost_authority', 'worker_not_registered', 'worker_not_found', 'lease_credential_mismatch'];
     private const PROTOCOL_REASONS = ['unsupported_protocol_version', 'missing_protocol_version'];
     /** Runs whose last task could not be settled. Beyond this many, the oldest is forgotten. */
     private const TRACKED_RUNS = 256;
@@ -47,6 +47,18 @@ final class TaskFaults
             };
             if (in_array($status, [401, 403], true) || in_array($reason, self::REGISTRATION_REASONS, true)
                 || in_array($reason, self::PROTOCOL_REASONS, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Another process has registered this worker's ID. */
+    public static function workerIdTaken(Throwable $error): bool
+    {
+        for ($cause = $error; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof ServerException && $cause->status === 409 && $cause->reason === 'lease_credential_mismatch') {
                 return true;
             }
         }

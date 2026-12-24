@@ -236,6 +236,8 @@ final class Worker
     private ?ActivityResultNotSent $unsentAtStop = null;
     private bool $registered = false;
     private bool $staleRegistrationObserved = false;
+    /** The Server called the registration stale without saying why. */
+    private bool $staleWithoutCause = false;
     private int $staleRegistrationRecoveries = 0;
     private float $lastStaleRegistrationRecoveryAt = 0.0;
     /** Declared so a server that verifies lease tokens requires this worker's token on its lease requests. */
@@ -251,7 +253,9 @@ final class Worker
     private readonly \Closure $clock;
     /** @var \Closure(int): void */
     private readonly \Closure $sleeper;
-    private readonly string $workerId;
+    private string $workerId;
+    /** The process that made up the worker ID. Null: the application chose the ID. */
+    private readonly ?int $workerIdMadeIn;
     private readonly Client $client;
     private readonly Replayer $replayer;
     private readonly HandlerDiscovery $handlerDiscovery;
@@ -449,7 +453,8 @@ final class Worker
                     'path' => $refusal->details['path'] ?? null,
                     'resent_without_causes' => true,
                 ], $refusal->status === 422 ? 'error' : 'warning'));
-        $this->workerId = $workerId ?? 'php-worker-'.bin2hex(random_bytes(8));
+        $this->workerId = $workerId ?? self::newWorkerId();
+        $this->workerIdMadeIn = $workerId === null ? (int) getmypid() : null;
         $this->heartbeatIntervalSeconds = $this->validHeartbeatInterval($heartbeatIntervalSeconds)
             ?? self::DEFAULT_HEARTBEAT_INTERVAL_SECONDS;
         $this->clock = $clock ?? static fn (): float => microtime(true);
@@ -850,6 +855,9 @@ final class Worker
         $this->runStartedAt = hrtime(true) / 1e9;
         $this->finishedTasks = 0;
         $this->unsentAtStop = null;
+        if ($this->workerIdMadeIn !== null && $this->workerIdMadeIn !== getmypid()) {
+            $this->workerId = self::newWorkerId(); // The application forked after it had made the worker.
+        }
         $this->diagnostic('worker.starting', [
             'worker_id' => $this->workerId,
             'task_queue' => $this->taskQueue,
@@ -887,7 +895,7 @@ final class Worker
                 } catch (Throwable $exception) {
                     $tokenRefused = $this->refusedTokens->refusal($exception) !== null;
                     $expired = $tokenRefused ? $this->refusedTokens->expired($this->now(), $exception) : null;
-                    $exception = $expired ?? $exception;
+                    $exception = $this->takenWorkerId($exception) ?? $expired ?? $exception;
                     if ($this->recoversFromLostRegistration($exception)) {
                         $this->staleRegistrationObserved = true;
                     } elseif ($tokenRefused && $expired === null) {
@@ -946,13 +954,16 @@ final class Worker
                     $this->client->setLeaseRegistrationToken($this->workerId, null);
                     $this->diagnostic('worker.deregistered', ['worker_id' => $this->workerId]);
                 } catch (Throwable $exception) {
-                    $this->diagnostic('worker.shutdown_failed', [
-                        'worker_id' => $this->workerId,
-                        'exception' => $exception,
-                    ], 'error');
-                    // The lost result below matters more.
-                    if ($runFailure === null && $this->unsentAtStop === null) {
-                        throw $exception;
+                    // The Server may have ended the registration already, or another process has registered the ID.
+                    if (!$exception instanceof ServerException || $exception->reason !== 'worker_registration_lost_authority') {
+                        $this->diagnostic('worker.shutdown_failed', [
+                            'worker_id' => $this->workerId,
+                            'exception' => $exception,
+                        ], 'error');
+                        // The lost result below matters more.
+                        if ($runFailure === null && $this->unsentAtStop === null) {
+                            throw $exception;
+                        }
                     }
                 }
             }
@@ -965,6 +976,11 @@ final class Worker
                 throw $this->unsentAtStop;
             }
         }
+    }
+
+    private static function newWorkerId(): string
+    {
+        return 'php-worker-'.bin2hex(random_bytes(8));
     }
 
     /** @param array<string, mixed> $registration */
@@ -1081,6 +1097,8 @@ final class Worker
             if ($error instanceof ServerException && ($error->reason === 'worker_not_registered'
                 || ($error->status === 409 && !$this->stopOnStaleRegistration
                     && in_array($error->reason, ['stale_worker_registration', 'worker_registration_superseded'], true)))) {
+                $this->staleWithoutCause = $error->reason === 'stale_worker_registration';
+
                 return true;
             }
         }
@@ -1133,6 +1151,12 @@ final class Worker
         $attempt = ++$this->staleRegistrationRecoveries;
         $delaySeconds = $attempt === 1 ? 0.0
             : min(self::MAX_STALE_REGISTRATION_BACKOFF_SECONDS, 2 ** min($attempt - 2, 6)) * (0.8 + 0.2 * random_int(0, 1000) / 1000);
+        if ($this->staleWithoutCause && $this->registrationIsCurrent()) {
+            $this->waitForTransientRetry($delaySeconds);
+            $this->registered = true;
+
+            return !$this->shutdownByRequest;
+        }
         $this->diagnostic('worker.reregistering', [
             'message' => 'The worker\'s registration on the Server is gone, for example because the Server started with an empty database '
                 .'or the worker paused for long. Registering again.',
@@ -1160,6 +1184,45 @@ final class Worker
         ], 'info');
 
         return true;
+    }
+
+    /**
+     * The Server calls a poll stale after a long silence, and also when another process has registered the worker ID.
+     * Its answer to a heartbeat tells the two apart. After the second, registering again would take the ID back
+     * from the other process, which would do the same.
+     */
+    private function registrationIsCurrent(): bool
+    {
+        for ($attempt = 1; !$this->shutdownRequested; ++$attempt) {
+            try {
+                $this->client->heartbeatWorker($this->workerId, ['workflow_available' => 1, 'activity_available' => 1]);
+                $this->lastHeartbeatAt = $this->now();
+
+                return true;
+            } catch (ServerException $error) {
+                if (($taken = $this->takenWorkerId($error)) !== null) {
+                    throw $taken;
+                }
+                if (!TransientFailure::is($error)) {
+                    return false;
+                }
+                $this->waitForTransientRetry(TransientFailure::delay($attempt));
+            }
+        }
+
+        return false;
+    }
+
+    /** The error for a worker whose ID another process has registered. The registration isn't this worker's to remove. */
+    private function takenWorkerId(Throwable $exception): ?\RuntimeException
+    {
+        if (!TaskFaults::workerIdTaken($exception)) {
+            return null;
+        }
+        $this->registered = false;
+
+        return new \RuntimeException("Another process has registered the worker ID \"{$this->workerId}\", so this worker stops. "
+            .'Give each worker process a worker ID of its own, or leave the ID out: the SDK then makes one up.', previous: $exception);
     }
 
     /** A short fingerprint names the incarnation in logs without exposing its deregistration token. */
@@ -2541,7 +2604,7 @@ final class Worker
         }
         if ($this->staleRegistrationPoll($response)) {
             // Leases carried by an earlier completion belong to the fenced incarnation; never drain them.
-            $this->staleRegistrationObserved = true;
+            $this->staleRegistrationObserved = $this->staleWithoutCause = true;
             $this->carriedWorkflowPoll = null;
             $this->carriedActivityPoll = null;
             $this->continuationActivityPoll = null;
@@ -5815,8 +5878,9 @@ final class Worker
 
             return;
         }
-        if ($this->managedRun && !$applicationFailure && $this->recoversFromLostRegistration($taskFailure)) {
-            // Nothing is wrong with the task. run() registers again, and the Server hands the task out again.
+        if ($this->managedRun && !$applicationFailure
+            && ($this->recoversFromLostRegistration($taskFailure) || TaskFaults::workerIdTaken($taskFailure))) {
+            // Nothing is wrong with the task. run() registers again or stops, and the Server hands the task out again.
             $this->taskObservation?->outcome('aborted');
             throw $taskFailure;
         }

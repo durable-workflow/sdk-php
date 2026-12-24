@@ -82,6 +82,10 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 - A worker that was silent for more than a minute, for example because its machine was asleep, registers again and
   goes on. Until now, it stopped if the Server had given its workflow task to another worker in the meantime. With
   `stopOnStaleRegistration: true`, it still stops.
+- **Two worker processes with the same worker ID no longer stop each other.** Until now, they took the registration from
+  each other again and again, until both stopped. Now the process that registered last goes on. The other one finishes the
+  activity that it's running and stops with an error that names the ID. Give each process an ID of its own, or leave
+  the ID out. Processes that your application forks from one `Worker` then get different IDs too.
 - When the Server answers with an error for a while, the worker repeats the report of a finished step until the step's
   lease is over. Until now, it gave up after about 10 seconds after a 500 or a 503, and the step ran a second time.
 - A cancelled run that waits in `select()` or `all()` for a condition or a child workflow can clean up. Until now,

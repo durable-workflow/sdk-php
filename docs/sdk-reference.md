@@ -1211,7 +1211,9 @@ fenced claims, registers again and keeps polling. It does the same after
 because it started with an empty database. It logs `worker.reregistered`
 with short fingerprints of the old and new incarnation and increments the
 `durable_workflow_worker_reregistrations` counter. Construct the worker with
-`stopOnStaleRegistration: true` to stop after these two answers instead. The Server's answer to the registration sets the worker's heartbeat cadence.
+`stopOnStaleRegistration: true` to stop after these two answers instead. If
+another process has registered the same worker ID, the worker always stops, with
+an error that names the ID. The Server's answer to the registration sets the worker's heartbeat cadence.
 Managed long polls are bounded by that cadence and heartbeat checks run between
 workflow, activity, and query polls, so an idle polling cycle cannot silently
 consume the server's registration freshness window. Invalid cadence

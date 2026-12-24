@@ -312,11 +312,11 @@ final class ActivityLeaseMaintainer
         return ($this->start['registered'] ?? false) === true && !$this->presenceEnded;
     }
 
-    /** Another worker took over this Worker's workflow tasks, or the Server doesn't know the Worker. Its activity attempts keep their leases. */
+    /** Another worker took over this Worker's workflow tasks or its ID, or the Server doesn't know the Worker. Its activity attempts keep their leases. */
     public static function registrationEnded(Throwable $error): bool
     {
         return $error instanceof ServerException && ($error->reason === 'worker_not_registered'
-            || ($error->status === 409 && $error->reason === 'worker_registration_superseded'));
+            || ($error->status === 409 && in_array($error->reason, ['worker_registration_superseded', 'lease_credential_mismatch'], true)));
     }
 
     /** The Server answered with a refusal (4xx other than 429): it owns the outcome. */

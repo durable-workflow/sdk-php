@@ -302,7 +302,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertGreaterThan(1, $transport->supersededAnswers);
     }
 
-    /** Registering again takes the worker's running activities back, so the report of this one has to come first. */
+    /** The worker finishes what it's doing first. A workflow task goes back to the queue when the worker registers again. */
     #[TestWith([true])]
     #[TestWith([false])]
     public function testASupersededWorkerReportsItsActivityBeforeItRegistersAgain(bool $activityProcesses): void
@@ -330,6 +330,32 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertCount(1, $transport->completions);
         self::assertSame([], $transport->failures);
         self::assertSame(['register', 'complete', 'register'], $transport->order);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testAWorkerWhoseIdIsTakenReportsItsRunningActivityBeforeItStops(bool $activityProcesses): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $transport->supersededHeartbeats = true;
+        $transport->registrationRefusal = 'lease_credential_mismatch';
+        $entered = $this->directory.'/entered';
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
+            'queue', workerId: 'owner', activityProcesses: $activityProcesses,
+            clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
+            file_put_contents($entered, 'entered');
+            usleep(1_500_000);
+            return 'finished';
+        });
+        try {
+            $worker->run(0);
+            self::fail('The worker has to stop.');
+        } catch (\RuntimeException $stopped) {
+            self::assertStringStartsWith('Another process has registered the worker ID "owner"', $stopped->getMessage());
+        }
+        self::assertSame(['register', 'complete'], $transport->order);
+        self::assertSame([], $transport->failures);
     }
 
     public static function invalidReceiptProvider(): array
@@ -763,6 +789,7 @@ final class RemoteOwnerTransport implements BoundedTransport
     public array $heartbeatFaults = [];
     /** Answer worker heartbeats as the Server does after another worker took over this worker's tasks. */
     public bool $supersededHeartbeats = false;
+    public string $registrationRefusal = 'worker_registration_superseded';
     /** @var list<string> The registrations and the outcomes, in the order of their arrival. */
     public array $order = [];
     public int $supersededAnswers = 0;
@@ -824,7 +851,7 @@ final class RemoteOwnerTransport implements BoundedTransport
         }
         if ($this->supersededHeartbeats && str_ends_with($uri, '/worker/heartbeat')) {
             ++$this->supersededAnswers;
-            $refusal = ['reason' => 'worker_registration_superseded', 'worker_id' => 'owner'];
+            $refusal = ['reason' => $this->registrationRefusal, 'worker_id' => 'owner'];
             throw TransportException::fromResponse(409, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR));
         }
         if (str_ends_with($uri, '/worker/heartbeat')) { return ['heartbeat_recorded' => true]; }

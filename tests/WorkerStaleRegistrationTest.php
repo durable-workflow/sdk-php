@@ -36,7 +36,7 @@ final class WorkerStaleRegistrationTest extends TestCase
                 return ['worker_id' => 'worker-1', 'registered' => true, 'heartbeat_interval_seconds' => 30];
             }
             if (str_ends_with($uri, '/api/worker/heartbeat')) {
-                return ['acknowledged' => true];
+                throw self::superseded();
             }
             if (str_ends_with($uri, '/activity-tasks/poll')) {
                 ++$activityPolls;
@@ -90,6 +90,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         $transport = FakeTransport::forWorker([
             ['registered' => true, 'heartbeat_interval_seconds' => 30, 'registration_token' => null],
             ['task' => null, 'poll_status' => 'stale_worker_registration', 'reason' => 'stale_worker_registration'],
+            self::superseded(),
             ['registered' => true, 'heartbeat_interval_seconds' => 30],
             self::STOPPED,
         ]);
@@ -103,7 +104,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         $worker->run(0);
 
         self::assertSame(
-            ['/api/worker/register', '/api/worker/workflow-tasks/poll', '/api/worker/register', '/api/worker/workflow-tasks/poll'],
+            ['/api/worker/register', '/api/worker/workflow-tasks/poll', '/api/worker/heartbeat', '/api/worker/register', '/api/worker/workflow-tasks/poll'],
             array_map(static fn (array $request): string => (string) parse_url($request['uri'], PHP_URL_PATH), $transport->requests),
         );
     }
@@ -121,6 +122,9 @@ final class WorkerStaleRegistrationTest extends TestCase
             }
             if (count($registeredAt) > 10) {
                 return self::STOPPED;
+            }
+            if (str_ends_with($uri, '/api/worker/heartbeat')) {
+                throw self::superseded();
             }
             ++$recoveries;
 
@@ -217,6 +221,9 @@ final class WorkerStaleRegistrationTest extends TestCase
             if (str_ends_with($path, "/workflow-tasks/task-1/{$route}")) {
                 throw new TransportException('Worker not registered.', 409, ['reason' => $reason, 'error' => 'Worker not registered.']);
             }
+            if ($path === '/api/worker/heartbeat') {
+                throw self::superseded();
+            }
             if (str_ends_with($path, '/task-1/heartbeat')) {
                 return ['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];
             }
@@ -256,6 +263,9 @@ final class WorkerStaleRegistrationTest extends TestCase
                     ++$registrations;
 
                     return ['registered' => true, 'heartbeat_interval_seconds' => 3600];
+                }
+                if (str_ends_with($uri, '/api/worker/heartbeat')) {
+                    throw self::superseded();
                 }
                 if (str_ends_with($uri, '/query-tasks/poll')) {
                     $queryPolled = true;
@@ -308,19 +318,26 @@ final class WorkerStaleRegistrationTest extends TestCase
         $registeredAt = [];
         $staleAt = [];
         $polls = 0;
-        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$registeredAt, &$staleAt, &$polls): array {
+        $stale = false;
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$registeredAt, &$staleAt, &$polls, &$stale): array {
             if (str_ends_with($uri, '/api/worker/register')) {
                 $registeredAt[] = $now;
+                $stale = false;
 
                 return ['registered' => true, 'heartbeat_interval_seconds' => 10];
             }
             if (str_ends_with($uri, '/api/worker/heartbeat')) {
+                if ($stale) {
+                    throw self::superseded();
+                }
+
                 return ['acknowledged' => true, 'heartbeat_interval_seconds' => 10];
             }
             ++$polls;
             // Two consecutive stale answers, then healthy polling for longer than one heartbeat interval, then stale again.
             if ($polls <= 2 || $polls === 40) {
                 $staleAt[] = $now;
+                $stale = true;
 
                 return ['task' => null, 'poll_status' => 'stale_worker_registration'];
             }
@@ -346,6 +363,130 @@ final class WorkerStaleRegistrationTest extends TestCase
         self::assertEqualsWithDelta(0.0, $registeredAt[1] - $staleAt[0], 1e-9, 'The first recovery is immediate.');
         self::assertGreaterThanOrEqual(0.8, $registeredAt[2] - $staleAt[1], 'A consecutive recovery backs off.');
         self::assertEqualsWithDelta(0.0, $registeredAt[3] - $staleAt[2], 1e-9, 'After a healthy interval the next recovery is immediate again.');
+    }
+
+    /** Two processes that register again would take the ID from each other for good. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('answersToAReplacedWorker')]
+    public function testAWorkerWhoseIdAnotherProcessRegisteredStopsAndSaysSo(string $route, ?string $reason): void
+    {
+        $requests = [];
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$requests, $route, $reason): array {
+            $requests[] = $path = (string) parse_url($uri, PHP_URL_PATH);
+            if (str_ends_with($path, '/register')) {
+                return ['registered' => true, 'heartbeat_interval_seconds' => 30];
+            }
+            if ($reason !== null && str_ends_with($path, $route)) {
+                throw TransportException::fromResponse(409, ['reason' => $reason], '');
+            }
+            if ($path === '/api/worker/heartbeat') {
+                throw TransportException::fromResponse(409, ['reason' => 'lease_credential_mismatch'], '');
+            }
+            if (str_ends_with($path, '/activity-tasks/poll')) {
+                return self::activityTask('task-1');
+            }
+
+            return $reason === null ? ['task' => null, 'poll_status' => 'stale_worker_registration'] : self::EMPTY;
+        });
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
+            clock: static fn (): float => 0.0);
+        $worker->registerActivity('greet', static fn (ActivityContext $context): string => 'hello');
+
+        try {
+            $worker->run(0);
+            self::fail('The worker has to stop.');
+        } catch (\RuntimeException $stopped) {
+            self::assertStringStartsWith('Another process has registered the worker ID "worker-1", so this worker stops.', $stopped->getMessage());
+        }
+        self::assertCount(1, preg_grep('#/register$#', $requests) ?: []);
+        self::assertSame([], preg_grep('#/registrations/#', $requests), 'The registration belongs to the other process.');
+        self::assertStringEndsWith($reason === 'lease_credential_mismatch' ? $route : '/api/worker/heartbeat', (string) end($requests));
+    }
+
+    /** @return iterable<string, array{string, string|null}> */
+    public static function answersToAReplacedWorker(): iterable
+    {
+        yield 'a stale poll' => ['', null];
+        yield 'a stale report' => ['/task-1/complete', 'stale_worker_registration'];
+        yield 'a refused report' => ['/task-1/complete', 'lease_credential_mismatch'];
+    }
+
+    public function testAWorkerWhoseRegistrationIsStillCurrentGoesOn(): void
+    {
+        $transport = FakeTransport::forWorker([
+            ['registered' => true, 'heartbeat_interval_seconds' => 30],
+            ['task' => null, 'poll_status' => 'stale_worker_registration'],
+            TransportException::fromResponse(503, null, ''),
+            ['acknowledged' => true],
+            self::STOPPED,
+        ]);
+        (new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1',
+            clock: $this->clock(...), sleeper: $this->sleep(...)))->run(0);
+
+        self::assertCount(5, $transport->requests);
+    }
+
+    /** With a rolling restart that keeps the ID, the old process is stopped after the new one has registered. */
+    public function testStoppingAWorkerWhoseRegistrationIsGoneIsNoFailure(): void
+    {
+        $worker = null;
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$worker): array {
+            if (str_ends_with($uri, '/register')) {
+                return ['registered' => true, 'heartbeat_interval_seconds' => 30, 'registration_token' => str_repeat('a', 32)];
+            }
+            if ($method === 'DELETE') {
+                throw TransportException::fromResponse(409, ['reason' => 'worker_registration_lost_authority'], '');
+            }
+            $worker->requestShutdown();
+
+            return self::EMPTY;
+        });
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1');
+        $worker->run(0);
+
+        self::assertSame('DELETE', $transport->requests[array_key_last($transport->requests)]['method']);
+    }
+
+    public function testProcessesForkedFromOneWorkerHaveTheirOwnIds(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            self::markTestSkipped('Forking needs pcntl.');
+        }
+        $file = tempnam(sys_get_temp_dir(), 'dw-ids-');
+        self::assertIsString($file);
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($file): array {
+            if (str_ends_with($uri, '/register')) {
+                file_put_contents($file, $body['worker_id']."\n", FILE_APPEND);
+
+                return ['registered' => true, 'heartbeat_interval_seconds' => 30];
+            }
+
+            return self::STOPPED;
+        });
+        foreach ([null, 'chosen'] as $id) {
+            $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: $id);
+            $pid = pcntl_fork();
+            $worker->run(0);
+            if ($pid === 0) {
+                posix_kill((int) getmypid(), SIGKILL);
+            }
+            pcntl_waitpid($pid, $status);
+        }
+        $ids = file($file, FILE_IGNORE_NEW_LINES) ?: [];
+        unlink($file);
+        self::assertCount(4, $ids);
+        self::assertCount(3, array_unique($ids), 'The SDK makes up an ID for each process, and keeps the one that the application chose.');
+    }
+
+    private float $now = 0.0;
+
+    private function clock(): float
+    {
+        return $this->now;
+    }
+
+    private function sleep(int $microseconds): void
+    {
+        $this->now += $microseconds / 1_000_000;
     }
 
     public function testStopOnStaleRegistrationKeepsThePreviousStopBehavior(): void
@@ -417,6 +558,11 @@ final class WorkerStaleRegistrationTest extends TestCase
                 'payload_codec' => 'avro',
             ],
         ];
+    }
+
+    private static function superseded(): TransportException
+    {
+        return TransportException::fromResponse(409, ['reason' => 'worker_registration_superseded'], '');
     }
 
     private static function stale(): TransportException
