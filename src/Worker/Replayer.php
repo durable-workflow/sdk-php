@@ -484,9 +484,14 @@ final class Replayer
                         $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $earlier['result']);
                         continue;
                     }
-                    if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select' && !isset($cancelledCalls[$nextSequence])) {
-                        $won = $this->recordedWinner($suspended, array_slice($steps, $stepCursor, $suspended->leafCount()),
-                            !$strictSequences && $recordedStep !== null ? $recordedStep['sequence'] : $nextSequence);
+                    if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select') {
+                        $raceSteps = array_slice($steps, $stepCursor, $suspended->leafCount());
+                        $raceSequence = !$strictSequences && $recordedStep !== null ? $recordedStep['sequence'] : $nextSequence;
+                        $won = isset($cancelledCalls[$nextSequence]) ? null : $this->recordedWinner($suspended, $raceSteps, $raceSequence);
+                        if ($won === null && $recordedStep !== null && $recordedStep['sequence'] === $raceSequence && $messages->isEarlier($recordedStep['recorded_order'])
+                            && EarlierConditionWaits::leftOut($suspended, $recordedStep, $raceSequence)) {
+                            $won = $this->decidedMember($suspended, $raceSteps, $raceSequence);
+                        }
                         if ($won !== null) {
                             $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $won);
                             continue;
@@ -1181,6 +1186,9 @@ final class Replayer
                         $this->assertConditionWaitCompatible($step, $suspended);
                         if (!$step['resolved']) {
                             return $this->result($commands, $context);
+                        }
+                        if (EarlierConditionWaits::openedAgain($step, $steps[$stepCursor] ?? null) && !$suspended->conditionSatisfied()) {
+                            continue;
                         }
                         $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($step));
                         if ($step['failure'] instanceof Throwable) {

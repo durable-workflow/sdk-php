@@ -40,6 +40,38 @@ final class EarlierConditionWaits
     }
 
     /**
+     * Whether the next recorded step can be this wait, opened again under a new occurrence ID. A signal ended it but
+     * left the condition false. PHP SDK 3.69 counted the conditions anew then, and its count could change (sdk-php#875).
+     *
+     * @param array<string, mixed> $ended the step of the wait
+     * @param array<string, mixed>|null $next the next recorded step
+     */
+    public static function openedAgain(array $ended, ?array $next): bool
+    {
+        return isset($ended['occurrence_id'], $next['occurrence_id']) && $ended['value'] === true && $next['detail'] === $ended['detail']
+            && $ended['parallel_path'] === [] && $next['parallel_path'] === [];
+    }
+
+    /**
+     * Whether the next recorded step isn't a member of this race: the race was decided at once and left nothing.
+     *
+     * @param array<string, mixed> $next the next recorded step
+     */
+    public static function leftOut(ParallelWorkflowCommand $race, array $next, int $sequence): bool
+    {
+        foreach ($race->leafDescriptors($sequence) as $leaf) {
+            $command = $leaf['operation']->command;
+            // A member of the race has its path, or it's the condition that decided it and stands alone.
+            if (self::recordsLeaf($next, $command) && ($next['parallel_path'] === $leaf['group_path']
+                || ($next['parallel_path'] === [] && $command->type === 'open_condition_wait'))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Whether the workflow has passed a call with a condition: it has ended, and a later step is recorded. A cancellation
      * then goes to the call where the workflow stands. The end can stand behind the request, because the task that
      * recorded it began before. Server 3.77.0 records which history that task had, so it needs no later step.

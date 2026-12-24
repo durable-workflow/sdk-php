@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationDelivery;
 use DurableWorkflow\Worker\Replayer;
@@ -117,6 +118,94 @@ final class ReopenedConditionCancellationTest extends TestCase
         self::assertSame([2, 'timer'], [$delivery?->sequence, $delivery?->callKind]);
         $commands = $this->replay($workflow, [...$history, self::delivered($delivery)])->commands;
         self::assertSame('at the timer', (new AvroPayloadCodec())->decodeEnvelope($commands[0]['result']));
+    }
+
+    /** Up to 3.69, a race that was decided when it began left nothing in history. Its cancellation belongs to what follows. */
+    #[DataProvider('followers')]
+    public function testACancellationIsNotForARaceThatLeftNothing(string $kind): void
+    {
+        $workflow = static function (WorkflowContext $context) use ($kind): mixed {
+            $context->select(['go' => $context->deferCondition(static fn (): bool => $context->signals('go') !== [], 'go'), 'late' => $context->deferTimer(60)]);
+
+            return $kind === 'condition' ? $context->waitCondition(static fn (): bool => false, 'next') : $context->sleep(60);
+        };
+        $signal = ['signal_id' => 'signal-1', 'signal_name' => 'go'];
+        // Only 3.76.0 recorded the value with the application.
+        $history = [self::event('SignalReceived', $signal), self::event('SignalApplied', $signal + ['value' => null])];
+        $commands = $this->replay($workflow, $history)->commands;
+        $next = $commands[array_key_last($commands)];
+        self::assertSame($kind === 'condition' ? 'open_condition_wait' : 'start_timer', $next['type']);
+        array_push($history, ...$this->opened([$next], 1), ...[self::requested()]);
+
+        $delivery = $this->replay($workflow, $history)->cancellationDelivery;
+        self::assertSame([1, $kind], [$delivery?->sequence, $delivery?->callKind]);
+
+        $this->expectException(WorkflowCancelled::class);
+        $this->replay($workflow, [...$history, self::delivered($delivery)]);
+    }
+
+    /** A race that isn't recorded in this release's part of a run means that the workflow's code was changed. */
+    #[DataProvider('newRows')]
+    public function testARaceThatWasAddedToARunningWorkflowIsRefused(bool $startedEarlier): void
+    {
+        $workflow = static function (WorkflowContext $context) use ($startedEarlier): void {
+            if ($startedEarlier) {
+                $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'first');
+            }
+            $context->select(['go' => $context->deferCondition(static fn (): bool => $context->signals('go') !== [], 'go'), 'late' => $context->deferTimer(60)]);
+            $context->sleep(60);
+        };
+        $signal = ['signal_id' => 'signal-1', 'signal_name' => 'go'];
+        $history = [self::event('SignalReceived', $signal), self::event('SignalApplied', $signal)];
+        if ($startedEarlier) {
+            // The wait began on 3.76.0 and ended on this release.
+            $wait = ['sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'first'];
+            $history = [self::event('ConditionWaitOpened', $wait + ['condition_wait_occurrence_id' => 'php:condition-wait:0']), ...$history,
+                self::event('ConditionWaitSatisfied', $wait + ['history_sequence' => 3])];
+        }
+        array_push($history, self::event('TimerScheduled', ['sequence' => $startedEarlier ? 2 : 1, 'timer_id' => 'timer-1', 'delay_seconds' => 60]), self::requested());
+
+        $this->expectException(NonDeterministicWorkflow::class);
+        $this->replay($workflow, $history);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function newRows(): iterable
+    {
+        yield 'a run of this release' => [false];
+        yield 'a run that the release before started' => [true];
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function followers(): iterable
+    {
+        yield 'a condition' => ['condition'];
+        yield 'a timer' => ['timer'];
+    }
+
+    /** PHP SDK 3.69 could count its conditions anew when a signal ended a wait and left it false (sdk-php#875). */
+    public function testAWaitThatOpenedAgainUnderANewNumberIsStillTheSameWait(): void
+    {
+        $workflow = static function (WorkflowContext $context): array {
+            $context->waitCondition(static fn (): bool => count($context->signals('go')) > 1, 'two');
+
+            return array_merge(...$context->signals('go'));
+        };
+        $signal = static fn (string $type, string $name, int $number): array => self::event($type, ['signal_id' => "{$name}-{$number}", 'signal_name' => $name,
+            'arguments' => (new AvroPayloadCodec())->envelope([$number])]);
+        $opened = $this->opened($this->replay($workflow, [])->commands, 1)[0];
+        $again = $opened;
+        $again['payload'] = [...$again['payload'], 'sequence' => 2, 'condition_wait_id' => 'step-2', 'condition_wait_occurrence_id' => 'php:condition-wait:1'];
+        $history = [$signal('SignalReceived', 'go', 1), $signal('SignalApplied', 'go', 1), $opened, $signal('SignalReceived', 'other', 1),
+            $signal('SignalApplied', 'other', 1), self::event('ConditionWaitSatisfied', $opened['payload']), $again];
+
+        self::assertSame([], $this->replay($workflow, $history)->commands);
+
+        array_push($history, $signal('SignalReceived', 'go', 2), $signal('SignalApplied', 'go', 2));
+        $commands = $this->replay($workflow, $history)->commands;
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($commands, 'type'));
+        self::assertSame(2, $commands[0]['sequence']);
+        self::assertSame([1, 2], (new AvroPayloadCodec())->decodeEnvelope($commands[1]['result']));
     }
 
     public function testAConditionThatEndedForGoodKeepsItsResult(): void

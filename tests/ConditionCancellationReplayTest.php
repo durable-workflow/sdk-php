@@ -88,11 +88,12 @@ final class ConditionCancellationReplayTest extends TestCase
     public function testASecondOpeningBelongsToItsRecordedCall(?string $first, ?string $second, int $expected): void
     {
         $calls = 0;
-        $workflow = static function (WorkflowContext $context) use (&$calls): void {
-            $context->cancellationScope(static function (CancellationScope $scope) use ($context, &$calls): void {
+        $workflow = static function (WorkflowContext $context) use (&$calls, $expected): void {
+            $context->cancellationScope(static function (CancellationScope $scope) use ($context, &$calls, $expected): void {
                 foreach ([1, 2] as $call) {
                     $calls = $call;
-                    $context->waitCondition(static fn (): bool => false, 'ready');
+                    // A signal that leaves the condition false opens its wait again. Only a true one goes on to the next call.
+                    $context->waitCondition(static fn (): bool => $call < $expected, 'ready');
                 }
             });
         };

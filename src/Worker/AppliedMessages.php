@@ -47,9 +47,11 @@ final class AppliedMessages
      * @param array<string, int> $cursors how far the workflow has read each message stream
      * @param array<string, int> $earlierCursors how far it had read them with PHP SDK 3.69
      * @param int $earlierEnd the position at which the part that 3.76.0 recorded ends
+     * @param bool $hasEarlierRows whether a row shows that there is such a part
      */
     private function __construct(private readonly array $signals, private readonly array $updates, private readonly array $behindScopes,
-        private readonly array $waiting, private readonly array $cursors, private readonly array $earlierCursors, private readonly int $earlierEnd)
+        private readonly array $waiting, private readonly array $cursors, private readonly array $earlierCursors, private readonly int $earlierEnd,
+        private readonly bool $hasEarlierRows)
     {
     }
 
@@ -59,6 +61,7 @@ final class AppliedMessages
         $received = $signals = $accepted = $updates = $seen = $behindScopes = $arrivals = $cursors = [];
         $scope = null;
         $earlierCursors = $earlierEnd = null;
+        $hasEarlierRows = false;
         foreach ($history as $position => $event) {
             $type = $event['event_type'] ?? $event['type'] ?? null;
             $scope = in_array($type, self::BESIDE_A_SCOPE, true) ? $scope ?? ($type === 'CancellationScopeOpened' ? $position : null) : null;
@@ -69,6 +72,8 @@ final class AppliedMessages
                 $earlierCursors ??= $cursors;
                 $earlierEnd ??= $position;
             }
+            $hasEarlierRows = $hasEarlierRows || EarlierConditionWaits::occurrence($payload) !== null || isset($payload['ordering_state'])
+                || ($type === 'SignalApplied' && array_key_exists('value', $payload));
             switch ($type) {
                 case 'SignalReceived':
                     if ($signalId === '') {
@@ -122,7 +127,7 @@ final class AppliedMessages
         }
 
         return new self(self::byName($signals, 'signal_name'), self::byName($updates, 'update_name'), $behindScopes, $waiting,
-            $cursors, $earlierCursors ?? $cursors, $earlierEnd ?? count($history));
+            $cursors, $earlierCursors ?? $cursors, $earlierEnd ?? count($history), $hasEarlierRows);
     }
 
     /** @param Closure(): ?int $nextStep the history position of the next recorded step, null if none follows */
@@ -187,6 +192,12 @@ final class AppliedMessages
         }
 
         return $applied;
+    }
+
+    /** Whether 3.76.0 recorded what stands at this position. Without a row that shows it, the run is a new one. */
+    public function isEarlier(int $position): bool
+    {
+        return $this->hasEarlierRows && $position < $this->earlierEnd;
     }
 
     /** Whether the workflow sees now what history applies at this position. */
