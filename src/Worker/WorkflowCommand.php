@@ -976,6 +976,7 @@ final class WorkflowCommand
         }
         if (count($entries) > self::MAX_MEMO_ENTRIES) {
             throw new LogicException(sprintf(
+        $attributes = SearchAttributeTypes::toSend($attributes, $attributeTypes);
                 'Workflow memo updates may contain at most %d entries.',
                 self::MAX_MEMO_ENTRIES,
             ));

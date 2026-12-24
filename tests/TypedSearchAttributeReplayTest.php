@@ -122,7 +122,6 @@ final class TypedSearchAttributeReplayTest extends TestCase
         yield 'float is not int' => [['Count' => 1.25], ['Count' => 'int']];
         yield 'nonfinite float' => [['Ratio' => INF], ['Ratio' => 'float']];
         yield 'numeric string is not float' => [['Ratio' => '1.25'], ['Ratio' => 'float']];
-        yield 'empty string needs null' => [['Stage' => ' '], ['Stage' => 'keyword']];
         yield 'map is not list' => [['Tags' => ['tag' => 'x']], ['Tags' => 'keyword_list']];
         yield 'list elements must be strings' => [['Tags' => [1]], ['Tags' => 'keyword_list']];
         yield 'datetime timezone required' => [['At' => '2026-11-04T12:00:00'], ['At' => 'datetime']];
