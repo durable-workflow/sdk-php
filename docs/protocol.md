@@ -8,12 +8,6 @@ be configured independently. `Client::withNamespace()` creates another client
 selection without mutating the original or replacing its transport, codec, or
 authentication.
 
-For a Server that supports only worker protocol `1.19`, set
-`workerProtocolVersion: '1.19'` when constructing the client. Cooperative workers
-require protocol `1.20`, an explicit worker opt-in and compatible runtime
-capabilities. Changing the protocol version does not enable optional worker
-features.
-
 ## Payloads
 
 New payloads use the platform's fixed recursive Avro Value schema:
@@ -202,17 +196,21 @@ from typed fields, not human-readable error text. Stale registrations
 outcomes (`draining`, `stopped`, `worker_draining`, or `worker_stopped`) are
 terminal. `Worker::tick()` stops all subsequent polling on those outcomes.
 Managed `Worker::run()` stops on stop/drain outcomes. On a stale registration,
-whether a poll reports it or a task operation answers HTTP `409`
-`stale_worker_registration`, `run()` drops every claim held by the fenced
+whether a poll reports it or a request answers HTTP `409`
+`stale_worker_registration` or `worker_registration_superseded`, `run()` drops every claim held by the fenced
 incarnation without completing, failing or heartbeating it, registers again
 as a new incarnation and resumes polling. Lease expiry redelivers the dropped
 work. Consecutive recoveries back off with jitter (immediate, then 1 s,
 doubling to 60 s), and the backoff resets after a healthy heartbeat interval.
 Pass `stopOnStaleRegistration: true` to stop instead. HTTP `409` or `404`
 `worker_not_registered`, the answer of a Server without a record of the worker,
-is recovered the same way, whatever that option says. A stale answer to a query
-poll alone decides nothing, because Servers up to 3.75 also send it in that
-case: the next workflow poll, activity poll or heartbeat decides. `empty`, `timeout`, `workflow_task_pending`, and
+is recovered the same way, whatever that option says. `stale_worker_registration`
+doesn't say why the registration is stale, so `run()` sends a worker heartbeat
+first. If the answer is HTTP `409` `lease_credential_mismatch`, another process
+has registered the worker ID. The worker then stops with an error that names the
+ID. It neither registers again nor removes the registration. A stale answer to a query
+poll alone decides nothing: the next workflow poll, activity poll or heartbeat
+decides. `empty`, `timeout`, `workflow_task_pending`, and
 other non-terminal no-task outcomes remain idle. A terminal HTTP `409` poll body
 is returned as the same response envelope; unrelated conflicts remain
 `ServerException` failures.
@@ -254,53 +252,6 @@ with capped backoff. A poll reuses its original `poll_request_id`: the database
 may have committed a claim before the connection disappeared, so `task=null`
 does not establish that no lease exists. This does not make arbitrary database
 errors or unrelated structured HTTP 500/503 responses retryable.
-
-With negotiated `task_delivery`, worker polls use `/offers`. An offer alone
-grants no execution authority. Positive acceptance includes the original
-registration token and selected offer packet; its request body remains fixed
-through uncertain replies. Managed workers retain this state across client
-clones and honor the normal retry backoff. If using the low-level
-`poll*TaskResponse()` methods, catch `TaskDeliveryUncertain` and retry with its
-`details['poll_request_id']` on the same Client. An ordinary empty response to
-an acceptance does not prove that no claim committed, and neither does a
-retryable `503 task_offer_read_key_unavailable` from a replica that cannot read
-the packet. Definitive refusal requires
-HTTP `409` and exactly `task`, `poll_status`, and `reason`, with literal
-`task: null`. The only accepted status/reason pairs are
-`task_offer_expired` / `task_offer_expired`,
-`task_offer_unclaimable` / `task_offer_unclaimable`,
-`task_offer_lease_ended` / `task_offer_lease_ended`,
-`task_offer_conflict` / `task_offer_conflict` and
-`stale_worker_registration` / `worker_registration_lost_authority`.
-The first four release only the selected packet and return an empty poll
-response; the next logical poll uses a new identity. Authority loss ends only
-its original registration incarnation. Other pending requests and replacement
-registrations remain separate. The Server must establish these outcomes from
-receipt-first reconciliation and authoritative claim/registration state.
-
-Uncertainty is bounded. The SDK anchors the packet's `expires_at_ms` to its
-monotonic clock, capped by the negotiated `acceptance_timeout_seconds`. If no
-definitive answer arrives 30 seconds after that deadline, the next uncertain
-reply releases the packet without running it. The poll returns `task: null`,
-`poll_status: empty`, and `reason: task_offer_unconfirmed`. A claim that did
-commit expires and is redelivered.
-
-Before any packet is selected, a `404` or `405` from the offer route selects
-legacy polling for the rest of that registration; the same logical poll
-continues on the legacy route. A later registration negotiates again. The
-managed worker retries `503 task_offer_issuance_unavailable` with backoff.
-A completion-carried poll keeps its legacy poll identity, because the Server
-binds the carried lease to it. Recovering that lease uses the legacy route even
-in offer mode.
-
-The default transport checks the complete original UTF-8 JSON response for
-duplicate decoded member names before associative decoding. This also applies
-inside a progress envelope. Invalid bytes, trailing data, extra fields, mixed
-pairs, conflicting exception fields and successful terminal hints retain the
-selected packet without running a handler. Discovery before selection keeps its
-existing poll classification. A custom transport must provide original-byte
-validation through `Transport\TaskDeliveryRefusal::fromJson()` and attach that
-evidence to `TransportException`; a decoded-only refusal remains uncertain.
 
 Before replaying or completing a workflow task, the managed worker requires a
 successful lease-renewal response whose task ID, attempt, and lease owner match

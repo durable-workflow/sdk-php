@@ -24,13 +24,12 @@ final class QueryTaskAuthorityTest extends TestCase
 {
     public static function modes(): array
     {
-        return ['timely 1.20' => ['timely', '1.20'], 'timely 1.19' => ['timely', '1.19'],
-            'late-poll' => ['late-poll', '1.20'], 'late-handler' => ['late-handler', '1.20'],
-            'loading-expiry' => ['loading-expiry', '1.20']];
+        return ['timely' => ['timely'], 'late-poll' => ['late-poll'], 'late-handler' => ['late-handler'],
+            'loading-expiry' => ['loading-expiry']];
     }
 
     #[DataProvider('modes')]
-    public function testOriginalQueryAuthorityAcrossDispatch(string $mode, string $protocol): void
+    public function testOriginalQueryAuthorityAcrossDispatch(string $mode): void
     {
         if (getenv('DURABLE_WORKFLOW_QUERY_AUTHORITY_QUALIFICATION') !== '1') {
             self::markTestSkipped('Requires an isolated Server with DW_QUERY_TASK_TIMEOUT=4 and shared polling cache.');
@@ -109,10 +108,10 @@ final class QueryTaskAuthorityTest extends TestCase
                         }
                     };
                     $worker = new Worker(new Client($url, namespace: $namespace, token: $token,
-                        transport: $transport, workerProtocolVersion: $protocol), $namespace,
+                        transport: $transport), $namespace,
                         diagnosticListener: static function (string $event, array $details) use ($record): void {
                             if ($event === 'worker.claim_aborted') { $record('aborted', $details); }
-                        }, requireQueryTaskAuthority: $protocol === '1.20');
+                        }, requireQueryTaskAuthority: true);
                     $worker->registerWorkflow('tests.php-query-authority', static function (WorkflowContext $context, mixed $input = null): int {
                         $context->sleep(60);
                         return 7;
@@ -177,14 +176,14 @@ final class QueryTaskAuthorityTest extends TestCase
             self::assertSame(in_array($mode, ['late-poll', 'loading-expiry'], true) ? 0 : 1,
                 count(array_filter($names, static fn (string $event): bool => $event === 'handler')));
             self::assertSame($mode === 'timely' ? 1 : 0, count(array_filter($names, static fn (string $event): bool => $event === 'acknowledgement')));
-            self::assertSame($protocol === '1.20', in_array('status', $names, true));
+            self::assertContains('status', $names);
             self::assertNotContains('actor-error', $names);
             if ($mode === 'loading-expiry') {
                 self::assertContains('payload-read', $names);
                 self::assertSame(\DurableWorkflow\Transport\RuntimePayloads::SCHEMA,
                     $claims[0]['workflow_arguments']['external_payload']['schema'] ?? null);
             }
-            fwrite(STDOUT, json_encode(['mode' => $mode, 'protocol' => $protocol,
+            fwrite(STDOUT, json_encode(['mode' => $mode,
                 'query_task_id' => $claims[0]['query_task_id'], 'outcome' => 'pass'], JSON_THROW_ON_ERROR)."\n");
         } finally {
             if ($pid > 0) {

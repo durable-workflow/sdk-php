@@ -39,13 +39,13 @@ final class WorkerClusterInfoOutageTest extends TestCase
     }
 
     /**
-     * A Server whose cluster info fails `$failures` times with `$outage`.
+     * A Server whose cluster info fails `$failures` times with `$outage`, from the start or once the worker runs.
      *
      * @param array<string, mixed> $capabilities
      */
-    private static function server(string $outage, int $failures, array $capabilities = []): object
+    private static function server(string $outage, int $failures, array $capabilities = [], int $answersFirst = 0): object
     {
-        return new class ($outage, $failures, $capabilities) implements ClientInterface {
+        return new class ($outage, $failures, $capabilities, $answersFirst) implements ClientInterface {
             /** @var list<string> */
             public array $paths = [];
             public int $clusterInfoReads = 0;
@@ -54,7 +54,7 @@ final class WorkerClusterInfoOutageTest extends TestCase
             public float $now = 0.0;
 
             /** @param array<string, mixed> $capabilities */
-            public function __construct(private string $outage, private int $failures, private array $capabilities)
+            public function __construct(private string $outage, private int $failures, private array $capabilities, private int $answersFirst)
             {
             }
 
@@ -62,7 +62,8 @@ final class WorkerClusterInfoOutageTest extends TestCase
             {
                 $path = $request->getUri()->getPath();
                 $this->paths[] = $path;
-                if ($path === '/api/cluster/info' && ++$this->clusterInfoReads <= $this->failures) {
+                if ($path === '/api/cluster/info' && ++$this->clusterInfoReads > $this->answersFirst
+                    && $this->clusterInfoReads <= $this->answersFirst + $this->failures) {
                     $this->now += 5.0;
                     if ($this->outage === 'refused') {
                         throw new ConnectException('Connection refused', $request);
@@ -76,7 +77,7 @@ final class WorkerClusterInfoOutageTest extends TestCase
                     };
                 }
                 $body = match (true) {
-                    $path === '/api/cluster/info' => ['version' => '3.17.0', 'limits' => ['max_payload_bytes' => 2097152],
+                    $path === '/api/cluster/info' => ['version' => '3.77.0', 'limits' => ['max_payload_bytes' => 2097152],
                         'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->capabilities]],
                     str_ends_with($path, '/worker/register') => ['registered' => true],
                     // Until it is completed, the task is offered again (as after a lease expiry).
@@ -121,10 +122,10 @@ final class WorkerClusterInfoOutageTest extends TestCase
     {
         $transport = new Psr18Transport(client: $server->client());
         $worker = new Worker(
-            new Client('https://runtime.test', transport: $transport, workerToken: 'w', workerProtocolVersion: '1.20'),
+            new Client('https://runtime.test', transport: $transport, workerToken: 'w'),
             'orders',
             workerId: 'worker-1',
-            enableCooperativeCancellation: $cooperativeCancellation,
+            activityProcesses: $cooperativeCancellation,
             clock: static fn (): float => $server->now,
             sleeper: static function (int $microseconds) use ($server): void {
                 $server->now += $microseconds / 1_000_000;
@@ -144,13 +145,13 @@ final class WorkerClusterInfoOutageTest extends TestCase
     #[DataProvider('outages')]
     public function testAWorkflowTaskCompletionWaitsOutAClusterInfoOutageAndIsSentOnce(string $outage): void
     {
-        $server = self::server($outage, 30);
+        $server = self::server($outage, 30, answersFirst: 1);
         self::worker($server, $log = new \ArrayObject())->run(0);
         $events = $log->getArrayCopy();
 
         $completions = array_keys($server->paths, '/api/worker/workflow-tasks/workflow-task/complete');
         self::assertCount(1, $completions, 'The completion is sent once, after discovery recovers.');
-        self::assertSame(31, $server->clusterInfoReads);
+        self::assertSame(32, $server->clusterInfoReads, 'The start check, 30 failures and the answer.');
         self::assertContains(['worker.retrying', 'cluster_info'], $events);
         self::assertContains('worker.outage_persisting', array_column($events, 0), 'Outlasting a minute is an error.');
         self::assertNotContains('worker.fatal_failure', array_column($events, 0));

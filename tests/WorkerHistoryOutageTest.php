@@ -50,7 +50,7 @@ final class WorkerHistoryOutageTest extends TestCase
     private function work(TransportException $failure, int $times): void
     {
         $polled = false;
-        $transport = new FakeTransport(handler: function (string $method, string $uri) use (&$polled, &$times, $failure): array {
+        $transport = FakeTransport::forWorker(handler: function (string $method, string $uri) use (&$polled, &$times, $failure): array {
             $this->requests[] = $path = (string) parse_url($uri, PHP_URL_PATH);
             if (str_ends_with($path, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 3600];

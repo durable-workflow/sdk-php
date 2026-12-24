@@ -26,7 +26,7 @@ final class RedriveFixtureRegistry
         'business-replay-clock-canonical-redrive' => ['ActivityCompleted', 'TimerScheduled', 'TimerFired'],
         'redrive-reused-upserts-clock' => ['MemoUpserted', 'SearchAttributesUpserted'],
         'redrive-successor-reused-upserts-cancellation-clock' => ['MemoUpserted', 'SearchAttributesUpserted'],
-        'redrive-reused-signal-wait-clock' => ['SignalWaitOpened', 'SignalReceived', 'SignalApplied'],
+        'redrive-reused-signal-wait' => ['SignalWaitOpened', 'SignalReceived', 'SignalApplied'],
         'redrive-reused-search-attributes-changed' => ['MemoUpserted', 'SearchAttributesUpserted'],
         'redrive-reused-search-attributes-missing' => ['MemoUpserted', 'SearchAttributesUpserted'],
         'redrive-reused-search-attribute-type-changed' => ['MemoUpserted', 'SearchAttributesUpserted'],

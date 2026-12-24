@@ -12,6 +12,9 @@ use Throwable;
 /** @internal One original activity grant. Runtime renewal never supplies user progress. */
 final class ActivityLeaseAuthority
 {
+    /** The reason when the Server cancelled the attempt. */
+    public const CANCELLED = 'activity_cancelled';
+
     /** @var array<string, string|int> */
     private array $identity;
     private float $leaseUntil;
@@ -209,7 +212,7 @@ final class ActivityLeaseAuthority
             $this->leaseExpiry = $expiry;
             $this->lastRenewal = $confirmation;
         } catch (Throwable $error) {
-            $this->lose('invalid_activity_renewal', $error);
+            $this->lose($this->cancels($reply) ? self::CANCELLED : 'invalid_activity_renewal', $error);
         }
         $this->remaining();
     }
@@ -285,7 +288,7 @@ final class ActivityLeaseAuthority
             $this->leaseUntil = max($this->leaseUntil, $until);
             $this->leaseExpiry = max($this->leaseExpiry, $expiry);
         } catch (Throwable $error) {
-            $this->lose('invalid_activity_heartbeat', $error);
+            $this->lose($this->cancels($reply) ? self::CANCELLED : 'invalid_activity_heartbeat', $error);
         }
         $this->remaining();
     }
@@ -318,6 +321,21 @@ final class ActivityLeaseAuthority
         }
         throw new WorkflowClaimRevoked($this->lostReason, 'The original activity execution authority is unavailable.',
             taskId: (string) $this->identity['task_id']);
+    }
+
+    /**
+     * Whether the answer to a request for this attempt says that it was cancelled.
+     * @param array<string, mixed> $reply
+     */
+    public function cancels(array $reply): bool
+    {
+        foreach (['task_id', 'activity_attempt_id', 'lease_owner'] as $key) {
+            if (($reply[$key] ?? $this->identity[$key]) !== $this->identity[$key]) {
+                return false;
+            }
+        }
+
+        return ($reply['cancel_requested'] ?? null) === true && ($reply['can_continue'] ?? null) === false;
     }
 
     /** @param array<string, mixed> $reply */

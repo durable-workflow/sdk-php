@@ -23,7 +23,7 @@ final class WorkerStorageAdmissionTest extends TestCase
     {
         $now = 0.0;
         $polls = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
         ) use ($kind, $reason, $atEntry, &$polls): array {
             if (str_ends_with($uri, "/{$kind}-tasks/poll")) {
@@ -67,7 +67,7 @@ final class WorkerStorageAdmissionTest extends TestCase
         $now = 0.0;
         $registrations = [];
         $heartbeats = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
         ) use (&$now, &$registrations, &$heartbeats): array {
             if (str_ends_with($uri, '/register')) {
@@ -219,7 +219,7 @@ final class WorkerStorageAdmissionTest extends TestCase
     public function testInvalidStoragePollContractIsNotRetried(array $overrides): void
     {
         $now = 0.0;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
         ) use ($overrides): array {
             throw self::refused(array_replace(self::pressure($body['poll_request_id']), $overrides));
@@ -440,7 +440,7 @@ final class WorkerStorageAdmissionTest extends TestCase
     private static function taskTransport(
         string $kind, \Closure $acknowledge, string $outcome = 'complete', ?\Closure $heartbeat = null,
     ): FakeTransport {
-        return new FakeTransport(handler: static function (
+        return FakeTransport::forWorker(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
         ) use ($kind, $acknowledge, $outcome, $heartbeat): array {
             if (str_ends_with($uri, "/{$kind}-tasks/poll")) {

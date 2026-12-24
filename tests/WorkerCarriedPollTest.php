@@ -47,25 +47,6 @@ final class WorkerCarriedPollTest extends TestCase
             self::requests($transport, '/activity-tasks/activity-task/complete')[0]['body']['result']));
     }
 
-    #[DataProvider('unavailableCapabilities')]
-    public function testOldOrNonBooleanCapabilityKeepsTheOriginalRequestPath(mixed $capability): void
-    {
-        $transport = self::transport(static fn (): array => ['completed' => true], $capability);
-        $calls = [];
-        self::assertTrue(self::worker($transport, $calls)->tick(0));
-
-        self::assertArrayNotHasKey('activity_poll', self::requests($transport, '/workflow-tasks/workflow-task/complete')[0]['body']);
-        self::assertCount(1, self::requests($transport, '/activity-tasks/poll'));
-        self::assertSame(['workflow', 'activity:7'], $calls);
-    }
-
-    public static function unavailableCapabilities(): iterable
-    {
-        foreach ([null, false, 1, 'true'] as $value) {
-            yield [$value];
-        }
-    }
-
     public function testFlagOnlyLeaseFollowsUpWithTheOriginalCarriedIdentity(): void
     {
         $transport = self::transport(static fn (): array => ['activity_poll' => ['leased' => true]]);

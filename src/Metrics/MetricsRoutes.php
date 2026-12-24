@@ -77,7 +77,7 @@ final class MetricsRoutes
             '/worker/sessions', '/worker/sessions/{session_id}', '/worker/sessions/{session_id}/heartbeat');
         array_push($routes, ...self::sharedTaskRoutes());
         array_push($routes, '/workflows', '/workflows/{workflow_id}');
-        foreach (['archive', 'cancel', 'repair', 'terminate', 'request-cancellation', 'runs'] as $action) {
+        foreach (['archive', 'cancel', 'repair', 'terminate', 'runs'] as $action) {
             $routes[] = "/workflows/{workflow_id}/{$action}";
         }
         foreach (['signal', 'query', 'update'] as $action) {
@@ -85,7 +85,7 @@ final class MetricsRoutes
         }
         array_push($routes, '/workflows/{workflow_id}/message-streams/{name}/messages',
             '/workflows/{workflow_id}/runs/{run_id}');
-        foreach (['history', 'history/export', 'redrive', 'request-cancellation', 'streams'] as $action) {
+        foreach (['history', 'history/export', 'redrive', 'cancel', 'streams'] as $action) {
             $routes[] = "/workflows/{workflow_id}/runs/{run_id}/{$action}";
         }
         $routes[] = '/workflows/{workflow_id}/runs/{run_id}/streams/{name}';
@@ -143,7 +143,7 @@ final class MetricsRoutes
         foreach (['debug', 'observation', 'redrive'] as $action) {
             $routes[] = "/workflows/{workflow_id}/{$action}";
         }
-        foreach (['archive', 'cancel', 'repair', 'terminate', 'debug', 'observation'] as $action) {
+        foreach (['archive', 'repair', 'terminate', 'debug', 'observation'] as $action) {
             $routes[] = "/workflows/{workflow_id}/runs/{run_id}/{$action}";
         }
         foreach (['signal', 'query', 'update'] as $action) {

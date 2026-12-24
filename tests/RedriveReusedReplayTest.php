@@ -35,7 +35,7 @@ final class RedriveReusedReplayTest extends TestCase
     private const REUSED_PREFIX = [
         'redrive-reused-upserts-clock' => ['MemoUpserted', 'SearchAttributesUpserted'],
         'redrive-successor-reused-upserts-cancellation-clock' => ['MemoUpserted', 'SearchAttributesUpserted'],
-        'redrive-reused-signal-wait-clock' => ['SignalWaitOpened', 'SignalReceived', 'SignalApplied'],
+        'redrive-reused-signal-wait' => ['SignalWaitOpened', 'SignalReceived', 'SignalApplied'],
     ];
 
     /**
@@ -147,7 +147,7 @@ final class RedriveReusedReplayTest extends TestCase
 
     public function testCoreReusedSignalWaitFixtureReplaysColdWithTheRecordedSignal(): void
     {
-        $path = RedriveFixtureRegistry::path('redrive-reused-signal-wait-clock');
+        $path = RedriveFixtureRegistry::path('redrive-reused-signal-wait');
         self::assertReusedEvents($path, ['SignalWaitOpened', 'SignalReceived', 'SignalApplied']);
         self::assertValidSuccessor($path, 2);
         $events = self::eventsByType($path);
@@ -158,16 +158,15 @@ final class RedriveReusedReplayTest extends TestCase
         self::assertCount(1, $tasks);
         $commands = $tasks[0]['command_sequence'];
 
-        // The wait is already satisfied, so no condition wait is opened again.
-        self::assertCount(1, $commands);
-        self::assertSame('schedule_activity', $commands[0]['type']);
-        self::assertSame(self::FIRST_ACTIVITY, $commands[0]['activity_type']);
-        self::assertSame(['Taylor'], $commands[0]['arguments']);
+        // The condition is already true, so the workflow goes on in the same task.
+        self::assertSame(['open_condition_wait', 'resolve_condition_wait', 'schedule_activity'], array_column($commands, 'type'));
+        self::assertSame(self::FIRST_ACTIVITY, $commands[2]['activity_type']);
+        self::assertSame(['Taylor'], $commands[2]['arguments']);
     }
 
     public function testReusedSignalWaitDeliversTheRecordedValueWithoutWaitingAgain(): void
     {
-        $history = self::fixture(RedriveFixtureRegistry::path('redrive-reused-signal-wait-clock'))['history'];
+        $history = self::fixture(RedriveFixtureRegistry::path('redrive-reused-signal-wait'))['history'];
         $approvedBy = [];
         $workflow = static function (WorkflowContext $context, string $name) use (&$approvedBy): mixed {
             $context->waitCondition(static fn (): bool => $context->signals('approve') !== [], 'approve');
@@ -182,7 +181,7 @@ final class RedriveReusedReplayTest extends TestCase
 
         $replayed = $this->replay($workflow, $history, ['Taylor']);
         self::assertSame([['Grace']], $approvedBy);
-        self::assertSame(['schedule_activity'], array_column($replayed->commands, 'type'));
+        self::assertSame(['open_condition_wait', 'resolve_condition_wait', 'schedule_activity'], array_column($replayed->commands, 'type'));
     }
 
     public function testCancellationAfterReusedUpsertsMeasuresFromItsSuccessorDelivery(): void
@@ -215,7 +214,7 @@ final class RedriveReusedReplayTest extends TestCase
     public function testRetimingAReusedUpsertOrSignalWaitEventChangesNothing(string $eventType): void
     {
         $fixtures = str_starts_with($eventType, 'Signal')
-            ? ['redrive-reused-signal-wait-clock']
+            ? ['redrive-reused-signal-wait']
             : ['redrive-reused-upserts-clock', 'redrive-successor-reused-upserts-cancellation-clock'];
         foreach ($fixtures as $name) {
             $fixture = self::fixture(RedriveFixtureRegistry::path($name));
@@ -271,7 +270,7 @@ final class RedriveReusedReplayTest extends TestCase
             return $context->activity(self::FIRST_ACTIVITY, [$name]);
         };
 
-        foreach (['redrive-reused-upserts-clock' => $upserts, 'redrive-reused-signal-wait-clock' => $signalWait] as $name => $workflow) {
+        foreach (['redrive-reused-upserts-clock' => $upserts, 'redrive-reused-signal-wait' => $signalWait] as $name => $workflow) {
             $history = self::fixture(RedriveFixtureRegistry::path($name))['history'];
             $start = $history[0]['payload'];
             $seen = [];
@@ -280,7 +279,7 @@ final class RedriveReusedReplayTest extends TestCase
                 'run_id' => $start['workflow_run_id'],
             ]);
 
-            self::assertSame(['schedule_activity'], array_column($result->commands, 'type'), $name);
+            self::assertSame('schedule_activity', $result->commands[array_key_last($result->commands)]['type'], $name);
             self::assertSame((new \DateTimeImmutable($start['replayed_started_at']))->format('Y-m-d\\TH:i:sP'), $seen['start'], $name);
             unset($seen['start']);
             self::assertNotSame([], $seen, $name);
@@ -300,7 +299,7 @@ final class RedriveReusedReplayTest extends TestCase
     #[DataProvider('reusedEventTypes')]
     public function testCancellationClockPrefersTheReusedRecordedAtOfEachReusedEventType(string $eventType): void
     {
-        $fixture = str_starts_with($eventType, 'Signal') ? 'redrive-reused-signal-wait-clock' : 'redrive-reused-upserts-clock';
+        $fixture = str_starts_with($eventType, 'Signal') ? 'redrive-reused-signal-wait' : 'redrive-reused-upserts-clock';
         $events = array_values(array_filter(
             self::fixture(RedriveFixtureRegistry::path($fixture))['history'],
             static fn (array $event): bool => $event['event_type'] === $eventType,
@@ -337,7 +336,7 @@ final class RedriveReusedReplayTest extends TestCase
     {
         $cases = [];
         foreach (['redrive-reused-upserts-clock' => 3, 'redrive-successor-reused-upserts-cancellation-clock' => 3,
-            'redrive-reused-signal-wait-clock' => 2] as $name => $resume) {
+            'redrive-reused-signal-wait' => 2] as $name => $resume) {
             foreach (['minus one' => $resume - 1, 'plus one' => $resume + 1, 'null' => null, 'string' => (string) $resume] as $label => $value) {
                 $cases["{$name} {$label}"] = [$name, $value];
             }
@@ -363,7 +362,7 @@ final class RedriveReusedReplayTest extends TestCase
     {
         $cases = [];
         foreach (['workflow_instance_id', 'workflow_run_id', 'workflow_command_id', 'workflow_link_id', 'continued_from_run_id'] as $field) {
-            $cases["missing {$field}"] = ['redrive-reused-signal-wait-clock', static function (array $fixture) use ($field): array {
+            $cases["missing {$field}"] = ['redrive-reused-signal-wait', static function (array $fixture) use ($field): array {
                 unset($fixture['history'][0]['payload'][$field]);
 
                 return $fixture;
@@ -384,12 +383,12 @@ final class RedriveReusedReplayTest extends TestCase
                 return $fixture;
             }, $field];
         }
-        $cases['blank workflow_type'] = ['redrive-reused-signal-wait-clock', static function (array $fixture): array {
+        $cases['blank workflow_type'] = ['redrive-reused-signal-wait', static function (array $fixture): array {
             $fixture['history'][0]['payload']['workflow_type'] = ' ';
 
             return $fixture;
         }, 'workflow_type'];
-        $cases['fixture runs another workflow type'] = ['redrive-reused-signal-wait-clock', static function (array $fixture): array {
+        $cases['fixture runs another workflow type'] = ['redrive-reused-signal-wait', static function (array $fixture): array {
             $fixture['workflow']['type'] = 'golden.redrive-reused-upserts';
 
             return $fixture;
@@ -418,7 +417,7 @@ final class RedriveReusedReplayTest extends TestCase
 
                 return $fixture;
             }, 'recovery_kind'],
-            'reused from another run' => ['redrive-reused-signal-wait-clock', static function (array $fixture): array {
+            'reused from another run' => ['redrive-reused-signal-wait', static function (array $fixture): array {
                 $fixture['history'][2]['payload']['reused_from_run_id'] = '01JBREDRIVEOTHERRUN0000000';
 
                 return $fixture;
@@ -459,7 +458,7 @@ final class RedriveReusedReplayTest extends TestCase
 
     public function testSignalReceivedDoesNotMoveTheResumeBoundary(): void
     {
-        $name = 'redrive-reused-signal-wait-clock';
+        $name = 'redrive-reused-signal-wait';
         $fixture = self::fixture(RedriveFixtureRegistry::path($name));
         self::assertSame('SignalReceived', $fixture['history'][2]['event_type']);
         $fixture['history'][2]['payload']['sequence'] = 99;
@@ -509,12 +508,12 @@ final class RedriveReusedReplayTest extends TestCase
 
                 return $fixture;
             }, 'not part of the same durable step'],
-            'signal applied to another wait' => ['redrive-reused-signal-wait-clock', static function (array $fixture): array {
+            'signal applied to another wait' => ['redrive-reused-signal-wait', static function (array $fixture): array {
                 $fixture['history'][3]['payload']['signal_wait_id'] = '01M6H8VWAMNSM12WCT4KJ4OTHR';
 
                 return $fixture;
             }, 'not part of the same durable step'],
-            'signal wait without a step' => ['redrive-reused-signal-wait-clock', static function (array $fixture): array {
+            'signal wait without a step' => ['redrive-reused-signal-wait', static function (array $fixture): array {
                 unset($fixture['history'][1]['payload']['sequence']);
 
                 return $fixture;

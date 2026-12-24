@@ -15,9 +15,7 @@ ring of the client they receive. Use separate clients for protected workloads
 and workloads using ordinary Avro. Keep the key ring in the application, scoped
 to its namespace.
 
-Use PHP SDK 3.35.0 or later, PHP with `ext-sodium`, and Native Server 3.33.0
-or later. The example uses `protected_signal_validation_v1`, advertised in
-Native Server's cluster info. Follow [Client setup](/getting-started/client-setup/)
+You need PHP with `ext-sodium`. Follow [Client setup](/getting-started/client-setup/)
 to install the SDK and start Server. Use the PHP CLI with `pcntl` to shut down
 the example worker gracefully.
 
@@ -156,11 +154,45 @@ query payloads. Child workflows and continue-as-new inherit protection.
 An external payload storage driver receives ciphertext. Operator tools can
 display a protected value and its public key ID.
 
+The encryption guarantees that nobody without a key can read or change a value, or use it in another namespace or as
+another kind of value, such as a query result as an update result. It doesn't tie a value to one workflow: whoever can
+write to the Server's database could put an encrypted result from one workflow in the place of another's.
+
+### Steps that end the workflow
+
+Protection doesn't cover these steps. While it's on, a workflow that reaches one of them fails there, with an error that
+names the step:
+
+- `localActivity()`: use `activity()`, whose input and result are encrypted.
+- `signalExternalWorkflow()`: signal the other workflow from an activity, through a client with the key ring.
+- `serviceOperation()` (Nexus).
+- `messageStream()`: a run that read a stream before you turned protection on goes on with that stream.
+- `appendWorkflowStream()`, `closeWorkflowStream()` and `errorWorkflowStream()`.
+
+A client with a key ring refuses Nexus calls and streams too. If the data may be readable, use a client without one in an
+activity.
+
+Your workflow code can't catch this error, so a saga doesn't compensate the steps before it. Look for these
+calls before you turn protection on. A step that a running workflow has already recorded replays as before.
+
+### What stays in the worker
+
+The worker leaves these values out and logs that once for each kind:
+
+- The reason in `$scope->cancel($reason)`, because workflow code writes it and it can name a customer.
+  `$cancelled->context->reason` is `null`. The log says `worker.scope_reason_left_out`.
+- The details in `heartbeat($details)`. An activity that is tried again gets no checkpoint, so it starts from the beginning.
+  The log says `worker.heartbeat_details_left_out`.
+- The details of an `ActivityFailure`. Its type and whether it can be tried again are sent. The log says
+  `worker.failure_details_left_out`.
+
+### What stays readable
+
 Identifiers, type and command names, queues, namespaces, searchable fields,
 and memo remain visible. Automatic worker failure reports use fixed text and
 omit PHP exception traces. Failure types, retry flags, and history sequences
-remain visible. Keep sensitive data out of those fields and logs. Activity
-heartbeat details, checkpoints, managed
-ingress, and server-side projections have separate contracts and lie outside
+remain visible. The reason in `$client->cancelWorkflow($id, $reason)` isn't encrypted either:
+operators read it in Waterline and `dw`. Keep sensitive data out of those fields and logs. Managed
+ingress and server-side projections have separate contracts and lie outside
 this scope. After an ambiguous signal or update response, retry a retained
 prepared command with its original request ID and envelope.

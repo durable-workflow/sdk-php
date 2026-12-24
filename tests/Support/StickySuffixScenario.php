@@ -84,9 +84,6 @@ final class StickySuffixScenario
         $worker->registerWorkflow('golden.sticky-suffix', static function (WorkflowContext $context): array {
             return [$context->activity('golden.first'), $context->activity('golden.second')];
         });
-        // Registration is what learns the Server's sticky_history_suffix capability.
-        $registered = new \ReflectionProperty($worker, 'stickyHistorySuffixSupported');
-        $registered->setValue($worker, true);
         $worker->tick(0);
         $worker->tick(0);
         if (!isset($completions['second'])) {

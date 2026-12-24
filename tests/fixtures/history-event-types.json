@@ -39,7 +39,6 @@
     "WorkflowTimedOut",
     "WorkflowCompleted",
     "WorkflowFailed",
-    "MessageCursorAdvanced",
     "ScheduleTriggered",
     "ChildWorkflowAwaited",
     "ExternalSignalRequested",
@@ -62,12 +61,13 @@
     "CancellationScopeRequestConflicted",
     "ActivityCancellationAcknowledged",
     "SdkBehaviorFlagsActivated",
-    "SelectionCandidateReady",
     "SelectionResolved",
     "SelectionOperationCancelled",
-    "ServiceOperationScheduled"
+    "ServiceOperationScheduled",
+    "MessageCursorAdvanced"
   ],
   "skipped": [
+    "SelectionCandidateReady",
     "StartRejected",
     "UpdateRejected",
     "RepairRequested",

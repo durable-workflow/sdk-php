@@ -116,7 +116,7 @@ final class ResultOutageTest extends TestCase
     {
         $away = new TransportException('Connection refused', transientConnectionFailure: true);
         $done = ['update_id' => 'upd-1', 'update_status' => 'completed', 'result_envelope' => (new AvroPayloadCodec())->envelope('done')];
-        [$client, $answers, $requests] = $this->updates([$away, ['capabilities' => ['update_outcome_reads' => true]], $away, new TransportException('Bad Gateway', 502), $done]);
+        [$client, $answers, $requests] = $this->updates([$away, $away, new TransportException('Bad Gateway', 502), $done]);
 
         self::assertSame('done', $client->updateOutcome('order-42', 'upd-1', waitTimeoutSeconds: 20));
         self::assertCount(0, $answers);
@@ -126,7 +126,7 @@ final class ResultOutageTest extends TestCase
     public function testTheUpdateErrorSaysHowLongTheServerWasAway(): void
     {
         $away = new TransportException('Bad Gateway', 502);
-        [$client] = $this->updates([['capabilities' => ['update_outcome_reads' => true]], ...array_fill(0, 1000, $away)]);
+        [$client] = $this->updates([...array_fill(0, 1000, $away)]);
         $this->expectException(ServerException::class);
         $this->expectExceptionMessage('The Durable Workflow Server was away for a second while the client waited for update "upd-1" of workflow "order-42".');
 
@@ -137,7 +137,7 @@ final class ResultOutageTest extends TestCase
     public function testOnlyAWaitIsRepeated(): void
     {
         $away = new TransportException('Bad Gateway', 502);
-        [$client, , $requests] = $this->updates([['capabilities' => ['update_outcome_reads' => true]], $away, $away]);
+        [$client, , $requests] = $this->updates([$away, $away]);
         foreach ([fn () => $client->updateOutcomeReceipt('order-42', 'upd-1'), fn () => $client->updateWorkflow('order-42', 'rename')] as $call) {
             try {
                 $call();
@@ -146,7 +146,7 @@ final class ResultOutageTest extends TestCase
                 self::assertSame(502, $exception->status);
             }
         }
-        self::assertCount(3, $requests);
+        self::assertCount(2, $requests);
     }
 
     /**

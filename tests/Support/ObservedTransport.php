@@ -24,7 +24,7 @@ final class ObservedTransport implements BoundedPayloadTransport, BoundedPayload
     private readonly Psr18Transport $inner;
 
     /**
-     * @param (Closure(string): void)|null $before Called with each request's URI.
+     * @param (Closure(string, array<string, mixed>|null): void)|null $before Called with each request's URI and body.
      * @param (Closure(string, array<string, mixed>|list<mixed>|null): void)|null $after Called with each URI and its reply.
      */
     public function __construct(private readonly ?Closure $before = null, private readonly ?Closure $after = null)
@@ -61,14 +61,14 @@ final class ObservedTransport implements BoundedPayloadTransport, BoundedPayload
 
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
-        $this->before?->__invoke($uri);
+        $this->before?->__invoke($uri, $body);
 
         return $this->observe($uri, $this->inner->send($method, $uri, $headers, $body));
     }
 
     public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
     {
-        $this->before?->__invoke($uri);
+        $this->before?->__invoke($uri, $body);
 
         return $this->observe($uri, $this->inner->sendBounded($method, $uri, $headers, $body, $timeoutSeconds));
     }

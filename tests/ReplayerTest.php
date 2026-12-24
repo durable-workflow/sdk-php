@@ -506,7 +506,7 @@ final class ReplayerTest extends TestCase
 
         self::assertNull($replay->terminalFailure);
         self::assertCount(1, $replay->commands);
-        $transport = new FakeTransport([['recorded' => true]]);
+        $transport = FakeTransport::forWorker([['recorded' => true]]);
         $client = new Client('https://runtime.test', namespace: 'tenant', transport: $transport,
             payloadProtection: new PayloadProtection($keys, 'new'));
         $sealed = $client->sealWorkflowCommands($replay->commands);
@@ -799,99 +799,6 @@ final class ReplayerTest extends TestCase
         );
     }
 
-    public function testImmediatelySatisfiedAndZeroTimeoutConditionsDoNotOpenServerWaits(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static fn (WorkflowContext $context): array => [
-            'satisfied' => $context->waitCondition(static fn (): bool => true, key: 'already-ready'),
-            'zero_timeout' => $context->waitCondition(static fn (): bool => false, key: 'no-wait', timeout: 0),
-        ];
-
-        $result = (new Replayer($codec))->replay($workflow, [], [], 'php-workers');
-
-        self::assertCount(1, $result->commands);
-        self::assertSame('complete_workflow', $result->commands[0]['type']);
-        self::assertSame([
-            'satisfied' => true,
-            'zero_timeout' => false,
-        ], $codec->decodeEnvelope($result->commands[0]['result']));
-    }
-
-    public function testSignalReevaluatesAndSatisfiesOpenCondition(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): array {
-            $satisfied = $context->waitCondition(
-                static fn (): bool => $context->signals('approve') !== [],
-                key: 'approval',
-                timeout: 30,
-            );
-
-            return ['satisfied' => $satisfied];
-        };
-        $history = [
-            [
-                'event_type' => 'ConditionWaitOpened',
-                'payload' => [
-                    'sequence' => 4,
-                    'condition_wait_id' => 'wait-approval',
-                    'condition_key' => 'approval',
-                    'timeout_seconds' => 30,
-                ],
-            ],
-            [
-                'event_type' => 'SignalReceived',
-                'payload' => [
-                    'workflow_sequence' => 4,
-                    'signal_name' => 'approve',
-                    'arguments' => $codec->envelope(['Ada']),
-                ],
-            ],
-        ];
-
-        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
-
-        self::assertSame('complete_workflow', $result->commands[0]['type']);
-        self::assertSame(['satisfied' => true], $codec->decodeEnvelope($result->commands[0]['result']));
-    }
-
-    public function testUpdateReevaluatesAndSatisfiesOpenCondition(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): array {
-            $satisfied = $context->waitCondition(
-                static fn (): bool => ($context->updates('approve')[0][0] ?? false) === true,
-                key: 'update-approval',
-            );
-
-            return ['satisfied' => $satisfied];
-        };
-        $history = [
-            [
-                'event_type' => 'ConditionWaitOpened',
-                'payload' => [
-                    'sequence' => 7,
-                    'condition_wait_id' => 'wait-update',
-                    'condition_key' => 'update-approval',
-                ],
-            ],
-            [
-                'event_type' => 'UpdateApplied',
-                'payload' => [
-                    'sequence' => 7,
-                    'update_id' => 'update-1',
-                    'update_name' => 'approve',
-                    'arguments' => $codec->envelope([true]),
-                ],
-            ],
-        ];
-
-        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
-
-        self::assertSame('complete_workflow', $result->commands[0]['type']);
-        self::assertSame(['satisfied' => true], $codec->decodeEnvelope($result->commands[0]['result']));
-    }
-
     public function testConditionTimeoutResumesFalseWithoutAdvancingAnOrdinaryTimer(): void
     {
         $codec = new AvroPayloadCodec();
@@ -947,602 +854,7 @@ final class ReplayerTest extends TestCase
         ]], $result->commands);
     }
 
-    public function testOpenConditionStateSurvivesFreshReplayersAndReopensAfterFalseExternalInput(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): bool {
-            return $context->waitCondition(
-                static fn (): bool => count($context->signals('vote')) >= 2,
-                key: 'two-votes',
-                timeout: 120,
-            );
-        };
-        $history = [[
-            'event_type' => 'ConditionWaitOpened',
-            'payload' => [
-                'sequence' => 3,
-                'condition_wait_id' => 'wait-votes-1',
-                'condition_key' => 'two-votes',
-                'timeout_seconds' => 120,
-            ],
-        ], [
-            'event_type' => 'SignalReceived',
-            'payload' => [
-                'workflow_sequence' => 3,
-                'signal_name' => 'vote',
-                'arguments' => $codec->envelope(['first']),
-            ],
-        ]];
-
-        $firstWorker = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
-        $restartedWorker = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
-
-        self::assertSame('open_condition_wait', $firstWorker->commands[0]['type']);
-        self::assertSame($firstWorker->commands, $restartedWorker->commands);
-    }
-
-    public function testEachConditionCallSendsOneStableOccurrenceId(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): array {
-            $first = $context->waitCondition(static fn (): bool => $context->signals('first') !== [], key: 'first', timeout: 60);
-            $second = $context->waitCondition(static fn (): bool => $context->signals('second') !== [], key: 'second', timeout: 60);
-
-            return [$first, $second];
-        };
-        $opened = ['event_type' => 'ConditionWaitOpened', 'payload' => [
-            'sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'first', 'timeout_seconds' => 60,
-            'condition_wait_occurrence_id' => 'php:condition-wait:0',
-        ]];
-        $falseWake = ['event_type' => 'SignalReceived', 'payload' => [
-            'workflow_sequence' => 1, 'signal_name' => 'other', 'arguments' => $codec->envelope([]),
-        ]];
-        $trueWake = ['event_type' => 'SignalReceived', 'payload' => [
-            'workflow_sequence' => 1, 'signal_name' => 'first', 'arguments' => $codec->envelope([]),
-        ]];
-
-        $initial = (new Replayer($codec))->replay($workflow, [], [], 'php-workers')->commands;
-        $reopened = (new Replayer($codec))->replay($workflow, [$opened, $falseWake], [], 'php-workers')->commands;
-        $next = (new Replayer($codec))->replay($workflow, [$opened, $trueWake, [
-            'event_type' => 'ConditionWaitSatisfied', 'payload' => ['sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'first'],
-        ]], [], 'php-workers')->commands;
-
-        self::assertSame('php:condition-wait:0', $initial[0]['condition_wait_occurrence_id']);
-        self::assertSame('php:condition-wait:0', $reopened[0]['condition_wait_occurrence_id'], 'a reopen keeps its occurrence');
-        self::assertSame('second', $next[0]['condition_key']);
-        self::assertSame('php:condition-wait:1', $next[0]['condition_wait_occurrence_id'], 'the next call is a new occurrence');
-    }
-
-    /**
-     * A false wake satisfies the Server's wait, so the worker reopens it. The
-     * reopen keeps the deadline of the first open (#269).
-     *
-     * @param list<array{string, string, array<string, mixed>}> $events
-     */
-    #[DataProvider('falseWakeDeadlines')]
-    public function testAReopenedConditionKeepsItsFirstOpeningDeadline(array $events, ?int $expectedTimeout, bool $completes): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): bool {
-            return $context->waitCondition(
-                static fn (): bool => $context->signals('approve') !== [],
-                key: 'approval',
-                timeout: '5 minutes',
-            );
-        };
-        $history = array_map(static fn (array $event): array => [
-            'event_type' => $event[0],
-            'recorded_at' => $event[1],
-            'payload' => isset($event[2]['arguments']) ? [...$event[2], 'arguments' => $codec->envelope($event[2]['arguments'])] : $event[2],
-        ], $events);
-
-        $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-
-        if ($completes) {
-            self::assertSame('complete_workflow', $commands[0]['type']);
-
-            return;
-        }
-        self::assertCount(1, $commands);
-        self::assertSame('open_condition_wait', $commands[0]['type']);
-        self::assertSame('approval', $commands[0]['condition_key']);
-        self::assertSame($expectedTimeout, $commands[0]['timeout_seconds']);
-    }
-
-    /** @return array<string, array{list<array{string, string, array<string, mixed>}>, ?int, bool}> */
-    public static function falseWakeDeadlines(): array
-    {
-        $opened = ['ConditionWaitOpened', '2026-11-04T02:36:05.295000+00:00', [
-            'sequence' => 4, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval', 'timeout_seconds' => 300,
-        ]];
-        $wrong = static fn (string $at): array => ['SignalReceived', $at, [
-            'workflow_sequence' => 4, 'signal_name' => 'reject', 'arguments' => ['another-proposal'],
-        ]];
-        $satisfied = ['ConditionWaitSatisfied', '2026-11-04T02:38:05.397000+00:00', [
-            'sequence' => 4, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval',
-        ]];
-        $reopened = static fn (int $timeout): array => ['ConditionWaitOpened', '2026-11-04T02:38:05.402000+00:00', [
-            'sequence' => 5, 'condition_wait_id' => 'wait-2', 'condition_key' => 'approval', 'timeout_seconds' => $timeout,
-        ]];
-
-        return [
-            // sample-app's run: a wrong decision 120.05 s in must leave 180 s, not reset to 300 s.
-            'first false wake' => [[$opened, $wrong('2026-11-04T02:38:05.345000+00:00')], 180, false],
-            // A later false wake still measures from the first open, whether the
-            // recorded reopen carried the full timeout (before #269) or the rest.
-            'second false wake after a full-timeout reopen' => [[
-                $opened, $wrong('2026-11-04T02:38:05.345000+00:00'), $satisfied, $reopened(300),
-                $wrong('2026-11-04T02:40:05.000000+00:00'),
-            ], 61, false],
-            'second false wake after a remaining-time reopen' => [[
-                $opened, $wrong('2026-11-04T02:38:05.345000+00:00'), $satisfied, $reopened(180),
-                $wrong('2026-11-04T02:40:05.000000+00:00'),
-            ], 61, false],
-            // The deadline passed before the Server fired the timer: the reopen times out at once.
-            'false wake after the deadline' => [[$opened, $wrong('2026-11-04T02:41:06.000000+00:00')], 0, false],
-            'a true wake after a remaining-time reopen completes' => [[
-                $opened, $wrong('2026-11-04T02:38:05.345000+00:00'), $satisfied, $reopened(180),
-                ['SignalReceived', '2026-11-04T02:39:00.000000+00:00', [
-                    'workflow_sequence' => 5, 'signal_name' => 'approve', 'arguments' => ['proposal-1'],
-                ]],
-            ], null, true],
-        ];
-    }
-
-    /**
-     * A wait that timed out is finished: a later wait with the same key and
-     * predicate is a separate call measured from its own open (#271 review).
-     *
-     * @param list<array<string, mixed>> $after
-     */
-    #[DataProvider('graceWaits')]
-    public function testAWaitAfterATimeoutIsSeparate(int $graceTimeout, array $after, string|int $expected): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context) use ($graceTimeout): string {
-            $approved = static fn (): bool => $context->signals('approve') !== [];
-            if ($context->waitCondition($approved, key: 'approval', timeout: 300)) {
-                return 'approved';
-            }
-
-            return $context->waitCondition($approved, key: 'approval', timeout: $graceTimeout) ? 'late' : 'expired';
-        };
-        $history = [
-            ['event_type' => 'ConditionWaitOpened', 'recorded_at' => '2026-11-04T02:00:00.000000+00:00',
-                'payload' => ['sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval', 'timeout_seconds' => 300]],
-            ['event_type' => 'TimerFired', 'recorded_at' => '2026-11-04T02:05:00.000000+00:00',
-                'payload' => ['sequence' => 1, 'timer_kind' => 'condition_timeout', 'condition_wait_id' => 'wait-1']],
-            ['event_type' => 'ConditionWaitTimedOut', 'recorded_at' => '2026-11-04T02:05:00.010000+00:00',
-                'payload' => ['sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval']],
-            ['event_type' => 'ConditionWaitOpened', 'recorded_at' => '2026-11-04T02:05:00.020000+00:00',
-                'payload' => ['sequence' => 2, 'condition_wait_id' => 'wait-2', 'condition_key' => 'approval', 'timeout_seconds' => $graceTimeout]],
-            ...array_map(static fn (array $event): array => [...$event, 'payload' => [...$event['payload'], 'arguments' => $codec->envelope([])]], $after),
-        ];
-
-        $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-
-        if (is_string($expected)) {
-            self::assertSame('complete_workflow', $commands[0]['type']);
-            self::assertSame($expected, $codec->decodeEnvelope($commands[0]['result']));
-        } else {
-            self::assertSame('open_condition_wait', $commands[0]['type']);
-            self::assertSame($expected, $commands[0]['timeout_seconds']);
-        }
-    }
-
-    /** @return array<string, array{int, list<array<string, mixed>>, string|int}> */
-    public static function graceWaits(): array
-    {
-        $signal = static fn (string $name): array => ['event_type' => 'SignalReceived', 'recorded_at' => '2026-11-04T02:05:29.020000+00:00',
-            'payload' => ['workflow_sequence' => 2, 'signal_name' => $name]];
-
-        return [
-            'approve during a 60 s grace wait' => [60, [$signal('approve')], 'late'],
-            'wrong signal 29 s into a 60 s grace wait' => [60, [$signal('reject')], 31],
-            'wrong signal 29 s into an equal 300 s grace wait' => [300, [$signal('reject')], 271],
-        ];
-    }
-
-    /** A repeated open of a still-open wait (#269 part 2) is the same wait, even with the remaining time. */
-    public function testARepeatedOpenOfAnOpenWaitIsTheSameWait(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static fn (WorkflowContext $context): bool => $context->waitCondition(
-            static fn (): bool => $context->signals('approve') !== [],
-            key: 'approval',
-            timeout: 300,
-        );
-        $history = [
-            ['event_type' => 'ConditionWaitOpened', 'recorded_at' => '2026-11-04T02:35:27.461000+00:00',
-                'payload' => ['sequence' => 6, 'condition_wait_id' => 'wait-6', 'condition_key' => 'approval', 'timeout_seconds' => 300]],
-            ['event_type' => 'ConditionWaitOpened', 'recorded_at' => '2026-11-04T02:35:27.486000+00:00',
-                'payload' => ['sequence' => 7, 'condition_wait_id' => 'wait-7', 'condition_key' => 'approval', 'timeout_seconds' => 300]],
-            ['event_type' => 'SignalReceived', 'recorded_at' => '2026-11-04T02:36:27.461000+00:00',
-                'payload' => ['workflow_sequence' => 7, 'signal_name' => 'reject', 'arguments' => $codec->envelope([])]],
-        ];
-        $reduced = $history;
-        $reduced[1]['payload']['timeout_seconds'] = 299;
-
-        foreach ([$history, $reduced] as $recorded) {
-            $commands = (new Replayer($codec))->replay($workflow, $recorded, [], 'php-workers')->commands;
-            self::assertSame('open_condition_wait', $commands[0]['type']);
-            self::assertSame(240, $commands[0]['timeout_seconds'], 'measured from the first open');
-        }
-    }
-
-    /** Grouped reopens keep the authored timeout until grouped reopen replay is qualified (#278). */
-    public function testAGroupedConditionReopensWithTheAuthoredTimeout(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static fn (WorkflowContext $context): array => $context->all([
-            $context->deferCondition(static fn (): bool => $context->signals('approve') !== [], 'approval', 300),
-            $context->deferTimer(1000),
-        ]);
-        $first = (new Replayer($codec))->replay($workflow, [], [], 'php-workers')->commands;
-        $path = $first[0]['parallel_group_path'];
-        $timerPath = $first[1]['parallel_group_path'];
-        $history = [
-            ['event_type' => 'ConditionWaitOpened', 'recorded_at' => '2026-11-04T02:00:00.000000+00:00', 'payload' => [
-                'sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval',
-                'condition_definition_fingerprint' => $first[0]['condition_definition_fingerprint'], 'timeout_seconds' => 300,
-                ...$path[array_key_last($path)], 'parallel_group_path' => $path,
-            ]],
-            ['event_type' => 'TimerScheduled', 'recorded_at' => '2026-11-04T02:00:00.001000+00:00', 'payload' => [
-                'sequence' => 2, 'delay_seconds' => 1000, 'timer_id' => 'timer-2', ...$timerPath[array_key_last($timerPath)], 'parallel_group_path' => $timerPath,
-            ]],
-            ['event_type' => 'SignalReceived', 'recorded_at' => '2026-11-04T02:00:20.000000+00:00', 'payload' => [
-                'workflow_sequence' => 1, 'signal_name' => 'reject', 'arguments' => $codec->envelope([]),
-            ]],
-        ];
-
-        $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-
-        self::assertSame('open_condition_wait', $commands[0]['type']);
-        self::assertSame(300, $commands[0]['timeout_seconds']);
-    }
-
-    public function testAGroupedReplacementWaitRetainsItsSlotAndConsumesItsPhysicalSequence(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): array {
-            $context->all([
-                $context->deferCondition(static fn (): bool => $context->signals('approve') !== [], 'approval', 300),
-                $context->deferTimer(5),
-            ]);
-
-            return $context->all([$context->deferTimer(10), $context->deferTimer(20)]);
-        };
-        [$condition, $timer] = (new Replayer($codec))->replay($workflow, [], [], 'php-workers')->commands;
-        unset($condition['type'], $timer['type']);
-        $event = static fn (string $type, int $second, array $payload): array => [
-            'event_type' => $type,
-            'recorded_at' => sprintf('2026-11-22T12:00:%02dZ', $second),
-            'payload' => $payload,
-        ];
-        $original = [...$condition, 'condition_wait_id' => 'condition-1', 'sequence' => 1];
-        $replacement = [...$condition, 'condition_wait_id' => 'condition-3', 'sequence' => 3];
-        $sibling = [...$timer, 'timer_id' => 'timer-2', 'sequence' => 2];
-        $history = [
-            $event('ConditionWaitOpened', 0, $original),
-            $event('TimerScheduled', 0, $sibling),
-            $event('ConditionWaitSatisfied', 1, $original),
-            $event('ConditionWaitOpened', 1, $replacement),
-        ];
-
-        $pending = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-        self::assertSame(['open_condition_wait'], array_column($pending, 'type'));
-        self::assertSame($condition['condition_wait_occurrence_id'], $pending[0]['condition_wait_occurrence_id']);
-        self::assertSame($condition['parallel_group_path'], $pending[0]['parallel_group_path']);
-
-        $history[] = $event('TimerFired', 5, $sibling);
-        $history[] = $event('ConditionWaitSatisfied', 6, $replacement);
-        $next = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-        self::assertSame(['start_timer', 'start_timer'], array_column($next, 'type'));
-        self::assertSame([4, 4], array_column($next, 'parallel_group_base_sequence'));
-    }
-
-    /** Two keyless members of one group are separate waits, never a reopen (#271 review). */
-    public function testKeylessGroupMembersAreNotLinkedAsReopens(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): array {
-            $approved = static fn (): bool => $context->signals('approve') !== [];
-
-            return $context->all([
-                $context->deferCondition($approved, null, 3600),
-                $context->deferCondition($approved, null, 900),
-            ]);
-        };
-        $first = (new Replayer($codec))->replay($workflow, [], [], 'php-workers')->commands;
-        $history = [];
-        foreach ($first as $index => $command) {
-            $path = $command['parallel_group_path'];
-            $history[] = ['event_type' => 'ConditionWaitOpened', 'recorded_at' => '2026-11-04T02:00:00.00'.$index.'000+00:00', 'payload' => [
-                'sequence' => $index + 1, 'condition_wait_id' => 'wait-'.($index + 1),
-                'condition_definition_fingerprint' => $command['condition_definition_fingerprint'],
-                'timeout_seconds' => $command['timeout_seconds'], ...$path[array_key_last($path)], 'parallel_group_path' => $path,
-            ]];
-        }
-        $history[] = ['event_type' => 'SignalReceived', 'recorded_at' => '2026-11-04T02:01:00.000000+00:00', 'payload' => [
-            'workflow_sequence' => 1, 'signal_name' => 'approve', 'arguments' => $codec->envelope([]),
-        ]];
-
-        $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-
-        self::assertSame('complete_workflow', $commands[0]['type']);
-        self::assertSame([true, true], $codec->decodeEnvelope($commands[0]['result']));
-    }
-
-    public function testAnEventTimeWithoutAnOffsetIsIgnored(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static fn (WorkflowContext $context): bool => $context->waitCondition(
-            static fn (): bool => $context->signals('approve') !== [],
-            key: 'approval',
-            timeout: 300,
-        );
-        foreach (['now', '2026-11-04 02:36:05', '2026-11-04T02:36:05'] as $time) {
-            $history = [
-                ['event_type' => 'ConditionWaitOpened', 'recorded_at' => $time,
-                    'payload' => ['sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval', 'timeout_seconds' => 300]],
-                ['event_type' => 'SignalReceived', 'recorded_at' => '2026-11-04T02:38:05.000000+00:00',
-                    'payload' => ['workflow_sequence' => 1, 'signal_name' => 'reject', 'arguments' => $codec->envelope([])]],
-            ];
-            $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-            self::assertSame(300, $commands[0]['timeout_seconds'], "{$time} is not a recorded time");
-        }
-    }
-
-    /**
-     * A repeated open leaves an orphan whose timer still fires. The orphan was
-     * open when the repeat opened, so it is the same wait (#283).
-     *
-     * @param list<array<string, mixed>> $tail
-     */
-    #[DataProvider('orphanedRepeatedOpens')]
-    public function testAnOrphanedRepeatedOpenStaysTheSameWaitAfterItsTimerFires(int $reopenTimeout, array $tail, string $expected, ?int $timeout): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static fn (WorkflowContext $context): string => $context->waitCondition(
-            static fn (): bool => $context->signals('decision') !== [] && $context->signals('decision')[0][0] === 'proposal-1',
-            key: 'decision-1',
-            timeout: '5 minutes',
-        ) ? 'decided' : 'expired';
-        $open = static fn (int $sequence, int $timeout, string $at): array => ['event_type' => 'ConditionWaitOpened', 'recorded_at' => $at,
-            'payload' => ['sequence' => $sequence, 'condition_wait_id' => 'wait-'.$sequence, 'condition_key' => 'decision-1', 'timeout_seconds' => $timeout]];
-        $history = [
-            $open(3, 300, '2026-11-04T04:07:36.890000+00:00'),
-            $open(4, 300, '2026-11-04T04:07:36.908000+00:00'),
-            ['event_type' => 'SignalReceived', 'recorded_at' => '2026-11-04T04:09:36.979000+00:00',
-                'payload' => ['workflow_sequence' => 4, 'signal_name' => 'decision', 'arguments' => $codec->envelope(['proposal-0'])]],
-            ['event_type' => 'ConditionWaitSatisfied', 'recorded_at' => '2026-11-04T04:09:37.008000+00:00',
-                'payload' => ['sequence' => 4, 'condition_wait_id' => 'wait-4', 'condition_key' => 'decision-1']],
-            $open(5, $reopenTimeout, '2026-11-04T04:09:37.010000+00:00'),
-            ['event_type' => 'ConditionWaitTimedOut', 'recorded_at' => '2026-11-04T04:12:36.956000+00:00',
-                'payload' => ['sequence' => 3, 'condition_wait_id' => 'wait-3', 'condition_key' => 'decision-1']],
-            ...$tail,
-        ];
-
-        $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-
-        if ($timeout !== null) {
-            self::assertSame('open_condition_wait', $commands[0]['type']);
-            self::assertSame($timeout, $commands[0]['timeout_seconds']);
-        } else {
-            self::assertSame('complete_workflow', $commands[0]['type']);
-            self::assertSame($expected, $codec->decodeEnvelope($commands[0]['result']));
-        }
-    }
-
-    /** @return array<string, array{int, list<array<string, mixed>>, string, ?int}> */
-    public static function orphanedRepeatedOpens(): array
-    {
-        $reopenTimedOut = ['event_type' => 'ConditionWaitTimedOut', 'recorded_at' => '2026-11-04T04:12:37.216000+00:00',
-            'payload' => ['sequence' => 5, 'condition_wait_id' => 'wait-5', 'condition_key' => 'decision-1']];
-
-        return [
-            // The issue's 3.9.1-shaped history: the orphan times out, the reopen is still open; 0 s are left.
-            'reopen recorded at 300 s by 3.9.1, orphan timed out' => [300, [], '', 0],
-            'reopen recorded at 180 s by 3.9.2, orphan timed out' => [180, [], '', 0],
-            'the reopen times out too' => [180, [$reopenTimedOut], 'expired', null],
-        ];
-    }
-
-    public function testAReopenLongerThanTheAuthoredTimeoutIsNotTheSameWait(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static fn (WorkflowContext $context): bool => $context->waitCondition(
-            static fn (): bool => $context->signals('approve') !== [],
-            key: 'approval',
-            timeout: 300,
-        );
-        $history = [
-            ['event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => 4, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval', 'timeout_seconds' => 300]],
-            ['event_type' => 'ConditionWaitSatisfied', 'payload' => ['sequence' => 4, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval']],
-            ['event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => 5, 'condition_wait_id' => 'wait-2', 'condition_key' => 'approval', 'timeout_seconds' => 301]],
-        ];
-
-        $this->expectException(NonDeterministicWorkflow::class);
-
-        (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
-    }
-
-    /** A recorded occurrence id must belong to the replaying call (#281). */
-    #[DataProvider('recordedOccurrences')]
-    public function testARecordedOccurrenceIdMustMatchTheReplayingCall(?string $recorded, ?string $reason): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static fn (WorkflowContext $context): bool => $context->waitCondition(
-            static fn (): bool => $context->signals('approve') !== [],
-            key: 'approval',
-            timeout: 300,
-        );
-        $history = [
-            ['event_type' => 'ConditionWaitOpened', 'payload' => array_filter([
-                'sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval', 'timeout_seconds' => 300,
-                'condition_wait_occurrence_id' => $recorded,
-            ], static fn (mixed $value): bool => $value !== null)],
-            ['event_type' => 'SignalReceived', 'payload' => ['workflow_sequence' => 1, 'signal_name' => 'approve', 'arguments' => $codec->envelope([])]],
-        ];
-
-        try {
-            $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-            self::assertNull($reason, 'expected a refusal');
-            self::assertSame('complete_workflow', $commands[0]['type']);
-        } catch (NonDeterministicWorkflow $exception) {
-            self::assertSame($reason, $exception->reason);
-        }
-    }
-
-    /** @return array<string, array{?string, ?string}> */
-    public static function recordedOccurrences(): array
-    {
-        return [
-            'the same call' => ['php:condition-wait:0', null],
-            'another call' => ['php:condition-wait:1', 'condition_wait_occurrence_mismatch'],
-            'written before occurrence ids' => [null, null],
-            'another writer' => ['original-occurrence', null],
-        ];
-    }
-
-    /**
-     * A run that crosses the upgrade: the first open was written before #274
-     * without an id, and a later open carries one. The logical wait keeps the
-     * first open's missing id, so replay keeps waiting as before (#286 review).
-     */
-    public function testAnOpenWithoutAnIdDoesNotTakeALaterOpensId(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): array {
-            $approvals = static fn (int $needed): \Closure => static fn (): bool => count($context->signals('approve')) >= $needed;
-
-            return [
-                $context->waitCondition($approvals(1), key: 'approval', timeout: 300),
-                $context->waitCondition($approvals(2), key: 'approval', timeout: 300),
-            ];
-        };
-        $fingerprint = (new Replayer($codec))->replay($workflow, [], [], 'php-workers')->commands[0]['condition_definition_fingerprint'];
-        $open = static fn (int $sequence, ?string $occurrence): array => ['event_type' => 'ConditionWaitOpened', 'payload' => array_filter([
-            'sequence' => $sequence, 'condition_wait_id' => 'wait-'.$sequence, 'condition_key' => 'approval', 'timeout_seconds' => 300,
-            'condition_definition_fingerprint' => $fingerprint, 'condition_wait_occurrence_id' => $occurrence,
-        ], static fn (mixed $value): bool => $value !== null)];
-        $history = [
-            $open(1, null),
-            ['event_type' => 'SignalReceived', 'payload' => ['workflow_sequence' => 1, 'signal_name' => 'approve', 'arguments' => $codec->envelope([])]],
-            ['event_type' => 'ConditionWaitSatisfied', 'payload' => ['sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval']],
-            $open(2, 'php:condition-wait:1'),
-        ];
-
-        $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-
-        self::assertSame('open_condition_wait', $commands[0]['type'], 'replay keeps waiting instead of refusing the first call');
-    }
-
-    /** Two physical opens recorded for different calls are never one reopened wait (#281). */
-    public function testOpensOfDifferentOccurrencesAreNotLinked(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): array {
-            $approvals = static fn (int $needed): \Closure => static fn (): bool => count($context->signals('approve')) >= $needed;
-
-            return [
-                $context->waitCondition($approvals(1), key: 'approval', timeout: 300),
-                $context->waitCondition($approvals(2), key: 'approval', timeout: 300),
-            ];
-        };
-        $open = static fn (int $sequence, string $occurrence): array => ['event_type' => 'ConditionWaitOpened', 'payload' => [
-            'sequence' => $sequence, 'condition_wait_id' => 'wait-'.$sequence, 'condition_key' => 'approval',
-            'timeout_seconds' => 300, 'condition_wait_occurrence_id' => $occurrence,
-        ]];
-        $first = (new Replayer($codec))->replay($workflow, [], [], 'php-workers')->commands;
-        $fingerprint = $first[0]['condition_definition_fingerprint'];
-        $history = array_map(static function (array $event) use ($fingerprint): array {
-            if ($event['event_type'] === 'ConditionWaitOpened') {
-                $event['payload']['condition_definition_fingerprint'] = $fingerprint;
-            }
-
-            return $event;
-        }, [
-            $open(1, 'php:condition-wait:0'),
-            ['event_type' => 'SignalReceived', 'payload' => ['workflow_sequence' => 1, 'signal_name' => 'approve', 'arguments' => $codec->envelope([])]],
-            ['event_type' => 'ConditionWaitSatisfied', 'payload' => ['sequence' => 1, 'condition_wait_id' => 'wait-1', 'condition_key' => 'approval']],
-            $open(2, 'php:condition-wait:1'),
-            ['event_type' => 'ConditionWaitTimedOut', 'payload' => ['sequence' => 2, 'condition_wait_id' => 'wait-2', 'condition_key' => 'approval']],
-        ]);
-
-        $commands = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
-
-        self::assertSame('complete_workflow', $commands[0]['type']);
-        self::assertSame([true, false], $codec->decodeEnvelope($commands[0]['result']), 'the second call times out on its own open');
-    }
-
-    public function testRepeatedPhysicalOpensReplayAsOneLogicalCondition(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): mixed {
-            return $context->waitCondition(
-                static fn (): bool => count($context->signals('vote')) >= 2,
-                key: 'two-votes',
-            );
-        };
-        $history = [
-            [
-                'event_type' => 'ConditionWaitOpened',
-                'payload' => [
-                    'sequence' => 3,
-                    'condition_wait_id' => 'wait-votes-1',
-                    'condition_key' => 'two-votes',
-                ],
-            ],
-            [
-                'event_type' => 'SignalReceived',
-                'payload' => [
-                    'workflow_sequence' => 3,
-                    'signal_name' => 'vote',
-                    'arguments' => $codec->envelope(['first']),
-                ],
-            ],
-            [
-                'event_type' => 'ConditionWaitSatisfied',
-                'payload' => [
-                    'sequence' => 3,
-                    'condition_wait_id' => 'wait-votes-1',
-                    'condition_key' => 'two-votes',
-                ],
-            ],
-            [
-                'event_type' => 'ConditionWaitOpened',
-                'payload' => [
-                    'sequence' => 5,
-                    'condition_wait_id' => 'wait-votes-2',
-                    'condition_key' => 'two-votes',
-                ],
-            ],
-            [
-                'event_type' => 'SignalReceived',
-                'payload' => [
-                    'workflow_sequence' => 5,
-                    'signal_name' => 'vote',
-                    'arguments' => $codec->envelope(['second']),
-                ],
-            ],
-            [
-                'event_type' => 'ConditionWaitSatisfied',
-                'payload' => [
-                    'sequence' => 5,
-                    'condition_wait_id' => 'wait-votes-2',
-                    'condition_key' => 'two-votes',
-                ],
-            ],
-        ];
-
-        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
-
-        self::assertSame('complete_workflow', $result->commands[0]['type']);
-        self::assertTrue($codec->decodeEnvelope($result->commands[0]['result']));
-    }
-
-    public function testReplayRejectsChangedConditionIdentityPredicateAndTimeout(): void
+    public function testReplayRejectsChangedConditionIdentityAndPredicate(): void
     {
         $codec = new AvroPayloadCodec();
         $workflow = static function (WorkflowContext $context): mixed {
@@ -1552,10 +864,9 @@ final class ReplayerTest extends TestCase
         $fingerprint = $initial->commands[0]['condition_definition_fingerprint'];
 
         foreach ([
-            ['recorded', $fingerprint, 20],
-            ['current', 'sha256:'.str_repeat('0', 64), 20],
-            ['current', $fingerprint, 19],
-        ] as [$recordedKey, $recordedFingerprint, $recordedTimeout]) {
+            ['recorded', $fingerprint],
+            ['current', 'sha256:'.str_repeat('0', 64)],
+        ] as [$recordedKey, $recordedFingerprint]) {
             try {
                 (new Replayer($codec))->replay($workflow, [[
                     'event_type' => 'ConditionWaitOpened',
@@ -1564,7 +875,7 @@ final class ReplayerTest extends TestCase
                         'condition_wait_id' => 'wait-mismatch',
                         'condition_key' => $recordedKey,
                         'condition_definition_fingerprint' => $recordedFingerprint,
-                        'timeout_seconds' => $recordedTimeout,
+                        'timeout_seconds' => 20,
                     ],
                 ]], [], 'php-workers');
                 self::fail('Changed condition wait definitions must fail replay.');
@@ -1751,7 +1062,7 @@ final class ReplayerTest extends TestCase
             ],
         ], [], 'php-workers');
 
-        self::assertSame(['open_condition_wait'], array_column($stillWaiting->commands, 'type'));
+        self::assertSame([], $stillWaiting->commands);
 
         $history = [
             ...$openingHistory,
@@ -1761,9 +1072,10 @@ final class ReplayerTest extends TestCase
                 'payload' => $inputPayload,
             ],
         ];
-        $awaitingMarker = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
+        $decided = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
 
-        self::assertSame([], $awaitingMarker->commands);
+        self::assertSame(['type' => 'resolve_condition_wait', 'sequence' => 1], $decided->commands[0]);
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($decided->commands, 'type'), 'It goes on in the same task.');
 
         $satisfied = [
             'sequence' => 1,
@@ -2593,7 +1905,6 @@ final class ReplayerTest extends TestCase
             ];
         };
         $replayer = new Replayer($codec);
-        $replayer->useParallelGroupPolicies(['settle']);
         [$first, $second, $third] = $replayer->replay($workflow, [], [], 'php-workers')->commands;
         foreach ([$first, $second, $third] as $command) {
             self::assertSame('settle', $command['parallel_group_policy']);
@@ -2613,7 +1924,6 @@ final class ReplayerTest extends TestCase
 
         $history[] = self::parallelEvent('ActivityCompleted', 1, 'first', $first['parallel_group_path'], $codec->envelope(null));
         $cold = new Replayer($codec);
-        $cold->useParallelGroupPolicies(['settle']);
         $result = $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame([[true, null], [false, 'second failed'], [true, null]],
@@ -2642,7 +1952,6 @@ final class ReplayerTest extends TestCase
             return 'unexpected';
         };
         $replayer = new Replayer($codec);
-        $replayer->useParallelGroupPolicies(['cancel_remaining']);
         [$abandoned, $failing, $timer] = $replayer->replay($workflow, [], [], 'php-workers')->commands;
         $failure = self::parallelEvent('ActivityFailed', 2, 'failing', $failing['parallel_group_path']);
         $failure['payload']['message'] = 'original failure';
@@ -2673,7 +1982,6 @@ final class ReplayerTest extends TestCase
         $late['payload']['message'] = 'late failure';
         $history[] = $late;
         $cold = new Replayer($codec);
-        $cold->useParallelGroupPolicies(['cancel_remaining']);
         $result = $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame('original failure', $codec->decodeEnvelope($result->commands[0]['result']));
@@ -2682,18 +1990,6 @@ final class ReplayerTest extends TestCase
         $this->expectException(NonDeterministicWorkflow::class);
         $this->expectExceptionMessage('does not identify its first member failure');
         $cold->replay($workflow, self::withHistoryOrdinals($history), [], 'php-workers');
-    }
-
-    public function testParallelExplicitPolicyCannotAuthorWithoutRegistration(): void
-    {
-        $replayer = new Replayer(new AvroPayloadCodec());
-        $workflow = static fn (WorkflowContext $context): array => $context->all([
-            $context->deferTimer(5),
-        ], failurePolicy: 'settle');
-
-        $this->expectException(\DurableWorkflow\Worker\WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('settle requires a qualified worker registration');
-        $replayer->replay($workflow, [], [], 'php-workers');
     }
 
     /** @param list<array<string, mixed>> $history

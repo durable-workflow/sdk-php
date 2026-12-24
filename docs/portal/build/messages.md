@@ -49,10 +49,8 @@ Signals are appropriate when the caller only needs acknowledgement that the runt
 To start a workflow and signal it atomically, `$client->signalWithStart($type,
 $workflowId, $taskQueue, $signalName, $signalArguments, $input)` starts the
 workflow or reuses its open run and records the signal in one Server
-transaction, so the run cannot close between a separate start and signal. It
-needs native Server 3.15.0 or later, which advertises `signal_with_start`; on
-an older Server it throws `ServerCapabilityUnavailable` before sending
-anything. A refusal throws `SignalWithStartFailed` with the Server's reason.
+transaction, so the run cannot close between a separate start and signal. A
+refusal throws `SignalWithStartFailed` with the Server's reason.
 
 ## Signal another workflow from workflow code
 
@@ -96,11 +94,6 @@ Changing the target, run, signal name or arguments of a recorded signal fails
 replay with `NonDeterministicWorkflow` reason `external_signal_mismatch`. The
 call cannot run inside `all()`, `parallel()` or `select()` groups and is not a
 cancellation-scope member.
-
-This needs a runtime that advertises `signal_external_workflow`: native Server
-3.15.0 or later. PHP Server 2.x does not. Without it, the worker abandons the
-task with `signal_external_workflow_unavailable` before it submits anything, so
-nothing is signalled.
 
 Use [inbound Message Streams](/build/message-streams/) instead when one workflow
 instance needs repeated ordered input with stable message identities and a
@@ -151,13 +144,11 @@ $result = $handle->update(
 
 Reuse a stable request ID when a caller may retry the same update after losing its response. Use `waitFor: 'accepted'` when another process will observe completion later.
 
-A request ID names one command. On a Server that advertises `command_request_keys` (native 3.9.1 and later), retrying a signal or update with the same request ID and the same input returns the original receipt, and reusing it with a different name, arguments or run target throws `SignalFailed` or `UpdateFailed` whose `isRequestIdConflict()` is true. `conflict()` names what differs and `retainedCommandId()` the original command. Nothing is written, and the SDK doesn't resend it. Use a new request ID for new input.
+A request ID names one command. Retrying a signal or update with the same request ID and the same input returns the original receipt, and reusing it with a different name, arguments or run target throws `SignalFailed` or `UpdateFailed` whose `isRequestIdConflict()` is true. `conflict()` names what differs and `retainedCommandId()` the original command. Nothing is written, and the SDK doesn't resend it. Use a new request ID for new input.
 
 If a `waitFor: 'completed'` wait ends before the update finishes, `update()` throws `UpdateStillPending` instead of returning a value. Call `update()` again with `$pending->requestId` to keep waiting. The Server returns the same update and doesn't apply it twice.
 
 Use `Client::updateOutcome($workflowId, $pending->updateId)` to read the same update without another admission. This typed read defaults to `waitFor: 'completed'`: it throws `UpdateStillPending` while work is pending, then returns the result, including a completed `null`. If the Server is away for a moment, it asks again until `waitTimeoutSeconds` is over, or for 5 minutes without that setting.
-
-This read requires the `update_outcome_reads` capability (native Server 3.6 and later). Without it, the SDK throws `LogicException` and does not resubmit the update.
 
 A pending read preserves the stable update ID. The producer may omit the original request key on this GET path; `$pending->requestId` is then an empty string for an unknown key. Continue with `updateOutcome()` and that update ID. Never submit another update using an empty, inferred or internal hashed key.
 

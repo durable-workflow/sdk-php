@@ -152,21 +152,13 @@ cooperative cleanup scenarios fail: Native refuses local activity commands in
 cooperative cleanup (`cancellation_cleanup_command_not_available`,
 durable-workflow/server#1821).
 
-The same dispatch also runs `Connected Native scope cancellation`, which
-qualifies workflow-requested scope cancellation (#705) on the immutable
-published Native images rather than a source overlay. It starts
-`ghcr.io/durable-workflow/server@sha256:fed9099a…` (3.58.0, which advertises
-`cancellation_scopes` v1) and `ghcr.io/durable-workflow/server@sha256:50e353f1…`
-(3.57.0), each alone on loopback with SQLite, checks each one's reported
-version and scope capability, and runs `NativeCancellationScopeTest` through
-the same pinned PHP runner with `DURABLE_WORKFLOW_SCOPES_URL` and
-`DURABLE_WORKFLOW_PRE_SCOPES_URL`. On 3.58.0 the workflow authors the real
+The same dispatch also runs `Connected Native scope cancellation` (#705). It starts the
+published Server alone on loopback with SQLite and runs `NativeCancellationScopeTest` through
+the same pinned PHP runner with `DURABLE_WORKFLOW_SCOPES_URL`. The workflow authors the real
 `request_scope_cancellation` command for each child policy (`try_cancel`,
 `wait_cancellation_completed`, `abandon`), and the scope's timer, activity and
-child stop before delivery while the parent continues. On 3.57.0 the Worker
-refuses the scope before anything is recorded. All four cases must run: a skip
-fails the job. The JUnit results and the scenario log are retained, and both
-containers are removed. The earlier testing-only `native-scope-request.php`
+child stop before delivery while the parent continues. All four cases must run: a skip
+fails the job. The JUnit results and the scenario log are retained. The earlier testing-only `native-scope-request.php`
 stand-in, which admitted a request through the Laravel overlay before Server
 had a per-scope request command, is gone, along with the boundary cases that
 depended on it.
@@ -193,9 +185,7 @@ against `ghcr.io/durable-workflow/server@sha256:84fb7f55…` (3.67.0, whose
 `selection_member_pairs` lists child/timer, group/timer and timer/condition,
 and whose `cancellation_scopes` lists `abandon` among the activity policies)
 with `DURABLE_WORKFLOW_SELECTION_PAIRS_URL` and
-`DURABLE_WORKFLOW_SCOPED_ABANDON_URL`. The two receipt-ordered condition cases
-need a 3.67.0 Server started with `DW_ORDERED_CONDITION_WAIT_AUTHORING=1`, named
-by `DURABLE_WORKFLOW_ORDERED_SELECTION_PAIRS_URL`. The refusal cases need a
+`DURABLE_WORKFLOW_SCOPED_ABANDON_URL`. The refusal cases need a
 Server without the pairs and without scoped `abandon` (3.65.0), named by
 `DURABLE_WORKFLOW_PRE_SELECTION_PAIRS_URL` and
 `DURABLE_WORKFLOW_PRE_SCOPED_ABANDON_URL`. The connected job does not run them
@@ -413,55 +403,6 @@ result and carried workflow poll.
 
 See server#1181 for the throughput benchmark.
 
-
-## The default continuation option across Server and SDK versions
-
-`tests/smoke/activity-continuation-default.php` drives a managed Worker over
-real HTTP and reports which completion path it took: requests that asked for a
-tail, continuation history reads, version 1 and version 2 continuation
-requests, and ordinary activity completions. It uses only APIs that released
-SDKs share, so the same file drives the source checkout and a published SDK
-installed with Composer (server#1435).
-
-Point it at a disposable native Server. Run it once against a release that
-advertises the `v2` member and once against one that advertises only version
-1. Set `CONTINUATION_OPTION` to `omitted`, `true` or `false`:
-
-```sh
-export DURABLE_WORKFLOW_SERVER_URL=http://127.0.0.1:8080
-export DURABLE_WORKFLOW_AUTH_TOKEN=test-token
-CONTINUATION_OPTION=omitted php tests/smoke/activity-continuation-default.php \
-  vendor/autoload.php start /tmp/default.json
-php tests/smoke/activity-continuation-default.php vendor/autoload.php replay /tmp/default.json
-```
-
-`start` runs five-step workflows to completion. With `STOP_AFTER_ACTIVITIES`
-set, the Worker shuts down after that many activities and leaves the runs in
-flight. A later `work` phase with the same state file, task queue and another
-SDK or Server version finishes them. `replay` replays every prefix of each run
-that ends in an activity result with the loading SDK's `Replayer` and checks the
-command the Server recorded next and the run's result.
-
-# Condition-wait resolution clock
-
-`ConditionWaitResolutionClockTest.php` runs managed PHP workers against a
-disposable Native Server that carries the v1 resolution clock
-(server#1424, .github#525). Start it with `DW_ORDERED_CONDITION_WAIT_AUTHORING=1`
-so the ordered-update case runs, then:
-
-```sh
-export DURABLE_WORKFLOW_CONDITION_CLOCK_QUALIFICATION=1
-export DURABLE_WORKFLOW_RUNTIME_URL=http://127.0.0.1:8080
-export DURABLE_WORKFLOW_AUTH_TOKEN=test-token
-vendor/bin/phpunit tests/Integration/ConditionWaitResolutionClockTest.php
-```
-
-The cases cover the registered capability and authored policy, a signal
-confirmation read on the first execution by a replacement worker, a cold
-replacement and an offline replay of the exported history reading the same
-instant, the Server refusing `complete_workflow` without the confirmation, an
-unconfirmed `fail_workflow` from a throwing predicate, and an ordered update
-resolution. Each case uses its own task queue and reaps its forked workers.
 # PHP and Rust typed activity failures
 
 Run the two fixtures in `polyglot-activity-failure` against the same disposable
@@ -632,3 +573,10 @@ Set `DURABLE_WORKFLOW_TIMEOUT_CLEANUP_EXPORTS` to a directory to keep each run's
 history export and the workflow worker's claims. The `native-history-budget-*`
 and `native-child-timeout-cleanup-durations` replay fixtures were cut from them.
 The dispatch-only `Connected Native 3.70.1 parity` CI job runs the same cases.
+
+# Payload protection
+
+`UnprotectedStepTest.php` and `ProtectedResultTest.php` run a worker and a client with a key ring against the Server in
+`DURABLE_WORKFLOW_SCOPES_URL`. They check that a step that protection doesn't cover ends the run at once, that the reason
+for cancelling a scope and a side effect before a scope don't leave the worker as plain text, and that the results of
+queries, updates and workflows are read from their encrypted envelopes.

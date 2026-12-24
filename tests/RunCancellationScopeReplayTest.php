@@ -27,8 +27,7 @@ final class RunCancellationScopeReplayTest extends TestCase
         $codec = new AvroPayloadCodec();
         $result = (new Replayer($codec))->replay($handler, $history, [], 'php-workers', $fixture['task'],
             localActivityExecutor: static fn () => throw new \LogicException('Recorded or prepared cleanup cannot execute inline.'),
-            prepareLocalActivities: true, allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+            prepareLocalActivities: true);
         $root = array_values(array_filter($fixture['history'], static fn (array $event): bool =>
             $event['event_type'] === 'CooperativeCancellationRequested'))[0]['payload']['cancellation'];
         if (in_array($prefix, ['requested', 'prepared'], true)) {
@@ -64,8 +63,7 @@ final class RunCancellationScopeReplayTest extends TestCase
         $replacement = $fixture['task'] + ['lease_owner' => 'replacement', 'workflow_task_attempt' => 19];
         $again = (new Replayer($codec))->replay($handler, $history, [], 'php-workers', $replacement,
             localActivityExecutor: static fn () => throw new \LogicException('Replay cannot execute inline.'),
-            prepareLocalActivities: true, allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+            prepareLocalActivities: true);
         self::assertEquals($expected->commands, $again->commands);
         self::assertEquals($expected->cancellationDelivery, $again->cancellationDelivery);
         self::assertEquals($expected->cancellationScopeDelivery, $again->cancellationScopeDelivery);
@@ -107,9 +105,7 @@ final class RunCancellationScopeReplayTest extends TestCase
         $this->expectException(NonDeterministicWorkflow::class);
         try {
             (new Replayer(new AvroPayloadCodec()))->replay($handler, $history, [], 'php-workers', $fixture['task'],
-                localActivityExecutor: static fn () => null, prepareLocalActivities: true,
-                allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true,
-                prepareCancellationScopeDelivery: true);
+                localActivityExecutor: static fn () => null, prepareLocalActivities: true);
         } finally { self::assertFalse($cleaned); }
     }
 
@@ -132,9 +128,7 @@ final class RunCancellationScopeReplayTest extends TestCase
         $this->expectExceptionMessage('Committed root cancellation cannot replace a scoped operation.');
         try {
             (new Replayer(new AvroPayloadCodec()))->replay(self::handler($seen), $history, [], 'php-workers', $fixture['task'],
-                localActivityExecutor: static fn () => null, prepareLocalActivities: true,
-                allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true,
-                prepareCancellationScopeDelivery: true);
+                localActivityExecutor: static fn () => null, prepareLocalActivities: true);
         } finally { self::assertSame([], $seen); }
     }
 
@@ -149,29 +143,13 @@ final class RunCancellationScopeReplayTest extends TestCase
             $leaf = $context->cancellationScope(static fn () => $context->deferTimer(10));
             if ($mode === 'all') { $context->all([$leaf, $context->deferTimer(10)]); }
             else { $context->select(['scoped' => $leaf, 'root' => $context->deferTimer(10)]); }
-        }, $history, [], 'php-workers', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true,
-            prepareCancellationScopeDelivery: true);
+        }, $history, [], 'php-workers', $fixture['task']);
     }
 
     public static function deferredGroups(): iterable
     {
         yield 'parallel' => ['all'];
         yield 'selection' => ['select'];
-    }
-
-    public function testOrdinaryWorkerCannotOpenAScopeAfterRunCancellationWithoutTheSourceOptIn(): void
-    {
-        $fixture = self::fixture();
-        $history = array_values(array_filter($fixture['history'], static fn (array $event): bool =>
-            in_array($event['event_type'], ['StartAccepted', 'WorkflowStarted', 'CooperativeCancellationRequested'], true)));
-        $entered = false;
-        $this->expectException(WorkflowClaimAborted::class);
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context) =>
-                $context->cancellationScope(static function () use (&$entered): void { $entered = true; }),
-                $history, [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true);
-        } finally { self::assertFalse($entered); }
     }
 
     private static function handler(array &$seen): callable

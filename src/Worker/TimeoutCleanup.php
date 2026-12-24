@@ -22,13 +22,17 @@ use Throwable;
  * is reported as an ordinary failure, which the Server records as failed
  * cleanup. The marker never starts cleanup; the Server accepts it only while
  * the run's own engine timeout request is active.
+ *
+ * A run that was asked to cancel has the same marker with the value
+ * `cancellation` (durable-workflow/server#2195).
  */
 final class TimeoutCleanup
 {
     public const CAPABILITY = 'timeout_cleanup';
     public const INTERRUPTION = 'timeout_cleanup';
+    private const CANCELLATION = 'cancellation';
 
-    /** @var \WeakMap<WorkflowTimeoutCleanupRequested, true>|null Interruptions the runtime raised into workflow code. */
+    /** @var \WeakMap<WorkflowCancelled, true>|null Interruptions the runtime raised into workflow code. */
     private static ?\WeakMap $delivered = null;
 
     /** @return array{supported: true, minimum_protocol_version: string, version: 1} */
@@ -51,10 +55,8 @@ final class TimeoutCleanup
      */
     public static function delivered(WorkflowCancelled $interruption): WorkflowCancelled
     {
-        if ($interruption instanceof WorkflowTimeoutCleanupRequested) {
-            self::$delivered ??= new \WeakMap();
-            self::$delivered[$interruption] = true;
-        }
+        self::$delivered ??= new \WeakMap();
+        self::$delivered[$interruption] = true;
 
         return $interruption;
     }
@@ -84,6 +86,23 @@ final class TimeoutCleanup
         }
 
         return ['interruption' => self::INTERRUPTION];
+    }
+
+    /**
+     * The marker for a run that was asked to cancel and ends with that cancellation, unchanged. Without it the Server
+     * records a failed cleanup. So any other error has none, also one that has the cancellation as its `previous`.
+     *
+     * @return array{interruption: string}|null
+     */
+    public static function cancellationMarker(Throwable $failure, ?CancellationHistory $run): ?array
+    {
+        if (!$failure instanceof WorkflowCancelled || !isset(self::$delivered[$failure])) {
+            return null;
+        }
+        $context = $run?->request?->context;
+        $asked = $context !== null ? !$context->isTimeout() : $run?->delivery !== null;
+
+        return $asked ? ['interruption' => self::CANCELLATION] : null;
     }
 
     private function __construct()

@@ -341,47 +341,34 @@ final class SignalExternalWorkflowTest extends TestCase
         self::assertSame('delivered', $this->codec->decodeEnvelope($commands[0]['result']));
     }
 
-    /**
-     * A runtime without signal_external_workflow refuses the command and fails
-     * the task, so the worker refuses before submitting anything.
-     */
-    public function testTheWorkerSubmitsTheSignalOnlyWhenTheRuntimeAdvertisesIt(): void
+    public function testTheWorkerSubmitsANewSignal(): void
     {
-        foreach ([false, true] as $supported) {
-            [$commands, $failure] = $this->tick(['signal_external_workflow' => $supported], []);
-            if ($supported) {
-                self::assertNull($failure);
-                self::assertSame('signal_external_workflow', $commands[0]['type'] ?? null);
-            } else {
-                self::assertNull($commands, 'nothing is submitted without the advertised capability');
-                self::assertStringContainsString('signal_external_workflow_unavailable', (string) $failure);
-            }
-        }
+        [$commands, $failure] = $this->tick([]);
+        self::assertNull($failure);
+        self::assertSame('signal_external_workflow', $commands[0]['type'] ?? null);
     }
 
-    public function testAReplayedSignalNeedsNoCapability(): void
+    public function testTheWorkerDoesNotSendARecordedSignalAgain(): void
     {
-        [$commands, $failure] = $this->tick([], $this->recorded($this->delivered()));
+        [$commands, $failure] = $this->tick($this->recorded($this->delivered()));
 
         self::assertNull($failure);
         self::assertSame(['complete_workflow'], array_column($commands, 'type'));
     }
 
     /**
-     * @param array<string, mixed> $capabilities
      * @param list<array<string, mixed>> $history
      * @return array{?list<array<string, mixed>>, ?string}
      */
-    private function tick(array $capabilities, array $history): array
+    private function tick(array $history): array
     {
         $commands = null;
         $failure = null;
         $transport = new FakeTransport(handler: static function (
             string $method, string $uri, array $headers, ?array $body,
-        ) use ($capabilities, $history, &$commands, &$failure): array {
+        ) use ($history, &$commands, &$failure): array {
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
-                return ['server_capabilities' => $capabilities,
-                    'poll_status' => 'leased', 'task' => ['task_id' => 'sender-task', 'workflow_task_attempt' => 1,
+                return ['poll_status' => 'leased', 'task' => ['task_id' => 'sender-task', 'workflow_task_attempt' => 1,
                         'lease_owner' => 'worker-1', 'workflow_id' => 'sender', 'run_id' => 'sender-run',
                         'workflow_type' => 'orders.sender', 'payload_codec' => 'avro', 'history_events' => $history]];
             }

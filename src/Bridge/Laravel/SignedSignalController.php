@@ -58,15 +58,6 @@ final class SignedSignalController
             return new Response($html, 200, self::SAFETY_HEADERS + ['Content-Type' => 'text/html; charset=UTF-8']);
         }
         try {
-            if (!$runtime->signalUrlsSupported()) {
-                return $this->deliveryFailure(
-                    $logger,
-                    $signed,
-                    501,
-                    'command_request_keys_unavailable',
-                    'Signal URLs require a Server that deduplicates signal request IDs.',
-                );
-            }
             $runtime->deliverSignedSignal($signed);
         } catch (SignalFailed $error) {
             $status = match (true) {

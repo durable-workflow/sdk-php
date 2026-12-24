@@ -124,7 +124,12 @@ final class CancellationHistory
         return $state;
     }
 
-    /** @param list<array<string, mixed>> $events
+    /**
+     * What the workflow has already passed. That is what ended before the request, and what a worker ended inside its
+     * task: a condition that it found true, or a local activity. The workflow went on in the same task, also if the
+     * request arrived while the worker had it.
+     *
+     * @param list<array<string, mixed>> $events
      * @return array{array<int, true>, array<int, true>, array<string, true>}
      */
     private static function resolutionsBefore(array $events, int $requestIndex): array
@@ -134,14 +139,23 @@ final class CancellationHistory
         $selected = [];
         $firstOpened = [];
         $waits = [];
+        $passed = [];
         foreach ($events as $index => $event) {
-            if ($index >= $requestIndex) {
-                break;
-            }
             $kind = $event['event_type'] ?? $event['type'] ?? null;
             $payload = $event['payload'] ?? null;
             if (!is_array($payload)) {
                 continue;
+            }
+            if ($index >= $requestIndex) {
+                // Only an end that a worker named has the history sequence of its task. The race that it won follows.
+                if ($kind === 'ConditionWaitSatisfied' && isset($payload['history_sequence'])) {
+                    $passed[$event['id'] ?? ''] = true;
+                } elseif (($payload['execution_mode'] ?? null) === 'local'
+                    && in_array($kind, ['ActivityCompleted', 'ActivityFailed', 'ActivityTimedOut'], true)) {
+                    $passed[$event['id'] ?? ''] = true;
+                } elseif ($kind !== 'SelectionResolved' || !isset($passed[$payload['resolution_event_id'] ?? null])) {
+                    continue;
+                }
             }
             if ($kind === 'SelectionResolved' || $kind === 'SelectionOperationCancelled') {
                 $base = $payload[$kind === 'SelectionResolved' ? 'selection_group_base_sequence' : 'member_base_sequence'] ?? null;

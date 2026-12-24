@@ -15,7 +15,6 @@ use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ScopedCancellationContext;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
-use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -185,15 +184,6 @@ final class PendingCancellationScopeBoundaryTest extends TestCase
         finally { self::assertFalse($cleaned); }
     }
 
-    public function test_pending_selection_requires_explicit_internal_committed_replay(): void
-    {
-        $entered = false;
-        $this->expectException(LogicException::class);
-        try { (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; }, [], [],
-            'php-workers', prepareCancellationScopeDelivery: true); }
-        finally { self::assertFalse($entered); }
-    }
-
     public function test_independent_descendant_request_cannot_borrow_ancestor_identity(): void
     {
         $fixture = self::descendantFixture(false);
@@ -216,22 +206,10 @@ final class PendingCancellationScopeBoundaryTest extends TestCase
         finally { self::assertFalse($cleaned); }
     }
 
-    #[DataProvider('preparations')]
-    public function test_default_replay_still_refuses_pending_history_before_workflow_entry(bool $prepared): void
-    {
-        $fixture = self::directFixture($prepared);
-        $entered = false;
-        $this->expectException(WorkflowClaimAborted::class);
-        try { (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-            $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true); }
-        finally { self::assertFalse($entered); }
-    }
-
     private function replay(callable $workflow, array $fixture): ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            localActivityExecutor: static function (): never { self::fail('Unadmitted callback must not run.'); },
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+            localActivityExecutor: static function (): never { self::fail('Unadmitted callback must not run.'); });
     }
 
     private static function directWorkflow(bool &$cleaned, string $change = '', bool $shielded = false): callable
@@ -272,7 +250,7 @@ final class PendingCancellationScopeBoundaryTest extends TestCase
                                         $workflow->deferActivity('original-activity', [], ['cancellation_policy' => 'try_cancel', 'schedule_to_close_timeout' => 60]),
                                         new \DurableWorkflow\Worker\ParallelWorkflowCommand([
                                             $workflow->deferTimer(3600),
-                                            $workflow->deferChildWorkflow('original-child', [], ['cancellation_policy' => 'wait_cancellation_completed', 'parent_close_policy' => 'request_cancel']),
+                                            $workflow->deferChildWorkflow('original-child', [], ['cancellation_policy' => 'wait_cancellation_completed', 'parent_close_policy' => 'request_cancellation']),
                                         ]),
                                         $workflow->deferCondition([PopulatedScopeGroupReplayTest::class, 'condition'], 'ready', 30),
                                     ]);

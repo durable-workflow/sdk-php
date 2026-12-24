@@ -8,7 +8,6 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\NativeScopeLeaveScenario;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -113,9 +112,7 @@ final class ScopeLeaveRecordTest extends TestCase
      */
     private function replay(callable $workflow, array $history, array $task): ReplayResult
     {
-        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'queue', ['workflow_type' => 'leave', ...$task],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            cancellationScopes: CancellationScopeCapability::version1WithWaits());
+        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'queue', ['workflow_type' => 'leave', ...$task]);
     }
 
     /** @return array{history: list<array<string, mixed>>, workflow: array<string, mixed>} */

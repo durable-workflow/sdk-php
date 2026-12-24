@@ -7,7 +7,6 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\SignalFailed;
 use DurableWorkflow\Exception\UpdateFailed;
-use DurableWorkflow\Model\ClusterInfo;
 use DurableWorkflow\Transport\Psr18Transport;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Promise\Create;
@@ -21,20 +20,9 @@ use Psr\Http\Message\RequestInterface;
  */
 final class CommandRequestKeysTest extends TestCase
 {
-    public function testClusterInfoReportsTheCapability(): void
-    {
-        self::assertSame('command_request_keys', ClusterInfo::COMMAND_REQUEST_KEYS);
-        self::assertTrue(ClusterInfo::fromArray(['capabilities' => ['command_request_keys' => true]])
-            ->supportsCommandRequestKeys());
-        self::assertFalse(ClusterInfo::fromArray(['capabilities' => ['command_request_keys' => 'true']])
-            ->supportsCommandRequestKeys());
-        self::assertFalse(ClusterInfo::fromArray(['capabilities' => []])->supportsCommandRequestKeys());
-        self::assertFalse(ClusterInfo::fromArray([])->supportsCommandRequestKeys());
-    }
-
     public function testASignalRetriedWithChangedArgumentsIsATypedConflictSentOnce(): void
     {
-        [$client, $requests] = $this->server(native: true);
+        [$client, $requests] = $this->server();
 
         $first = $client->signalWorkflow('order-1', 'approve', ['Ada'], requestId: 'approve-1');
         try {
@@ -58,7 +46,7 @@ final class CommandRequestKeysTest extends TestCase
 
     public function testAnUpdateRetriedWithAnotherRunTargetIsATypedConflictSentOnce(): void
     {
-        [$client, $requests] = $this->server(native: true);
+        [$client, $requests] = $this->server();
 
         $first = $client->updateWorkflowReceipt('order-1', 'rename', ['Ada'], 'accepted', requestId: 'rename-1');
         try {
@@ -76,7 +64,7 @@ final class CommandRequestKeysTest extends TestCase
 
     public function testAnIdenticalRetryReturnsTheOriginalReceipt(): void
     {
-        [$client, $requests] = $this->server(native: true);
+        [$client, $requests] = $this->server();
 
         $signal = $client->signalWorkflow('order-1', 'approve', ['Ada'], requestId: 'approve-1');
         $retry = $client->signalWorkflow('order-1', 'approve', ['Ada'], requestId: 'approve-1');
@@ -180,7 +168,7 @@ final class CommandRequestKeysTest extends TestCase
     {
         $http = new GuzzleClient(['handler' => static function (RequestInterface $request) use ($status, $response, &$requests) {
             if ($request->getUri()->getPath() === '/api/cluster/info') {
-                return Create::promiseFor(new Response(200, [], json_encode(['capabilities' => ['command_request_keys' => true]], JSON_THROW_ON_ERROR)));
+                return Create::promiseFor(new Response(200, [], '{}'));
             }
             $requests[] = $request;
 
@@ -190,41 +178,21 @@ final class CommandRequestKeysTest extends TestCase
         return new Client('https://runtime.test', transport: new Psr18Transport($http), controlToken: 'fixture-client');
     }
 
-    public function testAnOlderServerWithoutTheCapabilityIsUnchanged(): void
-    {
-        [$client, $requests] = $this->server(native: false);
-
-        self::assertFalse($client->clusterInfo()->supportsCommandRequestKeys());
-        // Before 3.9.0 a repeated signal key recorded a second signal, and an update retried
-        // with changed arguments returned the original receipt. Both come back as answered.
-        $first = $client->signalWorkflow('order-1', 'approve', ['Ada'], requestId: 'approve-1');
-        $second = $client->signalWorkflow('order-1', 'approve', ['Grace'], requestId: 'approve-1');
-        self::assertNotSame($first['command_id'], $second['command_id']);
-        self::assertArrayNotHasKey('retained', $second);
-
-        $update = $client->updateWorkflowReceipt('order-1', 'rename', ['Ada'], 'accepted', requestId: 'rename-1');
-        $changed = $client->updateWorkflowReceipt('order-1', 'rename', ['Grace'], 'accepted', requestId: 'rename-1');
-        self::assertSame($update['update_id'], $changed['update_id']);
-        self::assertCount(4, $requests->value);
-    }
-
     /**
-     * A Server that keys signals and updates by request_id like native 3.9.0, or like an older
-     * Server when `$native` is false. `$requests` records the signal and update requests.
+     * A Server that keys signals and updates by request_id.
+     * `$requests` records the signal and update requests.
      *
      * @return array{Client, object{value: list<RequestInterface>}}
      */
-    private function server(bool $native): array
+    private function server(): array
     {
         $requests = new class { /** @var list<RequestInterface> */ public array $value = []; };
         $retained = [];
         $sequence = 0;
-        $http = new GuzzleClient(['handler' => static function (RequestInterface $request) use ($native, $requests, &$retained, &$sequence) {
+        $http = new GuzzleClient(['handler' => static function (RequestInterface $request) use ($requests, &$retained, &$sequence) {
             $path = $request->getUri()->getPath();
             if ($path === '/api/cluster/info') {
-                $capabilities = $native ? ['command_request_keys' => true] : [];
-
-                return Create::promiseFor(new Response(200, [], json_encode(['capabilities' => $capabilities], JSON_THROW_ON_ERROR)));
+                return Create::promiseFor(new Response(200, [], '{}'));
             }
             self::assertSame(1, preg_match('~^/api/workflows/order-1(?:/runs/([^/]+))?/(signal|update)/([^/]+)$~', $path, $match));
             [, $run, $type, $name] = $match;
@@ -234,7 +202,7 @@ final class CommandRequestKeysTest extends TestCase
             $intent = [$name, $body['input'], $run];
             $original = $retained[$key] ?? null;
 
-            if ($original !== null && $native && $original['intent'] !== $intent) {
+            if ($original !== null && $original['intent'] !== $intent) {
                 return Create::promiseFor(new Response(409, [], json_encode([
                     'workflow_id' => 'order-1',
                     'reason' => 'request_id_conflict',
@@ -249,7 +217,7 @@ final class CommandRequestKeysTest extends TestCase
                     'conflict' => [$original['intent'][0] !== $name ? 'name' : ($run !== '' ? 'target_or_arguments' : 'arguments')],
                 ], JSON_THROW_ON_ERROR)));
             }
-            if ($original !== null && ($native || $type === 'update')) {
+            if ($original !== null) {
                 $receipt = $original['receipt'] + ($type === 'signal' ? ['retained' => true, 'intent_verified' => true] : []);
 
                 return Create::promiseFor(new Response(200, [], json_encode($receipt, JSON_THROW_ON_ERROR)));

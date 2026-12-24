@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Tests\Support\StepCancellationWorkflows;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -47,6 +47,53 @@ final class StepCancellationReplayTest extends TestCase
 
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame([$seen, 'first', 'second'], (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
+    }
+
+    /** A closed run replays whatever the Server says about its end, also with values that this SDK doesn't know. */
+    #[DataProvider('ends')]
+    public function testAClosedRunReplaysWhateverItsEndSays(string $closedReason, string $outcome): void
+    {
+        foreach (self::recordedRuns() as [$type, $runId, $history]) {
+            $last = array_key_last($history);
+            if ($history[$last]['event_type'] !== 'WorkflowCancelled') {
+                continue;
+            }
+            $before = $this->replay($type, $runId, $history);
+            $history[$last]['payload']['closed_reason'] = $closedReason;
+            $history[$last]['payload']['cancellation_cleanup'] = ['outcome' => $outcome, 'something_new' => ['a' => 1]];
+            $after = $this->replay($type, $runId, $history);
+
+            self::assertSame(['complete_workflow'], array_column($after->commands, 'type'), $type);
+            self::assertEquals($before->commands, $after->commands, $type);
+        }
+    }
+
+    /** The time for the cleanup was over during its last activity. The Server cancelled that and closed the run. */
+    public function testARunWhoseCleanupTookTooLongReplays(): void
+    {
+        foreach (self::recordedRuns() as [$type, $runId, $history]) {
+            $end = array_pop($history);
+            $last = max(array_keys(array_column($history, 'event_type'), 'ActivityScheduled', true));
+            $history = array_slice($history, 0, $last + 1);
+            $next = $history[$last]['sequence'] + 1;
+            $history[] = ['id' => 'at-the-close', 'sequence' => $next, 'event_type' => 'ActivityCancelled'] + $history[$last];
+            $history[] = ['sequence' => $next + 1, 'event_type' => 'WorkflowCancelled', 'payload' => ['closed_reason' => 'cleanup_timed_out']] + $end;
+
+            try {
+                $this->replay($type, $runId, $history);
+                self::fail("$type ignored the end of its last activity.");
+            } catch (ActivityFailed $ended) {
+                self::assertSame('ActivityCancelled', $ended->historyEventType, $type);
+            }
+        }
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function ends(): iterable
+    {
+        yield 'the cleanup failed' => ['cleanup_failed', 'failed'];
+        yield 'the time for the cleanup is over' => ['cleanup_timed_out', 'timed_out'];
+        yield 'invented' => ['reason_of_a_later_server', 'outcome_of_a_later_server'];
     }
 
     /**
@@ -93,12 +140,9 @@ final class StepCancellationReplayTest extends TestCase
     private function replay(string $type, string $runId, array $history): ReplayResult
     {
         $replayer = new Replayer(new AvroPayloadCodec());
-        $replayer->useConditionOccurrenceDeadline(true);
 
         return $replayer->replay(StepCancellationWorkflows::all()[$type], $history, [], 'workflows', [
             'workflow_id' => $type, 'workflow_type' => $type, 'run_id' => $runId,
-            'condition_wait_resolution_clock_authoring' => true,
-        ], allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            cancellationScopes: CancellationScopeCapability::version1WithAbandon());
+        ]);
     }
 }

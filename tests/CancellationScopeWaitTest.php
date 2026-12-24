@@ -6,15 +6,12 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
-use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\NativeCancellationScopeScenario;
 use DurableWorkflow\Tests\Support\NativeCancellationScopeWaitScenario as Scenario;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\CancellationScopeOperationProjection;
 use DurableWorkflow\Worker\CancellationScopeWaitFence;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ScopedCancellationContext;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -25,56 +22,13 @@ use PHPUnit\Framework\TestCase;
  */
 final class CancellationScopeWaitTest extends TestCase
 {
-    private const NATIVE_363 = [
-        'supported' => true, 'version' => 1, 'minimum_protocol_version' => '1.20',
-        'worker_capability' => 'cooperative_cancellation', 'request_command' => 'request_scope_cancellation',
-        'routes' => ['open', 'checkpoint', 'prepare', 'deliver'],
-        'member_kinds' => ['activity', 'timer', 'child_workflow', 'local_activity', 'signal_wait', 'condition_wait'],
-        'refused_member_kinds' => [],
-        'delivery_call_kinds' => ['activity', 'local_activity', 'timer', 'condition', 'signal', 'child', 'parallel', 'selection_handle'],
-        'activity_cancellation_policies' => ['try_cancel', 'wait_cancellation_completed'],
-        'child_cancellation_policies' => ['try_cancel', 'wait_cancellation_completed', 'abandon'],
-    ];
-
-    public function test_native_3_63_lists_the_wait_members_and_the_selection_handle_boundary(): void
-    {
-        $capability = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => self::NATIVE_363]);
-        self::assertNotNull($capability);
-        self::assertTrue($capability->admitsMember('signal_wait'));
-        self::assertTrue($capability->admitsMember('condition_wait'));
-        self::assertTrue($capability->deliversAt('selection_handle'));
-        self::assertEquals(CancellationScopeCapability::version1WithWaits(), $capability);
-    }
-
-    public function test_a_descriptor_without_delivery_call_kinds_delivers_everywhere_but_at_a_selection_handle(): void
-    {
-        $descriptor = self::NATIVE_363;
-        unset($descriptor['delivery_call_kinds']);
-        $capability = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => $descriptor]);
-        self::assertNotNull($capability);
-        foreach (['activity', 'local_activity', 'timer', 'condition', 'signal', 'child', 'parallel'] as $kind) {
-            self::assertTrue($capability->deliversAt($kind), $kind);
-        }
-        self::assertFalse($capability->deliversAt('selection_handle'));
-        self::assertFalse(CancellationScopeCapability::version1()->deliversAt('selection_handle'));
-        // Each list is read on its own.
-        $narrow = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => [
-            'delivery_call_kinds' => ['activity', 'timer']] + self::NATIVE_363]);
-        self::assertTrue($narrow?->admitsMember('condition_wait'));
-        self::assertFalse($narrow?->deliversAt('condition'));
-        self::assertNull(CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => [
-            'delivery_call_kinds' => 'selection_handle'] + self::NATIVE_363]));
-    }
-
     public function test_a_scoped_condition_wait_carries_its_scope_and_its_timeout(): void
     {
         $result = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): bool {
             return $context->cancellationScope(static fn (): bool => $context->waitCondition(static fn (): bool => false, 'ready', 60));
         }, [self::event(2, 'CancellationScopeOpened', ['schema' => 'durable-workflow.cancellation-scope/v1', 'workflow_run_id' => 'run-one',
             'sequence' => 1, 'scope_id' => 'scope-one', 'parent_scope_id' => 'root', 'shield_parent' => false])], [], 'php-workers',
-            ['run_id' => 'run-one', 'workflow_id' => 'workflow-one'], allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            cancellationScopes: CancellationScopeCapability::version1WithWaits());
+            ['run_id' => 'run-one', 'workflow_id' => 'workflow-one']);
         self::assertSame('open_condition_wait', $result->commands[0]['type']);
         self::assertSame('scope-one', $result->commands[0]['cancellation_scope_id']);
         self::assertSame(60, $result->commands[0]['timeout_seconds']);
@@ -139,8 +93,8 @@ final class CancellationScopeWaitTest extends TestCase
     /** @return array<string, array{string}> */
     public static function fixtures(): array
     {
-        $names = ['signal-delivery', 'signal-completed', 'condition-completed', 'resolved-completed', 'kept-delivery', 'kept-completed',
-            'handle-delivery', 'handle-completed', 'timer-delivery', 'timer-completed'];
+        $names = ['signal-delivery', 'signal-completed', 'condition-completed', 'resolved', 'kept-delivery', 'kept-completed',
+            'handle-completed', 'timer-delivery', 'timer-completed'];
 
         return array_combine($names, array_map(static fn (string $name): array => [$name], $names));
     }
@@ -169,22 +123,6 @@ final class CancellationScopeWaitTest extends TestCase
             self::assertGreaterThan(0.0, Scenario::$observed[0]['remaining']);
         }
         Scenario::$observed = [];
-    }
-
-    public function test_a_selection_handle_boundary_needs_the_capability(): void
-    {
-        $fixture = self::fixture('handle-delivery');
-        try {
-            $descriptor = self::NATIVE_363;
-            unset($descriptor['delivery_call_kinds']);
-            $capability = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => $descriptor]);
-            self::assertNotNull($capability);
-            NativeCancellationScopeScenario::replayWith(Scenario::workflow(...), $capability,
-                $fixture['history'], $fixture['workflow']['input'], $fixture['workflow']['task']);
-            self::fail('A Server that does not list selection_handle never receives a handle boundary.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringStartsWith('cancellation_scope_execution_not_supported:', $error->getMessage());
-        }
     }
 
     /** @return array<string, array{string, string}> */
@@ -248,7 +186,7 @@ final class CancellationScopeWaitTest extends TestCase
             NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context): void {
                 $context->cancellationScope(static fn (): string => 'opened');
                 $context->waitCondition(static fn (): bool => false, 'scoped-go');
-            }, CancellationScopeCapability::version1WithWaits(), $fixture['history'], ['signal'], $fixture['workflow']['task']);
+            }, $fixture['history'], ['signal'], $fixture['workflow']['task']);
             self::fail('A wait moved out of its recorded scope is nondeterministic.');
         } catch (NonDeterministicWorkflow $error) {
             self::assertSame('cancellation_scope_membership_changed', $error->reason);
@@ -268,7 +206,7 @@ final class CancellationScopeWaitTest extends TestCase
 
     public function test_deliver_receipts_name_each_frozen_waits_outcome(): void
     {
-        foreach (['signal-completed' => [true], 'resolved-completed' => [false], 'handle-completed' => [true], 'kept-completed' => [true]] as $name => $cancelled) {
+        foreach (['signal-completed' => [true], 'resolved' => [false], 'handle-completed' => [true], 'kept-completed' => [true]] as $name => $cancelled) {
             $history = self::fixture($name)['history'];
             $preparation = self::event_of($history, 'CancellationScopeDeliveryPrepared');
             $members = $preparation['payload']['wait_members'];

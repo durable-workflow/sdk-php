@@ -13,7 +13,7 @@ spl_autoload_register(static function (string $class): void {
     }
 });
 $calls = 0;
-$result = (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->task('activity', [], 'default', 'orders',
+$result = (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->activity([],
     static function () use (&$calls): string { ++$calls; return 'business-result'; });
 $record = ['message' => 'application message', 'context' => ['request_id' => 'application-request']];
 if ($result !== 'business-result' || $calls !== 1

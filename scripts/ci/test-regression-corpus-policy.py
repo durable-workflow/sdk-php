@@ -1928,128 +1928,6 @@ raise SystemExit(0 if "return 'changed';" in source else 1)
                 result = self.run_official_php_runner(REPOSITORY_ROOT, fixture)
                 self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_absent_and_null_worker_update_names_are_duplicate_evidence(
-        self,
-    ) -> None:
-        (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
-        baseline = self.replay_fixture("worker-update-name-absent", ["php"])
-        baseline["workflow"] = {
-            "type": "golden.worker-update",
-            "input": [],
-        }
-        baseline["history"] = [
-            {
-                "event_type": "UpdateAccepted",
-                "payload": {
-                    "update_id": "update-1",
-                    "arguments": {
-                        "codec": "avro",
-                        "blob": "wwHioz3/VYAiNwoSaGVsbG8gQWRh",
-                    },
-                },
-            }
-        ]
-        baseline["expected"] = {
-            "type": "complete_update",
-            "update_id": "update-1",
-            "result": {"updated": "hello Ada"},
-        }
-        duplicate = json.loads(json.dumps(baseline))
-        duplicate["id"] = "worker-update-name-null"
-        duplicate["history"][0]["payload"]["update_name"] = None
-        self.write_json(
-            "tests/fixtures/replay-regressions/base.json",
-            baseline,
-        )
-        self.write_json(
-            "tests/fixtures/replay-regressions/null-name-rewrap.json",
-            duplicate,
-        )
-
-        result = self.validate_without_base()
-
-        self.assertNotEqual(0, result.returncode, result.stdout)
-        self.assertIn("duplicate semantic fixtures", result.stderr)
-        self.assertIn("base.json", result.stderr)
-        self.assertIn("null-name-rewrap.json", result.stderr)
-
-        for fixture in (baseline, duplicate):
-            with self.subTest(identity=fixture["id"]):
-                result = self.run_official_php_runner(REPOSITORY_ROOT, fixture)
-                self.assertEqual(0, result.returncode, result.stderr)
-
-    def test_php_string_equivalent_worker_update_names_are_duplicate_evidence(
-        self,
-    ) -> None:
-        (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
-        baseline = self.replay_fixture("worker-update-name-integer", ["php"])
-        baseline["workflow"] = {
-            "type": "golden.worker-update",
-            "input": [],
-        }
-        baseline["history"] = [
-            {
-                "event_type": "UpdateAccepted",
-                "payload": {
-                    "update_id": "update-1",
-                    "update_name": 123,
-                    "arguments": {
-                        "codec": "avro",
-                        "blob": "wwHioz3/VYAiNwoSaGVsbG8gQWRh",
-                    },
-                },
-            }
-        ]
-        baseline["expected"] = {
-            "type": "fail_update",
-            "update_id": "update-1",
-            "message": (
-                "No update handler is registered for "
-                "golden.worker-update.123."
-            ),
-            "exception_type": "UnknownUpdate",
-            "non_retryable": True,
-        }
-        duplicate = json.loads(json.dumps(baseline))
-        duplicate["id"] = "worker-update-name-string"
-        duplicate["history"][0]["payload"]["update_name"] = "123"
-        self.write_json(
-            "tests/fixtures/replay-regressions/base.json",
-            baseline,
-        )
-        self.write_json(
-            "tests/fixtures/replay-regressions/string-name-rewrap.json",
-            duplicate,
-        )
-
-        result = self.validate_without_base()
-
-        self.assertNotEqual(0, result.returncode, result.stdout)
-        self.assertIn("duplicate semantic fixtures", result.stderr)
-        self.assertIn("base.json", result.stderr)
-        self.assertIn("string-name-rewrap.json", result.stderr)
-
-        changed = json.loads(json.dumps(baseline))
-        changed["id"] = "worker-update-name-distinct"
-        changed["history"][0]["payload"]["update_name"] = 124
-        changed["expected"]["message"] = (
-            "No update handler is registered for golden.worker-update.124."
-        )
-        self.write_json(
-            "tests/fixtures/replay-regressions/string-name-rewrap.json",
-            changed,
-        )
-
-        result = self.validate_without_base()
-
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(2, json.loads(result.stdout)["counts"]["replay"]["current"])
-
-        for fixture in (baseline, duplicate, changed):
-            with self.subTest(identity=fixture["id"]):
-                result = self.run_official_php_runner(REPOSITORY_ROOT, fixture)
-                self.assertEqual(0, result.returncode, result.stderr)
-
     def test_replay_payload_identity_fails_closed_without_official_consumer(
         self,
     ) -> None:
@@ -2408,15 +2286,14 @@ print(json.dumps({
             "codec": "avro",
             "blob": "wwHioz3/VYAiNwoSaGVsbG8gQWRh",
         }
+        update_payload = {
+            "update_id": "update-1",
+            "update_name": "golden.update",
+            "arguments": encoded_value,
+        }
         update_history = [
-            {
-                "event_type": "UpdateAccepted",
-                "payload": {
-                    "update_id": "update-1",
-                    "update_name": "golden.update",
-                    "arguments": encoded_value,
-                },
-            }
+            {"event_type": event_type, "payload": update_payload}
+            for event_type in ("UpdateAccepted", "UpdateApplied", "UpdateCompleted")
         ]
         fixtures = {
             "timer": self.official_timer_fixture("official-timer"),
@@ -2524,17 +2401,6 @@ print(json.dumps({
                     "exception_type": "DurableWorkflow\\Exception\\WorkflowCancelled",
                 },
             ),
-            "worker-update": self.official_replay_fixture(
-                "official-worker-update",
-                "golden.worker-update",
-                [],
-                {
-                    "type": "complete_update",
-                    "update_id": "update-1",
-                    "result": {"updated": "hello Ada"},
-                },
-                update_history,
-            ),
         }
 
         for semantic, fixture in fixtures.items():
@@ -2641,17 +2507,17 @@ print(json.dumps({
         candidate_worker = worker_path.read_text()
         dispatch = "\n".join(
             (
-                "                                $handler,",
-                "                                $history,",
-                "                                $input,",
-                "                                $task,",
+                "                            $handler,",
+                "                            $history,",
+                "                            $input,",
+                "                            $task,",
             )
         )
         self.assertEqual(1, candidate_worker.count(dispatch))
         worker_path.write_text(
             candidate_worker.replace(
                 dispatch,
-                dispatch.replace("                                $history,", "                                [],"),
+                dispatch.replace("                            $history,", "                            [],"),
                 1,
             )
         )
@@ -2774,85 +2640,6 @@ print(json.dumps({
             report["counts"]["replay"]["counterfactual"],
         )
 
-    def test_worker_update_fixture_proves_history_argument_counterfactual(
-        self,
-    ) -> None:
-        root, _ = self.official_replay_repository(
-            "official-worker-update-counterfactual"
-        )
-        worker_path = root / "src/Worker.php"
-        candidate_worker = worker_path.read_text()
-        argument_selection = (
-            "$handler, $workflowType, $updateName, "
-            "$accepted['arguments'] ?? $task['arguments'] ?? null,"
-        )
-        self.assertIn(argument_selection, candidate_worker)
-        worker_path.write_text(
-            candidate_worker.replace(
-                argument_selection,
-                "$handler, $workflowType, $updateName, $task['arguments'] ?? null,",
-                1,
-            )
-        )
-        run("git", "add", "--all", cwd=root)
-        result = run(
-            "git",
-            "-c",
-            "user.name=Regression Corpus Test",
-            "-c",
-            "user.email=regression-corpus@example.invalid",
-            "commit",
-            "--quiet",
-            "--message=defective-base",
-            cwd=root,
-        )
-        self.assertEqual(0, result.returncode, result.stderr)
-        base_ref = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip()
-
-        worker_path.write_text(candidate_worker)
-        fixture = self.official_replay_fixture(
-            "worker-update-history-arguments-counterfactual",
-            "golden.worker-update",
-            ["task-fallback"],
-            {
-                "type": "complete_update",
-                "update_id": "update-1",
-                "result": {"updated": "hello Ada"},
-            },
-            [
-                {
-                    "event_type": "UpdateAccepted",
-                    "payload": {
-                        "update_id": "update-1",
-                        "update_name": "golden.update",
-                        "arguments": {
-                            "codec": "avro",
-                            "blob": "wwHioz3/VYAiNwoSaGVsbG8gQWRh",
-                        },
-                    },
-                }
-            ],
-        )
-        fixture_path = (
-            root / "tests/fixtures/replay-regressions/worker-update-arguments.json"
-        )
-        fixture_path.write_text(json.dumps(fixture, indent=2) + "\n")
-
-        result = self.validate_official_replay_repository(root, base_ref)
-
-        self.assertEqual(0, result.returncode, result.stderr)
-        report = json.loads(result.stdout)
-        self.assertTrue(report["counts"]["replay"]["related_change"])
-        self.assertEqual(1, report["counts"]["replay"]["revision_verified"])
-        self.assertEqual(
-            {
-                "base": "fail",
-                "candidate": "pass",
-                "consumer": "worker",
-            },
-            report["counts"]["replay"]["counterfactual"],
-        )
-
     def test_official_php_runner_exercises_initial_history_extraction(self) -> None:
         source_root = self.root / "initial-history-source"
         shutil.copytree(REPOSITORY_ROOT / "src", source_root / "src")
@@ -2877,17 +2664,17 @@ print(json.dumps({
         worker = worker_path.read_text()
         dispatch = "\n".join(
             (
-                "                                $handler,",
-                "                                $history,",
-                "                                $input,",
-                "                                $task,",
+                "                            $handler,",
+                "                            $history,",
+                "                            $input,",
+                "                            $task,",
             )
         )
         self.assertEqual(1, worker.count(dispatch))
         worker_path.write_text(
             worker.replace(
                 dispatch,
-                dispatch.replace("                                $history,", "                                [],"),
+                dispatch.replace("                            $history,", "                            [],"),
                 1,
             )
         )
@@ -3356,24 +3143,6 @@ raise SystemExit(0 if "$history = ['changed'];" in source else 1)
                     result.stderr,
                 )
 
-    def test_worker_update_body_change_requires_replay_corpus_growth(self) -> None:
-        worker = self.root / "src/Worker.php"
-        worker.write_text(
-            worker.read_text().replace(
-                "return $accepted['arguments'] ?? $task['arguments'] ?? [];",
-                "return $task['arguments'] ?? [];",
-            )
-        )
-
-        result = self.validate()
-
-        self.assertNotEqual(0, result.returncode, result.stdout)
-        self.assertIn(
-            "replay implementation changed but its corpus did not grow "
-            "(base=0, current=0)",
-            result.stderr,
-        )
-
     def test_history_from_task_change_requires_replay_corpus_growth(self) -> None:
         worker = self.root / "src/Worker.php"
         worker.write_text(
@@ -3561,6 +3330,32 @@ raise SystemExit(0 if "$history = ['changed'];" in source else 1)
             result = self.validate()
             self.assertNotEqual(0, result.returncode, result.stdout)
             self.assertIn("immutable fixture", result.stderr)
+
+    def test_a_case_goes_whole_once_the_release_that_recorded_it_is_older_than_the_previous_one(self) -> None:
+        (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
+        path = self.root / "tests/fixtures/replay-regressions/base.json"
+        self.write_json(str(path.relative_to(self.root)), self.replay_fixture("base-replay-case", ["php"]))
+        self.commit_replay_base("record-a-case")
+        for tag in ("1.4.0", "1.4.1", "1.5.0"):
+            self.git("tag", tag)
+
+        recorded = path.read_text()
+        path.write_text(recorded.replace("Ada", "Grace"))
+        self.assertIn("was changed, moved, or removed", self.validate().stderr)
+        path.unlink()
+        result = self.validate()
+        self.assertEqual(0, result.returncode, result.stderr)
+
+        # Retiring a case is no evidence for changed replay code.
+        worker = self.root / "src/Worker.php"
+        released = worker.read_text()
+        worker.write_text(released.replace("$history = [];", "$history = ['changed'];"))
+        self.assertIn("implementation changed but its corpus did not grow", self.validate().stderr)
+        worker.write_text(released)
+
+        self.git("tag", "--delete", "1.4.0", "1.4.1")
+        self.assertIn("was changed, moved, or removed", self.validate().stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

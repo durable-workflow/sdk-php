@@ -5,10 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
-use DurableWorkflow\Tests\Support\NativeCancellationScopeScenario;
 use DurableWorkflow\Tests\Support\NativeScopedAbandonScenario as Scenario;
-use DurableWorkflow\Worker\CancellationScopeCapability;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -17,28 +14,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class ScopedAbandonReplayTest extends TestCase
 {
-    private const NATIVE_367 = [
-        'supported' => true, 'version' => 1, 'minimum_protocol_version' => '1.20',
-        'worker_capability' => 'cooperative_cancellation', 'request_command' => 'request_scope_cancellation',
-        'routes' => ['open', 'checkpoint', 'prepare', 'deliver'],
-        'member_kinds' => ['activity', 'timer', 'child_workflow', 'local_activity', 'signal_wait', 'condition_wait'],
-        'refused_member_kinds' => [],
-        'delivery_call_kinds' => ['activity', 'local_activity', 'timer', 'condition', 'signal', 'child', 'parallel', 'selection_handle'],
-        'activity_cancellation_policies' => ['try_cancel', 'wait_cancellation_completed', 'abandon'],
-        'child_cancellation_policies' => ['try_cancel', 'wait_cancellation_completed', 'abandon'],
-        'child_request_context' => 'durable-workflow.cancellation-context/v1',
-        'competing_roots' => 'conflict_recorded',
-    ];
-
     private const CANCELLED = 'cancelled: Workflow cancellation was requested.';
-
-    public function test_native_3_67_lists_abandon_among_the_activity_policies(): void
-    {
-        $capability = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => self::NATIVE_367]);
-        self::assertEquals(CancellationScopeCapability::version1WithAbandon(), $capability);
-        self::assertContains('abandon', $capability->activityCancellationPolicies);
-        self::assertNotContains('abandon', CancellationScopeCapability::version1WithWaits()->activityCancellationPolicies);
-    }
 
     public function test_an_outcome_recorded_before_the_delivery_is_returned(): void
     {
@@ -70,15 +46,12 @@ final class ScopedAbandonReplayTest extends TestCase
         self::assertSame(['scope opened', 'returned done after', 'finished', 'after'], self::completion($history, $fixture));
     }
 
-    /** A late outcome wakes the run; replay authors nothing new for it and the wait reopens as before. */
+    /** A late outcome wakes the run. It changes nothing, and the wait after the scope stays open. */
     public function test_a_late_outcome_leaves_the_cancellation_and_the_next_wait_unchanged(): void
     {
-        $woken = self::fixture('after-late-result');
-        $delivered = self::fixture('after-delivered');
+        $woken = self::fixture('late-result');
 
-        self::assertSame(array_column($delivered['expected']['command_sequence'], 'condition_wait_occurrence_id'),
-            array_column(self::replay($woken['history'], $woken), 'condition_wait_occurrence_id'));
-        self::assertSame(['open_condition_wait'], array_column(self::replay($woken['history'], $woken), 'type'));
+        self::assertSame([], self::replay($woken['history'], $woken));
     }
 
     /**
@@ -121,17 +94,6 @@ final class ScopedAbandonReplayTest extends TestCase
         } catch (NonDeterministicWorkflow $error) {
             self::assertSame('invalid_cancellation_scope_history', $error->reason);
         }
-    }
-
-    public function test_a_server_without_scoped_abandon_refuses_it_before_anything_is_recorded(): void
-    {
-        $fixture = self::fixture('before-delivery');
-        $history = array_slice($fixture['history'], 0, self::indexOf($fixture['history'], 'ActivityScheduled'));
-
-        $this->expectException(WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('cancellation_scope_activity_abandon_not_supported');
-        NativeCancellationScopeScenario::replayWith(Scenario::workflow(...), CancellationScopeCapability::version1WithWaits(),
-            $history, $fixture['workflow']['input'], $fixture['workflow']['task']);
     }
 
     public function test_a_scoped_abandon_activity_is_sent_with_its_policy_and_scope(): void

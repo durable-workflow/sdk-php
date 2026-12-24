@@ -8,7 +8,6 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Tests\Support\NativeSelectionPairScenario as Scenario;
 use DurableWorkflow\Tests\Support\ObservedTransport;
 use DurableWorkflow\Worker;
-use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -17,8 +16,6 @@ use PHPUnit\Framework\TestCase;
  *
  * DURABLE_WORKFLOW_SELECTION_PAIRS_URL names a Server whose `selection_member_pairs`
  * lists child/timer, group/timer and timer/condition (Native 3.67.0 or later).
- * DURABLE_WORKFLOW_ORDERED_SELECTION_PAIRS_URL names such a Server that authors
- * receipt-ordered condition waits (`DW_ORDERED_CONDITION_WAIT_AUTHORING=1`).
  * DURABLE_WORKFLOW_PRE_SELECTION_PAIRS_URL names one without the list (for example
  * Native 3.65.0). DURABLE_WORKFLOW_SELECTION_PAIR_EXPORTS names a directory that
  * receives each run's history export, from which the replay fixtures are cut.
@@ -103,50 +100,6 @@ final class NativeSelectionPairTest extends TestCase
         $cancelled = $this->only($events, 'SelectionOperationCancelled');
         self::assertSame(['timer', 1], [$cancelled['operation_kind'], $cancelled['member_base_sequence']]);
         $this->export($client, $queue, $run, 'condition-beats-timer');
-    }
-
-    /** A timer that fires while a receipt-ordered condition is open is a candidate; the unsatisfied wait names it. */
-    public function testAnOrderedConditionNamesTheTimerThatBeatsIt(): void
-    {
-        [$client, $queue, $run] = $this->start('ordered-timer-beats-condition', 'DURABLE_WORKFLOW_ORDERED_SELECTION_PAIRS_URL');
-
-        self::assertSame(['winner timer null', 'left wait'], $this->outcome($client, $queue, $run));
-        $events = $this->history($client, $queue, $run);
-        $candidate = $this->only($events, 'SelectionCandidateReady');
-        $fired = $this->event($events, 'TimerFired');
-        self::assertSame(['timer', $fired['sequence'], 'TimerFired'], [$candidate['operation_kind'],
-            $candidate['resolution_event_sequence'], $candidate['resolution_event_type']]);
-        $winner = $this->only($events, 'SelectionResolved');
-        self::assertSame(['timer', 'TimerFired'], [$winner['operation_kind'], $winner['resolution_event_type']]);
-        $this->assertOrder($events, ['TimerFired', 'SelectionCandidateReady', 'SelectionResolved', 'WorkflowCompleted']);
-        $this->export($client, $queue, $run, 'ordered-timer-beats-condition');
-    }
-
-    /**
-     * A signal received before the timer fires satisfies a receipt-ordered condition even
-     * when the worker first sees both together: the fire is only a candidate.
-     */
-    public function testAnOrderedConditionSatisfiedBeforeTheFireBeatsTheTimer(): void
-    {
-        [$client, $queue, $run] = $this->start('ordered-condition-beats-timer', 'DURABLE_WORKFLOW_ORDERED_SELECTION_PAIRS_URL');
-        $this->waitFor($client, $queue, $run, 'TimerScheduled');
-        // Stop the only worker, so the signal and the fire are both in history before any task decides.
-        usleep(500_000);
-        $this->stopWorkers();
-        $client->signalWorkflow($queue, Scenario::SIGNAL, ['early'], $run);
-        $this->waitFor($client, $queue, $run, 'TimerFired');
-        $this->spawn($client, $queue);
-
-        $outcome = $this->outcome($client, $queue, $run);
-        self::assertSame('winner wait true', $outcome[0]);
-        $events = $this->history($client, $queue, $run);
-        $candidate = $this->only($events, 'SelectionCandidateReady');
-        self::assertSame('timer', $candidate['operation_kind']);
-        $winner = $this->only($events, 'SelectionResolved');
-        self::assertSame(['condition', 'ConditionWaitSatisfied'], [$winner['operation_kind'], $winner['resolution_event_type']]);
-        $this->assertOrder($events, ['SignalReceived', 'TimerFired', 'SelectionCandidateReady', 'ConditionWaitSatisfied',
-            'SelectionResolved', 'WorkflowCompleted']);
-        $this->export($client, $queue, $run, 'ordered-condition-beats-timer');
     }
 
     /** A Server without the new pairs refuses the selection; PHP leaves the check to it. */

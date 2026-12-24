@@ -127,7 +127,7 @@ final class LocalActivityFailureDetailsScenario
         if ($requestLimit !== null) {
             $client = $client->withFailureReportLimit($requestLimit);
         }
-        $worker = new Worker($client, 'ledger', workerId: 'worker-1', enableCooperativeCancellation: $cooperative);
+        $worker = new Worker($client, 'ledger', workerId: 'worker-1', activityProcesses: $cooperative);
         $worker->registerWorkflow('ledger.run', static function (WorkflowContext $context): array {
             try {
                 $context->localActivity('ledger.close', options: ['retry_policy' => ['max_attempts' => 3]]);

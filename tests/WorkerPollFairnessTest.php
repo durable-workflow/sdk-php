@@ -21,7 +21,7 @@ final class WorkerPollFairnessTest extends TestCase
         $now = 0.0;
         $worker = null;
         $polls = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -73,7 +73,7 @@ final class WorkerPollFairnessTest extends TestCase
     public function testCrossKindWakeTriggersOneImmediateSweep(string $wakingKind): void
     {
         $polls = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -106,7 +106,7 @@ final class WorkerPollFairnessTest extends TestCase
     public function testAnIdleTickWaitsInOnePollOnly(): void
     {
         $polls = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls): array {
             preg_match('#/worker/(workflow|activity|query)-tasks/poll$#', $uri, $match);
             $polls[] = [$match[1], $body['timeout_seconds']];
 
@@ -125,7 +125,7 @@ final class WorkerPollFairnessTest extends TestCase
     {
         $polls = [];
         $waits = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls, &$waits): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls, &$waits): array {
             if (preg_match('#/worker/(workflow|activity|query)-tasks/poll$#', $uri, $match) !== 1) {
                 return ['registered' => true, 'acknowledged' => true];
             }
@@ -152,7 +152,7 @@ final class WorkerPollFairnessTest extends TestCase
     {
         $polls = [];
         $ready = 2;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls, &$ready): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$polls, &$ready): array {
             if (preg_match('#/worker/(workflow|activity|query)-tasks/poll$#', $uri, $match) !== 1) {
                 return ['outcome' => 'completed', 'recorded' => true];
             }
@@ -197,7 +197,7 @@ final class WorkerPollFairnessTest extends TestCase
     {
         $polls = [];
         $completed = false;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -245,7 +245,7 @@ final class WorkerPollFairnessTest extends TestCase
         $calls = 0;
         $completions = 0;
         $heartbeats = 0;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -311,7 +311,7 @@ final class WorkerPollFairnessTest extends TestCase
     {
         $now = 0.0;
         $worker = null;
-        $transport = new FakeTransport([self::capacityRefusal('workflow')]);
+        $transport = FakeTransport::forWorker([self::capacityRefusal('workflow')]);
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'orders',

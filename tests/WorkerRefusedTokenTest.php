@@ -160,7 +160,7 @@ final class WorkerRefusedTokenTest extends TestCase
     private function worker(float $timeout = 300.0): Worker
     {
         $worker = null;
-        $transport = new FakeTransport(handler: function (string $method, string $uri) use (&$worker): array {
+        $transport = FakeTransport::forWorker(handler: function (string $method, string $uri) use (&$worker): array {
             $path = substr($uri, strlen('https://server.example/api/worker'));
             $this->now += 0.5;
             if ($this->now >= $this->end) {

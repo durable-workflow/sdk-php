@@ -14,4 +14,6 @@ if (function_exists('pcntl_signal')) {
         pcntl_signal($signal, static function (): void {});
     }
 }
-DurableWorkflow\Worker\ActivityLeaseMaintainer::run();
+($argv[2] ?? null) === 'workflow'
+    ? DurableWorkflow\Worker\WorkflowLeaseHelper::run()
+    : DurableWorkflow\Worker\ActivityLeaseMaintainer::run();

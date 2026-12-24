@@ -103,31 +103,25 @@ final class ActivityHeartbeatCheckpointTest extends TestCase
     public function testUnavailableAndSupportedEmptyAreDistinct(): void
     {
         $valid = self::claim(2, 'execution', ['cursor' => 1], self::AT);
-        $older = $valid;
-        unset($older['server_capabilities']);
-        $unknownVersion = self::claim(2, 'execution', ['cursor' => 1], self::AT,
-            ['activity_heartbeat_resume' => ['supported' => true, 'version' => 2]]);
-        $unsupported = self::claim(2, 'execution', ['cursor' => 1], self::AT,
-            ['activity_heartbeat_resume' => ['supported' => false, 'version' => 1]]);
         $nonparticipating = $valid;
         unset($nonparticipating['task']['last_heartbeat_details'], $nonparticipating['task']['last_heartbeat_at']);
         $empty = self::claim(1, 'execution', null, null);
         $retryEmpty = self::claim(2, 'execution', null, null);
 
-        [$worker, $log] = self::worker([$older, $unknownVersion, $unsupported, $nonparticipating, $empty, $retryEmpty]);
+        [$worker, $log] = self::worker([$nonparticipating, $empty, $retryEmpty]);
         $seen = [];
         $worker->registerActivity('inspect', static function (ActivityContext $context) use (&$seen): string {
             $seen[] = self::observe($context);
 
             return 'ok';
         });
-        for ($tick = 0; $tick < 6; ++$tick) {
+        for ($tick = 0; $tick < 3; ++$tick) {
             self::assertTrue($worker->tick(0));
         }
         $unavailable = ['state' => 'unavailable', 'version' => null];
         $none = ['state' => 'empty', 'version' => 1, 'details' => null, 'at' => null];
-        self::assertSame([$unavailable, $unavailable, $unavailable, $unavailable, $none, $none], $seen);
-        self::assertCount(6, $log['completions']);
+        self::assertSame([$unavailable, $none, $none], $seen);
+        self::assertCount(3, $log['completions']);
         self::assertSame([], $log['failures']);
     }
 
@@ -205,7 +199,7 @@ final class ActivityHeartbeatCheckpointTest extends TestCase
         $otherRun = self::claim(2, 'execution', null, null);
         $otherRun['task']['run_id'] = 'next-run';
         $legacy = self::claim(2, 'execution', ['cursor' => 3], self::AT);
-        unset($legacy['server_capabilities']);
+        unset($legacy['task']['last_heartbeat_details'], $legacy['task']['last_heartbeat_at']);
         [$worker] = self::worker([self::claim(2, 'execution', ['cursor' => 7], self::AT), $other, $otherRun, $legacy]);
         $seen = [];
         $worker->registerActivity('inspect', static function (ActivityContext $context) use (&$seen): string {

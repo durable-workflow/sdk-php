@@ -50,7 +50,8 @@ final class WorkerClosedActivityAttemptTest extends TestCase
         self::assertSame('activity-1', $aborted[0]['context']['task_id']);
         self::assertSame('attempt-1', $aborted[0]['context']['activity_attempt_id']);
         self::assertSame('stale_attempt', $aborted[0]['context']['reason']);
-        self::assertSame(0, count(array_filter($transport->requests,
+        // Asked once, because a cancelled activity's stop has to be confirmed.
+        self::assertSame(1, count(array_filter($transport->requests,
             static fn (array $request): bool => str_ends_with($request['uri'], '/activity-1/status'))));
     }
 

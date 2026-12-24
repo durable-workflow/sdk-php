@@ -40,13 +40,13 @@ php -r 'exit(extension_loaded("pcntl") ? 0 : 1);'
 
 Set the platform's termination grace period longer than the maximum time one synchronous activity can run without reaching a safe boundary. On Kubernetes, combine `terminationGracePeriodSeconds` with a pre-stop drain only if the platform can address the worker instance reliably.
 
-**With cooperative cancellation** (`enableCooperativeCancellation: true`), an activity runs in its own process, so the worker can end it:
+**With [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process)**, the worker can end its running activity:
 
 - By default, a stopping worker waits until its activity ends, as without the setting. Workers before 3.65.2 ended it at once.
 - `shutdownTimeoutSeconds` limits the wait. In Laravel it's `DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT`, in Symfony `worker.shutdown_timeout_seconds`. Set it a few seconds below the supervisor's grace period.
 - A second signal, at least one second after the first, ends the activity at once.
 
-After such an end, the activity's retry policy applies. An activity without retries has failed.
+After such an end, the activity's retry policy applies. An activity with `max_attempts: 1` has failed.
 
 Long activities should heartbeat progress and split work into idempotent chunks. A PHP signal cannot safely interrupt an arbitrary library call and then claim its side effect did not happen.
 
@@ -106,16 +106,14 @@ errors, malformed successful replies and explicit nonretryable Server refusals
 remain errors. Client start, signal and update calls are not retried by this
 worker policy.
 
-With a Server that advertises `worker_deregistration_fencing`, the worker captures
-its registration token and uses it when deregistering. Temporary connection or
+The worker captures its registration token and uses it when deregistering. Temporary connection or
 database contention can be retried within one ten-second budget covering requests
 and backoff. A completed receipt is replayed without removing a replacement worker.
 Any remaining cancellation deadline also limits this budget.
 
 Retries require bounded transport I/O. The default Guzzle transport supports it
 when `ext-curl` is installed. Custom unbounded transports make one fenced attempt
-and emit `worker.shutdown_retry_unavailable`. Older Servers retain one legacy
-deregistration attempt. Persistent failures emit `worker.shutdown_failed` and
+and emit `worker.shutdown_retry_unavailable`. Persistent failures emit `worker.shutdown_failed` and
 remain failures. An earlier worker error retains precedence.
 
 ## Rolling deployment sequence

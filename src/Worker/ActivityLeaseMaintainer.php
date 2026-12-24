@@ -47,10 +47,6 @@ final class ActivityLeaseMaintainer
             throw new \UnexpectedValueException('Malformed private activity maintenance configuration.');
         }
         $this->client = $client ?? self::client($configuration)->withBoundedWorkerRequests();
-        if (($start['lease_renewal_discovered'] ?? false) === true) {
-            // The original Worker's registration advertised it; skip per-renewal discovery.
-            $this->client->confirmActivityLeaseRenewalDiscovered();
-        }
         $this->authority = new ActivityLeaseAuthority($start['task'], $this->client->namespace,
             $start['owner'], $start['queue'], $start['server_time'] ?? null, (float) $start['captured_at'],
             receivedAt: isset($start['received_at']) ? (float) $start['received_at'] : null);
@@ -126,7 +122,7 @@ final class ActivityLeaseMaintainer
     }
 
     /** @param array<string, mixed> $configuration */
-    private static function client(array $configuration): Client
+    public static function client(array $configuration): Client
     {
         $client = self::configuredClient($configuration);
         $tokens = $configuration['lease_registration_tokens'] ?? [];
@@ -146,8 +142,7 @@ final class ActivityLeaseMaintainer
     /** @param array<string, mixed> $configuration */
     private static function configuredClient(array $configuration): Client
     {
-        if (!is_string($configuration['base_uri'] ?? null) || !is_string($configuration['namespace'] ?? null)
-            || !is_string($configuration['worker_protocol'] ?? null)) {
+        if (!is_string($configuration['base_uri'] ?? null) || !is_string($configuration['namespace'] ?? null)) {
             throw new \UnexpectedValueException('Missing maintenance runtime identity.');
         }
         $bootstrap = $configuration['bootstrap'] ?? null;
@@ -163,8 +158,7 @@ final class ActivityLeaseMaintainer
             }
             if ($output !== '' || !$client instanceof Client
                 || $client->activityLeaseEndpoint() !== $configuration['base_uri']
-                || $client->namespace !== $configuration['namespace']
-                || $client->workerProtocolVersion !== $configuration['worker_protocol']) {
+                || $client->namespace !== $configuration['namespace']) {
                 throw new \UnexpectedValueException('Bootstrap changed the maintenance runtime identity.');
             }
 
@@ -190,7 +184,7 @@ final class ActivityLeaseMaintainer
         }
 
         return new Client($configuration['base_uri'], new StaticHeadersAuthentication($headers),
-            namespace: $configuration['namespace'], workerProtocolVersion: $configuration['worker_protocol'],
+            namespace: $configuration['namespace'],
             requestTimeoutSeconds: $requestTimeout,
             workerRequestTimeoutSeconds: $workerRequestTimeout === null ? null : (float) $workerRequestTimeout);
     }
@@ -318,11 +312,11 @@ final class ActivityLeaseMaintainer
         return ($this->start['registered'] ?? false) === true && !$this->presenceEnded;
     }
 
-    /** Another worker took over this Worker's workflow tasks, or the Server doesn't know the Worker. Its activity attempts keep their leases. */
+    /** Another worker took over this Worker's workflow tasks or its ID, or the Server doesn't know the Worker. Its activity attempts keep their leases. */
     public static function registrationEnded(Throwable $error): bool
     {
         return $error instanceof ServerException && ($error->reason === 'worker_not_registered'
-            || ($error->status === 409 && $error->reason === 'worker_registration_superseded'));
+            || ($error->status === 409 && in_array($error->reason, ['worker_registration_superseded', 'lease_credential_mismatch'], true)));
     }
 
     /** The Server answered with a refusal (4xx other than 429): it owns the outcome. */
@@ -452,6 +446,7 @@ final class ActivityLeaseMaintainer
         }
         $this->lostReason = match (true) {
             $error instanceof WorkflowClaimRevoked => $error->reason,
+            $error instanceof ServerException && $this->authority->cancels($error->details ?? []) => ActivityLeaseAuthority::CANCELLED,
             // The Server refused (cancelled run or activity, lease gone): its decision.
             default => self::refusalReason($error) ?? 'activity_maintenance_refused',
         };

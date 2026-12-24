@@ -12,6 +12,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\CooperativeActivityExecutor;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -44,14 +45,14 @@ final class CooperativeRemoteActivityTest extends TestCase
     /** @return iterable<string, array{bool, string, string}> */
     public static function endedActivities(): iterable
     {
-        foreach (['plain worker' => false, 'cooperative worker' => true] as $name => $cooperative) {
+        foreach (['in the worker' => false, 'in its own process' => true] as $name => $cooperative) {
             foreach (['returns', 'throws'] as $end) {
                 foreach (['cancelled', 'expired'] as $attempt) {
                     yield "{$name}, {$end}, {$attempt}" => [$cooperative, $end, $attempt];
                 }
             }
         }
-        yield 'plain worker, heartbeat, cancelled' => [false, 'heartbeat', 'cancelled'];
+        yield 'in the worker, heartbeat, cancelled' => [false, 'heartbeat', 'cancelled'];
     }
 
     /** sdk-php#804: with wait_cancellation_completed, the Server waits for this before it wakes the workflow. */
@@ -60,8 +61,8 @@ final class CooperativeRemoteActivityTest extends TestCase
     {
         $transport = new RemoteOwnerTransport();
         $transport->closedAttempt = $attempt;
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'), 'queue',
-            workerId: 'owner', enableCooperativeCancellation: $cooperative,
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue',
+            workerId: 'owner', activityProcesses: $cooperative,
             diagnosticListener: static function (string $event) use ($transport): void { $transport->events[] = $event; });
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($end, $transport): string {
             if ($end === 'heartbeat') {
@@ -76,8 +77,7 @@ final class CooperativeRemoteActivityTest extends TestCase
 
         self::assertCount($end === 'returns' ? 1 : 0, $transport->completions);
         self::assertCount($end === 'returns' ? 0 : 1, $transport->failures);
-        // Any other worker has told the Server with its refused outcome.
-        self::assertSame($cooperative && $attempt === 'cancelled' ? ['local-request'] : [], array_column($transport->acknowledgments, 'request_id'));
+        self::assertSame($attempt === 'cancelled' ? ['local-request'] : [], array_column($transport->acknowledgments, 'request_id'));
         self::assertNotContains('worker.activity_cancellation_acknowledgement_failed', $transport->events);
     }
 
@@ -283,8 +283,8 @@ final class CooperativeRemoteActivityTest extends TestCase
         $transport->supersededHeartbeats = true;
         $entered = $this->directory.'/entered';
         // An hour passes once the activity runs, so a worker heartbeat is due.
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true,
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
+            'queue', workerId: 'owner', activityProcesses: true, stopOnStaleRegistration: true,
             clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
             file_put_contents($entered, 'entered');
@@ -300,6 +300,62 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertCount(1, $transport->completions);
         self::assertSame([], $transport->failures);
         self::assertGreaterThan(1, $transport->supersededAnswers);
+    }
+
+    /** The worker finishes what it's doing first. A workflow task goes back to the queue when the worker registers again. */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testASupersededWorkerReportsItsActivityBeforeItRegistersAgain(bool $activityProcesses): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $transport->supersededHeartbeats = true;
+        $entered = $this->directory.'/entered';
+        $worker = null;
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
+            'queue', workerId: 'owner', activityProcesses: $activityProcesses,
+            diagnosticListener: static function (string $event) use (&$worker, $transport): void {
+                if ($event === 'worker.reregistered') {
+                    $transport->supersededHeartbeats = false;
+                    $worker->requestShutdown();
+                }
+            },
+            clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
+            file_put_contents($entered, 'entered');
+            usleep(1_500_000);
+            return 'finished';
+        });
+        $worker->run(0);
+
+        self::assertCount(1, $transport->completions);
+        self::assertSame([], $transport->failures);
+        self::assertSame(['register', 'complete', 'register'], $transport->order);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testAWorkerWhoseIdIsTakenReportsItsRunningActivityBeforeItStops(bool $activityProcesses): void
+    {
+        $transport = new RemoteOwnerTransport();
+        $transport->supersededHeartbeats = true;
+        $transport->registrationRefusal = 'lease_credential_mismatch';
+        $entered = $this->directory.'/entered';
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
+            'queue', workerId: 'owner', activityProcesses: $activityProcesses,
+            clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
+        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
+            file_put_contents($entered, 'entered');
+            usleep(1_500_000);
+            return 'finished';
+        });
+        try {
+            $worker->run(0);
+            self::fail('The worker has to stop.');
+        } catch (\RuntimeException $stopped) {
+            self::assertStringStartsWith('Another process has registered the worker ID "owner"', $stopped->getMessage());
+        }
+        self::assertSame(['register', 'complete'], $transport->order);
+        self::assertSame([], $transport->failures);
     }
 
     public static function invalidReceiptProvider(): array
@@ -527,8 +583,8 @@ final class CooperativeRemoteActivityTest extends TestCase
         $now = (float) time();
         $slept = 0.0;
         $retries = [];
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true,
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
+            'queue', workerId: 'owner', activityProcesses: true,
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now, &$slept): void {
                 // Injected: simulated time only, the test never really sleeps.
@@ -695,8 +751,8 @@ final class CooperativeRemoteActivityTest extends TestCase
 
     private function worker(RemoteOwnerTransport $transport, array &$pids, ?float $shutdownTimeout = null): Worker
     {
-        return new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true, shutdownTimeoutSeconds: $shutdownTimeout,
+        return new Worker(new Client('https://server.example', transport: $transport),
+            'queue', workerId: 'owner', activityProcesses: true, shutdownTimeoutSeconds: $shutdownTimeout,
             diagnosticListener: static function (string $event, array $context) use (&$pids, $transport): void {
                 $transport->events[] = $event;
                 $transport->diagnostics[] = ['event' => $event, 'context' => $context];
@@ -733,6 +789,9 @@ final class RemoteOwnerTransport implements BoundedTransport
     public array $heartbeatFaults = [];
     /** Answer worker heartbeats as the Server does after another worker took over this worker's tasks. */
     public bool $supersededHeartbeats = false;
+    public string $registrationRefusal = 'worker_registration_superseded';
+    /** @var list<string> The registrations and the outcomes, in the order of their arrival. */
+    public array $order = [];
     public int $supersededAnswers = 0;
     /** Refuse the activity's outcome as Server 3.74.0 does after the attempt was "cancelled" or "expired". */
     public ?string $closedAttempt = null;
@@ -770,8 +829,9 @@ final class RemoteOwnerTransport implements BoundedTransport
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
+            return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
+        if (in_array(basename($uri), ['register', 'complete'], true)) { $this->order[] = basename($uri); }
         if (str_ends_with($uri, '/worker/register')) { return ['registered' => true]; }
         if (str_ends_with($uri, '/activity-tasks/poll')) {
             if ($this->polled) { return ['task' => null]; }
@@ -791,7 +851,7 @@ final class RemoteOwnerTransport implements BoundedTransport
         }
         if ($this->supersededHeartbeats && str_ends_with($uri, '/worker/heartbeat')) {
             ++$this->supersededAnswers;
-            $refusal = ['reason' => 'worker_registration_superseded', 'worker_id' => 'owner'];
+            $refusal = ['reason' => $this->registrationRefusal, 'worker_id' => 'owner'];
             throw TransportException::fromResponse(409, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR));
         }
         if (str_ends_with($uri, '/worker/heartbeat')) { return ['heartbeat_recorded' => true]; }

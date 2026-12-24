@@ -94,6 +94,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
         $delays = [];
         $client = self::client(static function (RequestInterface $request) use (&$heartbeats, &$registrations, &$completions, &$polls): ResponseInterface {
             $path = $request->getUri()->getPath();
+            if (str_ends_with($path, '/cluster/info')) return self::json(['version' => '3.77.0']);
             if (str_ends_with($path, '/register')) {
                 ++$registrations;
                 return self::json(['registered' => true, 'heartbeat_interval_seconds' => 1]);
@@ -140,7 +141,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
         usleep(1_100_000);
         $now = 0.0;
         $heartbeats = $registrations = $executions = $completions = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (
             $expired, &$now, &$heartbeats, &$registrations, &$completions,
         ): array {
             $path = parse_url($uri, PHP_URL_PATH);
@@ -187,6 +188,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
                 ++$deletes;
                 return self::json(['deregistered' => true]);
             }
+            if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) return self::json(['version' => '3.77.0']);
             if (str_ends_with($request->getUri()->getPath(), '/register')) return self::json(['registered' => true]);
             ++$polls;
             return new Response(530, [], '<html>Unavailable</html>');
@@ -362,7 +364,13 @@ final class WorkerUpstreamRecoveryTest extends TestCase
     {
         $http = new class($handler) implements ClientInterface {
             public function __construct(private readonly Closure $handler) {}
-            public function sendRequest(RequestInterface $request): ResponseInterface { return ($this->handler)($request); }
+            public function sendRequest(RequestInterface $request): ResponseInterface
+            {
+                $response = ($this->handler)($request);
+
+                return str_ends_with($request->getUri()->getPath(), '/cluster/info')
+                    ? new Response(200, [], '{"version":"3.77.0"}') : $response;
+            }
         };
         return new Client('https://server.example', transport: new Psr18Transport($http));
     }

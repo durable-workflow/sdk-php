@@ -230,7 +230,7 @@ final class ActivityFailureCausesTest extends TestCase
                     'activity_failure_cause_chain' => self::DESCRIPTOR, 'cooperative_cancellation' => true]];
             }
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
             }
             if (str_ends_with($uri, '/activity-tasks/poll')) {
                 return ['task' => ['task_id' => 'task', 'activity_attempt_id' => 'attempt', 'lease_owner' => 'owner',

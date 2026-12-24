@@ -66,7 +66,7 @@ for file in bootstrap worker client; do cp vendor/durable-workflow/sdk/examples/
 
 {% sourceFile "worker", "php", "worker.php" %}
 
-An activity does the real work, for example a request to another service. Give every activity both options: `start_to_close_timeout` says how long one attempt may take, and `retry_policy` how often it's tried. Without them, an activity whose worker is killed fails after 5 minutes and isn't tried again.
+An activity does the real work, for example a request to another service. Give every activity a `start_to_close_timeout`: it says how long one attempt may take. Without it, the Server notices only after 5 minutes that a worker was killed. `retry_policy` says how often the activity is tried. [Without a limit](/build/failures-retries/#how-often-an-activity-is-tried), it's tried until it succeeds.
 
 `client.php` starts the workflow and waits for its result:
 

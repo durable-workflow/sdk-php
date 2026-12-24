@@ -24,18 +24,17 @@ use Psr\Http\Message\RequestInterface;
 final class ServiceCatalogReadClientTest extends TestCase
 {
     #[DataProvider('readMethods')]
-    public function testReadsUseDiscoveredContractAndScopedControlPlane(string $method, string $path, bool $detail): void
+    public function testReadsUseTheScopedControlPlane(string $method, string $path, bool $detail): void
     {
         $surface = ['data' => [['id' => 'call-1']], 'call_deadline_at' => '2026-10-11T19:00:01.123456Z',
             'failure_type' => 'ServiceCallTimedOut', 'input_payload_reference' => ['reference_id' => 'opaque-1']];
-        $transport = new FakeTransport([$this->discovery(), $surface]);
+        $transport = new FakeTransport([$surface]);
         $client = new Client('https://server.example', token: 'operator-token', namespace: 'tenant-a', transport: $transport);
         $result = $detail ? $client->{$method}('call/1') : $client->{$method}(['page' => 2, 'per_page' => 10]);
 
         self::assertSame($surface, $result);
-        self::assertCount(2, $transport->requests);
-        self::assertSame('https://server.example/api/cluster/info', $transport->requests[0]['uri']);
-        self::assertSame('https://server.example/api/service-catalog/'.$path.($detail ? '/call%2F1' : '?page=2&per_page=10'), $transport->requests[1]['uri']);
+        self::assertCount(1, $transport->requests);
+        self::assertSame('https://server.example/api/service-catalog/'.$path.($detail ? '/call%2F1' : '?page=2&per_page=10'), $transport->requests[0]['uri']);
         foreach ($transport->requests as $request) {
             self::assertSame('GET', $request['method']);
             self::assertNull($request['body']);
@@ -55,7 +54,7 @@ final class ServiceCatalogReadClientTest extends TestCase
         ];
     }
 
-    public function testDescribeRejectsBlankIdentitiesBeforeDiscovery(): void
+    public function testDescribeRejectsBlankIdentitiesBeforeARequest(): void
     {
         $transport = new FakeTransport();
         $client = new Client('https://server.example', transport: $transport);
@@ -75,34 +74,9 @@ final class ServiceCatalogReadClientTest extends TestCase
         }
     }
 
-    #[DataProvider('unsupportedContracts')]
-    public function testUnsupportedBackendIsExplainedBeforeAttemptingARead(mixed $contract): void
+    public function testRefusalsAndOutagesKeepTheServersReason(): void
     {
-        $transport = new FakeTransport([['service_catalog_read_contract' => $contract]]);
-        $client = new Client('https://server.example', transport: $transport);
-        try {
-            $client->listServiceCatalogCalls();
-            self::fail('Missing or unsupported read capability must be diagnosed.');
-        } catch (ServerException $exception) {
-            self::assertSame(501, $exception->status);
-            self::assertSame('backend_capability_unavailable', $exception->reason);
-            self::assertSame('service_catalog_reads', $exception->details['capability']);
-            self::assertSame(1, $exception->details['required_contract_version']);
-            self::assertSame($contract, $exception->details['advertised_contract']);
-            self::assertCount(1, $transport->requests);
-        }
-    }
-
-    public static function unsupportedContracts(): array
-    {
-        return [[null], ['legacy'], [[]], [['schema' => 'other', 'version' => 1]],
-            [['schema' => 'durable-workflow.v2.service-catalog-read.contract', 'version' => 2]],
-            [['schema' => 'durable-workflow.v2.service-catalog-read.contract', 'version' => '1']]];
-    }
-
-    public function testActualReadRefusalsRetainTheServerReasonAndDiscoveryFailuresAreNotUnsupported(): void
-    {
-        $transport = new FakeTransport([$this->discovery(), new TransportException('Forbidden', 403, ['reason' => 'forbidden'])]);
+        $transport = new FakeTransport([new TransportException('Forbidden', 403, ['reason' => 'forbidden'])]);
         $client = new Client('https://server.example', transport: $transport);
         try {
             $client->describeServiceCatalogCall('call-1');
@@ -124,11 +98,6 @@ final class ServiceCatalogReadClientTest extends TestCase
         }
     }
 
-    private function discovery(): array
-    {
-        return ['service_catalog_read_contract' => ['schema' => 'durable-workflow.v2.service-catalog-read.contract', 'version' => 1]];
-    }
-
     #[DataProvider('outputs')]
     public function testOwnedTerminalOutputIsDecodedWithoutReplacingTheOpaqueReference(mixed $value): void
     {
@@ -137,7 +106,6 @@ final class ServiceCatalogReadClientTest extends TestCase
         $reference = ['schema' => RuntimePayloads::SCHEMA, 'reference_id' => 'ep_01ARZ3NDEKTSV4RRFFQ69G5FAV',
             'codec' => 'avro', 'size_bytes' => strlen($blob), 'sha256' => hash('sha256', $blob)];
         $handler = new MockHandler([
-            new Response(200, [], json_encode($this->discovery(), JSON_THROW_ON_ERROR)),
             new Response(200, [], json_encode([
                 'id' => 'call-1', 'payloads_in_observer_namespace' => true, 'output_payload_reference' => $reference,
             ], JSON_THROW_ON_ERROR)),
@@ -164,14 +132,14 @@ final class ServiceCatalogReadClientTest extends TestCase
     {
         $codec = new AvroPayloadCodec();
         $envelope = $codec->envelope($value);
-        $transport = new FakeTransport([$this->discovery(), [
+        $transport = new FakeTransport([[
             'payloads_in_observer_namespace' => true, 'output_payload_reference' => null,
             'result_envelope' => $envelope,
         ]]);
         $result = (new Client('https://runtime.test', transport: $transport))->describeServiceCatalogCall('call-1');
         self::assertTrue($result['output_available']);
         self::assertSame($codec->encode($value), $codec->encode($result['output']));
-        self::assertCount(2, $transport->requests);
+        self::assertCount(1, $transport->requests);
     }
 
     public function testExternalOutputUsesOnlyTheConfiguredRuntimeNamespaceAndOperatorCredential(): void
@@ -187,9 +155,6 @@ final class ServiceCatalogReadClientTest extends TestCase
             $requests[] = $request;
             self::assertFalse($options['allow_redirects']);
             if (count($requests) === 1) {
-                return Create::promiseFor(new Response(200, [], json_encode($this->discovery(), JSON_THROW_ON_ERROR)));
-            }
-            if (count($requests) === 2) {
                 return Create::promiseFor(new Response(200, [], json_encode([
                     'id' => 'call-1', 'payloads_in_observer_namespace' => true, 'output_payload_reference' => $envelope,
                     'result_envelope' => ['codec' => 'avro', 'external_payload' => $envelope],
@@ -207,10 +172,10 @@ final class ServiceCatalogReadClientTest extends TestCase
         $result = $client->describeServiceCatalogCall('call-1');
         self::assertSame($codec->encode($value), $codec->encode($result['output']));
         self::assertSame($envelope, $result['output_payload_reference']);
-        self::assertCount(3, $requests);
-        self::assertSame('https://runtime.test/api/runtime/v1/namespaces/owner-id/api/external-payloads/v1/'.$reference['reference_id'], (string) $requests[2]->getUri());
-        self::assertSame('owner', $requests[2]->getHeaderLine('X-Namespace'));
-        self::assertSame('Bearer operator', $requests[2]->getHeaderLine('Authorization'));
+        self::assertCount(2, $requests);
+        self::assertSame('https://runtime.test/api/runtime/v1/namespaces/owner-id/api/external-payloads/v1/'.$reference['reference_id'], (string) $requests[1]->getUri());
+        self::assertSame('owner', $requests[1]->getHeaderLine('X-Namespace'));
+        self::assertSame('Bearer operator', $requests[1]->getHeaderLine('Authorization'));
     }
 
     public function testForeignOrUnverifiedOutputsAreNotFetchedAndOwnedDownloadsHonorTheByteLimit(): void
@@ -219,7 +184,7 @@ final class ServiceCatalogReadClientTest extends TestCase
         $reference = ['schema' => RuntimePayloads::SCHEMA, 'reference_id' => 'ep_01ARZ3NDEKTSV4RRFFQ69G5FAV',
             'codec' => 'avro', 'size_bytes' => strlen($blob), 'sha256' => hash('sha256', $blob)];
         foreach ([false, null, true] as $authorized) {
-            $transport = new FakeTransport([$this->discovery(), [
+            $transport = new FakeTransport([[
                 'payloads_in_observer_namespace' => $authorized,
                 'output_payload_reference' => $reference,
                 'result_envelope' => ['codec' => 'avro', 'external_payload' => $reference],
@@ -233,7 +198,7 @@ final class ServiceCatalogReadClientTest extends TestCase
                 self::assertTrue($authorized);
                 self::assertSame('external_payload_oversized', $exception->reason);
             }
-            self::assertCount(2, $transport->requests);
+            self::assertCount(1, $transport->requests);
         }
     }
 }

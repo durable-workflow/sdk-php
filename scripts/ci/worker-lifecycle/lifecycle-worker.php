@@ -64,7 +64,7 @@ function worker(string $queue, string $workerId, bool $cooperative): Worker
 {
     $hooked = false;
 
-    return new Worker(client(), $queue, workerId: $workerId, enableCooperativeCancellation: $cooperative,
+    return new Worker(client(), $queue, workerId: $workerId, activityProcesses: $cooperative,
         diagnosticListener: static function (string $event, array $context) use (&$hooked): void {
             if ($event === 'worker.registered' && !$hooked) {
                 // run() has installed the SDK's own SIGTERM handler. Only observe the
@@ -174,7 +174,7 @@ function runControl(): int
                             && str_starts_with($implementation, $root.'/') && !is_dir($root.'/.git'),
                         'php' => PHP_VERSION, 'pcntl' => extension_loaded('pcntl'),
                         'server_version' => $info->version, 'implementation' => $info->raw['implementation'] ?? null,
-                        'worker_protocol' => $client->workerProtocolVersion];
+                        'worker_protocol' => \DurableWorkflow\Version::WORKER_PROTOCOL];
                 })(),
                 'start' => (static function () use ($client, $request): array {
                     $handle = $client->startWorkflow(WORKFLOW, $request['workflow_id'], $request['queue'],
@@ -183,7 +183,7 @@ function runControl(): int
                     return ['workflow_id' => $handle->workflowId, 'run_id' => $handle->selectedRunId];
                 })(),
                 'cancel' => $client->workflowHandle($request['workflow_id'], $request['run_id'])
-                    ->requestSelectedRunCancellation('lifecycle cancellation latency', 60),
+                    ->cancelSelectedRun('lifecycle cancellation latency', 60),
                 'history' => iterator_to_array($client->iterateWorkflowHistory($request['workflow_id'],
                     $request['run_id'], pageSize: 100), false),
                 'describe' => ['status' => $client->describeWorkflow($request['workflow_id'], $request['run_id'])->status],

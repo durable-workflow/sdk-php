@@ -17,6 +17,7 @@ use DurableWorkflow\Exception\SignalWithStartFailed;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Model\ScheduleAction;
 use DurableWorkflow\Model\ScheduleSpec;
+use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\PreparedPayloadCommand;
 use DurableWorkflow\Tests\Support\FakeTransport;
@@ -25,6 +26,7 @@ use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ClientPayloadProtectionTest extends TestCase
@@ -259,6 +261,34 @@ final class ClientPayloadProtectionTest extends TestCase
         self::assertStringNotContainsString($privateInput, json_encode($request['body'], JSON_THROW_ON_ERROR));
     }
 
+    public function testDetailsOfAnActivityStayInTheWorkerAndThatIsLoggedOnce(): void
+    {
+        $private = 'private details sentinel';
+        $transport = new FakeTransport(handler: static fn (): array => ['can_continue' => true, 'cancel_requested' => false]);
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $logged = [];
+        $worker = new Worker($client, 'orders', workerId: 'worker-1',
+            diagnosticListener: static function (string $event) use (&$logged): void {
+                $logged[] = $event;
+            });
+        $worker->registerActivity('copy', static function (ActivityContext $context) use ($private): never {
+            $context->heartbeat(['row' => $private]);
+            $context->heartbeat(['row' => $private]);
+            throw new ActivityFailure('orders.invalid', 'No.', [$private]);
+        });
+        $execute = new \ReflectionMethod($worker, 'executeActivityTask');
+        foreach (['one', 'two'] as $task) {
+            $execute->invoke($worker, ['task_id' => $task, 'activity_attempt_id' => 'attempt', 'lease_owner' => 'worker-1',
+                'activity_type' => 'copy', 'arguments' => $client->encodePayload([], 'activity_input')]);
+        }
+
+        self::assertStringNotContainsString($private, json_encode($transport->requests, JSON_THROW_ON_ERROR));
+        self::assertSame(['heartbeat', 'heartbeat', 'fail', 'heartbeat', 'heartbeat', 'fail'],
+            array_map(static fn (array $request): string => basename($request['uri']), $transport->requests));
+        self::assertSame(['worker.heartbeat_details_left_out', 'worker.failure_details_left_out'],
+            array_values(array_filter($logged, static fn (string $event): bool => str_ends_with($event, '_left_out'))));
+    }
+
     public function testProtectedUpdateFailureOmitsConverterMessage(): void
     {
         $privateInput = 'private update input sentinel';
@@ -271,9 +301,8 @@ final class ClientPayloadProtectionTest extends TestCase
         });
 
         (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, [
-            'workflow_update_id' => 'change',
-            'update_name' => 'convert',
-            'arguments' => $client->encodePayload([$privateInput], 'update_input'),
+            'history_events' => [['event_type' => 'UpdateApplied', 'payload' => ['update_id' => 'change', 'update_name' => 'convert',
+                'arguments' => $client->encodePayload([$privateInput], 'update_input')]]],
         ] + self::protectedWorkflowTask($client));
 
         $request = $transport->requests[array_key_last($transport->requests)];
@@ -286,6 +315,58 @@ final class ClientPayloadProtectionTest extends TestCase
             'non_retryable' => true,
         ], $request['body']['commands'][0]);
         self::assertStringNotContainsString($privateInput, json_encode($request['body'], JSON_THROW_ON_ERROR));
+    }
+
+    #[DataProvider('stepsThatProtectionDoesNotCover')]
+    public function testAStepThatProtectionDoesNotCoverEndsTheRunAtOnce(\Closure $step, string $message): void
+    {
+        $transport = new FakeTransport(handler: static fn (): array => ['task_id' => 'claim', 'lease_owner' => 'worker-1',
+            'workflow_task_attempt' => 2, 'renewed' => true, 'recorded' => true, 'outcome' => 'completed']);
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $ran = false;
+        $worker->registerActivity('charge', static function (ActivityContext $context) use (&$ran): void {
+            $ran = true;
+        });
+        $caught = false;
+        $worker->registerWorkflow('orders', static function (WorkflowContext $context) use ($step, &$caught): string {
+            try {
+                $step($context);
+            } catch (\Throwable $exception) {
+                $caught = true;
+            }
+
+            return 'went on';
+        });
+
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, self::protectedWorkflowTask($client));
+
+        $request = $transport->requests[array_key_last($transport->requests)];
+        self::assertStringEndsWith('/worker/workflow-tasks/claim/complete', $request['uri']);
+        self::assertSame([['type' => 'fail_workflow', 'message' => $message, 'exception_type' => PayloadProtectionException::class]],
+            $request['body']['commands']);
+        self::assertFalse($caught, 'The workflow must not be able to catch the refusal and go on.');
+        self::assertFalse($ran);
+        self::assertStringNotContainsString('private', json_encode($transport->requests, JSON_THROW_ON_ERROR));
+    }
+
+    /** @return iterable<string, array{\Closure, string}> */
+    public static function stepsThatProtectionDoesNotCover(): iterable
+    {
+        yield 'local activity' => [static fn (WorkflowContext $context): mixed => $context->localActivity('charge', ['private'], ['start_to_close_timeout' => 5]),
+            "Payload protection doesn't cover local activities, so this workflow can't run one while protection is on."];
+        yield 'signal to another workflow' => [
+            static fn (WorkflowContext $context): mixed => $context->signalExternalWorkflow('other', 'paid', ['private']),
+            "Payload protection doesn't cover signals to other workflows, so this workflow can't send one while protection is on."];
+        yield 'Nexus operation' => [
+            static fn (WorkflowContext $context): mixed => $context->serviceOperation('billing', 'cards', 'charge', 'private'),
+            "Payload protection doesn't cover Nexus operations, so this workflow can't start one while protection is on."];
+        yield 'message stream' => [
+            static fn (WorkflowContext $context): mixed => $context->messageStream('orders')->receive(),
+            "Payload protection doesn't cover message streams, so this workflow can't read from one while protection is on."];
+        yield 'workflow stream' => [
+            static fn (WorkflowContext $context): mixed => $context->appendWorkflowStream('progress', [new WorkflowStreamAppendItem('private')]),
+            "Payload protection doesn't cover workflow streams, so this workflow can't write to one while protection is on."];
     }
 
     private static function workflowFailureTransport(): FakeTransport
@@ -350,8 +431,7 @@ final class ClientPayloadProtectionTest extends TestCase
 
     public function testPreparedSignalWithStartRestoresBothInputsAfterALostReply(): void
     {
-        $discovery = ['capabilities' => ['signal_with_start' => true]];
-        $transport = new FakeTransport([$discovery, new TransportException('lost response'), $discovery,
+        $transport = new FakeTransport([new TransportException('lost response'),
             ['namespace' => 'default', 'retained' => true, 'request_id' => 'atomic-once']]);
         $writer = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
         $arguments = [PHP_INT_MIN, null, 'private λ'];
@@ -370,8 +450,8 @@ final class ClientPayloadProtectionTest extends TestCase
         $record = json_decode($saved, true, flags: JSON_THROW_ON_ERROR);
         $retained = $reader->sendPreparedCommand(PreparedPayloadCommand::fromArray($record));
         self::assertTrue($retained['retained']);
-        self::assertSame($transport->requests[1], $transport->requests[3]);
-        $body = $transport->requests[3]['body'];
+        self::assertSame($transport->requests[0], $transport->requests[1]);
+        $body = $transport->requests[1]['body'];
         self::assertSame($arguments, $reader->decodePayload($body['input'], 'workflow_input'));
         self::assertSame([], $reader->decodePayload($body['signal_input'], 'signal_input'));
         self::assertSame('start_new_run', $body['closed_run_policy']);
@@ -385,7 +465,99 @@ final class ClientPayloadProtectionTest extends TestCase
             self::fail('The restored signal frame belongs to the start slot.');
         } catch (PayloadProtectionException $error) {
             self::assertSame('payload_authentication_failed', $error->getMessage());
-            self::assertCount(4, $transport->requests);
+            self::assertCount(2, $transport->requests);
+        }
+    }
+
+    public function testOnlyAStreamsNameAndPositionLeaveTheWorker(): void
+    {
+        $transport = new FakeTransport(handler: static fn (): array => ['outcome' => 'completed']);
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $send = static fn (array $cursors, array $waits): array => $client->completeWorkflowTask(
+            'claim', 'worker-1', 1, [['type' => 'start_timer', 'delay_seconds' => 1]], messageStreamCursors: $cursors, messageStreamWaits: $waits);
+        $send([['stream_name' => 'orders', 'through_position' => 3]], [['stream_name' => 'orders', 'after_position' => 0]]);
+        self::assertSame([['stream_name' => 'orders', 'through_position' => 3]], $transport->requests[0]['body']['message_stream_cursors']);
+        self::assertSame([['stream_name' => 'orders', 'after_position' => 0]], $transport->requests[0]['body']['message_stream_waits']);
+
+        foreach (['negative' => -1, 'fractional' => 1.5, 'too large for a whole number' => 1e30, 'text' => '3', 'missing' => null] as $case => $position) {
+            foreach (['through_position', 'after_position'] as $field) {
+                $wrong = [['stream_name' => 'orders', $field => $position]];
+                self::assertRefusesStream($send, $field, $wrong, $case);
+                self::assertRefusesStream($send, $field, [['stream_name' => 'orders', $field => 1, 'note' => 'private']], 'a further field');
+                self::assertRefusesStream($send, $field, [['stream_name' => 7, $field => 1]], 'a name that is no text');
+            }
+        }
+        self::assertCount(1, $transport->requests);
+    }
+
+    /** @param list<mixed> $wrong */
+    private static function assertRefusesStream(\Closure $send, string $field, array $wrong, string $case): void
+    {
+        try {
+            $field === 'through_position' ? $send($wrong, []) : $send([], $wrong);
+        } catch (PayloadProtectionException $refused) {
+            self::assertSame('payload_envelope_unsupported', $refused->getMessage());
+
+            return;
+        }
+        self::fail("{$field}: {$case} left the worker.");
+    }
+
+    /** @param array<string, mixed> $changes */
+    #[DataProvider('protectedAnswers')]
+    public function testAResultComesOnlyFromItsEncryptedEnvelope(string $read, array $changes, ?string $refusal): void
+    {
+        $protection = $this->protection();
+        $slot = ['query' => 'query_result', 'workflow' => 'workflow_result'][$read] ?? 'update_result';
+        $field = $read === 'workflow' ? 'output' : 'result';
+        $seal = static fn (string $namespace, string $slot): array => ['codec' => 'avro',
+            'blob' => $protection->protect('private', new PayloadProtectionContext($namespace, $slot))];
+        $answer = [
+            'namespace' => 'default', 'workflow_id' => 'wf', 'run_id' => 'run', 'query_name' => 'state', 'update_name' => 'rename',
+            'update_id' => 'update-1', 'request_id' => 'once', 'update_status' => 'completed', 'status' => 'completed',
+            $field => ['$type' => 'protected', 'version' => 1], $field.'_envelope' => $seal('default', $slot),
+        ];
+        foreach ($changes as $name => $value) {
+            match ($name) {
+                'readable' => $answer[$field] = $value,
+                'envelope' => $answer[$field.'_envelope'] = is_array($value) ? $seal(...$value) : $value,
+                'plain envelope' => $answer[$field.'_envelope'] = (new AvroPayloadCodec())->envelope($value),
+                default => $answer[$name] = $value,
+            };
+        }
+        $client = new Client('https://runtime.test', transport: new FakeTransport(handler: static fn (): array => $answer), payloadProtection: $protection);
+        if ($refusal !== null) {
+            $this->expectException(PayloadProtectionException::class);
+            $this->expectExceptionMessage($refusal);
+        }
+
+        self::assertSame('private', match ($read) {
+            'query' => $client->queryWorkflow('wf', 'state'),
+            'update' => $client->updateWorkflow('wf', 'rename', requestId: 'once'),
+            'update outcome' => $client->updateOutcome('wf', 'update-1'),
+            default => $client->workflowResult('wf', 'run'),
+        });
+    }
+
+    /** @return iterable<string, array{string, array<string, mixed>, ?string}> */
+    public static function protectedAnswers(): iterable
+    {
+        foreach (['query', 'update', 'update outcome', 'workflow'] as $read) {
+            yield "{$read}: placeholder" => [$read, [], null];
+            yield "{$read}: no readable value" => [$read, ['readable' => null], null];
+            yield "{$read}: a readable value" => [$read, ['readable' => 'private'], 'payload_protection_required'];
+            yield "{$read}: a value in the placeholder" => [$read,
+                ['readable' => ['$type' => 'protected', 'version' => 1, 'value' => 'private']], 'payload_protection_required'];
+            yield "{$read}: another version" => [$read, ['readable' => ['$type' => 'protected', 'version' => 2]], 'payload_protection_required'];
+            yield "{$read}: no envelope" => [$read, ['envelope' => null], 'payload_protection_required'];
+            yield "{$read}: an envelope without protection" => [$read, ['plain envelope' => 'private'], 'payload_protection_required'];
+            yield "{$read}: an envelope of a workflow's input" => [$read, ['envelope' => ['default', 'workflow_input']], 'payload_authentication_failed'];
+            yield "{$read}: an envelope of another namespace" => [$read,
+                ['envelope' => ['other', ['query' => 'query_result', 'workflow' => 'workflow_result'][$read] ?? 'update_result']], 'payload_authentication_failed'];
+        }
+        foreach (['query' => 'query_name', 'update' => 'update_name', 'update outcome' => 'update_id'] as $read => $name) {
+            yield "{$read}: another workflow" => [$read, ['workflow_id' => 'other'], 'payload_authentication_failed'];
+            yield "{$read}: another {$name}" => [$read, [$name => 'other'], 'payload_authentication_failed'];
         }
     }
 
@@ -410,13 +582,12 @@ final class ClientPayloadProtectionTest extends TestCase
     {
         $protection = $this->protection();
         $transport = new FakeTransport([
-            ['capabilities' => ['signal_with_start' => true]],
             ['workflow_id' => 'wf', 'run_id' => 'run', 'start_outcome' => 'started_new'],
         ]);
         $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $protection);
         $client->signalWithStart('type', 'wf', 'queue', 'go');
-        self::assertStringEndsWith('/workflows/wf/signal-with-start/go', $transport->requests[1]['uri']);
-        self::assertSame([], $protection->open($transport->requests[1]['body']['signal_input']['blob'],
+        self::assertStringEndsWith('/workflows/wf/signal-with-start/go', $transport->requests[0]['uri']);
+        self::assertSame([], $protection->open($transport->requests[0]['body']['signal_input']['blob'],
             new PayloadProtectionContext('default', 'signal_input')));
     }
 

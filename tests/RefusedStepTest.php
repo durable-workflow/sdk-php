@@ -6,8 +6,6 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Worker\ArgumentCheck;
-use DurableWorkflow\Worker\CancellationScopeCapability;
-use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\Saga;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -20,21 +18,15 @@ use Throwable;
 /** A step that this worker can't do is never an error in the workflow: https://github.com/durable-workflow/sdk-php/issues/828 */
 final class RefusedStepTest extends TestCase
 {
-    /** @return iterable<string, array{callable(WorkflowContext): mixed, string, bool}> the last value: whether the worker can run scopes */
+    /** @return iterable<string, array{callable(WorkflowContext): mixed, string, bool}> the last value: whether the worker runs local activities */
     public static function refusals(): iterable
     {
         $inScope = static fn (callable $step): callable => static fn (WorkflowContext $c): mixed => $c->cancellationScope(static fn (): mixed => $step($c));
         $steps = [
-            'scope without support' => [static fn (WorkflowContext $c): mixed => $c->cancellationScope(static fn (): mixed => $c->activity('in scope')),
-                'cancellation_scope_execution_not_supported', false],
             'local activity on a worker without them' => [static fn (WorkflowContext $c): mixed => $c->localActivity('local'), 'explicitly refuses local activity', false],
-            'target build without support' => [static fn (WorkflowContext $c): mixed => $c->continueAsNew(targetBuild: ContinueAsNewTargetBuild::Promoted),
-                'unsupported_target_build', false],
             'local activity in a scope' => [$inScope(static fn (WorkflowContext $c): mixed => $c->localActivity('local')), 'cancellation_scope_local_activity_not_supported', true],
-            'condition wait in a scope on an older Server' => [$inScope(static fn (WorkflowContext $c): mixed => $c->waitCondition(static fn (): bool => false, 'key', 5)),
-                'cancellation_scope_condition_wait_not_supported', true],
-            'Abandon activity in a scope on an older Server' => [$inScope(static fn (WorkflowContext $c): mixed => $c->activity('next', [], ['cancellation_policy' => 'abandon', 'schedule_to_close_timeout' => 60])),
-                'cancellation_scope_activity_abandon_not_supported', true],
+            'local activities in a group' => [static fn (WorkflowContext $c): mixed => $c->all([
+                static fn (): mixed => $c->localActivity('local'), static fn (): mixed => $c->localActivity('local')]), 'local_activity_group_not_supported', true],
             'service operation in a scope' => [$inScope(static fn (WorkflowContext $c): mixed => $c->serviceOperation('endpoint', 'service', 'operation')),
                 'service_operation_authoring_not_supported', true],
             'scope in a group' => [static fn (WorkflowContext $c): mixed => $c->all([static fn (): mixed => $c->cancellationScope(static fn (): mixed => 1)]),
@@ -85,7 +77,7 @@ final class RefusedStepTest extends TestCase
         };
 
         try {
-            $sent = array_column($this->replay($workflow, $scopes && !str_contains($message, 'opening_inside_group') ? self::afterAScopeOpened() : self::afterOneActivity(), [], [], $scopes)->commands, 'type');
+            $sent = array_column($this->replay($workflow, $scopes && !str_contains($message, 'group') ? self::afterAScopeOpened() : self::afterOneActivity(), [], [], $scopes)->commands, 'type');
             self::fail('The task went on with '.json_encode($sent));
         } catch (WorkflowClaimAborted $refusal) {
             self::assertStringContainsString($message, $refusal->getMessage());
@@ -103,8 +95,7 @@ final class RefusedStepTest extends TestCase
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, $input, 'queue',
             $task + ['workflow_type' => 'refused', 'workflow_id' => 'workflow', 'run_id' => 'run', 'cancel_requested' => false],
             $scopes ? static fn (): array => ['outcome' => 'completed', 'result' => 'local', 'attempts' => []] : null,
-            allowCancellationScopeAuthoring: $scopes, replayCommittedCancellationScopes: $scopes, prepareCancellationScopeDelivery: $scopes,
-            cancellationScopes: $scopes ? CancellationScopeCapability::version1() : null, argumentCheck: ArgumentCheck::off());
+            argumentCheck: ArgumentCheck::off());
     }
 
     /** @return list<array<string, mixed>> */

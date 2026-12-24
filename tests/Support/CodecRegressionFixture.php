@@ -448,9 +448,8 @@ final class CodecRegressionFixture
                 'workflow_id' => 'update-codec',
                 'run_id' => 'update-codec-run',
                 'workflow_type' => 'codec.workflow',
-                'workflow_update_id' => 'update-codec-id',
                 'history_events' => [[
-                    'event_type' => 'UpdateAccepted',
+                    'event_type' => 'UpdateApplied',
                     'payload' => [
                         'update_id' => 'update-codec-id',
                         'update_name' => 'increment',

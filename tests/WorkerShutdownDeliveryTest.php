@@ -68,7 +68,7 @@ final class WorkerShutdownDeliveryTest extends TestCase
     private function transport(bool $signalDuringPoll): array
     {
         $activityPolls = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body)
             use (&$activityPolls, $signalDuringPoll): ?array {
             $path = (string) parse_url($uri, PHP_URL_PATH);
             if ($path === '/api/worker/register') {

@@ -97,7 +97,7 @@ final class LaravelWorkflowClientTest extends TestCase
 
     public function testCancellationUsesTheDurableIdWithoutARegisteredService(): void
     {
-        $transport = new FakeTransport([[]]);
+        $transport = new FakeTransport([(new WorkflowClientFake())->cancel('invoice 1')]);
         $runtime = new Client('http://localhost:8080', transport: $transport);
         $client = new LaravelWorkflowClient($runtime, $this->configuration([]));
 
@@ -108,58 +108,48 @@ final class LaravelWorkflowClientTest extends TestCase
         self::assertSame(['reason' => 'invoice reopened'], $transport->requests[0]['body']);
     }
 
-    public function testTheLaravelClientRequestsACancellationWithCleanup(): void
+    public function testCancelPassesTheCleanupTimeOnAndTerminateClosesAtOnce(): void
     {
-        $answer = (new WorkflowClientFake())->requestCancellation('invoice 1', runId: 'run-1');
-        $transport = new FakeTransport([['worker_protocol' => ['version' => '1.20',
-            'server_capabilities' => ['cooperative_cancellation' => true]]], $answer]);
+        $answer = (new WorkflowClientFake())->cancel('invoice 1', runId: 'run-1');
+        $transport = new FakeTransport([$answer, []]);
         $client = new LaravelWorkflowClient(new Client('http://localhost:8080', transport: $transport), $this->configuration([]));
 
-        self::assertSame($answer, $client->requestCancellation('invoice 1', 'invoice reopened', 90));
-        self::assertStringEndsWith('/workflows/invoice%201/request-cancellation', $transport->requests[1]['uri']);
-        self::assertSame(['reason' => 'invoice reopened', 'cleanup_timeout_seconds' => 90], $transport->requests[1]['body']);
+        self::assertSame($answer, $client->cancel('invoice 1', 'invoice reopened', 90));
+        $client->terminate('invoice 1', 'stuck');
+        self::assertStringEndsWith('/workflows/invoice%201/cancel', $transport->requests[0]['uri']);
+        self::assertSame(['reason' => 'invoice reopened', 'cleanup_timeout_seconds' => 90], $transport->requests[0]['body']);
+        self::assertStringEndsWith('/workflows/invoice%201/terminate', $transport->requests[1]['uri']);
+        self::assertSame(['reason' => 'stuck'], $transport->requests[1]['body']);
     }
 
-    public function testAnOwnHandleWithoutTheMethodStillLoadsAndIsNamedInTheError(): void
-    {
-        $runtime = $this->createStub(WorkflowClientInterface::class);
-        $runtime->method('workflowHandle')->willReturn($this->createStub(CancellableWorkflowHandle::class));
-        $client = new LaravelWorkflowClient($runtime, $this->configuration([]));
-        $client->cancel('invoice-1');
-
-        $this->expectException(LogicException::class);
-        $this->expectExceptionMessage('does not provide handles that can request a cancellation');
-        $client->requestCancellation('invoice-1');
-    }
-
-    public function testFakesTellACancellationWithCleanupFromOneWithout(): void
+    public function testFakesRecordCancellationsAndTerminations(): void
     {
         $fake = new LaravelWorkflowClientFake($this->configuration([]));
         $first = self::requestThroughTheInterface($fake->workflow('order-1'));
-        $second = $fake->requestCancellation('order-1', 'again', 60);
-        $fake->cancel('order-2', 'now');
+        $second = $fake->cancel('order-1', 'again', 60);
+        $fake->terminate('order-2', 'now');
 
         self::assertFalse($first['duplicate']);
         self::assertTrue($second['duplicate']);
         self::assertSame($first['cancellation_request'], $second['cancellation_request']);
         CancellationRequest::fromObservation($first['cancellation_request']);
         $fake->assertCancellationRequested('order-1', 'customer');
-        $fake->assertCancellationRequested('order-1', 'again', withCleanup: true);
-        $fake->assertCancellationRequested('order-2', 'now', withCleanup: false);
-        foreach ([['order-1', false], ['order-2', true]] as [$id, $withCleanup]) {
+        $fake->assertCancellationRequested('order-1', 'again');
+        $fake->assertTerminated('order-2', 'now');
+        foreach (['assertTerminated' => 'order-1', 'assertCancellationRequested' => 'order-2'] as $assertion => $id) {
             try {
-                $fake->assertCancellationRequested($id, withCleanup: $withCleanup);
+                $fake->{$assertion}($id);
             } catch (AssertionFailed) {
                 continue;
             }
-            self::fail("{$id} was not cancelled that way.");
+            self::fail("{$assertion} passed for {$id}.");
         }
     }
 
     /** @return array<string, mixed> */
     private static function requestThroughTheInterface(WorkflowHandleInterface $handle): array
     {
-        return $handle->requestCancellation('customer', cleanupTimeoutSeconds: 120);
+        return $handle->cancel('customer', cleanupTimeoutSeconds: 120);
     }
 
     public function testTheLaravelFakeRecordsProtocolStartsAndIdAddressedOperations(): void

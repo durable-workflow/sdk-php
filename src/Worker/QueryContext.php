@@ -31,7 +31,8 @@ final class QueryContext
     /** @var list<WorkflowCommand>|null Null for a query, which is read-only. */
     private ?array $scopeRequests = null;
 
-    private bool $scopesAdvertised = false;
+    /** @var list<array<string, mixed>> A query sees everything recorded, and an update what came before it. */
+    public readonly array $history;
 
     /** Committed applications in a tracked snapshot, when supplied by the Server. */
     public readonly ?WorkflowTaskTurnProjection $workflowTaskTurns;
@@ -45,13 +46,16 @@ final class QueryContext
     /**
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
+     * @param int|null $end the number of events that the handler sees, null for all
      */
     public function __construct(
         public readonly string $workflowId,
         public readonly string $runId,
-        public readonly array $history,
+        array $history,
         public readonly array $task,
+        ?int $end = null,
     ) {
+        $this->history = $end === null ? $history : array_slice($history, 0, $end);
         if (!array_key_exists('workflow_task_turns', $task) && !array_key_exists('workflow_task_turn_inputs', $task)) {
             $this->workflowTaskTurns = null;
 
@@ -65,15 +69,10 @@ final class QueryContext
         );
     }
 
-    /**
-     * @internal The Worker lets an update handler request scope cancellation.
-     * $advertised is whether the Server advertises cancellation_scopes v1 to
-     * this cooperative registration.
-     */
-    public function allowScopeRequests(bool $advertised): void
+    /** @internal The Worker lets an update handler request scope cancellation. */
+    public function allowScopeRequests(): void
     {
         $this->scopeRequests = [];
-        $this->scopesAdvertised = $advertised;
     }
 
     /**
@@ -115,10 +114,6 @@ final class QueryContext
     {
         if ($this->scopeRequests === null) {
             throw new LogicException('Query handlers are read-only; only an update handler can request a cancellation scope\'s cancellation.');
-        }
-        if (!$this->scopesAdvertised) {
-            throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancelling a scope needs a Server that '
-                .'advertises cancellation_scopes version 1.');
         }
         $command = WorkflowCommand::requestScopeCancellation($scopeId, $reason, $cleanupTimeoutSeconds);
         $opened = array_column((new CancellationScopeHistory($this->history, $this->runId))->openings, 'scope_id');

@@ -78,7 +78,7 @@ final class WorkerServerErrorRetryTest extends TestCase
     {
         $polls = [];
         $answers = [self::serverError(), self::unavailable('7')];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, &$polls, &$answers): ?array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, &$polls, &$answers): ?array {
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true];
             }
@@ -123,7 +123,7 @@ final class WorkerServerErrorRetryTest extends TestCase
         $failures = 0;
         $calls = 0;
         $answers = [self::serverError(), self::unavailable('3')];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$completions, &$failures, &$answers): ?array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$completions, &$failures, &$answers): ?array {
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true];
             }
@@ -183,7 +183,7 @@ final class WorkerServerErrorRetryTest extends TestCase
     {
         $completions = [];
         $answers = [self::serverError(), self::unavailable('2')];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$completions, &$answers): ?array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$completions, &$answers): ?array {
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true];
             }
@@ -241,7 +241,7 @@ final class WorkerServerErrorRetryTest extends TestCase
     {
         $now = $slept = 0.0;
         $activityHeartbeats = $workerHeartbeats = $completions = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$now, &$activityHeartbeats, &$workerHeartbeats, &$completions): ?array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$activityHeartbeats, &$workerHeartbeats, &$completions): ?array {
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 1];
             }
@@ -304,7 +304,7 @@ final class WorkerServerErrorRetryTest extends TestCase
         // The first failure report meets a 500 and may have been recorded. Its
         // repeat is refused as a stale attempt: the Server owns the outcome.
         $reports = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$reports): ?array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$reports): ?array {
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true];
             }
@@ -361,7 +361,7 @@ final class WorkerServerErrorRetryTest extends TestCase
     #[DataProvider('definitiveRefusals')]
     public function testDefinitiveRefusalsStillStopTheWorker(TransportException $refusal): void
     {
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use ($refusal): ?array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use ($refusal): ?array {
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true];
             }

@@ -183,6 +183,57 @@ final class WorkflowVersioningTest extends TestCase
         self::assertSame([false, false, true], $codec->decodeEnvelope($cold[0]['result']));
     }
 
+    /** @param list<array<string, mixed>> $recorded Events after the second turn, which passed the group. */
+    #[DataProvider('decisionsAfterAGroup')]
+    public function testAPatchDecidesInTheTurnThatPassedAGroup(array $recorded, bool $secondTurnEnded, string $branch, array $commands): void
+    {
+        $codec = $this->codec();
+        $work = static function (WorkflowContext $context): string {
+            $context->all([$context->deferActivity('work', ['a']), $context->deferActivity('work', ['b'])]);
+
+            return $context->activity('work', [$context->patched('rate') ? 'new' : 'old']);
+        };
+        $activity = static fn (int $sequence): array => ['sequence' => $sequence, 'activity_type' => 'work',
+            'parallel_group_id' => 'parallel-activities:1:2', 'parallel_group_kind' => 'activity',
+            'parallel_group_base_sequence' => 1, 'parallel_group_size' => 2, 'parallel_group_index' => $sequence - 1,
+            'parallel_group_path' => [['parallel_group_id' => 'parallel-activities:1:2', 'parallel_group_kind' => 'activity',
+                'parallel_group_base_sequence' => 1, 'parallel_group_size' => 2, 'parallel_group_index' => $sequence - 1]]];
+        $history = [
+            ['event_type' => 'WorkflowStarted', 'payload' => []],
+            ['event_type' => 'ActivityScheduled', 'payload' => $activity(1)],
+            ['event_type' => 'ActivityScheduled', 'payload' => $activity(2)],
+            ['event_type' => 'ActivityCompleted', 'payload' => [...$activity(1), 'result' => $codec->envelope('a')]],
+            ['event_type' => 'ActivityCompleted', 'payload' => [...$activity(2), 'result' => $codec->envelope('b')]],
+            ...$recorded,
+        ];
+        $history = array_map(static fn (array $event, int $index): array => ['sequence' => $index + 1, ...$event], $history, array_keys($history));
+        $turns = [['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => 3],
+            ['turn_sequence' => 2, 'history_start_sequence' => 5, 'history_end_sequence' => $secondTurnEnded ? 5 + count($recorded) : null]];
+        if ($secondTurnEnded) {
+            $turns[] = ['turn_sequence' => 3, 'history_start_sequence' => count($history), 'history_end_sequence' => null];
+        }
+        // The Server names no turn for the end of the group.
+        $result = (new Replayer($codec))->replay($work, $history, [], 'test', [
+            'workflow_task_turn' => $turns[count($turns) - 1], 'workflow_task_turns' => $turns, 'workflow_task_turn_inputs' => [],
+            'last_history_sequence' => count($history),
+            'staged_workflow_patch_state' => ['turn_sequence' => count($turns), 'states' => ['rate' => 'active']],
+        ])->commands;
+
+        self::assertSame($commands, array_column($result, 'type'));
+        if ($commands !== []) {
+            self::assertSame([$branch], $codec->decodeEnvelope($result[count($result) - 1]['arguments']));
+        }
+    }
+
+    /** @return iterable<string, array{list<array<string, mixed>>, bool, string, list<string>}> */
+    public static function decisionsAfterAGroup(): iterable
+    {
+        yield 'a new decision' => [[], false, 'new', ['record_version_marker', 'schedule_activity']];
+        yield 'SDK 3.69 took the old branch and recorded a step' => [
+            [['event_type' => 'ActivityScheduled', 'payload' => ['sequence' => 3, 'activity_type' => 'work']]], true, 'old', []];
+        yield 'SDK 3.69 took the old branch and recorded nothing' => [[], true, 'old', ['schedule_activity']];
+    }
+
     public function testRecordedDecisionSurvivesUpgradeRedeliveryRestartAndCompletedReplay(): void
     {
         $sideEffectCalls = 0;

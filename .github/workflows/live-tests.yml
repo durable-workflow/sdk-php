@@ -1,7 +1,7 @@
 name: Live tests
 
-# Runs the tests in tests/Integration against the development Server that users
-# get with dw, without any special setting.
+# Runs the tests in tests/Integration against the published Server that this SDK
+# needs. It's not the Server built into dw, because dw is released after the SDKs.
 on:
   pull_request:
     paths:
@@ -30,9 +30,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # A released dw with its Server built in. Change both lines together.
-  DW_VERSION: 2.40.0
-  DW_SHA256: 89f6fea36544c418a1c519e90be62f66fd5a908c69923f0c9d7151f32fde0811
+  SERVER_IMAGE: ghcr.io/durable-workflow/server:3.77.1@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
 
 jobs:
   live:
@@ -73,11 +71,5 @@ jobs:
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist
-      - name: Download dw
-        run: |
-          curl --proto '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/dw" \
-            "https://github.com/durable-workflow/cli/releases/download/$DW_VERSION/dw-linux-x86_64"
-          echo "$DW_SHA256  $RUNNER_TEMP/dw" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/dw"
       - name: Run the live tests
-        run: scripts/ci/live-tests.sh "$RUNNER_TEMP/dw" "${{ matrix.filter }}"
+        run: scripts/ci/live-tests.sh "$SERVER_IMAGE" "${{ matrix.filter }}"

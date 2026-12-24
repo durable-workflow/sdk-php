@@ -13,6 +13,7 @@ use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\CancellationContext;
 use DurableWorkflow\Worker\CancellationScope;
+use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use LogicException;
@@ -122,20 +123,6 @@ final class CancellationScopeWorkerTest extends TestCase
         self::assertSame([1, 1, 1], array_column($bounded, 'timeout'));
     }
 
-    public function test_scope_coordination_is_disabled_by_default(): void
-    {
-        $transport = new ScopeWorkerTransport(self::fixture());
-        $seen = [];
-        $worker = self::worker($transport, scopes: false);
-        $worker->registerWorkflow('scoped', self::handler($seen, $transport));
-        self::assertTrue($worker->tick(0));
-        self::assertSame([], $seen);
-        self::assertSame([], $transport->completions);
-        self::assertSame([], $transport->scopeRequests());
-        self::assertSame(WorkflowClaimAborted::class, $transport->failures[0]['failure']['type']);
-        self::assertStringContainsString('cancellation_scope_execution_not_supported', $transport->failures[0]['failure']['message']);
-    }
-
     #[DataProvider('prefixReplies')]
     public function test_retained_prefix_uses_the_original_scope_budget_before_preparation(bool $lostReply): void
     {
@@ -162,6 +149,24 @@ final class CancellationScopeWorkerTest extends TestCase
             : ['checkpoint', 'history', 'prepare', 'history', 'deliver', 'history'], array_column($bounded, 'phase'));
         if ($lostReply) { self::assertSame($bounded[0]['body'], $bounded[1]['body']); }
         self::assertSame(1, count(array_filter($transport->fixture['history'], static fn (array $e): bool => $e['event_type'] === 'SideEffectRecorded')));
+    }
+
+    /** What the workflow did before the scope is saved by this request alone, so an outage doesn't end it. */
+    public function test_the_retained_prefix_is_sent_until_the_server_takes_it(): void
+    {
+        $fixture = self::fixture();
+        foreach ([5, 6] as $index) { $fixture['history'][$index]['payload']['sequence'] = 4; }
+        $transport = new ScopeWorkerTransport($fixture);
+        $transport->checkpointRefusals = 4;
+        $seen = [];
+        $worker = self::worker($transport);
+        $worker->registerWorkflow('scoped', self::handler($seen, $transport, prefix: true));
+        self::assertTrue($worker->tick(0));
+        self::assertSame([], $transport->failures);
+        self::assertCount(1, $seen);
+        $checkpoints = array_values(array_filter($transport->requests, static fn (array $r): bool => $r['phase'] === 'checkpoint'));
+        self::assertCount(5, $checkpoints);
+        self::assertCount(1, array_unique(array_column($checkpoints, 'body'), SORT_REGULAR));
     }
 
     public static function prefixReplies(): iterable { yield 'accepted' => [false]; yield 'lost reply' => [true]; }
@@ -215,12 +220,10 @@ final class CancellationScopeWorkerTest extends TestCase
         self::assertCount(1, $transport->completions);
     }
 
-    /** sdk-php#823: the Server accepts a scope's request only in a completion, and creates a task only for a scope's first one. */
-    #[DataProvider('requestsBeforeAnOpening')]
-    public function test_a_scope_request_before_another_opening_ends_the_task(int $count, array $completed, array $failures): void
+    /** sdk-php#823: the Server accepts a scope's request only in a completion. */
+    public function test_a_scope_request_before_another_opening_ends_the_task(): void
     {
-        $transport = new ScopeWorkerTransport(self::fixture(), $count);
-        $transport->capabilities = ['cancellation_scopes' => CancellationScopeExecutionTest::DESCRIPTOR];
+        $transport = new ScopeWorkerTransport(self::fixture(), 4);
         $worker = self::worker($transport);
         $worker->registerWorkflow('scoped', static fn (WorkflowContext $context): mixed => $context->cancellationScope(
             static fn (): mixed => $context->cancellationScope(static fn (CancellationScope $scope): mixed => $context->cancellationShield(
@@ -231,29 +234,32 @@ final class CancellationScopeWorkerTest extends TestCase
                 }))));
         $worker->run(0);
 
-        self::assertSame($completed, array_map(static fn (array $body): array => array_column($body['commands'], 'type'), $transport->completions));
-        self::assertSame($failures, array_map(static fn (array $body): string => strtok($body['failure']['message'], ',') ?: '', $transport->failures));
+        self::assertSame([['record_side_effect', 'request_scope_cancellation']],
+            array_map(static fn (array $body): array => array_column($body['commands'], 'type'), $transport->completions));
+        self::assertSame([], $transport->failures);
         self::assertSame([], array_intersect(array_column($transport->requests, 'phase'), ['checkpoint', 'open']));
     }
 
-    public static function requestsBeforeAnOpening(): iterable
+    /** The run's cancellation, for example, can cancel a scope before the workflow does. The workflow's request then isn't recorded and takes no number. */
+    public function test_a_scope_that_is_cancelled_already_takes_no_second_request(): void
     {
-        yield 'first request' => [4, [['record_side_effect', 'request_scope_cancellation']], []];
-        yield 'repeated request' => [5, [], ['PHP workflow task execution failed: cancellation_scope_repeated_request: the workflow cancelled '
-            .'a scope again and then opened a scope or started a local activity in the same workflow task. Remove the second cancel()']];
+        $fixture = self::fixture();
+        $commands = static fn (int $count): array => array_column((new Replayer(new AvroPayloadCodec()))->replay(
+            static fn (WorkflowContext $context): mixed => $context->cancellationScope(static fn (): mixed => $context->cancellationScope(
+                static function (CancellationScope $scope) use ($context): mixed {
+                    $scope->cancel('stop');
+
+                    return $context->cancellationShield(static fn (): mixed => $context->sideEffect(static fn (): int => 1));
+                })), array_slice($fixture['history'], 0, $count), [], 'default', $fixture['task'])->commands, 'type');
+        self::assertSame(['request_scope_cancellation', 'record_side_effect', 'complete_workflow'], $commands(4));
+        self::assertSame(['record_side_effect', 'complete_workflow'], $commands(5));
     }
 
-    public function test_scope_opt_in_requires_explicit_cooperative_worker_authority(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        new Worker(new Client('https://server.example'), 'queue', enableCancellationScopes: true);
-    }
-
-    private static function worker(ScopeWorkerTransport $transport, bool $scopes = true): Worker
+    private static function worker(ScopeWorkerTransport $transport): Worker
     {
         return new Worker(new Client('https://server.example', namespace: 'sdk-scope-fixture', workerToken: 'worker', controlToken: 'control',
-            workerProtocolVersion: '1.20', transport: $transport), 'default', workerId: 'replacement-owner',
-            enableCooperativeCancellation: true, enableCancellationScopes: $scopes);
+            transport: $transport), 'default', workerId: 'replacement-owner',
+            activityProcesses: true);
     }
 
     private static function handler(array &$seen, ScopeWorkerTransport $transport, bool $prefix = false): \Closure
@@ -312,6 +318,7 @@ final class ScopeWorkerTransport implements BoundedTransport
     public array $completions = [];
     public array $failures = [];
     public ?string $loseReply = null;
+    public int $checkpointRefusals = 0;
     public ?string $fault = null;
     /** @var array<string, mixed> What the Server advertises when the worker registers. */
     public array $capabilities = [];
@@ -341,7 +348,7 @@ final class ScopeWorkerTransport implements BoundedTransport
         $phase = basename($uri);
         $this->requests[] = compact('phase', 'body', 'timeout');
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
+            return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
         if ($phase === 'register') {
             return ['registered' => true, ...($this->capabilities === [] ? [] : ['server_capabilities' => $this->capabilities])];
@@ -369,6 +376,10 @@ final class ScopeWorkerTransport implements BoundedTransport
             return ['task_id' => 'replacement-task', 'workflow_task_attempt' => 19, 'history_events' => $history, 'next_history_page_token' => null];
         }
         if ($phase === 'checkpoint') {
+            if ($this->checkpointRefusals > 0) {
+                --$this->checkpointRefusals;
+                throw TransportException::fromResponse(503, ['reason' => 'storage_unavailable'], '');
+            }
             if (!$this->checkpointed) {
                 array_splice($this->fixture['history'], 5, 0, [[
                     'id' => 'synthetic-prefix-event', 'namespace' => 'sdk-scope-fixture', 'event_type' => 'SideEffectRecorded',

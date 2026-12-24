@@ -1401,7 +1401,7 @@ jobs:
         with:
           repository: durable-workflow/.github
           # Advance after the retained set for the newly published release merges.
-          ref: 51227a9d9f92a91aee41b1044d748caedb91f99e
+          ref: 65e99663616893f15e0590267c285333cfe00cbd
           path: .cross-release-corpus
           sparse-checkout: conformance/cross-release-replay
           persist-credentials: false
@@ -1414,7 +1414,7 @@ jobs:
           REPLAY_MODE: ${{ steps.replay.outputs.mode }}
           REPLAY_VERSION: ${{ steps.replay.outputs.version }}
           REPLAY_REVISION: ${{ steps.replay.outputs.revision }}
-          CORPUS_REVISION: 51227a9d9f92a91aee41b1044d748caedb91f99e
+          CORPUS_REVISION: 65e99663616893f15e0590267c285333cfe00cbd
           SDK_PHP_CI_CONTAINER_PREFIX: sdk-rust-php-replay
         run: |
           set -euo pipefail
@@ -1422,8 +1422,8 @@ jobs:
           corpus=.cross-release-corpus/conformance/cross-release-replay
           args=()
           if [[ "$REPLAY_MODE" = reference ]]; then
-            REPLAY_VERSION=3.69.1
-            REPLAY_REVISION=26f8655f37c1eef1b131a20ce10cc2c99ad4b075
+            REPLAY_VERSION=3.69.2
+            REPLAY_REVISION=527b7d4539eb1f86c63933609bf8b7f7306b3eee
             args+=(--candidate-sha256 33779e305d92153794d8df55a0707849e17d57d4e08297d5061c39044a376c4a)
           fi
           python3 -I -S -B scripts/ci/cross-release-replay/qualify.py \
@@ -1510,8 +1510,8 @@ jobs:
       DURABLE_WORKFLOW_COOPERATIVE_QUALIFICATION: '1'
       DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION: '1'
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      NATIVE_VERSION: '3.75.1'
-      NATIVE_IMAGE: ghcr.io/durable-workflow/server@sha256:68756ec6fafd8862959c090103cca79048be7fd4c9bf9a2f438069121acd170f
+      NATIVE_VERSION: '3.77.1'
+      NATIVE_IMAGE: ghcr.io/durable-workflow/server@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -1689,11 +1689,7 @@ jobs:
         if: ${{ always() && steps.native-server.outputs.started == 'true' }}
         run: docker rm --force --volumes "$COOPERATIVE_RUNTIME" || true
 
-  # Workflow-requested scope cancellation (#705) on the immutable published
-  # Native images: 3.58.0 advertises cancellation_scopes v1 and records the
-  # real request_scope_cancellation command, and 3.57.0 keeps the Worker's
-  # refusal covered. It needs no Laravel or source overlay, so it runs apart
-  # from the historical Server stack, through the same hardened PHP runner.
+  # Workflow-requested scope cancellation (#705) on the published Server.
   native-scope-integration:
     name: Connected Native scope cancellation
     needs: connected-changes
@@ -1703,10 +1699,8 @@ jobs:
     env:
       SCOPE_RUNTIME_PREFIX: php-native-scope-${{ github.run_id }}-${{ github.run_attempt }}
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      SCOPES_VERSION: '3.75.1'
-      SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:68756ec6fafd8862959c090103cca79048be7fd4c9bf9a2f438069121acd170f
-      PRE_SCOPES_VERSION: '3.57.0'
-      PRE_SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:50e353f1dc3b243867200b2573fffe047c2b567655e2dc2e57d8ab94175fd3ac
+      SCOPES_VERSION: '3.77.1'
+      SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -1737,42 +1731,29 @@ jobs:
           working-directory: sdk-php
       - run: composer install --no-interaction --prefer-dist --no-progress
         working-directory: sdk-php
-      - name: Start the published Native scope pair
+      - name: Start the published Server for scopes
         id: scope-servers
         run: |
           set -euo pipefail
           [[ "$SCOPE_RUNTIME_PREFIX" =~ ^php-native-scope-[0-9]+-[0-9]+$ ]]
           echo "started=true" >> "$GITHUB_OUTPUT"
-          for role in scopes pre-scopes; do
-            if [[ "$role" == scopes ]]; then
-              image="$SCOPES_IMAGE"; version="$SCOPES_VERSION"; variable=DURABLE_WORKFLOW_SCOPES_URL
-            else
-              image="$PRE_SCOPES_IMAGE"; version="$PRE_SCOPES_VERSION"; variable=DURABLE_WORKFLOW_PRE_SCOPES_URL
-            fi
-            [[ "$image" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
-            docker pull --quiet "$image" > /dev/null
-            docker run --detach --init --name "$SCOPE_RUNTIME_PREFIX-$role" \
-              --cpus 1 --memory 1g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges \
-              --publish 127.0.0.1::8080 \
-              --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
-              "$image" > /dev/null
-            port="$(docker port "$SCOPE_RUNTIME_PREFIX-$role" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
-            [[ "$port" =~ ^[0-9]+$ ]]
-            endpoint="http://127.0.0.1:$port"
-            for attempt in {1..60}; do
-              if curl --fail --silent "$endpoint/api/ready" > /dev/null; then break; fi
-              sleep 1
-            done
-            info="$(curl --fail --silent --show-error --header "Authorization: Bearer $DURABLE_WORKFLOW_AUTH_TOKEN" "$endpoint/api/cluster/info")"
-            [[ "$(jq -r .version <<< "$info")" == "$version" ]]
-            if [[ "$role" == scopes ]]; then
-              jq -e '.worker_protocol.server_capabilities.cancellation_scopes
-                | .supported == true and .version == 1 and .request_command == "request_scope_cancellation"' <<< "$info" > /dev/null
-            else
-              jq -e '.worker_protocol.server_capabilities.cancellation_scopes.supported != true' <<< "$info" > /dev/null
-            fi
-            printf '%s=%s\n' "$variable" "$endpoint" >> "$GITHUB_ENV"
+          [[ "$SCOPES_IMAGE" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
+          docker pull --quiet "$SCOPES_IMAGE" > /dev/null
+          docker run --detach --init --name "$SCOPE_RUNTIME_PREFIX-scopes" \
+            --cpus 1 --memory 1g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges \
+            --publish 127.0.0.1::8080 \
+            --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
+            "$SCOPES_IMAGE" > /dev/null
+          port="$(docker port "$SCOPE_RUNTIME_PREFIX-scopes" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
+          [[ "$port" =~ ^[0-9]+$ ]]
+          endpoint="http://127.0.0.1:$port"
+          for attempt in {1..60}; do
+            if curl --fail --silent "$endpoint/api/ready" > /dev/null; then break; fi
+            sleep 1
           done
+          info="$(curl --fail --silent --show-error --header "Authorization: Bearer $DURABLE_WORKFLOW_AUTH_TOKEN" "$endpoint/api/cluster/info")"
+          [[ "$(jq -r .version <<< "$info")" == "$SCOPES_VERSION" ]]
+          printf 'DURABLE_WORKFLOW_SCOPES_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
       - name: Qualify workflow-requested scope cancellation
         working-directory: sdk-php
         run: |
@@ -1780,13 +1761,12 @@ jobs:
           mkdir -p build/connected
           DURABLE_WORKFLOW_RUNTIME_URL="$DURABLE_WORKFLOW_SCOPES_URL" connected-php-test scope \
             | tee build/connected/scope-scenarios.log
-          # Every case must run: three child policies and the update-requested
-          # cancellation (sdk-php#704) on the scopes Server, and the refusal on 3.57.0.
+          # Every case must run: three child policies, the update-requested cancellation (sdk-php#704) and three cleanups.
           /usr/bin/python3 -I -S -B - build/connected/scope-results.xml <<'PY'
           import sys, xml.etree.ElementTree as ElementTree
           suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
           counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
-          assert counts == {'tests': 5, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
+          assert counts == {'tests': 7, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
           PY
       - name: Retain scope scenario results
         if: ${{ always() }}
@@ -1801,15 +1781,13 @@ jobs:
       - name: Emit bounded published Native diagnostics
         if: ${{ failure() && steps.scope-servers.outputs.started == 'true' }}
         run: |
-          for role in scopes pre-scopes; do
-            docker logs --tail 100 "$SCOPE_RUNTIME_PREFIX-$role" 2>&1 || true
-          done
-      - name: Remove the published Native scope pair
+          docker logs --tail 100 "$SCOPE_RUNTIME_PREFIX-scopes" 2>&1 || true
+      - name: Remove the published Server for scopes
         if: ${{ always() && steps.scope-servers.outputs.started == 'true' }}
-        run: docker rm --force --volumes "$SCOPE_RUNTIME_PREFIX-scopes" "$SCOPE_RUNTIME_PREFIX-pre-scopes" || true
+        run: docker rm --force --volumes "$SCOPE_RUNTIME_PREFIX-scopes" || true
 
   native-parity-integration:
-    name: Connected Native 3.75.1 parity
+    name: Connected Native 3.77.1 parity
     needs: connected-changes
     if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
     runs-on: ubuntu-24.04
@@ -1817,8 +1795,8 @@ jobs:
     env:
       PARITY_RUNTIME: php-native-parity-${{ github.run_id }}-${{ github.run_attempt }}
       DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      PARITY_VERSION: '3.75.1'
-      PARITY_IMAGE: ghcr.io/durable-workflow/server@sha256:68756ec6fafd8862959c090103cca79048be7fd4c9bf9a2f438069121acd170f
+      PARITY_VERSION: '3.77.1'
+      PARITY_IMAGE: ghcr.io/durable-workflow/server@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -1854,7 +1832,6 @@ jobs:
             --publish 127.0.0.1::8080 \
             --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
             --env DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 --env DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 \
-            --env DW_ORDERED_CONDITION_WAIT_AUTHORING=1 \
             "$PARITY_IMAGE" > /dev/null
           port="$(docker port "$PARITY_RUNTIME" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
           [[ "$port" =~ ^[0-9]+$ ]]
@@ -1894,20 +1871,18 @@ jobs:
           counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
           assert counts == {'tests': 4, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
           PY
-      - name: Qualify activity continuations and the condition clock
+      - name: Qualify activity continuations
         working-directory: sdk-php
         run: |
           set -euo pipefail
           mkdir -p build/connected
           connected-php-test continuation | tee build/connected/continuation.log
-          connected-php-test condition-clock | tee build/connected/condition-clock.log
           # sdk-php#786: eight continuation cases need a specially configured Server and skip.
-          /usr/bin/python3 -I -S -B - build/connected <<'PY'
-          import pathlib, sys, xml.etree.ElementTree as ElementTree
-          for name, tests, skipped in (('continuation', 34, 8), ('condition-clock', 4, 0)):
-              suite = ElementTree.parse(pathlib.Path(sys.argv[1], f'{name}-results.xml')).getroot().find('testsuite')
-              counts = {key: int(suite.get(key, '0')) for key in ('tests', 'skipped', 'failures', 'errors')}
-              assert counts == {'tests': tests, 'skipped': skipped, 'failures': 0, 'errors': 0}, (name, counts)
+          /usr/bin/python3 -I -S -B - build/connected/continuation-results.xml <<'PY'
+          import sys, xml.etree.ElementTree as ElementTree
+          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
+          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
+          assert counts == {'tests': 34, 'skipped': 8, 'failures': 0, 'errors': 0}, counts
           PY
       - name: Check that the quickstart starts a current Server
         env:

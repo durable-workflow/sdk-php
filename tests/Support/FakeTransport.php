@@ -15,6 +15,7 @@ final class FakeTransport implements Transport
     private array $responses;
     /** @var (\Closure(string, string, array<string, string>, ?array<string, mixed>): ?array<string, mixed>)|null */
     private readonly ?\Closure $handler;
+    private bool $passesStartCheck = false;
 
     /**
      * @param list<array<string, mixed>|Throwable|null> $responses
@@ -26,8 +27,25 @@ final class FakeTransport implements Transport
         $this->handler = $handler;
     }
 
+    /**
+     * For a worker that runs: answers the check of the Server's version that starts it, and doesn't record it.
+     *
+     * @param list<array<string, mixed>|Throwable|null> $responses
+     * @param (\Closure(string, string, array<string, string>, ?array<string, mixed>): ?array<string, mixed>)|null $handler
+     */
+    public static function forWorker(array $responses = [], ?\Closure $handler = null): self
+    {
+        $transport = new self($responses, $handler);
+        $transport->passesStartCheck = true;
+
+        return $transport;
+    }
+
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
+        if ($this->passesStartCheck && str_ends_with($uri, '/cluster/info')) {
+            return ['version' => '3.77.0'];
+        }
         $this->requests[] = compact('method', 'uri', 'headers', 'body');
 
         $response = $this->handler !== null

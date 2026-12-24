@@ -16,16 +16,28 @@ bytes into fresh consumers with plugins and scripts disabled. The gate
 checks the release ref and local archive identity in the Composer lock and
 installed metadata.
 
-Both package versions produce the six cases, and both complete decision
-records must match the retained predecessor. Each consumer replays the
-other package's export offline and replaces the other package's live
-worker after the recorded condition-wait checkpoint. The original run
-identity and history prefix persist through the handoff. Workers use the
-fixed container paths `/app/fixture` and `/app/consumer`, so retained
-failure traces are independent of the host checkout. The reorder
-control feeds the second recorded activity result at the first result
-boundary in the live fixture and at the matching recorded position in
-the offline export. Both report the same portable shape mismatch.
+The gate then walks through an upgrade, with one Server database:
+
+1. The predecessor runs on the Server release it was published with and
+   leaves one run open for each of the six cases. One more run gets its
+   signal while no worker is running.
+2. The Server becomes the release that this SDK needs. The candidate replays
+   every export offline, and its worker ends every run.
+3. The candidate leaves its own six runs open and a restarted candidate
+   worker ends them. These are the set for the next release. If both SDK
+   releases need the same Server, the predecessor's worker ends them instead.
+   Otherwise it can't, because the newer Server refuses it.
+
+The commands of every run and its end must match the retained predecessor.
+Time limits aren't compared, because an open step keeps its recorded options.
+The run ID and the history before the restart must stay the same.
+`NATIVE_VERSION` and `PREVIOUS_NATIVE_VERSION` in `qualify.py` name the two
+Server releases. After an SDK release, set the previous one to the current one.
+
+The reorder control feeds the second recorded activity result at the first
+result boundary, in a live run and in the offline export. Both must report
+the same shape mismatch. Workers use the fixed container paths `/app/fixture`
+and `/app/consumer`, so failure traces don't depend on the host checkout.
 
 To reproduce the gate, use Linux with Docker, Python 3.11+, Composer and
 the inspected image ID of the PHP 8.3 CI runtime. Use an isolated workspace

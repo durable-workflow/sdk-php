@@ -6,6 +6,121 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.70.0] - 2026-12-24
+
+**This release needs Server 3.77.1 or later. Upgrade the Server and all workers together.**
+
+- **How to upgrade:** stop all workers, upgrade the Server to 3.77.1, and start the workers with this SDK. Server 3.77.1
+  refuses workers with an earlier SDK, and this SDK doesn't start with an earlier Server. The
+  worker then ends with "This SDK needs Durable Workflow Server 3.77.0 or later", and the version that it found.
+  Use 3.77.1 all the same: Server 3.77.0 was never published.
+- **Workflows that are running** wait meanwhile and go on where they were. Runs from Server 3.76 with PHP SDK 3.69 are tested.
+  Two rare forms don't. Let such runs finish before the upgrade, or terminate them and start them again:
+  - **A workflow waits until one of two signals is there, then looks which one.** If the other signal arrives as well before the
+    next step has ended, PHP SDK 3.69 can change its choice, because it also shows later signals during a replay (#875).
+    This release stays with the first choice. If a later wait doesn't fit that, the run stops with an error that
+    names the wait. If all waits fit, nothing can notice it, and **the run can go on with a wrong value**.
+  - A `select()` was decided at once by the workflow's own data, and the run is being cancelled during the upgrade. If the run
+    has had no signal, no update and no wait for a condition so far, it stands still until its cleanup time is over.
+- **`cancel()` now lets the workflow clean up.** To close a run at once, as `cancel()` did until now, use `terminate()`.
+  A run with more than 10,000 history events still closes at once, without a cleanup. Let long workflows continue as new
+  before that. The answer shows it: its `outcome` is `cancelled` instead of `cancellation_requested`.
+- **Activities without a retry policy are now tried until they succeed**, with waits of 1, 2, 4 and up to 100 seconds. That's
+  how Server 3.77.1 treats every SDK. Until now, they had one attempt. Check your activities before the upgrade:
+  - An error that trying again can't fix, such as a declined card, has to be reported with `ActivityFailure::nonRetryable()`.
+    Otherwise the workflow doesn't get to its `catch` block, and a saga undoes nothing.
+  - A step that must not run twice needs `'retry_policy' => ['max_attempts' => 1]`.
+  - A policy without `backoff_seconds` now waits too. `'backoff_seconds' => []` tries again at once.
+  - An activity that is open during the upgrade keeps its policy, and local activities keep one attempt.
+- **Very large answers need memory.** The Server accepts up to 33.5 MB from one workflow task and fails the run above that. With
+  PHP's usual `memory_limit` of 128 MB, a worker runs out of memory from about 20 MB on, as with PHP SDK 3.69. PHP then ends it
+  with "Allowed memory size … exhausted" (#882). At about 36 MB, PHP SDK 3.69 could still report the failure.
+- **What it brings:** a cancelled workflow cleans up on every worker, without a setting, wherever it waits. A
+  condition ends its wait once, at a time that doesn't change. All signals and updates that have arrived
+  come with one task, in the order in which they arrived.
+
+### Removed
+
+These public names are gone. Most of them asked whether the Server can do something. Server 3.77.1 can do all of it.
+
+| Gone | Instead |
+| --- | --- |
+| `ServerCapabilityUnavailable`, `TaskDeliveryUncertain` | Nothing throws them any more. Catch `ServerException`. |
+| `ClusterInfo::supportsCommandRequestKeys()`, `supportsSignalWithStart()`, `supportsTaskQueueActivityDispatchPause()`, `supportsWorkflowStreamDirectives()`, `supportsWorkflowTaskAttentionFilter()`, `supportsWorkflowVersionUsage()`, and the constants for them | Leave the check out. |
+| `Version::supportsCooperativeCancellation()`, `supportsDurableSelection()`, `supportsMessageStreams()`, and the constants of `Version` for minimum protocols | Leave the check out. |
+| `Client`: the parameter `workerProtocolVersion` | Leave it out. There is one worker protocol. |
+| `Client::supportsContinueAsNewTargetBuild()`, `claimedTaskReadyAgeAvailable()`, `observabilityContextAvailable()`, `WORKFLOW_STREAM_DIRECTIVES_UNAVAILABLE` | Leave the check out. |
+| `Client::activityContinuationHistory()` | The worker reads this history itself. |
+| `requestCancellation()` and `requestSelectedRunCancellation()` of the handles, `Client::requestWorkflowCancellation()` | `cancel()`, `cancelSelectedRun()`, `cancelWorkflow()` with the same arguments. In `cancelWorkflow()`, the cleanup time comes last, after the run ID. |
+| `ParentClosePolicy::RequestCancel`, `'request_cancel'` | `ParentClosePolicy::RequestCancellation`. The child cleans up first. Open runs go on when you change it. |
+| `$withCleanup` of `assertCancellationRequested()` in the test fakes | `assertCancellationRequested()` for `cancel()`, `assertTerminated()` for `terminate()`. |
+| `Worker`: the parameter `enableCooperativeCancellation`; in Laravel `worker.cooperative_cancellation` and `DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION`, in Symfony `worker.cooperative_cancellation` | Leave it out: every worker lets a workflow clean up. To run each activity in its own process, as this setting also did, use `activityProcesses: true`, `DURABLE_WORKFLOW_ACTIVITY_PROCESSES` or `worker.activity_processes`. |
+| `Worker`: the parameter `enableCancellationScopes` | Leave it out. Scopes always work. |
+| `Worker`: the parameter `parallelGroupPolicies` | Leave it out. `all()` takes every `failurePolicy`. |
+| `CancellationScopeCapability`, and the parameters of `Replayer::replay()` for it | Leave them out. A replay runs scopes. |
+| `ExecutionTelemetry::task()`, `TraceCarrier::supported()` | The worker opens the span of a task itself. In your own code, use `ExecutionTelemetry::activity()`. |
+| `WorkflowTaskInterceptorContext::$updateId` | `$updateIds`: a task can carry several updates. |
+| `$observabilitySupported` of the interceptor contexts | Leave the check out. |
+
+In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `supported-server-versions` and
+`supported-server-release-baselines`.
+
+### Changed
+
+- `cancel()` asks the workflow to stop, and it cleans up first. It takes an optional time limit for that, 10 minutes by
+  default, and returns the Server's answer. An application's own `CancellableWorkflowHandle` or
+  `LaravelWorkflowOperationsInterface` has to follow: both have the new `cancel()`, and `terminate()`.
+- Every worker delivers a cancellation to its workflow and runs cancellation scopes. That needs neither `pcntl` nor a
+  process of its own for each activity. An activity still learns of the cancellation at its next heartbeat.
+- The Laravel client, its facade and the test fakes have `terminate()`.
+- A member of `select()` that is decided when the race begins wins at once, and nothing else starts. If you
+  race a payment against an approval that is already there, the payment doesn't start.
+- After `waitCondition()`, `replayNow()` returns the time when the workflow task began that found the condition
+  true. Until now, it kept the time from before the wait.
+- `signals()` and `updates()` return what had arrived when the workflow task began, also during a replay.
+- A worker answers all updates that have arrived in one task.
+- You can change the options of a step while runs are open: timeouts, retry and cancellation policies, the duration of
+  a timer, the time limit of a condition, and whether a scope is shielded. A recorded step keeps its recorded options.
+  Until now, some of these changes stopped every open run with `NonDeterministicWorkflow`.
+- With Server 3.77.1, a worker that stops leaves its worker sessions to the next worker. `WorkerSession::close()` and
+  `Client::closeWorkerSession()` end a session for good, unless you give the reason `worker_shutdown`.
+- `enableActivityContinuation: true` now does the same as leaving it out. Only `false` turns it off.
+
+### Fixed
+
+- **A local activity that takes longer than 60 seconds no longer runs again and again.** Until now, the Server took the
+  workflow task back after a minute and gave it out again, so the activity started once more and the run never ended.
+  The worker could also stop altogether, with "Worker registration was fenced after its leases were recovered".
+  You recognize it by the warning `worker.claim_aborted` with the reason `task_not_leased`, about once a minute for
+  the same run. A small PHP process now renews the task while a local activity runs. You don't have to change
+  anything, and such runs end after the update. A local activity that sent heartbeats wasn't affected.
+- A worker that was silent for more than a minute, for example because its machine was asleep, registers again and
+  goes on. Until now, it stopped if the Server had given its workflow task to another worker in the meantime. With
+  `stopOnStaleRegistration: true`, it still stops.
+- **Two worker processes with the same worker ID no longer stop each other.** Until now, they took the registration from
+  each other again and again, until both stopped. Now the process that registered last goes on. The other one finishes the
+  activity that it's running and stops with an error that names the ID. Give each process an ID of its own, or leave
+  the ID out. Processes that your application forks from one `Worker` then get different IDs too.
+- **A run that reads thousands of signals or updates goes on after a restart of its worker.** Until now, `signals()` and
+  `updates()` decoded all messages of the name again at each call. A replay of 2,000 signals, read one by one, took
+  minutes. That's longer than a workflow task may take, so the run stood still. Now it takes less than a second.
+- When the Server answers with an error for a while, the worker repeats the report of a finished step until the step's
+  lease is over. Until now, it gave up after about 10 seconds after a 500 or a 503, and the step ran a second time.
+- A cancelled run that waits in `select()` or `all()` for a condition or a child workflow can clean up. Until now,
+  it closed without its cleanup after the cleanup time (#865). The way through a cancellation scope isn't needed any more.
+- A cancellation that arrives while a worker finds a condition true goes to the workflow's next step. Until now, it
+  went back to the condition, although the workflow had already continued, and the run closed without its cleanup.
+  The same goes for a cancellation that arrives while a local activity runs.
+- When the cleanup of a cancelled run fails, everybody can see it. The run has the closed reason `cleanup_failed`, and
+  `WorkflowCancelled` names the error, in its message and in the new `$cleanupFailure`. Until now, such a run looked
+  like one that had cleaned up.
+- With an active staged patch, `patched()` returns `true` after a group, a race, a child workflow, a signal to another
+  workflow or a Nexus call too. Until now, it returned `false` there, and the run took the old branch. A run that did
+  so stays on the old branch.
+- `heartbeat()` throws `ActivityCancelled` when the activity was cancelled, as the docs say. Until now, the activity got an
+  error about its lost lease, and the worker logged a warning.
+- With each activity in its own process, the result of a local activity is kept when the cancellation arrives just as it ends.
+
 ## [3.69.2] - 2026-12-23
 
 **Exported history files with an empty map are accepted.** Since 3.0, the Server computes a wrong checksum for
@@ -20,7 +135,7 @@ them, so the SDK refused them, although nobody had changed them.
 
 ### Fixed
 
-- Servers 3.0 to 3.76.0 compute the checksum as if an empty map were `[]`. Server 3.77.0 computes it over the file
+- Servers 3.0 to 3.76.0 compute the checksum as if an empty map were `[]`. Server 3.77.1 computes it over the file
   as it is. The SDK accepts both. A changed file still fails (#876).
 
 ## [3.69.1] - 2026-12-23

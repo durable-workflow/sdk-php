@@ -220,14 +220,14 @@ final class EntryBusinessReplayClockTest extends TestCase
             $task + ['replay_clock' => $carrier + ['source' => 'redrive_replayed_started_at']]));
     }
 
-    public function testAnUpdateTaskWithACarrierRunsOnlyItsHandler(): void
+    public function testAnUpdateHandlerHasNoReplayClock(): void
     {
         // Update tasks run the handler against a history snapshot. They never
         // re-run the workflow body, so its entry read cannot diverge there.
         $completedCommand = null;
-        $codecClient = new Client('https://server.example', transport: new FakeTransport());
+        $codecClient = new Client('https://server.example', transport: FakeTransport::forWorker());
         $arguments = $codecClient->payloadCodec()->envelope([41]);
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -240,9 +240,9 @@ final class EntryBusinessReplayClockTest extends TestCase
                 return ['poll_status' => 'leased', 'task' => [
                     'task_id' => 'update-task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1',
                     'workflow_id' => 'workflow', 'run_id' => 'run', 'workflow_type' => 'clocked',
-                    'payload_codec' => 'avro', 'workflow_update_id' => 'update-1', 'replay_clock' => self::carrier(),
+                    'payload_codec' => 'avro', 'replay_clock' => self::carrier(),
                     'history_events' => [...self::ordinaryStart(), [
-                        'event_type' => 'UpdateAccepted',
+                        'event_type' => 'UpdateApplied',
                         'payload' => ['update_id' => 'update-1', 'update_name' => 'increment', 'arguments' => $arguments],
                     ]],
                 ]];
@@ -281,8 +281,8 @@ final class EntryBusinessReplayClockTest extends TestCase
             })
             ->run(0);
 
-        // The proof: the carrier-bearing update task never ran the workflow body.
-        self::assertSame(0, $bodyRuns);
+        // The task answers the update, and then the workflow goes on with its own clock.
+        self::assertSame(1, $bodyRuns);
         // Documentation only: QueryContext::replayNow() always throws, so handler
         // reads are unavailable with or without a carrier. Query tasks build the
         // same QueryContext over history (Worker::executeQueryTask), never the body.

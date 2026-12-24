@@ -39,7 +39,6 @@ final class WorkerWorkflowCompletionPollTest extends TestCase
         self::assertSame('queue', $carried['task_queue']);
         self::assertSame(['workflow'], $carried['task_kinds']);
         self::assertSame(0, $carried['timeout_seconds']);
-        self::assertSame($activityProbe, array_key_exists('activity_poll', self::completion($transport)));
         self::assertCount(1, array_filter($metrics->events, static fn (array $event): bool => $event['method'] === 'increment'
             && ($event['tags']['route'] ?? null) === '/worker/workflow-tasks/poll'));
         self::assertCount(1, array_filter($metrics->events, static fn (array $event): bool => $event['method'] === 'increment'
@@ -50,24 +49,6 @@ final class WorkerWorkflowCompletionPollTest extends TestCase
     {
         yield 'workflow carrier only' => [false];
         yield 'activity probe finds nothing then workflow is leased' => [true];
-    }
-
-    #[DataProvider('unavailableCapabilities')]
-    public function testOldServersKeepTheirOriginalCompletionBodyAndPolls(mixed $capability): void
-    {
-        $transport = self::transport(static fn (): array => ['completed' => true], $capability);
-        $calls = [];
-        $worker = self::worker($transport, $calls);
-        $worker->tick(0);
-        $worker->tick(0);
-        self::assertSame(['workflow:first', 'workflow:next'], $calls);
-        self::assertArrayNotHasKey('workflow_poll', self::completion($transport));
-        self::assertCount(2, self::requests($transport, '/workflow-tasks/poll'));
-    }
-
-    public static function unavailableCapabilities(): iterable
-    {
-        foreach ([null, false, 1, 'true'] as $value) yield [$value];
     }
 
     #[DataProvider('noLeaseReplies')]

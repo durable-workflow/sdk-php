@@ -5,6 +5,7 @@ run-first-install.py <plain|laravel|symfony> < built-page.html
 
 Every command block runs as it is printed. A block that starts a worker or a Server keeps running, like
 in a terminal of its own. To test an unreleased SDK, point Composer's global configuration at it.
+With DW_FROM_IMAGE set to a Server image, `dw server:start-dev` runs that image, and no `dw` is downloaded.
 """
 import html
 import os
@@ -23,7 +24,7 @@ GUIDES = {
         "4. Run it": '"result":{"greeting":"hello, PHP"}'}, "last": "Clean up"},
     "laravel": {"directory": "durable-greeting", "sections": {
         "Run a first workflow in a new Laravel app": "Hello, Ada!",
-        "Build the service-mode form as Laravel services": "Dear Ada, welcome to Laravel."}, "last": None},
+        "Write workflows as Laravel services": "Dear Ada, welcome to Laravel."}, "last": None},
     "symfony": {"directory": "durable-greeting", "sections": {
         "1. Create the project": None, "2. Start the Server": None, "3. Turn on the bundle": None,
         "4. Save three files": None, "5. Run it": "Hello, Ada!", "Test it": "OK (1 test, "}, "last": None},
@@ -172,6 +173,9 @@ def follow(page, guide, root):
                     continue
                 ready = next((line for command, line in RUNNING.items() if command in code), None)
                 if ready:
+                    if os.environ.get("DW_FROM_IMAGE"):
+                        stand_in = pathlib.Path(__file__).resolve().with_name("dw-from-image.sh")
+                        code = re.sub(r"^curl .*/install\.sh \| sh$", f"install -D {stand_in} ~/.local/bin/dw", code, flags=re.M)
                     reader.keep_running(code, ready)
                     continue
                 if guide["directory"] == "durable-greeting" and "artisan app:" in code and not any("durable-workflow:work" in c for _, _, c in reader.terminals):

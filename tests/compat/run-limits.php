@@ -14,6 +14,9 @@ final class IdleServerTransport implements Transport
     /** @return array<string, mixed> */
     public function send(string $method, string $uri, array $headers, ?array $body = null): array
     {
+        if (str_ends_with($uri, '/cluster/info')) {
+            return ['version' => '3.77.0'];
+        }
         if (str_ends_with($uri, '/worker/register')) {
             return ['registered' => true, 'heartbeat_interval_seconds' => 10];
         }

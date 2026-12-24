@@ -139,8 +139,7 @@ final class PreparedLocalActivityScopeRunnerTest extends TestCase
 
     private function members(ScopedPreparedTransport $transport): array
     {
-        $client = (new Client('https://server.example', namespace: 'tenant', transport: $transport,
-            workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+        $client = (new Client('https://server.example', namespace: 'tenant', transport: $transport))->withBoundedWorkerRequests();
         $members = [];
         foreach (['target' => 'inner', 'survivor' => 'sibling'] as $member => $scope) {
             $admission = $transport->admission($member);

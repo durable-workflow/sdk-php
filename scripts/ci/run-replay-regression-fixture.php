@@ -19,7 +19,6 @@ use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\DurableOperationHandle;
-use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Saga;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -100,7 +99,6 @@ final class ReplayRegressionTransport implements Transport
         private readonly bool $activityBackendUnavailable = false,
         private readonly bool $workflowLeaseRecovery = false,
         private readonly bool $completionLockPressure = false,
-        private readonly bool $occurrenceDeadline = false,
         private readonly bool $completionTooLarge = false,
         private readonly bool $historyLimit = false,
         private readonly bool $parallelFailurePolicies = false,
@@ -146,9 +144,6 @@ final class ReplayRegressionTransport implements Transport
             if ($task['workflow_type'] === 'golden.workflow-fresh-grant') {
                 $reply['server_time'] = '2026-07-18T00:00:00.000000Z';
                 $reply['task']['lease_expires_at'] = '2026-07-18T00:00:30.000000Z';
-            }
-            if ($this->occurrenceDeadline) {
-                $reply['server_capabilities'] = ['condition_wait_occurrence_deadline' => true];
             }
 
             return $reply;
@@ -608,6 +603,7 @@ final class ReplayRegressionConsumer
             'golden.limited-condition-race',
             'golden.lost-race-condition',
             'golden.race-then-scope',
+            'golden.recorded-waits',
             'golden.reopened-scope-wait',
             'golden.step-cancellation',
             'golden.native-selection-pair',
@@ -751,16 +747,6 @@ final class ReplayRegressionConsumer
             return;
         }
 
-        if ($workflowType === 'golden.offer-carried-workflow-poll') {
-            require_once __DIR__.'/../../tests/Support/FakeTransport.php';
-            require_once __DIR__.'/../../tests/Support/OfferCarriedWorkflowScenario.php';
-            $observed = \DurableWorkflow\Tests\Support\OfferCarriedWorkflowScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.self::COMMAND_SEQUENCE_CONTEXT);
-            self::assertMatches($fixture['expected'], $observed['commands'][0] + $observed, $identity.self::EXPECTED_CONTEXT);
-
-            return;
-        }
-
         if ($workflowType === 'golden.carried-activity-poll') {
             require_once __DIR__.'/../../tests/Support/FakeTransport.php';
             require_once __DIR__.'/../../tests/Support/CarriedActivityScenario.php';
@@ -778,29 +764,6 @@ final class ReplayRegressionConsumer
             self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.self::COMMAND_SEQUENCE_CONTEXT);
             self::assertMatches($fixture['expected'], $observed['commands'][0]
                 + ['authoritative_fetches' => $observed['authoritative_fetches']], $identity.self::EXPECTED_CONTEXT);
-
-            return;
-        }
-
-        if ($workflowType === 'golden.sticky-late-signal-sequence') {
-            require_once __DIR__.'/../../tests/Support/FakeTransport.php';
-            require_once __DIR__.'/../../tests/Support/StickySignalSequenceScenario.php';
-            $observed = \DurableWorkflow\Tests\Support\StickySignalSequenceScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.self::COMMAND_SEQUENCE_CONTEXT);
-            self::assertMatches($fixture['expected'], $observed['commands'][0] + [
-                'cold_replay_matches' => $observed['commands'] === $observed['cold_commands'],
-                'authoritative_fetches' => $observed['authoritative_fetches'],
-            ], $identity.self::EXPECTED_CONTEXT);
-
-            return;
-        }
-
-        if ($workflowType === 'golden.workflow-stream-directives-gate') {
-            require_once __DIR__.'/../../tests/Support/FakeTransport.php';
-            require_once __DIR__.'/../../tests/Support/WorkflowStreamDirectivesGateScenario.php';
-            $observed = \DurableWorkflow\Tests\Support\WorkflowStreamDirectivesGateScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed, $identity.self::COMMAND_SEQUENCE_CONTEXT);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $observed], $identity.self::EXPECTED_CONTEXT);
 
             return;
         }
@@ -1044,7 +1007,7 @@ final class ReplayRegressionConsumer
                 'history_events' => $layout === 'inline' ? $history : [],
                 'next_history_page_token' => $layout === 'paginated' ? 'regression-page-1' : '',
             ], array_intersect_key($taskIdentity, ['replay_clock' => true]),
-                self::taskAttributes($workflowType), self::workerTaskAttributes($fixture));
+                self::taskAttributes($workflowType));
             $pagedHistory[$taskId] = $layout === 'paginated' ? $history : [];
         }
         $parallelFailurePolicies = in_array($workflowType, ['golden.parallel-failure-policy', 'golden.explicit-parallel-failure-clock'], true);
@@ -1056,7 +1019,6 @@ final class ReplayRegressionConsumer
             activityBackendUnavailable: $workflowType === 'golden.activity-completion-backend-loss',
             workflowLeaseRecovery: $workflowType === 'golden.workflow-lease-recovery',
             completionLockPressure: $workflowType === 'golden.completion-lock-pressure',
-            occurrenceDeadline: self::occurrenceDeadlineAdvertised($workflowType, $history),
             completionTooLarge: $workflowType === 'golden.completion-too-large',
             historyLimit: $workflowType === 'golden.completion-history-limit',
             parallelFailurePolicies: $parallelFailurePolicies,
@@ -1081,14 +1043,6 @@ final class ReplayRegressionConsumer
                 }
                 : null,
         );
-        if ($parallelFailurePolicies) {
-            $worker = new Worker(
-                new Client('https://replay.invalid', transport: $transport, codec: $codec),
-                'regression-corpus',
-                workerId: 'regression-consumer',
-                parallelGroupPolicies: ['propagate', 'cancel_remaining', 'settle'],
-            );
-        }
         if ($workflowType === 'golden.telemetry-context') {
             $worker = new Worker(new Client('https://replay.invalid', transport: $transport, codec: $codec),
                 'regression-corpus', workerId: 'regression-consumer', clock: static fn (): float => 0,
@@ -1102,13 +1056,6 @@ final class ReplayRegressionConsumer
             $worker->register(ReplayRegressionAttributedNestedWorkflow::class);
         } else {
             $worker->registerWorkflow($workflowType, self::workflow($workflowType));
-        }
-        if ($workflowType === 'golden.worker-update') {
-            $worker->registerUpdate(
-                $workflowType,
-                'golden.update',
-                static fn (QueryContext $context, mixed $value = null): array => ['updated' => $value],
-            );
         }
         $localActivityInvocations = 0;
         self::registerLocalActivities($worker, $workflowType, $localActivityInvocations);
@@ -1246,29 +1193,6 @@ final class ReplayRegressionConsumer
                 },
             );
         }
-    }
-
-    /**
-     * Whether the replayed Server advertises condition_wait_occurrence_deadline
-     * (#269). The rollback fixtures withdraw it; otherwise only a history that
-     * already holds an anchored condition-wait record (which only a capable
-     * Server can produce) replays against a capable Server.
-     *
-     * @param list<array<string, mixed>> $history
-     */
-    private static function occurrenceDeadlineAdvertised(string $workflowType, array $history): bool
-    {
-        if (in_array($workflowType, ['golden.signal-occurrence-unavailable', 'golden.signal-occurrence-deferred'], true)) {
-            return false;
-        }
-        foreach ($history as $event) {
-            if (($event['event_type'] ?? $event['type'] ?? null) === 'ConditionWaitOpened'
-                && is_array($event['payload'] ?? null) && array_key_exists('deadline_policy', $event['payload'])) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /** @return callable(WorkflowContext, mixed ...$input): mixed */
@@ -1514,7 +1438,6 @@ final class ReplayRegressionConsumer
 
                 return 'not-cancelled';
             },
-            'golden.worker-update' => static fn (WorkflowContext $context): array => [],
             'golden.workflow-fresh-grant' => static fn (WorkflowContext $context): string => 'fresh-grant',
             'golden.workflow-stream' => static function (WorkflowContext $context): string {
                 $context->appendWorkflowStream('tokens', [
@@ -1922,31 +1845,11 @@ final class ReplayRegressionConsumer
         };
     }
 
-    /**
-     * The resume context a signal-delivering workflow task carries (sdk-php#434).
-     *
-     * @param array<string, mixed> $fixture
-     * @return array<string, mixed>
-     */
-    private static function workerTaskAttributes(array $fixture): array
-    {
-        $workerTask = is_array($fixture['worker_task'] ?? null) ? $fixture['worker_task'] : [];
-
-        return array_intersect_key($workerTask, array_flip([
-            'resume_source_kind', 'resume_source_id', 'workflow_signal_id', 'workflow_command_id', 'signal_name',
-            'condition_wait_pending_input_sequence',
-        ]));
-    }
-
     /** @return array<string, mixed> */
     private static function taskAttributes(string $workflowType): array
     {
         return match ($workflowType) {
             'golden.cancellation' => ['cancel_requested' => true],
-            'golden.worker-update' => [
-                'workflow_update_id' => 'update-1',
-                'update_name' => 'golden.update',
-            ],
             'golden.workflow-stream' => [
                 'workflow_command_id' => '01JCOMMAND0000000000000000',
             ],

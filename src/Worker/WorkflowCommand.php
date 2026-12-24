@@ -76,6 +76,9 @@ final class WorkflowCommand
     /** @var array<string, array{codec: string, blob: string}> */
     private array $preparedPayloads = [];
 
+    /** @internal The number of this condition in the workflow, for {@see EarlierConditionWaits}. */
+    public int $conditionNumber = 0;
+
     /**
      * @param array<string, mixed> $attributes
      * @param (Closure(): mixed)|null $sideEffect
@@ -218,14 +221,25 @@ final class WorkflowCommand
         ?string $key,
         ?string $definitionFingerprint,
         ?int $timeoutSeconds,
-        ?string $occurrenceId = null,
+        int $number = 0,
     ): self {
-        return new self('open_condition_wait', 'condition_wait', array_filter([
+        $condition = new self('open_condition_wait', 'condition_wait', array_filter([
             'condition_key' => $key,
             'condition_definition_fingerprint' => $definitionFingerprint,
-            'condition_wait_occurrence_id' => $occurrenceId,
             'timeout_seconds' => $timeoutSeconds,
         ], static fn (mixed $value): bool => $value !== null), conditionPredicate: $predicate);
+        $condition->conditionNumber = $number;
+
+        return $condition;
+    }
+
+    /** @internal For {@see EarlierConditionWaits}. */
+    public function withConditionNumber(int $number): self
+    {
+        $copy = $this->copyWithAttributes($this->attributes);
+        $copy->conditionNumber = $number;
+
+        return $copy;
     }
 
     /** @internal The replayer evaluates predicates only when no recorded outcome decides the wait. */
@@ -245,18 +259,6 @@ final class WorkflowCommand
             || ($this->conditionPredicate !== null
                 && preg_match('/\Asha256:[a-f0-9]{64}\z/', $recorded) === 1
                 && ConditionWaitDefinition::legacyFingerprint($this->conditionPredicate) === $recorded);
-    }
-
-    /** @internal A physical reopen keeps its logical wait's first fingerprint, including absence. */
-    public function withRecordedConditionDefinition(?string $fingerprint): self
-    {
-        $attributes = $this->attributes;
-        unset($attributes['condition_definition_fingerprint']);
-        if ($fingerprint !== null) {
-            $attributes['condition_definition_fingerprint'] = $fingerprint;
-        }
-
-        return $this->copyWithAttributes($attributes);
     }
 
     /**
@@ -880,6 +882,7 @@ final class WorkflowCommand
             $this->localActivityResultEnvelope,
             $this->activityResultKind,
         );
+        $copy->conditionNumber = $this->conditionNumber;
         $copy->preparedPayloadCodec = $this->preparedPayloadCodec;
         foreach ($this->preparedPayloads as $field => $envelope) {
             if (array_key_exists($field, $attributes) && $attributes[$field] === $this->attributes[$field]) {

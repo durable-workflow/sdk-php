@@ -13,9 +13,6 @@ final class ReplayResult
      * @param list<array{stream_name: string, through_position: int}> $messageStreamCursors
      * @param list<array{stream_name: string, after_position: int}> $messageStreamWaits
      * @param array<string, int|string>|null $selectionChildAwait
-     * @param string|null $conditionWaitResolutionClockWaitId The marked wait this pass confirmed satisfied.
-     *     The first write that commits work after the wait sends it, as a bare confirmation before any
-     *     mid-claim boundary when there are no commands yet (.github#525).
      * @param list<string> $argumentsNotCompared The steps of a replay test whose recorded arguments can't be read.
      */
     public function __construct(
@@ -31,7 +28,6 @@ final class ReplayResult
         public readonly ?CancellationScopeOpening $cancellationScopeOpening = null,
         public readonly ?CancellationScopeDeliveryIntent $cancellationScopeDelivery = null,
         public readonly ?array $selectionChildAwait = null,
-        public readonly ?string $conditionWaitResolutionClockWaitId = null,
         public readonly array $argumentsNotCompared = [],
     ) {
     }

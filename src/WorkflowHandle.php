@@ -112,47 +112,33 @@ final class WorkflowHandle implements CancellableWorkflowHandle
         );
     }
 
-    /** Close the run at once, without its cleanup. To let the workflow clean up first, use requestCancellation(). */
-    public function cancel(?string $reason = null): void
+    /**
+     * Cancel the run. Its workflow cleans up first. To close the run at once, use terminate().
+     *
+     * @return array<string, mixed> the Server's answer, see {@see Client::cancelWorkflow()}. Some runs close without a cleanup.
+     */
+    public function cancel(?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
     {
-        $this->client->cancelWorkflow($this->workflowId, $reason);
-    }
-
-    /** Close the selected run at once, without its cleanup. To let the workflow clean up first, use requestSelectedRunCancellation(). */
-    public function cancelSelectedRun(?string $reason = null): void
-    {
-        $this->client->cancelWorkflow($this->workflowId, $reason, $this->requireSelectedRun());
+        return $this->client->cancelWorkflow($this->workflowId, $reason, cleanupTimeoutSeconds: $cleanupTimeoutSeconds);
     }
 
     /**
-     * Cancel the run and let its workflow clean up first. Needs workers with cooperative cancellation;
-     * without them the run closes when the cleanup time is over.
+     * Cancel the selected run. Its workflow cleans up first. To close the run at once, use terminateSelectedRun().
      *
-     * @return array<string, mixed>
+     * @return array<string, mixed> the Server's answer, see {@see Client::cancelWorkflow()}. Some runs close without a cleanup.
      */
-    public function requestCancellation(?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
+    public function cancelSelectedRun(?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
     {
-        return $this->client->requestWorkflowCancellation($this->workflowId, $reason, $cleanupTimeoutSeconds);
+        return $this->client->cancelWorkflow($this->workflowId, $reason, $this->requireSelectedRun(), $cleanupTimeoutSeconds);
     }
 
-    /**
-     * Cancel the selected run and let its workflow clean up first. Needs workers with cooperative cancellation;
-     * without them the run closes when the cleanup time is over.
-     *
-     * @return array<string, mixed>
-     */
-    public function requestSelectedRunCancellation(?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
-    {
-        return $this->client->requestWorkflowCancellation(
-            $this->workflowId, $reason, $cleanupTimeoutSeconds, $this->requireSelectedRun(),
-        );
-    }
-
+    /** Close the run at once, without its cleanup. */
     public function terminate(?string $reason = null): void
     {
         $this->client->terminateWorkflow($this->workflowId, $reason);
     }
 
+    /** Close the selected run at once, without its cleanup. */
     public function terminateSelectedRun(?string $reason = null): void
     {
         $this->client->terminateWorkflow($this->workflowId, $reason, $this->requireSelectedRun());

@@ -3,12 +3,9 @@
 
 declare(strict_types=1);
 
-use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Transport\Transport;
-use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 
@@ -81,9 +78,6 @@ function projectReplayPayloadValue(mixed $value): array
 
 function consumeReplayPayload(string $operation, mixed $value, AvroPayloadCodec $codec): mixed
 {
-    if ($operation === 'worker-update-name') {
-        return (string) $value;
-    }
     if ($operation === 'replayer-result') {
         $method = new ReflectionMethod(Replayer::class, 'decodeResult');
 
@@ -107,7 +101,7 @@ function consumeReplayPayload(string $operation, mixed $value, AvroPayloadCodec 
             '',
             '',
             [[
-                'event_type' => 'UpdateAccepted',
+                'event_type' => 'UpdateApplied',
                 'payload' => [
                     'update_name' => 'projection',
                     'arguments' => $value,
@@ -118,29 +112,6 @@ function consumeReplayPayload(string $operation, mixed $value, AvroPayloadCodec 
 
         return $context->updates('projection')[0] ?? null;
     }
-    if ($operation === 'worker-update-arguments') {
-        $transport = new class implements Transport {
-            public function send(
-                string $method,
-                string $uri,
-                array $headers,
-                ?array $body = null,
-            ): ?array {
-                throw new RuntimeException(
-                    'Replay payload projection must not perform transport requests.',
-                );
-            }
-        };
-        $client = new Client(
-            'https://projection.invalid',
-            transport: $transport,
-            codec: $codec,
-        );
-        $method = new ReflectionMethod(Worker::class, 'decodeArguments');
-
-        return $method->invoke(new Worker($client, 'projection'), $value);
-    }
-
     throw new RuntimeException("Unsupported replay payload projection operation {$operation}.");
 }
 

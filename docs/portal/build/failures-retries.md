@@ -22,12 +22,25 @@ next:
 | `WorkflowFailed` | The execution closed as failed. | Surface the recorded failure to the caller. |
 | `WorkflowTimedOut` | A Server deadline closed the run. | Start a new workflow only if business policy permits. |
 | `WorkflowStillRunning` | The client stopped waiting for the result. The run goes on. It extends `WorkflowTimedOut`. | Read the reason in its message, for example a missing worker. Call `result()` again to wait longer. |
-| `WorkflowCancelled` | The run closed as Cancelled, after terminal cancellation or successful cooperative cleanup. | Inspect the cancellation lifecycle and cleanup outcome. |
+| `WorkflowCancelled` | The run closed as Cancelled, after its cleanup or at the end of the cleanup time. | If `$cleanupFailure` is set, the cleanup failed with this error, and you may have to finish it by hand. The run's history shows how far it came. |
 | `WorkflowTerminated` | Termination closed the run immediately. | Do not expect workflow-code cleanup after termination. |
+
+## How often an activity is tried
+
+**Without a retry policy, an activity is tried until it succeeds.** The Server waits 1 second before the second attempt, then
+2, 4, 8 and so on, up to 100 seconds. So an outage of another service doesn't end your workflow. Three cases need more than that:
+
+- **An error that trying again can't fix**, such as a declined card: [report it as non-retryable](#report-a-portable-activity-failure).
+  Otherwise the workflow never gets to its `catch` block, and nothing is undone.
+- **A step that must not run twice:** give it one attempt, `'retry_policy' => ['max_attempts' => 1]`.
+- **A step that may give up:** set `max_attempts`, or an overall time limit with `schedule_to_close_timeout`.
+
+What a policy doesn't name takes the default: with `max_attempts` alone, the waits stay the same. A local activity has one attempt
+unless its policy says otherwise.
 
 ## Make activity retries safe
 
-Pass activity policy in the command options supported by your runtime, and make the downstream action idempotent:
+Set the policy in the options of the activity:
 
 ```php
 $receipt = $context->activity(
@@ -46,7 +59,7 @@ $receipt = $context->activity(
 `max_attempts` includes the first attempt. This example permits four retries,
 with the listed delays in seconds. When there are more retries than delays, the
 last delay repeats: `max_attempts: 5` with `backoff_seconds: [1, 2]` waits 1, 2,
-2 and 2 seconds. Local activities follow the same rule from SDK 3.13.0. Unsupported option or retry-policy field
+2 and 2 seconds. Local activities follow the same rule. Unsupported option or retry-policy field
 names throw `InvalidArgumentException` before an activity command is submitted.
 
 Use the order or activity identity as the payment provider's idempotency key. A retry policy cannot repair a non-idempotent downstream API.
@@ -90,12 +103,10 @@ short class name to use the fully qualified class name.
 
 Remote activities can attach any optional Avro Value as details. The worker omits details
 if they cannot be encoded or the namespace requires payload protection.
-Volatile local activities can also attach details when the Server advertises
-support. The worker selects one inline Avro envelope before workflow code catches
+Volatile local activities can also attach details. The worker selects one inline Avro envelope before workflow code catches
 the failure and keeps it unchanged on replay. Inspect it through
 `$failure->failure['exception']['details']`, as for remote failures. An
-unencodable value or an envelope outside the negotiated encoded limit, at most
-64 KiB, is omitted. Version 1 also bounds the Avro structure at 16,384 Values
+unencodable value or an envelope above 64 KiB is omitted. Version 1 also bounds the Avro structure at 16,384 Values
 and nesting depth 64, with the root at depth zero. Prepared local activities
 keep their existing report format.
 
@@ -140,11 +151,6 @@ handler's parameter type is reported as the non-retryable
 and its expected and received types. Exceptions raised inside the activity
 body, including a `TypeError`, keep the usual retry behavior.
 
-Older SDKs forwarded unsupported names and the runtime applied its defaults.
-Correcting those names changes the durable activity policy. For existing runs,
-keep the previously recorded policy in a replay-compatible version branch, or
-finish those runs before deploying the changed policy.
-
 ## Handle activity timeouts
 
 Catch `ActivityTimedOut` in workflow code to act on the deadline that expired.
@@ -175,16 +181,12 @@ from history. Discarding a suspended replay Fiber does not schedule cleanup or
 complete the workflow; PHP may still unwind local `finally` code, so put external
 effects in activities rather than directly in the workflow body.
 
-Use `requestCancellation()` with cooperating workers when cancellation requires
-bounded workflow cleanup. The request preserves one original deadline across
-children, activities, duplicates and worker replacement. Shielded durable
-cleanup replays after worker loss and successful cleanup closes the run as
-`Cancelled`. See the [cooperative cancellation guide](https://durable-workflow.com/docs/polyglot/cancellation/)
-for worker opt-in, operation policies and inspection.
+[`cancel()`](/build/workers/#let-a-cancelled-workflow-clean-up) lets a workflow
+clean up within a time limit. The limit stays the same for its children and
+activities, when somebody cancels again, and when another worker takes over.
 
-Terminal `cancelWorkflow()` and `terminateWorkflow()` still close the run
-immediately. They do not resume workflow cleanup, and an already closed run
-cannot schedule compensation through `finally`.
+`terminate()` closes the run at once, without its cleanup. A run that is closed
+can't start a compensation in `finally` any more.
 
 ## Reserve cleanup time before a timeout
 
@@ -211,9 +213,8 @@ then checks the allowance against the timeout it applies. `signalWithStart()`
 and `prepareSignalWithStart()` take the same argument for the run they start.
 The field is sent only when you set it.
 
-The Server admits the start only while a live worker on the task queue
-advertises timeout cleanup. A PHP worker does when it runs with
-`enableCooperativeCancellation: true`. Otherwise nothing is started and
+The Server admits the start only while a worker that can do the cleanup is
+running on the task queue. Every PHP worker with a workflow can. Otherwise nothing is started and
 `TimeoutCleanupNotSupported`, a `ServerException` with status 422 and reason
 `timeout_cleanup_not_supported`, names the queue.
 
@@ -268,10 +269,9 @@ foreach ($batches as $index => $batch) {
 
 Heartbeat details make slow work observable and provide a cancellation checkpoint. Catch `ActivityCancelled` only to release local resources, then rethrow it so the runtime records cancellation correctly.
 
-Cooperative workers supervise callbacks independently of application
-heartbeats. A stop receipt proves callback stop, while attempt fencing rejects
-a stale result. Downstream side effects still need application idempotency or
-reconciliation.
+With [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process),
+the worker also stops an activity that sends no heartbeat. A call to another
+system may have gone through by then, so make it safe to repeat.
 
 ## Preserve terminal distinctions at the client
 
@@ -289,64 +289,18 @@ try {
 
 `WorkflowStillRunning` comes from the client, whose own waiting time is over: the workflow hasn't failed. `WorkflowTimedOut` comes from the Server, which closed the run. Catch `WorkflowStillRunning` first, because it extends `WorkflowTimedOut`.
 
-## Treat nondeterminism as a deployment incident
+## When the code no longer fits an open run
 
-Do not paper over `NonDeterministicWorkflow` with process retries. Compare the deployed build with the history's worker routing, restore the old command sequence, and roll forward with a replay-compatible change. Keep a replay corpus for long-lived workflow histories in [testing](/build/testing/).
+`NonDeterministicWorkflow` means that a deployment changed the steps of a run that was already going. Trying again doesn't help. Bring back the old code, then make the change with a
+[version marker](/build/workflows-activities/#evolve-workflow-code-with-version-markers). A [replay test](/build/testing/#replay-recorded-runs) finds such a change before the deployment.
 
-<div class="outcome"><strong>Retry question</strong><p>Before adding a retry, identify the durable request ID, the side effect's idempotency boundary, and what evidence proves the prior attempt did not already succeed.</p></div>
+## Long error messages
 
-## Bound failure diagnostics
+The SDK shortens what it reports about an error: the message to 62 KiB, the stack trace to 128 KiB, and details and trace together to 64 KiB. A shortened message ends in
+`[truncated failure report; ...]`. Details are sent whole or not at all. The type of the error and the retries don't change.
 
-Failure reporting keeps diagnostic content within finite defaults:
-
-| Content | Default budget |
-| --- | --- |
-| UTF-8 message, including its marker | 62 KiB |
-| Stack trace, including diagnostic markers | 128 KiB |
-| Serialized details and diagnostics together | 64 KiB |
-| Complete encoded failure request, including JSON escaping and identity | 1 MiB |
-
-The message budget reserves 2 KiB below the original 64 KiB ceiling for
-published runtime summaries. It does not repair the separate runtime summary
-byte-bound defect tracked in shared issue 225.
-
-Oversized content produces a visible `[truncated failure report; ...]` message
-marker and bounded diagnostics with original sizes and omitted fields. The SDK
-retains a complete valid Avro details envelope or explicitly omits it. It never
-slices Avro or base64 bytes. Small reports keep their message and details.
-
-The original failure type, retry decision, authored retry delays and claimed
-attempt identity remain unchanged. Diagnostic limits are separate from business
-payload and worker request timeout budgets. Cooperative callbacks also bound
-failure diagnostics before sending them to their owning worker.
-
-For a transport with a smaller request budget, narrow the client limit:
+If something between worker and Server accepts only smaller requests, lower the limit of 1 MiB:
 
 ```php
 $client = $client->withFailureReportLimit(128 * 1024);
 ```
-
-An injected transport can expose a lower known body budget through
-`RequestSizeLimitTransport`. The lower limit applies after markers and JSON
-escaping are included. If required identity or fixed request content cannot fit,
-`FailureReportRefused` reports `failure_report_refused` locally. Treat this as a
-reporting refusal requiring configuration or identity repair, rather than a new
-application failure or permission to publish under a different attempt.
-
-Successful local records keep their normal business-payload budget. When a
-completion includes both failure diagnostics and a large business result, the
-existing runtime upload protocol preserves the complete Avro payload while
-keeping the final failure request bounded. If fixed content cannot fit and the
-namespace cannot store that payload, reporting refuses explicitly. No partial
-business payload is published.
-
-Local callback failures normalize before workflow code branches on them. The
-first execution, persisted local record and fresh replay use the same bounded
-message, type and retry decision.
-
-Activity failures use existing diagnostic fields. Workflow-task failures use
-the existing stack string for structured truncation information. The published
-Server qualification records task failures and grants a legitimate retry turn,
-but that runtime does not append a workflow-task failure event to workflow
-history or persist its stack diagnostics. That visibility work remains tracked
-in [shared issue 225](https://github.com/durable-workflow/.github/issues/225).

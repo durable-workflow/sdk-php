@@ -19,6 +19,7 @@ use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\Model\ScheduleOrigin;
 use DurableWorkflow\Model\ServiceOperationOptions;
 use DurableWorkflow\Model\ServiceOperationResult;
+use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Transport\RuntimePayloads;
 use InvalidArgumentException;
@@ -188,26 +189,7 @@ final class WorkflowContext
 
     public const MAX_PARALLEL_OPERATIONS = 1000;
 
-    /** @var array<int, true>|null */
-    private ?array $conditionInputReceipts = null;
-
     private ?HistoryPayloadTypeMismatch $historyPayloadFault = null;
-
-    /**
-     * @internal Limit only a condition predicate's observations to the applied input prefix.
-     * @param array<int, true> $receipts
-     * @param Closure(): bool $predicate
-     */
-    public function withConditionInputReceipts(array $receipts, Closure $predicate): bool
-    {
-        $previous = $this->conditionInputReceipts;
-        $this->conditionInputReceipts = $receipts;
-        try {
-            return $predicate();
-        } finally {
-            $this->conditionInputReceipts = $previous;
-        }
-    }
 
     /**
      * Call a registered service through a durable workflow command, without HTTP in workflow code.
@@ -224,7 +206,7 @@ final class WorkflowContext
     ): ServiceOperationResult {
         $this->assertActiveFiber();
         if ($this->isCapturing() || $this->cancellationScopeId !== 'root') {
-            $this->refuse(new WorkflowClaimAborted('service_operation_authoring_not_supported: call sequentially outside cancellation scopes and operation groups.'));
+            $this->refuse(new WorkflowClaimAborted('service_operation_authoring_not_supported: call sequentially outside cancellation scopes and operation groups.'), 'start_service_operation');
         }
         $options = $options instanceof ServiceOperationOptions ? $options->toArray() : $options;
         $ordinal = $this->serviceOperationOrdinal++;
@@ -250,7 +232,8 @@ final class WorkflowContext
     /** @var Fiber<mixed, mixed, mixed, mixed>|null */
     private readonly ?Fiber $execution;
 
-    private int $conditionWaitOccurrences = 0;
+    /** How many conditions the workflow has. Only {@see EarlierConditionWaits} reads their numbers. */
+    private int $conditions = 0;
 
     private int $workflowStreamCommandOrdinal = 0;
     private int $serviceOperationOrdinal = 0;
@@ -287,8 +270,17 @@ final class WorkflowContext
     /** @var array<int, array{DeferredWorkflowOperation, array{function?: string, file?: string, line?: int}}> */
     private array $unusedSteps = [];
 
-    /** @var array<string, list<MessageStreamMessage>> */
-    private array $messageStreamMessages = [];
+    private readonly AppliedMessages $messages;
+
+    /** @var array<string, array<string, array{events: list<array<string, mixed>>, positions: list<int>, arguments: list<list<mixed>>, anew: array<int, true>, kind: ActivityResultKind|non-empty-array<string, ActivityResultKind>|null, checked: int}>> what the workflow has read of its signals and updates, by name */
+    private array $readMessages = [];
+
+    /**
+     * Each stream's unread messages in their order, with the history position from which on the workflow can read them.
+     *
+     * @var array<string, list<array{message: MessageStreamMessage, from: ?int}>>|null null until the first read
+     */
+    private ?array $messageStreamMessages = null;
 
     /** @var array<string, int> */
     private array $messageStreamCursors = [];
@@ -326,19 +318,15 @@ final class WorkflowContext
         private readonly bool $prepareLocalActivities = false,
         private readonly bool $prepareLocalActivityGroups = false,
         private readonly array $localActivityCancellationPolicies = [],
-        private readonly bool $allowCancellationScopeAuthoring = false,
         private bool $hasAuthoredCancellationScopes = false,
-        private readonly bool $allowScopedPreparedLocalActivities = false,
         private readonly ?BusinessReplayClock $businessReplayClock = null,
-        private readonly ?AppliedSignals $appliedSignals = null,
-        private readonly bool $allowContinueAsNewTargetBuild = false,
+        ?AppliedMessages $messages = null,
         private readonly ?PayloadProtection $payloadProtection = null,
         private readonly string $payloadNamespace = 'default',
-        private readonly ?CancellationScopeCapability $cancellationScopeCapability = null,
         private readonly ?HistoryBudget $taskHistoryBudget = null,
     ) {
         $this->execution = $execution;
-        $this->loadMessageStreamMessages();
+        $this->messages = $messages ?? AppliedMessages::fromHistory($history);
     }
 
     /**
@@ -356,13 +344,6 @@ final class WorkflowContext
      * does a scope opened inside a {@see cancellationShield()} that began in the
      * same parent; its own cancel() still reaches it.
      *
-     * Needs a Server that advertises `cancellation_scopes` version 1 and a
-     * worker that enables cooperative cancellation. Otherwise the workflow
-     * task fails with `cancellation_scope_execution_not_supported` and nothing
-     * is recorded. A member kind or cancellation_policy the Server's
-     * `cancellation_scopes` does not list cannot join a scope: condition waits
-     * need Native 3.63.0 and activities with the Abandon policy Native 3.67.0.
-     *
      * The scope's delivery leaves an Abandon activity running. Awaiting it returns
      * its outcome when history records that outcome before the delivery, and the
      * scope's next call raises the cancellation. Otherwise the await raises it.
@@ -375,10 +356,6 @@ final class WorkflowContext
     {
         $this->assertActiveFiber();
         $this->leaveToTheTask();
-        if (!$this->allowCancellationScopeAuthoring) {
-            $this->refuse(new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancellation scopes need a Server that '
-                .'advertises cancellation_scopes version 1 and a worker that enables cooperative cancellation.'));
-        }
         $this->raisePendingScopeCancellation();
         if ($this->isCapturing()) {
             $this->refuse(new WorkflowClaimAborted('cancellation_scope_opening_inside_group_not_supported: open the scope before capturing its operations.'));
@@ -387,8 +364,6 @@ final class WorkflowContext
         $parent = $this->stepScope();
         $scopeId = $this->suspend(new WorkflowCommand('open_cancellation_scope', 'cancellation_scope', [
             'parent_scope_id' => $parent, 'shield_parent' => $shieldParent || $this->isShieldedFrom($parent),
-            // Only the call's own argument must match history: earlier workers recorded it without the shield around it.
-            'authored_shield_parent' => $shieldParent,
         ]));
         if (!is_string($scopeId) || $scopeId === '' || $scopeId === 'root') {
             $this->refuse(new WorkflowClaimAborted('Scope body requires its original canonical opening identity.'));
@@ -411,10 +386,6 @@ final class WorkflowContext
         if (!$scope->belongsTo($this)) {
             throw new LogicException('A cancellation scope can only be cancelled by the workflow execution that opened it.');
         }
-        if ($this->cancellationScopeCapability === null) {
-            $this->refuse(new WorkflowClaimAborted('cancellation_scope_execution_not_supported: cancelling a scope needs a Server that '
-                .'advertises cancellation_scopes version 1.'));
-        }
         if ($this->isCapturing()) {
             throw new LogicException('CancellationScope::cancel() cannot run inside an all(), parallel() or select() group.');
         }
@@ -434,11 +405,13 @@ final class WorkflowContext
 
     public function hasPendingMessageStreamMessages(string $name): bool
     {
-        return ($this->messageStreamMessages[$name] ?? []) !== [];
+        return $this->availableMessages($name, 1) !== [];
     }
 
     public function messageStreamCursor(string $name): int
     {
+        $this->readMessageStreams();
+
         return $this->messageStreamCursors[$name] ?? 0;
     }
 
@@ -450,14 +423,13 @@ final class WorkflowContext
     /** @return list<MessageStreamMessage> */
     public function consumeMessageStreamMessages(string $name, int $maxItems): array
     {
-        $queue = $this->messageStreamMessages[$name] ?? [];
-        $batch = array_slice($queue, 0, $maxItems);
-        $this->messageStreamMessages[$name] = array_slice($queue, count($batch));
+        $batch = $this->availableMessages($name, $maxItems);
         unset($this->messageStreamWaits[$name]);
 
         if ($batch !== []) {
             $last = $batch[array_key_last($batch)];
             $this->messageStreamCursors[$name] = $last->position;
+            $this->messageStreamMessages[$name] = array_slice($this->messageStreamMessages[$name], count($batch));
         }
 
         return $batch;
@@ -466,6 +438,7 @@ final class WorkflowContext
     /** @return list<array{stream_name: string, through_position: int}> */
     public function messageStreamCursorAcknowledgements(): array
     {
+        $this->readMessageStreams();
         ksort($this->messageStreamCursors);
 
         return array_map(
@@ -591,21 +564,25 @@ final class WorkflowContext
         }
         $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
             || ($this->cancellationScopeId === 'root' && $this->deliveredCancellationContext !== null);
-        if ($this->hasAuthoredCancellationScopes && (!$this->prepareLocalActivities
-            || ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId)
-                : (!$this->allowScopedPreparedLocalActivities || $this->isCapturing())))) {
-            // A local activity from before the first scope is only replayed. It needs no supervision.
+        if ($this->hasAuthoredCancellationScopes && ($this->prepareLocalActivities
+            ? ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId) : $this->isCapturing())
+            : $this->cancellationScopeId !== 'root')) {
             WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
-                'cancellation_scope_local_activity_not_supported: this PHP worker has not qualified selective callback supervision.',
-            ), $activityType));
+                "cancellation_scope_local_activity_not_supported: a local activity can't run in a cancellation scope. Use a normal activity, or run it outside the scope.",
+            ), $activityType, 'record_local_activity'));
+        }
+        if (!$this->prepareLocalActivities && $this->isCapturing()) {
+            WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
+                "local_activity_group_not_supported: a local activity can't run in a group. Use normal activities, or call the local activities one after the other.",
+            ), $activityType, 'record_local_activity'));
         }
         if ($this->prepareLocalActivities && $this->isCapturing() && !$this->prepareLocalActivityGroups) {
             $this->refuse(new WorkflowClaimAborted(
                 'prepared_local_parallel_admission_unavailable: the installed prepared-local contract cannot atomically admit this group.',
-            ));
+            ), 'record_local_activity');
         }
         if ($this->localActivityExecutor === null) {
-            $this->refuse(new WorkflowClaimAborted('This worker explicitly refuses local activity execution.'));
+            $this->refuse(new WorkflowClaimAborted('This worker explicitly refuses local activity execution.'), 'record_local_activity');
         }
         foreach (['connection', 'queue', 'worker_session', 'schedule_to_start_timeout'] as $field) {
             if (array_key_exists($field, $options)) {
@@ -617,7 +594,7 @@ final class WorkflowContext
             $activityType,
             $arguments,
             $options,
-            $this->localActivityExecutor,
+            fn (string $type, array $input, array $settings): array => ($this->localActivityExecutor)($type, $input, $settings, $this->isCancellationShielded()),
             prepared: $this->prepareLocalActivities,
         );
         $command = $this->withCancellationScope($command);
@@ -625,7 +602,7 @@ final class WorkflowContext
             && !in_array($command->attributes['cancellation_policy'], $this->localActivityCancellationPolicies, true)) {
             $this->refuse(new WorkflowClaimAborted('prepared_local_activity_cancellation_policy_not_supported: requested '.$command->attributes['cancellation_policy']
                 .', installed policies '.($this->localActivityCancellationPolicies === [] ? 'none' : implode(', ', $this->localActivityCancellationPolicies))
-                .'. A negotiated original claim requires prepared_local_activity_cancellation_policies.'));
+                .'. A negotiated original claim requires prepared_local_activity_cancellation_policies.'), 'record_local_activity');
         }
         if ($this->prepareLocalActivities && $this->isCapturing()) {
             $operation = new DeferredWorkflowOperation($command->preparePayloads($this->codec));
@@ -711,17 +688,12 @@ final class WorkflowContext
             default => WorkflowDuration::seconds($timeout, 'condition wait timeout'),
         };
 
-        // One authored call is one logical wait. The ordinal follows deterministic
-        // workflow code, so every replay and every physical reopen of this call
-        // sends the same id, which lets the Server recognize a repeated open.
-        $occurrenceId = 'php:condition-wait:'.$this->conditionWaitOccurrences++;
-
         return $this->prepared(new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::conditionWait(
             $condition,
             self::conditionKey($key),
             ConditionWaitDefinition::fingerprint($condition),
             $timeoutSeconds,
-            $occurrenceId,
+            $this->conditions++,
         ))));
     }
 
@@ -760,9 +732,7 @@ final class WorkflowContext
      * ChildWorkflowScheduled and ChildRunStarted and gives the parent a fresh
      * turn, so the handle's identity comes from canonical history while the
      * child keeps running. Call await() on the handle for the child's result.
-     * Requires a runtime that advertises child_workflow_start_turn; the worker
-     * refuses the start before submitting it otherwise. Not available inside
-     * all()/parallel() groups.
+     * Not available inside all()/parallel() groups.
      *
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options the same options as childWorkflow()
@@ -899,7 +869,6 @@ final class WorkflowContext
      * Closures are captured without suspending, so ordinary activity(), childWorkflow(),
      * and sleep() calls remain straight-line. Nested all()/parallel() calls preserve their
      * result shape. The default raises the first durable failure and leaves siblings running.
-     * Explicit policies require a Worker registered for that policy.
      *
      * @param iterable<int, callable(): mixed|DeferredWorkflowOperation> $operations
      * @return list<mixed>
@@ -956,8 +925,9 @@ final class WorkflowContext
      * Schedule every durable member and resume with the first committed winner.
      * Non-winning operations continue and remain available through durable handles.
      *
-     * A condition that is already true when select() begins wins at once, the first one in the list if there
-     * are several, and select() starts no member. Awaiting the handle of such a member starts it.
+     * If a condition is already true, it wins at once, and no other member starts until you await its handle. If
+     * several conditions are true at the same time, the first one in the list wins. A condition that loses is over.
+     * Awaiting its handle waits for it anew, with its whole time limit.
      *
      * @param iterable<int|string, callable(): mixed|DeferredWorkflowOperation|ParallelWorkflowCommand> $operations
      */
@@ -985,11 +955,18 @@ final class WorkflowContext
             ));
         }
 
+        $result = $this->suspend($group);
+        if (is_int($result)) {
+            $member = $group->operations[$result];
+            $result = $group->decidedResult($result,
+                $this->suspend($member instanceof DeferredWorkflowOperation ? $member->command : $member), $this);
+        }
+
         /** @var SelectionResult */
-        return $this->suspend($group);
+        return $result;
     }
 
-    /** @internal Start a select() member that was not started, because another one had already won. */
+    /** @internal Start a select() member that didn't start with the others, because one of them had already won. */
     public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation): mixed
     {
         if ($operation instanceof ParallelWorkflowCommand) {
@@ -997,8 +974,8 @@ final class WorkflowContext
         }
         $command = $operation->command;
         if ($command->type === 'open_condition_wait') {
-            // The IDs of condition waits grow in the order in which they're opened.
-            $command = $command->withAttributes(['condition_wait_occurrence_id' => 'php:condition-wait:'.$this->conditionWaitOccurrences++]);
+            // The numbers of conditions grow in the order in which they're opened.
+            $command = $command->withConditionNumber($this->conditions++);
         }
 
         return $this->suspend($command);
@@ -1059,11 +1036,6 @@ final class WorkflowContext
         ?ContinueAsNewTargetBuild $targetBuild = null,
     ): never {
         $this->assertActiveFiber();
-        if ($targetBuild !== null && !$this->allowContinueAsNewTargetBuild) {
-            $this->leaveToTheTask();
-            $this->refuse(new WorkflowClaimDeferred('unsupported_target_build: the Server did not advertise continue-as-new build selection for this worker session.'));
-        }
-
         $this->suspend(WorkflowCommand::continueAsNew($arguments, $workflowType, $taskQueue, $targetBuild));
 
         throw new LogicException('A continue-as-new command cannot resume the current workflow execution.');
@@ -1106,7 +1078,7 @@ final class WorkflowContext
         }
         $scope = $this->deliveredScopeCancellations[$this->cancellationScopeId] ?? null;
         if ($scope !== null && !$this->isShieldedFrom($this->cancellationScopeId)) {
-            throw WorkflowCancelled::forContext($scope->requestId, $scope);
+            throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($scope->requestId, $scope));
         }
     }
 
@@ -1298,17 +1270,13 @@ final class WorkflowContext
     }
 
     /**
-     * The arguments of each signal with this name applied to the run, in the
-     * order the Server received them.
+     * The arguments of each applied signal with this name, in the order in
+     * which the Server applied them.
      *
-     * A signal the Server has received but not yet applied is not included:
-     * the Server applies signals in message order with updates, when the
-     * workflow task that delivers the signal completes, and can still reject
-     * one it has not applied (sdk-php#434). The signal the current workflow
-     * task delivers is included. Runs recorded before this rule keep their
-     * earlier view: the first live call that hides a received signal records
-     * the version marker `durable-workflow.sdk-php.signals-applied-only`
-     * (see {@see AppliedSignals}).
+     * The Server applies a signal when it hands out a workflow task. A read
+     * shows the signals applied before the workflow's next recorded step, so
+     * it returns the same ones each time the workflow is replayed. A signal
+     * that arrives while a worker runs a task is applied for the next one.
      *
      * Pass $kind to declare the first argument's value kind, or a map of field
      * name to kind for a first argument that is a record. A recorded signal
@@ -1322,80 +1290,97 @@ final class WorkflowContext
      */
     public function signals(string $signalName, ActivityResultKind|array|null $kind = null): array
     {
-        return $this->receivedSignals($signalName, $this->appliedSignals, self::argumentBinding($kind));
+        return $this->messageArguments('signal_input', $signalName, self::argumentBinding($kind));
     }
 
     /**
-     * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
-     * @return list<list<mixed>>
-     */
-    private function receivedSignals(string $signalName, ?AppliedSignals $applied, ActivityResultKind|array|null $kind = null): array
-    {
-        $received = [];
-        $sequences = [];
-        foreach ($this->history as $order => $event) {
-            $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
-            if (($event['event_type'] ?? $event['type'] ?? null) === 'SignalReceived'
-                && ($payload['signal_name'] ?? null) === $signalName
-                && $this->includesConditionReceipt($event)) {
-                $received[$order] = $payload;
-                $sequences[$order] = is_int($event['sequence'] ?? null) ? $event['sequence'] : null;
-            }
-        }
-        if ($applied !== null && $this->conditionInputReceipts === null) {
-            $received = array_intersect_key($received, $applied->select(array_map(
-                static fn (array $payload): array => ['event_type' => 'SignalReceived', 'payload' => $payload], $received)));
-        }
-        $signals = [];
-        foreach ($received as $order => $payload) {
-            $raw = $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null;
-            $signals[] = $this->committedArguments($raw, 'signal_input', 'SignalReceived', $sequences[$order] ?? null, $kind);
-        }
-
-        return $signals;
-    }
-
-    /**
-     * The arguments of each committed update with this name, in history order.
+     * The arguments of each applied update with this name, in the order in
+     * which the Server applied them. It shows the same ones on each replay,
+     * like {@see self::signals()}.
      *
-     * $kind declares the expected value as in {@see self::signals()}. A
-     * committed update whose value does not match faults the workflow task at
-     * its `UpdateAccepted` sequence with `payload_type_mismatch`.
+     * $kind declares the expected value as in {@see self::signals()}. An
+     * update whose value does not match faults the workflow task at its
+     * `UpdateAccepted` sequence with `payload_type_mismatch`.
      *
      * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
      * @return list<list<mixed>>
      */
     public function updates(string $updateName, ActivityResultKind|array|null $kind = null): array
     {
-        $kind = self::argumentBinding($kind);
-        $updates = [];
-        $seen = [];
-        foreach ($this->history as $event) {
-            if (!in_array($event['event_type'] ?? $event['type'] ?? null, ['UpdateAccepted', 'UpdateApplied'], true)
-                || !$this->includesConditionReceipt($event)) {
-                continue;
+        return $this->messageArguments('update_input', $updateName, self::argumentBinding($kind));
+    }
+
+    /**
+     * The arguments of the messages that the workflow sees now. Each message is decoded once per replay. The workflow may
+     * change what it gets: an array is a copy, and a message with an object that can change is decoded anew each time.
+     *
+     * @param 'signal_input'|'update_input' $boundary
+     * @param ActivityResultKind|non-empty-array<string, ActivityResultKind>|null $kind
+     * @return list<list<mixed>>
+     */
+    private function messageArguments(string $boundary, string $name, ActivityResultKind|array|null $kind): array
+    {
+        if (!isset($this->readMessages[$boundary][$name])) {
+            $messages = $boundary === 'signal_input' ? $this->messages->signals($name) : $this->messages->updates($name);
+            $this->readMessages[$boundary][$name] = ['events' => array_values($messages), 'positions' => array_keys($messages),
+                'arguments' => [], 'anew' => [], 'kind' => null, 'checked' => 0];
+        }
+        $read = &$this->readMessages[$boundary][$name];
+        if ($kind !== null && $kind !== $read['kind']) {
+            [$read['kind'], $read['checked']] = [$kind, 0];
+        }
+        $count = $this->messages->visible($read['positions']);
+        for ($index = $kind === null ? count($read['arguments']) : min($read['checked'], count($read['arguments'])); $index < $count; ++$index) {
+            if (!isset($read['arguments'][$index])) {
+                $read['arguments'][$index] = $this->decodeMessage($boundary, $read['events'][$index]);
+                if (self::canChange($read['arguments'][$index])) {
+                    $read['anew'][$index] = true;
+                }
             }
-            $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
-            if (($payload['update_name'] ?? null) !== $updateName || !isset($payload['arguments'])) {
-                continue;
+            if ($kind !== null) {
+                $this->assertArgumentKind($read['arguments'][$index], $kind, $read['events'][$index]);
+                $read['checked'] = $index + 1;
             }
-            $updateId = isset($payload['update_id']) ? (string) $payload['update_id'] : '';
-            if ($updateId !== '' && isset($seen[$updateId])) {
-                continue;
+        }
+        $arguments = $count === count($read['arguments']) ? $read['arguments'] : array_slice($read['arguments'], 0, $count);
+        foreach ($read['anew'] as $index => $_) {
+            if ($index < $count) {
+                $arguments[$index] = $this->decodeMessage($boundary, $read['events'][$index]);
             }
-            if ($updateId !== '') {
-                $seen[$updateId] = true;
-            }
-            $updates[] = $this->committedArguments(
-                $payload['arguments'],
-                'update_input',
-                (string) ($event['event_type'] ?? $event['type']),
-                is_int($event['sequence'] ?? null) ? $event['sequence'] : null,
-                $kind,
-            );
         }
 
-        return $updates;
+        return $arguments;
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     * @return list<mixed>
+     */
+    private function decodeMessage(string $boundary, array $event): array
+    {
+        $payload = $event['payload'] ?? [];
+
+        return $this->committedArguments($boundary === 'signal_input' ? $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null
+            : $payload['arguments'] ?? null, $boundary, (string) ($event['event_type'] ?? $event['type']), is_int($event['sequence'] ?? null) ? $event['sequence'] : null);
+    }
+
+    /** Whether a decoded value holds an object that workflow code can change. The Avro values can't be changed. */
+    private static function canChange(mixed $value): bool
+    {
+        if ($value instanceof AvroMapValue) {
+            $value = $value->toArray();
+        }
+        if (is_array($value)) {
+            foreach ($value as $entry) {
+                if ((is_array($entry) || is_object($entry)) && self::canChange($entry)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return is_object($value) && !$value instanceof AvroBinaryValue;
     }
 
     /**
@@ -1407,7 +1392,6 @@ final class WorkflowContext
      * that event's sequence. The fault survives a catch in workflow code, so a
      * compatible worker can resume the run.
      *
-     * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
      * @return list<mixed>
      */
     private function committedArguments(
@@ -1415,7 +1399,6 @@ final class WorkflowContext
         string $boundary,
         string $event,
         ?int $sequence,
-        ActivityResultKind|array|null $kind = null,
     ): array {
         if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
             throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence,
@@ -1429,13 +1412,20 @@ final class WorkflowContext
             throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence);
         }
 
-        $arguments = is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
-        if ($kind !== null && !self::argumentMatches($arguments, $kind)) {
-            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence,
-                HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
-        }
+        return is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
+    }
 
-        return $arguments;
+    /**
+     * @param list<mixed> $arguments
+     * @param ActivityResultKind|non-empty-array<string, ActivityResultKind> $kind
+     * @param array<string, mixed> $event
+     */
+    private function assertArgumentKind(array $arguments, ActivityResultKind|array $kind, array $event): void
+    {
+        if (!self::argumentMatches($arguments, $kind)) {
+            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch((string) ($event['event_type'] ?? $event['type']),
+                is_int($event['sequence'] ?? null) ? $event['sequence'] : null, HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
+        }
     }
 
     /**
@@ -1492,89 +1482,74 @@ final class WorkflowContext
         return $this->historyPayloadFault;
     }
 
-    /** @param array<string, mixed> $event */
-    private function includesConditionReceipt(array $event): bool
+    /** @return list<MessageStreamMessage> the next messages of a stream that the workflow can read now */
+    private function availableMessages(string $name, int $maxItems): array
     {
-        $sequence = $event['sequence'] ?? null;
+        $this->readMessageStreams();
+        $available = [];
+        foreach ($this->messageStreamMessages[$name] ?? [] as ['message' => $message, 'from' => $from]) {
+            if (count($available) === $maxItems || $from === null || !$this->messages->shows($from)) {
+                break;
+            }
+            $available[] = $message;
+        }
 
-        return $this->conditionInputReceipts === null
-            || (is_int($sequence) && isset($this->conditionInputReceipts[$sequence]));
+        return $available;
     }
 
-    private function loadMessageStreamMessages(): void
+    /**
+     * Read the run's message streams from history. A run that continues another one begins with the position of each
+     * stream, which counts from its arrival. No step stands before it.
+     */
+    private function readMessageStreams(): void
     {
-        $seenPositions = [];
-        $seenMessageIds = [];
-        // Message streams keep their own cursor over every received message.
-        foreach ($this->receivedSignals(self::MESSAGE_STREAM_SIGNAL, null) as $arguments) {
-            if (count($arguments) !== 1 || !is_array($arguments[0])) {
+        if ($this->messageStreamMessages !== null) {
+            return;
+        }
+        $this->messageStreamMessages = $streams = [];
+        foreach ($this->messages->arrived(self::MESSAGE_STREAM_SIGNAL) as ['event' => $event, 'received' => $received, 'applied' => $applied]) {
+            $envelope = $this->decodeMessage('signal_input', $event)[0] ?? null;
+            $stream = $envelope['stream_name'] ?? null;
+            $through = $envelope['through_position'] ?? null;
+            if (is_string($stream) && is_int($through) && ($envelope['schema'] ?? null) === self::MESSAGE_STREAM_CURSOR_SCHEMA) {
+                $this->messageStreamCursors[$stream] = max($through, $this->messageStreamCursors[$stream] ?? 0);
                 continue;
             }
-            $envelope = $arguments[0];
-            $streamName = $envelope['stream_name'] ?? null;
-            $throughPosition = $envelope['through_position'] ?? null;
-            if (($envelope['schema'] ?? null) === self::MESSAGE_STREAM_CURSOR_SCHEMA
-                && is_string($streamName)
-                && is_int($throughPosition)
-                && $throughPosition >= 0) {
-                $this->messageStreamCursors[$streamName] = max(
-                    $throughPosition,
-                    $this->messageStreamCursors[$streamName] ?? 0,
-                );
-                $this->messageStreamMessages[$streamName] = array_values(array_filter(
-                    $this->messageStreamMessages[$streamName] ?? [],
-                    static fn (MessageStreamMessage $message): bool => $message->position > $throughPosition,
-                ));
+            $message = $this->streamMessage($envelope);
+            if ($message !== null) {
+                $streams[$message->streamName][$message->position] ??= ['message' => $message,
+                    'from' => $this->messages->readableFrom($message->streamName, $message->position, $received, $applied)];
+            }
+        }
+        foreach ($streams as $stream => $messages) {
+            ksort($messages);
+            $this->messageStreamMessages[$stream] = array_values(array_filter($messages,
+                fn (int $position): bool => $position > ($this->messageStreamCursors[$stream] ?? 0), ARRAY_FILTER_USE_KEY));
+        }
+    }
 
-                continue;
-            }
-
-            $messageId = $envelope['message_id'] ?? null;
-            $position = $envelope['position'] ?? null;
-            $payloadEnvelope = $envelope['payload_envelope'] ?? null;
-            if (($envelope['schema'] ?? null) !== self::MESSAGE_STREAM_SCHEMA
-                || !is_string($streamName)
-                || !is_string($messageId)
-                || !is_int($position)
-                || $position < 1
-                || !is_array($payloadEnvelope)) {
-                continue;
-            }
-            try {
-                $values = $this->codec->decodeEnvelope($payloadEnvelope);
-            } catch (\Throwable) {
-                continue;
-            }
-            if (!is_array($values) || !array_is_list($values)) {
-                continue;
-            }
-            if ($position <= ($this->messageStreamCursors[$streamName] ?? 0)) {
-                continue;
-            }
-            if (isset($seenPositions[$streamName][$position]) || isset($seenMessageIds[$streamName][$messageId])) {
-                continue;
-            }
-            $seenPositions[$streamName][$position] = true;
-            $seenMessageIds[$streamName][$messageId] = true;
-            $this->messageStreamMessages[$streamName][] = new MessageStreamMessage(
-                $streamName,
-                $messageId,
-                $position,
-                $values,
-            );
+    private function streamMessage(mixed $envelope): ?MessageStreamMessage
+    {
+        $payload = $envelope['payload_envelope'] ?? null;
+        if (($envelope['schema'] ?? null) !== self::MESSAGE_STREAM_SCHEMA || !is_string($envelope['stream_name'] ?? null)
+            || !is_string($envelope['message_id'] ?? null) || !is_int($envelope['position'] ?? null) || !is_array($payload)) {
+            return null;
+        }
+        try {
+            $arguments = $this->codec->decodeEnvelope($payload);
+        } catch (\Throwable) {
+            return null;
         }
 
-        foreach ($this->messageStreamMessages as &$messages) {
-            usort($messages, static fn (MessageStreamMessage $left, MessageStreamMessage $right): int => $left->position <=> $right->position);
-        }
-        unset($messages);
+        return is_array($arguments) && array_is_list($arguments)
+            ? new MessageStreamMessage($envelope['stream_name'], $envelope['message_id'], $envelope['position'], $arguments) : null;
     }
 
     /** End the task at a step that this worker can't do, without showing the workflow an error. See RefusedStep. */
-    private function refuse(WorkflowClaimAborted $refusal): never
+    private function refuse(WorkflowClaimAborted $refusal, string $step = ''): never
     {
         $this->assertActiveFiber();
-        WorkflowFiberSuspension::suspend(new RefusedStep($refusal));
+        WorkflowFiberSuspension::suspend(new RefusedStep($refusal, step: $step));
 
         throw new LogicException('A refused step cannot return to the workflow.');
     }
@@ -1618,7 +1593,7 @@ final class WorkflowContext
                 $this->refuse(new WorkflowClaimAborted("cancelled_scope_step_limit: the workflow started more than 1,000 steps in cancellation scope {$scope} "
                     .'after its cancellation. Let the scope end, or start the cleanup in cancellationShield().'));
             }
-            throw WorkflowCancelled::forContext($delivered->requestId, $delivered);
+            throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($delivered->requestId, $delivered));
         }
         foreach (array_reverse(array_keys($this->scopeShieldDepths)) as $enclosing) {
             if (!isset($this->deliveredScopeCancellations[$enclosing])) {
@@ -1645,42 +1620,8 @@ final class WorkflowContext
         if (!$this->isScopeCleanup($command)) {
             $scope = $this->stepScope();
         }
-        if ($scope !== 'root' && !$this->isScopeCleanup($command)) {
-            $this->assertScopeMemberSupported($command);
-        }
 
         return $scope === 'root' ? $command : $command->withAttributes(['cancellation_scope_id' => $scope]);
-    }
-
-    /** Refuse, before any command is sent, an operation the Server cannot run inside a scope. */
-    private function assertScopeMemberSupported(WorkflowCommand $command): void
-    {
-        $capability = $this->cancellationScopeCapability;
-        if ($capability === null) {
-            // The earlier source opt-in keeps its unchecked profile; the Worker refuses a new
-            // scoped child before submitting it to a Server without the capability.
-            return;
-        }
-        [$kind, $policy, $policies] = match ($command->type) {
-            'schedule_activity' => ['activity', $command->attributes['cancellation_policy'] ?? CancellationPolicy::TryCancel->value,
-                $capability->activityCancellationPolicies],
-            'start_timer' => ['timer', null, []],
-            'start_child_workflow' => ['child_workflow', $command->attributes['cancellation_policy'] ?? CancellationPolicy::Abandon->value,
-                $capability->childCancellationPolicies],
-            'open_condition_wait' => ['condition_wait', null, []],
-            'open_signal_wait' => ['signal_wait', null, []],
-            'record_local_activity' => ['local_activity', null, []],
-            default => [$command->type, null, []],
-        };
-        if (!$capability->admitsMember($kind)) {
-            $this->refuse(new WorkflowClaimAborted("cancellation_scope_{$kind}_not_supported: a {$kind} cannot join a cancellation scope. "
-                .'Start it outside the scope, before cancellationScope().'));
-        }
-        if ($policy !== null && !in_array($policy, $policies, true)) {
-            $this->refuse(new WorkflowClaimAborted($kind === 'activity' && $policy === CancellationPolicy::Abandon->value
-                ? 'cancellation_scope_activity_abandon_not_supported: an activity with the Abandon cancellation_policy cannot join a cancellation scope.'
-                : "cancellation_scope_{$kind}_policy_not_supported: the Server does not run a scoped {$kind} with the {$policy} cancellation_policy."));
-        }
     }
 
     /** Whether the suspended code writes such a record in a scope whose cancellation it already received. */

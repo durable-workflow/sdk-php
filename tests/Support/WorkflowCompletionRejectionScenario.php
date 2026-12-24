@@ -28,7 +28,7 @@ final class WorkflowCompletionRejectionScenario
             string $method, string $uri, array $headers, ?array $body,
         ) use (&$worker, &$polls, &$failures, &$failure, &$commands, &$healthyResult, $codec, $status, $history): array {
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['implementation' => 'rust', 'version' => '3.33.2'];
+                return ['implementation' => 'rust', 'version' => '3.77.0'];
             }
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 30];

@@ -14,7 +14,6 @@ use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response;
 use InvalidArgumentException;
-use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
@@ -28,19 +27,16 @@ final class ActivityLeaseRenewalClientTest extends TestCase
         $http = new GuzzleClient(['handler' => static function (RequestInterface $request, array $options) use (&$requests, $ack) {
             $requests[] = ['request' => $request, 'timeout' => $options['timeout']];
 
-            return Create::promiseFor(new Response(200, [], json_encode(
-                count($requests) === 1 ? self::discovery(true) : $ack, JSON_THROW_ON_ERROR,
-            )));
+            return Create::promiseFor(new Response(200, [], json_encode($ack, JSON_THROW_ON_ERROR)));
         }]);
         $client = new Client('https://server.example', transport: new Psr18Transport($http),
             namespace: 'tenant-a', controlToken: 'control', workerToken: 'worker');
 
         self::assertSame($ack, $client->renewActivityTaskLease('task/0', 'attempt/17', 'owner'));
-        self::assertCount(2, $requests);
-        self::assertSame('https://server.example/api/cluster/info', (string) $requests[0]['request']->getUri());
-        self::assertSame('https://server.example/api/worker/activity-tasks/task%2F0/renew-lease', (string) $requests[1]['request']->getUri());
+        self::assertCount(1, $requests);
+        self::assertSame('https://server.example/api/worker/activity-tasks/task%2F0/renew-lease', (string) $requests[0]['request']->getUri());
         self::assertSame(['activity_attempt_id' => 'attempt/17', 'lease_owner' => 'owner'],
-            json_decode((string) $requests[1]['request']->getBody(), true, 512, JSON_THROW_ON_ERROR));
+            json_decode((string) $requests[0]['request']->getBody(), true, 512, JSON_THROW_ON_ERROR));
         foreach ($requests as $call) {
             self::assertSame('Bearer worker', $call['request']->getHeaderLine('Authorization'));
             self::assertSame('tenant-a', $call['request']->getHeaderLine('X-Namespace'));
@@ -51,74 +47,24 @@ final class ActivityLeaseRenewalClientTest extends TestCase
         }
     }
 
-    public function testDiscoveryIsReadOnceOrNotAtAllWhenRegistrationConfirmedIt(): void
-    {
-        $paths = [];
-        $ack = ['lease_renewed' => true, 'heartbeat_recorded' => false];
-        $http = new GuzzleClient(['handler' => static function (RequestInterface $request) use (&$paths, $ack) {
-            $paths[] = $request->getUri()->getPath();
-
-            return Create::promiseFor(new Response(200, [], json_encode(
-                str_ends_with($request->getUri()->getPath(), '/cluster/info') ? self::discovery(true) : $ack, JSON_THROW_ON_ERROR,
-            )));
-        }]);
-        $client = new Client('https://server.example', transport: new Psr18Transport($http), workerToken: 'worker');
-        $client->renewActivityTaskLease('task', 'attempt', 'owner');
-        $client->renewActivityTaskLease('task', 'attempt', 'owner');
-        self::assertSame(['/api/cluster/info', '/api/worker/activity-tasks/task/renew-lease',
-            '/api/worker/activity-tasks/task/renew-lease'], $paths);
-
-        $paths = [];
-        $confirmed = new Client('https://server.example', transport: new Psr18Transport($http), workerToken: 'worker');
-        $confirmed->confirmActivityLeaseRenewalDiscovered();
-        $confirmed->renewActivityTaskLease('task', 'attempt', 'owner');
-        self::assertSame(['/api/worker/activity-tasks/task/renew-lease'], $paths);
-    }
-
-    #[DataProvider('incapableRuntimeProvider')]
-    public function testOnlyAffirmativeCapabilityAllowsRenewal(array $discovery): void
-    {
-        $calls = 0;
-        $http = new GuzzleClient(['handler' => static function () use (&$calls, $discovery) {
-            ++$calls;
-
-            return Create::promiseFor(new Response(200, [], json_encode($discovery, JSON_THROW_ON_ERROR)));
-        }]);
-        $client = new Client('https://server.example', transport: new Psr18Transport($http));
-        try {
-            $client->renewActivityTaskLease('task', 'attempt', 'owner');
-            self::fail('An unavailable or malformed capability allowed activity renewal.');
-        } catch (LogicException $error) {
-            self::assertStringContainsString('activity_lease_renewal', $error->getMessage());
-        }
-        self::assertSame(1, $calls, 'Capability refusal must not submit a renewal.');
-    }
-
-    public static function incapableRuntimeProvider(): array
-    {
-        return [[self::discovery(false)], [self::discovery(null)], [self::discovery('true')],
-            [self::discovery(1)], [self::discovery([])], [[]], [['worker_protocol' => 'malformed']],
-            [['worker_protocol' => ['server_capabilities' => true]]]];
-    }
-
-    public function testExistingProtocolWithAffirmativeCapabilityAddsNoNewProtocolFloor(): void
+    public function testAnIdentityThatLooksLikeANumberStaysAString(): void
     {
         $http = new GuzzleClient(['handler' => static fn (): mixed => Create::promiseFor(
-            new Response(200, [], json_encode([...self::discovery(true), 'lease_renewed' => true], JSON_THROW_ON_ERROR)),
+            new Response(200, [], json_encode(['lease_renewed' => true], JSON_THROW_ON_ERROR)),
         )]);
-        $client = new Client('https://server.example', transport: new Psr18Transport($http), workerProtocolVersion: '1.19');
+        $client = new Client('https://server.example', transport: new Psr18Transport($http));
 
         self::assertTrue($client->renewActivityTaskLease('0', '017', '17')['lease_renewed']);
     }
 
     #[DataProvider('invalidIdentityProvider')]
-    public function testInvalidIdentityRefusesBeforeDiscovery(string $task, string $attempt, string $owner): void
+    public function testAnInvalidIdentityIsRefusedBeforeTheRequest(string $task, string $attempt, string $owner): void
     {
         $transport = new FakeTransport();
         $client = new Client('https://server.example', transport: $transport);
         try {
             $client->renewActivityTaskLease($task, $attempt, $owner);
-            self::fail('An invalid claim allowed discovery.');
+            self::fail('An invalid claim was sent.');
         } catch (InvalidArgumentException) {
             self::assertSame([], $transport->requests);
         }
@@ -139,12 +85,12 @@ final class ActivityLeaseRenewalClientTest extends TestCase
             $client->renewActivityTaskLease('task', 'attempt', 'owner');
             self::fail('A transport without bounded I/O allowed renewal.');
         } catch (InvalidArgumentException $error) {
-            self::assertStringContainsString('bounded', $error->getMessage());
+            self::assertStringContainsString('cut off a request', $error->getMessage());
         }
         self::assertSame([], $transport->requests);
     }
 
-    public function testExpiredOriginalBudgetCannotDiscoverOrRenew(): void
+    public function testAnExpiredBudgetCannotRenew(): void
     {
         $transport = new FakeTransport();
         $client = new Client('https://server.example', transport: $transport);
@@ -164,49 +110,26 @@ final class ActivityLeaseRenewalClientTest extends TestCase
         $http = new GuzzleClient(['handler' => static function (RequestInterface $request, array $options) use (&$timeouts) {
             $timeouts[] = $options['timeout'];
 
-            return Create::promiseFor(new Response(200, [], json_encode(self::discovery(true), JSON_THROW_ON_ERROR)));
+            return Create::promiseFor(new Response(200, [], json_encode(['lease_renewed' => true], JSON_THROW_ON_ERROR)));
         }]);
         $client = new Client('https://server.example', transport: new Psr18Transport($http));
         $client->renewActivityTaskLease('task', 'attempt', 'owner', new RequestBudget(65));
 
-        self::assertCount(2, $timeouts);
+        self::assertCount(1, $timeouts);
         foreach ($timeouts as $timeout) {
             self::assertGreaterThan(0, $timeout);
             self::assertLessThanOrEqual(5, $timeout);
         }
     }
 
-    public function testDiscoveryCannotGetAFreshRequestBudgetAfterConsumingTheOriginalWindow(): void
+    public function testSuccessfulResponseAfterTheOriginalWindowDoesNotReturnAGrant(): void
     {
         $calls = 0;
         $http = new GuzzleClient(['handler' => static function () use (&$calls) {
             ++$calls;
             usleep(1100000);
 
-            return Create::promiseFor(new Response(200, [], json_encode(self::discovery(true), JSON_THROW_ON_ERROR)));
-        }]);
-        $client = new Client('https://server.example', transport: new Psr18Transport($http));
-        $budget = new RequestBudget(1);
-        try {
-            $client->renewActivityTaskLease('task', 'attempt', 'owner', $budget);
-            self::fail('Discovery refreshed the expired caller window.');
-        } catch (ServerException $error) {
-            self::assertStringContainsString('request time budget expired', $error->getMessage());
-        }
-        self::assertSame(1, $calls);
-    }
-
-    public function testSuccessfulResponseAfterTheOriginalWindowDoesNotReturnAGrant(): void
-    {
-        $calls = 0;
-        $http = new GuzzleClient(['handler' => static function () use (&$calls) {
-            if (++$calls === 2) {
-                usleep(1100000);
-            }
-
-            return Create::promiseFor(new Response(200, [], json_encode(
-                $calls === 1 ? self::discovery(true) : ['lease_renewed' => true], JSON_THROW_ON_ERROR,
-            )));
+            return Create::promiseFor(new Response(200, [], '{"lease_renewed":true}'));
         }]);
         $client = new Client('https://server.example', transport: new Psr18Transport($http));
         $budget = new RequestBudget(1);
@@ -216,7 +139,7 @@ final class ActivityLeaseRenewalClientTest extends TestCase
         } catch (ServerException $error) {
             self::assertStringContainsString('request time budget expired', $error->getMessage());
         }
-        self::assertSame(2, $calls);
+        self::assertSame(1, $calls);
     }
 
     public function testExpiredLeaseRefusalIsRetainedWithoutRetryingAnotherClaim(): void
@@ -225,9 +148,7 @@ final class ActivityLeaseRenewalClientTest extends TestCase
         $http = new GuzzleClient(['handler' => static function () use (&$calls) {
             ++$calls;
 
-            return Create::promiseFor($calls === 1
-                ? new Response(200, [], json_encode(self::discovery(true), JSON_THROW_ON_ERROR))
-                : new Response(409, [], '{"reason":"lease_expired","message":"Original lease expired"}'));
+            return Create::promiseFor(new Response(409, [], '{"reason":"lease_expired","message":"Original lease expired"}'));
         }]);
         $client = new Client('https://server.example', transport: new Psr18Transport($http));
         try {
@@ -237,11 +158,6 @@ final class ActivityLeaseRenewalClientTest extends TestCase
             self::assertSame(409, $error->status);
             self::assertSame('lease_expired', $error->reason);
         }
-        self::assertSame(2, $calls);
-    }
-
-    private static function discovery(mixed $capability): array
-    {
-        return ['worker_protocol' => ['server_capabilities' => ['activity_lease_renewal' => $capability]]];
+        self::assertSame(1, $calls);
     }
 }

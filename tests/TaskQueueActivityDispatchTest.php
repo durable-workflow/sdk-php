@@ -5,10 +5,8 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
-use DurableWorkflow\Exception\ServerCapabilityUnavailable;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
-use DurableWorkflow\Model\ClusterInfo;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Transport\Psr18Transport;
 use GuzzleHttp\Psr7\Response;
@@ -177,7 +175,6 @@ final class TaskQueueActivityDispatchTest extends TestCase
             $this->call($this->client($transport), $call);
             self::fail('A 403 must be raised.');
         } catch (ServerException $exception) {
-            self::assertNotInstanceOf(ServerCapabilityUnavailable::class, $exception);
             self::assertSame(403, $exception->status);
             self::assertSame('forbidden', $exception->reason);
             self::assertSame($refusal, $exception->details);
@@ -212,45 +209,6 @@ final class TaskQueueActivityDispatchTest extends TestCase
         return ['describe' => ['describe'], 'pause' => ['pause'], 'resume' => ['resume']];
     }
 
-    /** @return array<string, array{string, array<string, mixed>|null}> */
-    public static function missingRoutes(): array
-    {
-        $rows = [];
-        foreach (self::calls() as $name => [$call]) {
-            // Published PHP Server 2.x answers Laravel's route 404 without a reason.
-            $rows["published PHP {$name}"] = [$call, ['message' => 'The route could not be found.']];
-            // Older native Server answers its route fallback with reason not_found.
-            $rows["older native {$name}"] = [$call, ['message' => 'Not Found', 'reason' => 'not_found']];
-        }
-        $rows['empty body'] = ['pause', null];
-
-        return $rows;
-    }
-
-    /** @param array<string, mixed>|null $response */
-    #[DataProvider('missingRoutes')]
-    public function testAnOlderServerWithoutTheRoutesRaisesATypedCapabilityError(string $call, ?array $response): void
-    {
-        $transport = new FakeTransport([new TransportException('Not Found', 404, $response)]);
-
-        try {
-            $this->call($this->client($transport), $call);
-            self::fail('A missing route must be raised as a capability error.');
-        } catch (ServerCapabilityUnavailable $exception) {
-            self::assertSame('task_queue_activity_dispatch_pause', $exception->capability);
-            self::assertSame(501, $exception->status);
-            self::assertSame('backend_capability_unavailable', $exception->reason);
-            self::assertSame('task_queue_activity_dispatch_pause', $exception->details['capability'] ?? null);
-            self::assertSame(404, $exception->details['server_status'] ?? null);
-            self::assertArrayHasKey('server_response', $exception->details);
-            self::assertSame($response, $exception->details['server_response']);
-            self::assertStringContainsString('task_queue_activity_dispatch_pause', $exception->getMessage());
-            self::assertInstanceOf(ServerException::class, $exception->getPrevious());
-            self::assertSame(404, $exception->getPrevious()->status);
-        }
-        self::assertCount(1, $transport->requests);
-    }
-
     public function testAnUnknownNamespaceKeepsTheServerAnswer(): void
     {
         $response = ['message' => 'Namespace not found.', 'reason' => 'namespace_not_found', 'namespace' => 'orders'];
@@ -260,7 +218,6 @@ final class TaskQueueActivityDispatchTest extends TestCase
             $this->client($transport)->pauseTaskQueueActivityDispatch('payments');
             self::fail('A 404 namespace_not_found must be raised.');
         } catch (ServerException $exception) {
-            self::assertNotInstanceOf(ServerCapabilityUnavailable::class, $exception);
             self::assertSame(404, $exception->status);
             self::assertSame('namespace_not_found', $exception->reason);
         }
@@ -336,16 +293,6 @@ final class TaskQueueActivityDispatchTest extends TestCase
         self::assertSame('{"reason":"outage"}', (string) $http->requests[0]->getBody());
         self::assertSame('orders', $http->requests[0]->getHeaderLine('X-Namespace'));
         self::assertSame('2', $http->requests[0]->getHeaderLine('X-Durable-Workflow-Control-Plane-Version'));
-    }
-
-    public function testClusterInfoReportsTheCapability(): void
-    {
-        self::assertTrue(ClusterInfo::fromArray(['capabilities' => ['task_queue_activity_dispatch_pause' => true]])
-            ->supportsTaskQueueActivityDispatchPause());
-        self::assertFalse(ClusterInfo::fromArray(['capabilities' => ['task_queue_activity_dispatch_pause' => 'yes']])
-            ->supportsTaskQueueActivityDispatchPause());
-        self::assertFalse(ClusterInfo::fromArray(['capabilities' => []])->supportsTaskQueueActivityDispatchPause());
-        self::assertFalse(ClusterInfo::fromArray([])->supportsTaskQueueActivityDispatchPause());
     }
 
     private function client(FakeTransport $transport): Client

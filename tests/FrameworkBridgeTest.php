@@ -66,11 +66,11 @@ final class FrameworkBridgeTest extends TestCase
     }
 
     /** sdk-php#768 */
-    public function testCooperativeCancellationIsOffUntilItIsTurnedOn(): void
+    public function testActivitiesRunInTheWorkerUntilActivityProcessesAreTurnedOn(): void
     {
         $values = ['endpoint' => 'https://server.example', 'task_queue' => 'php-workers'];
-        self::assertFalse(ServiceConfiguration::fromArray($values)->cooperativeCancellation);
-        self::assertTrue(ServiceConfiguration::fromArray($values + ['worker' => ['cooperative_cancellation' => true]])->cooperativeCancellation);
+        self::assertFalse(ServiceConfiguration::fromArray($values)->activityProcesses);
+        self::assertTrue(ServiceConfiguration::fromArray($values + ['worker' => ['activity_processes' => true]])->activityProcesses);
     }
 
     /** sdk-php#831 */
@@ -350,9 +350,9 @@ final class FrameworkBridgeTest extends TestCase
             ], 'worker.activity_continuation must be true, false or null'];
         }
         foreach (['true', 1, []] as $index => $value) {
-            yield "non-boolean cooperative cancellation {$index}" => [[
-                'worker' => ['cooperative_cancellation' => $value],
-            ], 'worker.cooperative_cancellation must be true or false'];
+            yield "non-boolean activity processes {$index}" => [[
+                'worker' => ['activity_processes' => $value],
+            ], 'worker.activity_processes must be true or false'];
         }
         foreach ([-1, 'soon', true, []] as $index => $value) {
             yield "invalid shutdown timeout {$index}" => [[
@@ -453,7 +453,7 @@ final class FrameworkBridgeTest extends TestCase
         self::assertStringContainsString("'activity_continuation' => env('DURABLE_WORKFLOW_ACTIVITY_CONTINUATION')", $configuration);
         self::assertStringContainsString("'refused_token_timeout' => env('DURABLE_WORKFLOW_REFUSED_TOKEN_TIMEOUT', 300)", $configuration);
         self::assertStringContainsString("'shutdown_timeout_seconds' => env('DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT')", $configuration);
-        self::assertStringContainsString("'cooperative_cancellation' => env('DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION', false)", $configuration);
+        self::assertStringContainsString("'activity_processes' => env('DURABLE_WORKFLOW_ACTIVITY_PROCESSES', false)", $configuration);
         self::assertStringNotContainsString('DURABLE_WORKFLOW_ENDPOINT', $configuration);
         self::assertStringNotContainsString("'credentials' =>", $configuration);
     }

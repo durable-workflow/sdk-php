@@ -135,7 +135,8 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         $requests = $this->runClaimedUpdate(
             ['codec' => 'avro', 'blob' => $blob],
             static fn (QueryContext $context, int $value): int => $value,
-            new PayloadProtection(['other' => str_repeat('o', 32)], null),
+            new PayloadProtection($keys = ['other' => str_repeat('o', 32)], null),
+            new PayloadProtection($keys, 'other'),
         );
 
         self::assertSame([], self::completions($requests));
@@ -210,26 +211,22 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         self::assertFixedFaultText($requests);
     }
 
-    /** @return iterable<string, array{bool, bool}> */
+    /** @return iterable<string, array{bool}> */
     public static function catchingWorkflows(): iterable
     {
-        yield 'caught after resume' => [true, false];
-        yield 'caught before the first command' => [false, false];
-        yield 'replaced by another exception after resume' => [true, true];
-        yield 'replaced by another exception before the first command' => [false, true];
+        yield 'caught' => [false];
+        yield 'replaced by another exception' => [true];
     }
 
     #[DataProvider('catchingWorkflows')]
-    public function testWorkflowCodeCannotCatchTheCommittedDecodeFault(bool $afterResume, bool $rethrow): void
+    public function testWorkflowCodeCannotCatchTheCommittedDecodeFault(bool $rethrow): void
     {
         $record = self::$fixture['input']['committed_update'];
         $requests = $this->runResumedTask(
             $this->compatibleHandlers(),
             history: $this->historyWithRecordArguments(['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)]),
-            workflow: static function (WorkflowContext $context) use ($record, $afterResume, $rethrow): array {
-                if ($afterResume) {
-                    $context->sleep(10);
-                }
+            workflow: static function (WorkflowContext $context) use ($record, $rethrow): array {
+                $context->sleep(10);
                 try {
                     $value = $context->updates($record)[0][0] ?? null;
                 } catch (\Throwable) {
@@ -237,9 +234,6 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
                         throw new \RuntimeException('workflow replaced the fault');
                     }
                     $value = 'caught in workflow';
-                }
-                if (!$afterResume) {
-                    $context->sleep(10);
                 }
 
                 return ['Value' => $value];
@@ -269,8 +263,14 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         $record = self::$fixture['input']['committed_update'];
         $requests = $this->runResumedTask(
             $this->compatibleHandlers(),
-            history: $this->historyWithRecordArguments(['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)]),
+            history: [...$this->historyWithRecordArguments(['codec' => 'avro', 'blob' => base64_encode(self::SECRET.self::SECRET)]),
+                ['sequence' => 12, 'event_type' => 'ActivityScheduled', 'payload' => ['sequence' => 2, 'activity_type' => 'recorded']],
+                ['sequence' => 13, 'event_type' => 'ActivityCompleted', 'payload' => ['sequence' => 2, 'activity_type' => 'recorded',
+                    'result' => (new AvroPayloadCodec())->envelope(null)]],
+                ['sequence' => 14, 'event_type' => 'TimerScheduled', 'payload' => ['sequence' => 3, 'delay_seconds' => 5]]],
             workflow: static function (WorkflowContext $context) use ($record, $diverge): array {
+                $context->sleep(10);
+                $context->activity('recorded');
                 try {
                     return ['Value' => $context->updates($record)[0][0] ?? null];
                 } catch (\Throwable) {
@@ -498,16 +498,19 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
     }
 
     /** @return list<array{method: string, uri: string, headers: array<string, string>, body: array<string, mixed>|null}> */
-    private function runClaimedUpdate(mixed $arguments, \Closure $handler, ?PayloadProtection $protection = null): array
+    private function runClaimedUpdate(mixed $arguments, \Closure $handler, ?PayloadProtection $protection = null,
+        ?PayloadProtection $writer = null): array
     {
         $name = self::$fixture['input']['bad_input_update'];
         $task = [
             'task_id' => 'task-update', 'workflow_task_attempt' => 1, 'lease_owner' => 'owner-original',
             'workflow_id' => 'workflow-original', 'run_id' => 'run-original', 'workflow_type' => 'update.recovery',
-            'payload_codec' => 'avro', 'workflow_update_id' => 'update-claimed', 'update_name' => $name,
+            'payload_codec' => 'avro',
+            'arguments' => $protection === null ? (new AvroPayloadCodec())->envelope([])
+                : ['codec' => 'avro', 'blob' => ($writer ?? $protection)->protect([], new PayloadProtectionContext('default', 'workflow_input'))],
             'history_events' => [
                 ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
-                ['sequence' => 2, 'event_type' => 'UpdateAccepted', 'payload' => [
+                ['sequence' => 2, 'event_type' => 'UpdateApplied', 'payload' => [
                     'update_id' => 'update-claimed', 'update_name' => $name, 'arguments' => $arguments,
                 ]],
             ],
@@ -594,9 +597,10 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         $completions = self::completions($requests);
         self::assertCount(1, $completions);
         self::assertSame('owner-original', $completions[0]['body']['lease_owner']);
-        self::assertCount(1, $completions[0]['body']['commands']);
+        [$answer, $workflow] = $completions[0]['body']['commands'];
+        self::assertSame('complete_workflow', $workflow['type'], 'The workflow goes on after the answer.');
 
-        return $completions[0]['body']['commands'][0];
+        return $answer;
     }
 
     /** @return array<mixed> */

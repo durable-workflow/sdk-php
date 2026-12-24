@@ -123,11 +123,10 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         }
     }
 
-    public function test_discovered_policy_is_advertised_and_prepared_before_the_real_callback(): void
+    public function test_a_policy_is_registered_and_prepared_before_the_real_callback(): void
     {
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
-        $transport->serverCancellationPolicies = ['try_cancel', 'wait_cancellation_completed'];
         $worker = $this->worker($transport);
         $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) =>
             $context->localActivity('effect', [], ['cancellation_policy' => CancellationPolicy::WaitCancellationCompleted]));
@@ -141,30 +140,9 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame(['complete_workflow'], array_column($transport->completions[0]['commands'], 'type'));
     }
 
-    public function test_undiscovered_policy_refuses_a_group_without_checkpoint_writes_or_callbacks(): void
-    {
-        $transport = new PreparedWorkerTransport();
-        $transport->stopAuxiliaryPolls = true;
-        $transport->serverGroupCapability = true;
-        $worker = $this->worker($transport);
-        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->parallel([
-            static fn () => $context->localActivity('effect'),
-            static fn () => $context->localActivity('effect', [], ['cancellation_policy' => 'wait_cancellation_completed']),
-        ]));
-        $called = $this->directory.'/unsafe';
-        $worker->registerActivity('effect', static function (ActivityContext $context) use ($called): string { file_put_contents($called, 'unsafe'); return 'unsafe'; });
-        $worker->run(0);
-        self::assertFileDoesNotExist($called);
-        self::assertSame([], $transport->localRequests);
-        self::assertNotContains('prepared_local_activity_cancellation_policies', $transport->registration['capabilities']);
-        self::assertCount(1, $transport->failures);
-        self::assertStringContainsString('prepared_local_activity_cancellation_policy_not_supported', $transport->failures[0]['failure']['message']);
-    }
-
     public function test_managed_group_prepares_every_member_then_runs_callbacks_concurrently(): void
     {
         $transport = new PreparedWorkerTransport();
-        $transport->serverGroupCapability = true;
         $transport->stopAuxiliaryPolls = true;
         $transport->outcomeFile = $this->directory.'/settled';
         $worker = $this->worker($transport);
@@ -209,7 +187,6 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     public function test_group_cancellation_joins_both_callbacks_then_runs_one_shielded_cleanup_group(): void
     {
         $transport = new PreparedWorkerTransport();
-        $transport->serverGroupCapability = true;
         $transport->stopAuxiliaryPolls = true;
         $transport->cancelAfterFiles = [$this->directory.'/entered-0', $this->directory.'/entered-1'];
         $worker = $this->worker($transport);
@@ -260,33 +237,29 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame(WorkflowCancelled::class, $transport->completions[0]['commands'][0]['exception_type']);
     }
 
-    public function test_group_without_discovered_capability_or_with_incomplete_receipt_starts_no_callbacks(): void
+    public function test_a_group_with_an_incomplete_receipt_starts_no_callbacks(): void
     {
-        foreach ([false, true] as $capability) {
-            $transport = new PreparedWorkerTransport();
-            $transport->serverGroupCapability = $capability;
-            $transport->stopAuxiliaryPolls = true;
-            $transport->malformedGroupReceipt = $capability;
-            $worker = $this->worker($transport);
-            $entered = $this->directory.'/unsafe';
-            $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->all([
-                static fn () => $context->localActivity('effect'),
-                static fn () => $context->localActivity('effect'),
-            ]));
-            $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
-            $worker->run(0);
-            self::assertFileDoesNotExist($entered);
-            self::assertCount($capability ? 1 : 0, $transport->operations('checkpoint-group'));
-            self::assertCount(0, $transport->operations('prepare'));
-            self::assertSame([], $transport->completions);
-            self::assertSame($capability, in_array('prepared_local_activity_groups', $transport->registration['capabilities'], true));
-        }
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->malformedGroupReceipt = true;
+        $worker = $this->worker($transport);
+        $entered = $this->directory.'/unsafe';
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->all([
+            static fn () => $context->localActivity('effect'),
+            static fn () => $context->localActivity('effect'),
+        ]));
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
+        $worker->run(0);
+        self::assertFileDoesNotExist($entered);
+        self::assertCount(1, $transport->operations('checkpoint-group'));
+        self::assertCount(0, $transport->operations('prepare'));
+        self::assertSame([], $transport->completions);
+        self::assertContains('prepared_local_activity_groups', $transport->registration['capabilities']);
     }
 
     public function test_cancellation_during_group_preparation_acknowledges_unstarted_attempt_before_cleanup(): void
     {
         $transport = new PreparedWorkerTransport();
-        $transport->serverGroupCapability = true;
         $transport->stopAuxiliaryPolls = true;
         $transport->cancelOnSecondPreparation = true;
         $worker = $this->worker($transport);
@@ -318,7 +291,6 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     public function test_partial_canonical_group_never_admits_or_executes_a_missing_sibling(): void
     {
         $transport = new PreparedWorkerTransport();
-        $transport->serverGroupCapability = true;
         $transport->stopAuxiliaryPolls = true;
         $path = [['parallel_group_id' => 'parallel-activities:1:2', 'parallel_group_kind' => 'activity',
             'parallel_group_base_sequence' => 1, 'parallel_group_size' => 2, 'parallel_group_index' => 0]];
@@ -349,7 +321,6 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     {
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
-        $transport->serverCancellationPolicies = $policy === null ? [] : ['try_cancel', 'wait_cancellation_completed'];
         $transport->cancelAfterFile = $this->directory.'/entered';
         $worker = $this->worker($transport);
         $late = $this->directory.'/late';
@@ -466,7 +437,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     public function test_authority_budget_never_rounds_past_the_original_deadline(): void
     {
         $transport = new PreparedWorkerTransport();
-        $client = (new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+        $client = (new Client('https://server.example', transport: $transport))->withBoundedWorkerRequests();
         $client->preparedLocalActivityOperation('task', 'original', 4, 'control', [], 'attempt', new RequestBudget(5, hrtime(true) / 1e9 + 1.9));
         self::assertSame(1, $transport->timeouts[array_key_last($transport->timeouts)]);
         $before = count($transport->localRequests);
@@ -478,22 +449,15 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         }
     }
 
-    public function test_prepared_mode_requires_cooperation_and_explicit_backend_discovery(): void
+    public function test_prepared_mode_requires_activity_processes(): void
     {
         $transport = new PreparedWorkerTransport();
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         try {
             new Worker($client, 'queue', enablePreparedLocalActivities: true);
             self::fail('Prepared execution cannot bypass cooperative ownership.');
         } catch (\InvalidArgumentException $error) {
-            self::assertStringContainsString('cooperative', $error->getMessage());
-        }
-        $transport->serverPreparedCapability = false;
-        try {
-            $this->worker($transport)->run(0);
-            self::fail('Prepared capability must not be advertised without the installed backend.');
-        } catch (\DurableWorkflow\Worker\WorkflowClaimAborted $error) {
-            self::assertStringContainsString('prepared_local_activity_not_supported', $error->getMessage());
+            self::assertStringContainsString('activityProcesses', $error->getMessage());
         }
         self::assertSame([], $transport->registration);
         self::assertSame([], $transport->localRequests);
@@ -525,9 +489,9 @@ final class PreparedLocalActivityWorkerTest extends TestCase
 
     private function worker(PreparedWorkerTransport $transport): Worker
     {
-        return new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
+        return new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'original', clock: static fn (): float => 0,
-            enableCooperativeCancellation: true, enablePreparedLocalActivities: true);
+            activityProcesses: true, enablePreparedLocalActivities: true);
     }
 }
 
@@ -547,9 +511,6 @@ final class PreparedWorkerTransport implements BoundedTransport
     public bool $retryOutcome = false;
     public bool $loseOutcomeAck = false;
     public bool $stopAuxiliaryPolls = false;
-    public bool $serverPreparedCapability = true;
-    public array $serverCancellationPolicies = [];
-    public bool $serverGroupCapability = false;
     public bool $malformedGroupReceipt = false;
     public bool $cancelOnSecondPreparation = false;
     public array $attempts = [];
@@ -586,10 +547,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     public function send(string $method, string $uri, array $headers, ?array $body = null): array
     {
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => [
-                'cooperative_cancellation' => true, 'prepared_local_activities' => $this->serverPreparedCapability,
-                'prepared_local_activity_groups' => $this->serverGroupCapability,
-                'prepared_local_activity_cancellation_policies' => $this->serverCancellationPolicies]]];
+            return ['version' => '3.77.0'];
         }
         if (str_ends_with($uri, '/worker/register')) { $this->registration = $body; return ['registered' => true]; }
         if ($method === 'DELETE' && str_ends_with($uri, '/worker/registrations/original')) {

@@ -32,16 +32,6 @@ final class CommittedCancellationScopeReplayTest extends TestCase
         self::assertSame($fixture['history'][4]['payload']['workflow_command_id'], $request['context']->parentRequestId);
         self::assertSame(['root', $fixture['history'][2]['payload']['scope_id']], array_column($request['context']->lineage, 'scope_id'));
         self::assertSame($fixture['history'][4]['payload']['cleanup_deadline_at'], $request['context']->deadline()->format('Y-m-d\TH:i:s.u\Z'));
-        // Canonical parent recognition does not enable scope execution by default.
-        $entered = false;
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true);
-            self::fail('Default replay must retain its scope admission guard.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());
-            self::assertFalse($entered);
-        }
     }
 
     #[DataProvider('invalidRunInheritance')]
@@ -319,12 +309,10 @@ final class CommittedCancellationScopeReplayTest extends TestCase
     }
 
     #[DataProvider('unqualifiedProjections')]
-    public function test_unqualified_projection_or_pending_delivery_is_refused_before_workflow_entry(string $case): void
+    public function test_an_unqualified_projection_is_refused_before_workflow_entry(string $case): void
     {
         $fixture = self::fixture();
-        if ($case === 'pending request') { $fixture['history'] = array_slice($fixture['history'], 0, 5); }
-        elseif ($case === 'pending preparation') { array_pop($fixture['history']); }
-        elseif (in_array($case, ['local_activity', 'signal'], true)) {
+        if (in_array($case, ['local_activity', 'signal'], true)) {
             foreach ([5, 6] as $index) { $fixture['history'][$index]['payload']['call_kind'] = $case; }
         } else { $fixture['history'][5]['payload'][$case] = [['unqualified' => true]]; }
         $entered = false;
@@ -344,7 +332,7 @@ final class CommittedCancellationScopeReplayTest extends TestCase
 
     public static function unqualifiedProjections(): array
     {
-        $cases = ['pending request', 'pending preparation', 'local_activity', 'signal', 'activity_members', 'timer_members',
+        $cases = ['local_activity', 'signal', 'activity_members', 'timer_members',
             'wait_members', 'child_members', 'descendant_members'];
         return array_combine($cases, array_map(static fn (string $case): array => [$case], $cases));
     }
@@ -395,21 +383,9 @@ final class CommittedCancellationScopeReplayTest extends TestCase
         return ['kind' => ['activity'], 'shield' => ['shield'], 'return before boundary' => ['return']];
     }
 
-    public function test_default_worker_replay_retains_scope_admission_refusal(): void
-    {
-        $fixture = self::fixture();
-        $entered = false;
-        $this->expectException(WorkflowClaimAborted::class);
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true);
-        } finally { self::assertFalse($entered); }
-    }
-
     private function replay(callable $workflow, array $fixture): \DurableWorkflow\Worker\ReplayResult
     {
-        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+        return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task']);
     }
 
     private static function simpleWorkflow(): callable

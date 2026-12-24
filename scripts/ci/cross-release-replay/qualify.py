@@ -16,8 +16,12 @@ import package
 import run
 
 PACKAGE_KEY = "durable-workflow-sdk"
-NATIVE_VERSION = "3.35.0"
-NATIVE_INDEX = "sha256:c23dd7b7e288fab2c69d04e6e837998d3f4684e4140a02247d8db16aa5097ec0"
+# The Server that this SDK release runs with, and the one that the previous SDK release ran with. The gate upgrades
+# from one to the other while runs are open. Both are the same if the SDK's minimum Server hasn't changed.
+NATIVE_VERSION = "3.77.1"
+NATIVE_INDEX = "sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418"
+PREVIOUS_NATIVE_VERSION = "3.76.0"
+PREVIOUS_NATIVE_INDEX = "sha256:4a7932369462bc6dadf3c3abc1775adda274ad9586e6b401c8ffbffaea41c7a3"
 REORDER = "reorder-after-restart"
 MANIFEST = "manifest.json"
 
@@ -72,11 +76,9 @@ def retained_identity(directory, version, revision):
     if (
         manifest["artifact"] != package.artifact(version, manifest["artifact"]["artifact_sha256"])
         or manifest["source_revision"] != revision
-        or manifest["runtime"] != {
-            "kind": "native", "backend": "sqlite", "version": NATIVE_VERSION, "image_index": NATIVE_INDEX,
-        }
+        or (manifest["runtime"]["kind"], manifest["runtime"]["backend"]) != ("native", "sqlite")
     ):
-        raise RuntimeError("retained predecessor identity differs from the registry tag or Native pin")
+        raise RuntimeError("retained predecessor identity differs from the registry tag or its runtime")
     return manifest["artifact"]["artifact_sha256"]
 
 
@@ -119,6 +121,8 @@ def resolve_packages(args, corpus):
         "corpus_revision": args.corpus_revision,
         "native_version": NATIVE_VERSION,
         "native_index": NATIVE_INDEX,
+        "previous_native_version": PREVIOUS_NATIVE_VERSION,
+        "previous_native_index": PREVIOUS_NATIVE_INDEX,
         "retained_manifest_sha256": digest(retained / MANIFEST),
     }
     return identity, retained, old_archive, new_archive
@@ -155,7 +159,7 @@ def main():
         capture = stage / "capture"
         run.capture_pair(
             run.Consumer(old, args.php_image), run.Consumer(new, args.php_image),
-            "ghcr.io/durable-workflow/server@" + NATIVE_INDEX, policy["families"],
+            tuple("ghcr.io/durable-workflow/server@" + index for index in (PREVIOUS_NATIVE_INDEX, NATIVE_INDEX)), policy["families"],
             capture, retained, read_json(retained / MANIFEST),
         )
         publish_evidence(capture, args.out.resolve(), policy, identity)

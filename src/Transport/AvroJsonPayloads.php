@@ -22,9 +22,7 @@ use Throwable;
  * `avro_json_workflow_task_responses_v2` (server#1794), which promises that
  * maps arrive in their stored order. The normalizer writes each map's entries
  * in the order the members arrived, so the result is the stored frame and the
- * worker sees what a binary worker sees for the same history. The v1 flag is
- * never listed: a Server that advertises only v1 (Native 3.56.0 or older)
- * stored Avro JSON input with its maps in UTF-8 key order.
+ * worker sees what a binary worker sees for the same history.
  *
  * Likewise a worker with activities asks for Avro JSON activity arguments only
  * under `avro_json_activity_arguments_v2`, and only together with provisional
@@ -48,11 +46,7 @@ use Throwable;
  * Two kinds of member stay binary although the Server admits them, because
  * workflow code already holds their value before the Server stores it: the
  * `result` of `record_side_effect` and `record_local_activity`, and the
- * continuation `result` the worker replayed speculatively. PHP arrays keep key
- * order. Native 3.56.0 and older store an Avro JSON payload with its map
- * entries in UTF-8 key order, and the ingress discovery members do not say
- * whether the answering Server still does, so a later replay could see
- * another order than the first run. Binary is stored as sent on every Server.
+ * continuation `result` the worker replayed speculatively.
  *
  * Start input, query arguments, run-scoped stream items and schedules have no
  * Server gate and always stay binary.
@@ -69,8 +63,6 @@ final class AvroJsonPayloads
     /** W2 with maps in stored order (server#1794): the only response flag a worker lists. */
     public const WORKFLOW_TASK_RESPONSES = 'avro_json_workflow_task_responses_v2';
     public const WORKFLOW_TASK_RESPONSES_VERSION = 2;
-    /** W2 as Native 3.55.0 to 3.56.0 advertise it; never listed, because those Servers sort Avro JSON input. */
-    public const WORKFLOW_TASK_RESPONSES_V1 = 'avro_json_workflow_task_responses_v1';
     /**
      * Avro JSON arguments on provisional activity polls, with maps in stored
      * order (server#1794): the only arguments flag a worker lists. It needs
@@ -78,8 +70,6 @@ final class AvroJsonPayloads
      */
     public const ACTIVITY_ARGUMENTS = 'avro_json_activity_arguments_v2';
     public const ACTIVITY_ARGUMENTS_VERSION = 2;
-    /** The same projection as Native 3.43.0 to 3.56.0 advertise it; never listed, for the reason W2 v1 is not. */
-    public const ACTIVITY_ARGUMENTS_V1 = 'avro_json_activity_arguments_v1';
 
     /** The Server's default DW_MAX_PAYLOAD_BYTES, used until discovery names one. */
     public const DEFAULT_PAYLOAD_LIMIT = 2 * 1024 * 1024;
@@ -123,8 +113,8 @@ final class AvroJsonPayloads
     private const CONTINUATION = '~\A/worker/activity-tasks/[^/]+/continuation/complete\z~';
     private const QUERY_COMPLETE = '~\A/worker/query-tasks/[^/]+/complete\z~';
 
-    /** Requests that carry the Avro JSON registration's token (W2): polls and offers, and lease requests whose answer can carry a workflow task or history. */
-    private const RESPONSE_POLLS = '~\A/worker/(?:workflow|query|update-validation)-tasks/(?:poll|offers)\z~';
+    /** Requests that carry the Avro JSON registration's token (W2): polls, and lease requests whose answer can carry a workflow task or history. */
+    private const RESPONSE_POLLS = '~\A/worker/(?:workflow|query|update-validation)-tasks/poll\z~';
     /** The poll that carries the Avro JSON arguments registration's token. */
     private const ARGUMENT_POLL = '/worker/activity-tasks/poll';
     private const RESPONSE_LEASE_REQUESTS = '~\A/worker/(?:workflow-tasks/[^/]+/(?:history|complete)'

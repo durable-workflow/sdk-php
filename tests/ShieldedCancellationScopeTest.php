@@ -9,7 +9,6 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\NativeShieldedScopeScenario;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ScopedCancellationContext;
@@ -138,8 +137,7 @@ final class ShieldedCancellationScopeTest extends TestCase
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'queue', [
             'workflow_type' => 'shielded', 'workflow_id' => 'workflow', 'run_id' => 'run', ...$task,
-        ], allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            cancellationScopes: CancellationScopeCapability::version1WithWaits(), now: $now);
+        ], now: $now);
     }
 
     /**

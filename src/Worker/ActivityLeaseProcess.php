@@ -59,7 +59,7 @@ final class ActivityLeaseProcess
         $this->until = hrtime(true) / 1e9 + $authority->remaining();
         $this->fixedUntil = $authority->fixedBound();
         if (!self::available()) {
-            throw new ActivityLeaseMaintenanceException('Automatic activity lease maintenance requires PHP CLI proc_open.');
+            throw new ActivityLeaseMaintenanceException('Activity lease maintenance needs PHP on the command line with proc_open().');
         }
         $configuration = $client->activityLeaseProcessConfiguration();
         $autoload = null;
@@ -97,7 +97,6 @@ final class ActivityLeaseProcess
                 'server_time' => $serverTime, 'captured_at' => $captured, 'received_at' => $received, 'fresh_poll_grant' => $fresh,
                 'conservative_poll_grant' => $conservative,
                 // Only a Worker whose registration advertised activity_lease_renewal starts this helper.
-                'lease_renewal_discovered' => true,
                 'owner' => $owner, 'queue' => $queue,
                 'parent_pid' => getmypid()] + $presence);
         } catch (Throwable $error) {

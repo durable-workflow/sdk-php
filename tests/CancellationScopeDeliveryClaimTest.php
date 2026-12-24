@@ -40,8 +40,7 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
             });
         };
         $replayer = new Replayer(new AvroPayloadCodec());
-        $replay = static fn (array $history) => $replayer->replay($handler, $history, [], 'default', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+        $replay = static fn (array $history) => $replayer->replay($handler, $history, [], 'default', $fixture['task']);
         $selected = $replay(array_slice($fixture['history'], 0, 5))->cancellationScopeDelivery;
         self::assertInstanceOf(CancellationScopeDeliveryIntent::class, $selected);
         $claim = self::claim($transport, $fixture, $selected, new RequestBudget(5, hrtime(true) / 1e9 + 1.9));
@@ -156,9 +155,6 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
 
     public static function refusals(): iterable
     {
-        // Native 3.58 and 3.59 at a group (sdk-php#779).
-        yield 'a call the Server cannot deliver at' => ['cancellation_scope_delivery_unavailable',
-            "cancellation_scope_execution_not_supported: this Server cannot deliver a scope's cancellation at this call. Upgrade the Server."];
         yield 'any other refusal' => ['cancellation_scope_authority_expired', 'The Server answered cancellation_scope_authority_expired.'];
     }
 
@@ -257,7 +253,7 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
     private static function claim(BoundedTransport $transport, array $fixture, ?CancellationScopeDeliveryIntent $intent = null, ?RequestBudget $budget = null): CancellationScopeDeliveryClaim
     {
         $client = (new Client('https://server.example', namespace: 'sdk-scope-fixture', transport: $transport,
-            workerToken: 'worker', workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+            workerToken: 'worker'))->withBoundedWorkerRequests();
         return new CancellationScopeDeliveryClaim($client, 'replacement-task', 'replacement-owner', 19, $intent ?? self::intent($fixture), $budget);
     }
 

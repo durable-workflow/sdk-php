@@ -161,7 +161,7 @@ final class WorkerTaskFaultTest extends TestCase
     /** @return iterable<string, array{string, bool}> */
     public static function releasedRefusals(): iterable
     {
-        foreach (['update_queued_behind_wake', 'signal_queued_behind_selection'] as $reason) {
+        foreach (['condition_wait_ended'] as $reason) {
             yield "{$reason}, complete_update" => [$reason, false];
             yield "{$reason}, fail_update" => [$reason, true];
         }
@@ -170,7 +170,8 @@ final class WorkerTaskFaultTest extends TestCase
     #[DataProvider('releasedRefusals')]
     public function testATaskTheServerTookBackIsDroppedWithoutAFailure(string $reason, bool $handlerFails): void
     {
-        $this->tasks['workflow'] = [self::workflow('faulty') + ['workflow_update_id' => 'u1', 'update_name' => $handlerFails ? 'broken' : 'release']];
+        $this->tasks['workflow'] = [['history_events' => [['event_type' => 'UpdateApplied', 'payload' => ['update_id' => 'u1',
+            'update_name' => $handlerFails ? 'broken' : 'release']]]] + self::workflow('faulty')];
         $this->answers['/workflow-tasks/faulty/complete'] = self::refusal(409, $reason, ['task_id' => 'faulty',
             'workflow_task_attempt' => 1, 'recorded' => false, 'run_id' => 'run-faulty', 'task_status' => 'ready', 'resolved_sequence' => 9]);
         $this->runBesideAHealthyWorkflow();
@@ -331,7 +332,7 @@ final class WorkerTaskFaultTest extends TestCase
                 'worker_deregistration_fencing' => ['schema' => 'durable-workflow.v2.worker-deregistration.v1', 'supported' => true,
                     'endpoint' => '/worker/registrations/{workerId}/deregister', 'receipt_retention_seconds' => 600]];
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
             }
             if ($path === '/register') {
                 return ['registered' => true, 'worker_id' => 'worker-1', 'namespace' => 'default', 'task_queue' => 'orders',

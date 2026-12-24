@@ -125,20 +125,20 @@ final class WorkflowDurationTest extends TestCase
         self::assertSame('fired', $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
-    public function testRecordedTimerRejectsADifferentFriendlyDuration(): void
+    public function testARecordedTimerKeepsItsDurationWhenTheCodeChanges(): void
     {
         $history = [
             ['event_type' => 'TimerScheduled', 'payload' => ['sequence' => 1, 'timer_id' => 'timer:1', 'delay_seconds' => 1800]],
             ['event_type' => 'TimerFired', 'payload' => ['sequence' => 1, 'timer_id' => 'timer:1', 'delay_seconds' => 1800]],
         ];
 
-        $this->expectException(NonDeterministicWorkflow::class);
-        (new Replayer(new AvroPayloadCodec()))->replay(
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(
             static fn (WorkflowContext $context) => $context->sleep('31 minutes'),
             $history,
             [],
             'php-workers',
         );
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
     }
 
     /**

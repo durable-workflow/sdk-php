@@ -27,7 +27,6 @@ use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\QueryContext;
@@ -70,7 +69,7 @@ final class ReplayRegressionFixture
                 $capabilities = ['workflow_task_turns' => $descriptor, 'staged_workflow_patches' => $descriptor];
                 $protocol = $headers['X-Durable-Workflow-Protocol-Version'] ?? null;
                 if (str_ends_with($uri, '/cluster/info')) {
-                    return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+                    return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
                 }
                 if (str_ends_with($uri, '/worker/register')) {
                     return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
@@ -351,7 +350,7 @@ final class ReplayRegressionFixture
         if ($workflowType === 'golden.reopened-scope-wait') {
             // The input names the workflow (sdk-php#776).
             $commands = NativeCancellationScopeScenario::replayWith(HeldConditionWorkflows::reopened()[$input[0]],
-                CancellationScopeCapability::version1WithWaits(), $history, [], $workflow['task']);
+                $history, [], $workflow['task']);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -360,7 +359,7 @@ final class ReplayRegressionFixture
         if ($workflowType === 'golden.step-cancellation') {
             // The input names the workflow (sdk-php#779).
             $commands = NativeCancellationScopeScenario::replayWith(StepCancellationWorkflows::all()[$input[0]],
-                CancellationScopeCapability::version1WithAbandon(), $history, [], $workflow['task']);
+                $history, [], $workflow['task']);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -383,11 +382,31 @@ final class ReplayRegressionFixture
         if ($workflowType === 'golden.limited-condition-race') {
             // sdk-php#873: two signals left the condition false. The third opening still ends when the first would have.
             $replayer = new Replayer(new AvroPayloadCodec());
-            $replayer->useConditionOccurrenceDeadline(true);
             $commands = $replayer->replay(static fn (WorkflowContext $context): string => $context->select([
                 'late' => $context->deferTimer(40),
                 'approved' => $context->deferCondition(static fn (): bool => in_array(['yes'], $context->signals('go'), true), 'approved', 8),
             ])->key, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->commands;
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
+        if ($workflowType === 'golden.recorded-waits') {
+            // Recorded with Server 3.77.0: one condition that the worker found true, and one that a cancellation ended.
+            $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): array {
+                $context->waitCondition(static fn (): bool => $context->signals('approve') !== [], 'approved', 600);
+                $approved = $context->replayNow()->format('Y-m-d\TH:i:s.uP');
+                $context->activity('golden.activity-one', [$approved]);
+                try {
+                    $context->waitCondition(static fn (): bool => $context->signals('ship') !== [], 'shipped');
+                } catch (WorkflowCancelled $cancelled) {
+                    $context->activity('golden.activity-two', ['undo']);
+
+                    return ['approved' => $approved, 'stopped' => $cancelled->getMessage()];
+                }
+
+                return ['approved' => $approved, 'stopped' => null];
+            }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->commands;
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -415,7 +434,7 @@ final class ReplayRegressionFixture
                 $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 2, 'two');
 
                 return 'done';
-            }, CancellationScopeCapability::version1WithAbandon(), $history, [], ['workflow_type' => $workflowType, ...$workflow['task']]);
+            }, $history, [], ['workflow_type' => $workflowType, ...$workflow['task']]);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -570,17 +589,6 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
-        if ($workflowType === StickySignalSequenceScenario::WORKFLOW_TYPE) {
-            $observed = StickySignalSequenceScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');
-            self::assertMatches($fixture['expected'], $observed['commands'][0] + [
-                'cold_replay_matches' => $observed['commands'] === $observed['cold_commands'],
-                'authoritative_fetches' => $observed['authoritative_fetches'],
-            ], $identity.'.expected');
-
-            return $observed['commands'];
-        }
-
         if (in_array($workflowType, ['golden.local-activity-exact-retry-type','golden.local-activity-argument-mismatch',
             'golden.local-activity-default-start-to-close'], true)) {
             $commands = self::executeLocalActivityFailure($workflowType);
@@ -666,14 +674,6 @@ final class ReplayRegressionFixture
             self::assertMatches($commands[1]['result'], $codec->decodeEnvelope($cold[0]['result']), $identity.'.cold_result');
 
             return $observed['commands'];
-        }
-
-        if ($workflowType === 'golden.workflow-stream-directives-gate') {
-            $observed = WorkflowStreamDirectivesGateScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed, $identity.'.command_sequence');
-            self::assertMatches($fixture['expected'], ['command_sequence' => $observed], $identity.'.expected');
-
-            return $observed;
         }
 
         if ($workflowType === 'golden.continuation-empty-tail') {
@@ -869,14 +869,6 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
-        if ($workflowType === 'golden.offer-carried-workflow-poll') {
-            $observed = OfferCarriedWorkflowScenario::run();
-            self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');
-            self::assertMatches($fixture['expected'], $observed['commands'][0] + $observed, $identity.'.expected');
-
-            return $observed['commands'];
-        }
-
         if ($workflowType === 'golden.carried-activity-poll') {
             $observed = CarriedActivityScenario::run();
             self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');
@@ -929,19 +921,6 @@ final class ReplayRegressionFixture
         $codec = new AvroPayloadCodec();
         $scopedCleanup = $workflowType === 'golden.prepared-local-scoped-cleanup';
         $task = self::taskAttributes($workflowType);
-        $workerTask = $fixture['worker_task'] ?? [];
-        if (!is_array($workerTask)) {
-            throw new RuntimeException("{$identity}.worker_task must be an object.");
-        }
-        // The resume context a signal-delivering task carries (sdk-php#434).
-        foreach ([
-            'resume_source_kind', 'resume_source_id', 'workflow_signal_id', 'workflow_command_id', 'signal_name',
-            'condition_wait_pending_input_sequence',
-        ] as $field) {
-            if (array_key_exists($field, $workerTask)) {
-                $task[$field] = $workerTask[$field];
-            }
-        }
         if ($scopedCleanup) {
             foreach ($history as $event) {
                 if (($event['event_type'] ?? $event['type'] ?? null) === 'WorkflowStarted') {
@@ -976,9 +955,7 @@ final class ReplayRegressionFixture
         self::$sideEffectCalls = 0;
         try {
             $replayer = new Replayer($codec);
-            $replayer->useConditionOccurrenceDeadline(self::occurrenceDeadlineAdvertised($workflowType, $history));
             if (in_array($workflowType, ['golden.parallel-failure-policy', 'golden.explicit-parallel-failure-clock'], true)) {
-                $replayer->useParallelGroupPolicies(['propagate', 'cancel_remaining', 'settle']);
             }
             $execute = static fn () => $replayer->replay(
                 self::workflow($workflowType),
@@ -989,13 +966,16 @@ final class ReplayRegressionFixture
                 $localActivityExecutor,
                 in_array($workflowType, ['golden.prepared-local-cleanup', 'golden.prepared-local-group', 'golden.prepared-local-scoped-cleanup'], true),
                 $workflowType === 'golden.prepared-local-group',
-                allowCancellationScopeAuthoring: $scopedCleanup,
-                replayCommittedCancellationScopes: $scopedCleanup,
             );
-            $result = $workflowType === 'golden.telemetry-context'
-                ? (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->task('workflow', $task,
-                    'default', 'regression-corpus', $execute)
-                : $execute();
+            $leaveTask = $workflowType === 'golden.telemetry-context'
+                ? (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->enterTask('workflow', $task, 'default', 'regression-corpus')
+                : static function (): void {
+                };
+            try {
+                $result = $execute();
+            } finally {
+                $leaveTask();
+            }
             gc_collect_cycles();
             $commands = array_map(
                 static fn (array $command): array => self::decodeEnvelopes($command, $codec),
@@ -1019,12 +999,6 @@ final class ReplayRegressionFixture
                         'sequence' => $call->sequence, 'recover' => $call->recover,
                         'local_activity' => self::decodeEnvelopes($call->descriptor($codec), $codec),
                     ], $group->calls)];
-            }
-            if ($workflowType === 'golden.worker-update'
-                && count($commands) === 1
-                && ($commands[0]['type'] ?? null) === 'complete_workflow') {
-                $commands[0]['type'] = 'complete_update';
-                $commands[0]['update_id'] = 'update-1';
             }
         } catch (WorkflowCancelled $exception) {
             $commands = [[
@@ -1176,7 +1150,7 @@ final class ReplayRegressionFixture
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
             use ($workflowType, &$claims, &$commands, $turns): array {
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['workflow_task_turns' => $turns]]];
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['workflow_task_turns' => $turns]]];
             }
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
@@ -1359,8 +1333,8 @@ final class ReplayRegressionFixture
         }
         $accepted = array_values(array_filter($history, static fn (array $event): bool =>
             ($event['event_type'] ?? null) === 'UpdateAccepted' && ($event['payload']['update_name'] ?? null) === 'record'))[0];
-        [$claim] = $run(null, ['workflow_update_id' => 'record-1', 'update_name' => 'record',
-            'history_events' => array_slice($history, 0, (int) $accepted['sequence'])]);
+        [$claim] = $run(null, ['history_events' => [
+            ...array_slice($history, 0, (int) $accepted['sequence']), ['event_type' => 'UpdateApplied'] + $accepted]]);
         if (!str_ends_with($claim['uri'], '/worker/workflow-tasks/claim/complete')) {
             throw new RuntimeException('The claimed update was not settled on its workflow task.');
         }
@@ -1514,29 +1488,6 @@ final class ReplayRegressionFixture
         self::assertMatches($expected, ['workflow_tasks' => $observedTasks], "{$identity}.expected");
 
         return $observedTasks;
-    }
-
-    /**
-     * Whether the replayed Server advertises condition_wait_occurrence_deadline
-     * (#269). The rollback fixtures withdraw it; otherwise only a history that
-     * already holds an anchored condition-wait record (which only a capable
-     * Server can produce) replays against a capable Server.
-     *
-     * @param list<array<string, mixed>> $history
-     */
-    private static function occurrenceDeadlineAdvertised(string $workflowType, array $history): bool
-    {
-        if (in_array($workflowType, ['golden.signal-occurrence-unavailable', 'golden.signal-occurrence-deferred'], true)) {
-            return false;
-        }
-        foreach ($history as $event) {
-            if (is_array($event) && ($event['event_type'] ?? $event['type'] ?? null) === 'ConditionWaitOpened'
-                && is_array($event['payload'] ?? null) && array_key_exists('deadline_policy', $event['payload'])) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /** @return callable(WorkflowContext, mixed ...$input): mixed */
@@ -1819,11 +1770,6 @@ final class ReplayRegressionFixture
                 }
 
                 return 'not-cancelled';
-            },
-            'golden.worker-update' => static function (WorkflowContext $context): array {
-                $updates = $context->updates('golden.update');
-
-                return ['updated' => $updates[0][0] ?? null];
             },
             'golden.workflow-stream' => static function (WorkflowContext $context): string {
                 $context->appendWorkflowStream('tokens', [

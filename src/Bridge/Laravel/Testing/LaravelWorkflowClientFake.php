@@ -95,20 +95,14 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
         return $this->workflows->update($workflowId, $name, $arguments, $waitFor, $waitTimeoutSeconds, $requestId);
     }
 
-    public function cancel(string $workflowId, ?string $reason = null): void
+    public function cancel(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
     {
-        $this->workflows->cancel($workflowId, $reason);
+        return $this->workflows->cancel($workflowId, $reason, $cleanupTimeoutSeconds);
     }
 
-    /**
-     * Cancel a run and let its workflow clean up first. Needs workers with cooperative cancellation;
-     * without them the run closes when the cleanup time is over.
-     *
-     * @return array<string, mixed>
-     */
-    public function requestCancellation(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
+    public function terminate(string $workflowId, ?string $reason = null): void
     {
-        return $this->workflows->requestCancellation($workflowId, $reason, $cleanupTimeoutSeconds);
+        $this->workflows->terminate($workflowId, $reason);
     }
 
     public function signalUrl(
@@ -217,12 +211,14 @@ final class LaravelWorkflowClientFake implements LaravelWorkflowOperationsInterf
         $this->client->assertResultRequested($workflowId);
     }
 
-    /**
-     * @param bool|null $withCleanup true for requestCancellation(), false for cancel(), null for either
-     */
-    public function assertCancellationRequested(string $workflowId, ?string $reason = null, ?bool $withCleanup = null): void
+    public function assertCancellationRequested(string $workflowId, ?string $reason = null): void
     {
-        $this->client->assertCancellationRequested($workflowId, $reason, $withCleanup);
+        $this->client->assertCancellationRequested($workflowId, $reason);
+    }
+
+    public function assertTerminated(string $workflowId, ?string $reason = null): void
+    {
+        $this->client->assertTerminated($workflowId, $reason);
     }
 
     public function assertWorkflowStartTimeouts(string $workflowId, ?int $executionTimeoutSeconds, ?int $runTimeoutSeconds): void

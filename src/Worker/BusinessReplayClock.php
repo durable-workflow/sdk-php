@@ -130,7 +130,7 @@ final class BusinessReplayClock
         $this->time = null;
         if (!ReplayClockHistory::identity($this->workflowId) || !ReplayClockHistory::identity($this->runId)
             || ($this->redriveClaimed && $this->sourceRun === null)
-            || $step === null || !in_array($step['shape'] ?? null, ['activity', 'timer', self::CHILD_SHAPE, 'condition_wait', self::SELECTION_SHAPE], true)
+            || $step === null || !in_array($step['shape'] ?? null, ['activity', 'timer', self::CHILD_SHAPE, self::SELECTION_SHAPE], true)
             || !is_int($step['sequence'] ?? null) || !is_int($step['resolution_order'] ?? null)) {
             return;
         }
@@ -151,83 +151,44 @@ final class BusinessReplayClock
     }
 
     /**
-     * A scalar condition wait never reads ConditionWaitSatisfied time (#215).
-     * The Server writes that row, and an ordered-input timeout, when the task
-     * that resumes the workflow completes, so the first execution cannot read
-     * it. Those outcomes resume without consume() and keep the prior value,
-     * unless the row carries the resolution clock (consumeConditionResolution).
-     * Only a non-ordered timeout reads its condition-timeout TimerFired.
+     * The end of a condition's wait. A time limit ends it when its timer fires. A condition that came true ends it
+     * at the time the event says: when the task began that found it true. A run from Server 3.76.0 may record none,
+     * and then goes on with the time it had.
      *
-     * @param array<string, mixed> $step The timed-out logical wait, including its physical reopens.
-     */
-    public function consumeConditionTimeout(array $step): void
-    {
-        $physical = is_array($step['physical_condition_steps'] ?? null) ? $step['physical_condition_steps'] : [];
-        $terminal = $physical === [] ? $step : $physical[array_key_last($physical)];
-        $waitId = $terminal['condition_wait_id'] ?? null;
-        if (ReplayClockHistory::identity($waitId) && $this->orderedInput($waitId)) {
-            return;
-        }
-        $prior = $this->time;
-        $this->time = null;
-        $sequence = $terminal['sequence'] ?? null;
-        $fired = $step['resolution_order'] ?? null;
-        if (!ReplayClockHistory::identity($this->workflowId) || !ReplayClockHistory::identity($this->runId)
-            || ($this->redriveClaimed && $this->sourceRun === null) || !ReplayClockHistory::identity($waitId)
-            || !is_int($sequence) || !is_int($fired) || !is_int($step['sequence'] ?? null)
-            || ($this->sourceRun !== null && $this->resumeStep !== null && $step['sequence'] < $this->resumeStep)) {
-            return;
-        }
-        $time = ConditionReplayClockEvidence::timeoutTime($this->history, $fired, $sequence, $waitId);
-        $this->time = $time === false ? $prior : $time;
-    }
-
-    /**
-     * A satisfied scalar wait under the resolution clock (.github#525). An
-     * absent clock (false) keeps the prior value, as for legacy history. A
-     * valid v1 instant becomes the portable time. Invalid evidence (null),
-     * an unproved redrive or a reused prefix leaves time unavailable. The
-     * first execution passes the evidence its confirmation will record, and
-     * replay passes the recorded event's, so both read the same instant.
-     *
-     * @param array<string, mixed> $step The satisfied logical wait.
-     */
-    public function consumeConditionResolution(array $step, DateTimeImmutable|false|null $time): void
-    {
-        if ($time === false) {
-            return;
-        }
-        $this->time = null;
-        if ($time === null || !ReplayClockHistory::identity($this->workflowId) || !ReplayClockHistory::identity($this->runId)
-            || ($this->redriveClaimed && $this->sourceRun === null) || !is_int($step['sequence'] ?? null)
-            || ($this->sourceRun !== null && $this->resumeStep !== null && $step['sequence'] < $this->resumeStep)) {
-            return;
-        }
-        $this->time = $time;
-    }
-
-    /** The recorded resolution-clock evidence of a satisfied wait.
      * @param array<string, mixed> $step
      */
-    public function recordedConditionResolution(array $step): DateTimeImmutable|false|null
+    public function consumeCondition(array $step): void
     {
-        $index = $step['resolution_order'] ?? null;
-
-        return is_int($index) ? ConditionWaitResolutionClock::evidence($this->history, $index) : false;
+        $event = $this->history[$step['resolution_order']];
+        $time = self::conditionTime($event);
+        if ($time === null && ReplayClockHistory::kind($event) === 'ConditionWaitSatisfied') {
+            return;
+        }
+        $this->time = $this->provesTime($step['sequence']) ? $time : null;
     }
 
-    /** The SDK resolves an ordered-input wait at task completion, including its timeout. */
-    private function orderedInput(string $waitId): bool
+    /** The workflow goes on in the task that ended its wait, at the time that task began. */
+    public function consumeTaskStart(string $startedAt): void
     {
-        foreach ($this->history as $event) {
-            $payload = $event['payload'] ?? null;
-            if (ReplayClockHistory::kind($event) === 'ConditionWaitOpened' && is_array($payload)
-                && ($payload['condition_wait_id'] ?? null) === $waitId && ConditionInputOrder::marked($payload)) {
-                return true;
-            }
+        $this->time = $this->provesTime(PHP_INT_MAX) ? ReplayClockHistory::parseTime($startedAt) : null;
+    }
+
+    /** @param array<string, mixed> $event the event that ended a condition's wait */
+    private static function conditionTime(array $event): ?DateTimeImmutable
+    {
+        if (ReplayClockHistory::kind($event) !== 'ConditionWaitSatisfied') {
+            return ReplayClockHistory::recordedTime($event);
         }
 
-        return false;
+        return ReplayClockHistory::parseTime($event['payload']['resolved_at'] ?? null) ?? EarlierConditionWaits::resolvedAt($event['payload']);
+    }
+
+    /** Whether the time of this step can be told from this run's own history. */
+    private function provesTime(int $sequence): bool
+    {
+        return ReplayClockHistory::identity($this->workflowId) && ReplayClockHistory::identity($this->runId)
+            && !($this->redriveClaimed && $this->sourceRun === null)
+            && !($this->sourceRun !== null && $this->resumeStep !== null && $sequence < $this->resumeStep);
     }
 
     private function matchesBoundary(int $index, string $family, int $sequence): bool
@@ -235,7 +196,6 @@ final class BusinessReplayClock
         $payload = $this->history[$index]['payload'] ?? null;
         return match ($family) {
             self::CHILD_SHAPE => ChildReplayClockEvidence::matches($this->history, $this->bySequence[$sequence] ?? [], $index, $sequence),
-            'condition_wait' => ConditionReplayClockEvidence::matches($this->history, $index, $sequence),
             self::SELECTION_SHAPE => ReplayClockHistory::kind($this->history[$index]) === 'SelectionResolved'
                 && is_array($payload) && ($payload['selection_group_base_sequence'] ?? null) === $sequence
                 && !array_key_exists('reused_recorded_at', $payload) && !array_key_exists('reused_from_run_id', $payload),
@@ -288,7 +248,7 @@ final class BusinessReplayClock
         $rowMatches = fn (array $body, string $kind): bool => $this->groupRow($body, $kind, $path, $pathMatches);
         $matches = match ($family) {
             self::CHILD_SHAPE => ChildReplayClockEvidence::matches($this->history, $this->bySequence[$sequence] ?? [], $index, $sequence, $rowMatches),
-            'condition_wait' => ConditionReplayClockEvidence::matches($this->history, $index, $sequence, $rowMatches),
+            'condition_wait' => true,
             default => $this->scalarBoundary($index, $family, $sequence, $rowMatches),
         };
         if (!$matches) {
@@ -298,7 +258,7 @@ final class BusinessReplayClock
         $prefix = $this->sourceRun !== null && $this->resumeStep !== null && $sequence < $this->resumeStep;
 
         // Reused-prefix group metadata is not qualified; suffix dispatch uses its own event time.
-        return $prefix ? null : ReplayClockHistory::recordedTime($event);
+        return $prefix ? null : (($family === 'condition_wait' ? self::conditionTime($event) : null) ?? ReplayClockHistory::recordedTime($event));
     }
 
     /** @param array<string, mixed> $body

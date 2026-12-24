@@ -20,8 +20,6 @@ use RuntimeException;
 /** sdk-php#796: run() ends after a number of tasks, after a time or at a memory limit. */
 final class WorkerRunLimitsTest extends TestCase
 {
-    private const CARRY = ['activity_completion_workflow_poll' => true];
-
     /** @var list<string> */
     private array $calls = [];
 
@@ -147,14 +145,14 @@ final class WorkerRunLimitsTest extends TestCase
 
     private function worker(bool $busy, ?callable $handler = null, bool $activity = false): Worker
     {
-        $task = fn (): array => ['poll_status' => 'leased', 'protocol_version' => '1.20', 'server_capabilities' => self::CARRY,
+        $task = fn (): array => ['poll_status' => 'leased', 'protocol_version' => '1.20', 'server_capabilities' => [],
             'server_time' => self::time('now'), 'task' => ['task_id' => 'w'.++$this->polls, 'workflow_task_attempt' => 1,
                 'lease_owner' => 'limited', 'workflow_id' => 'workflow-'.$this->polls, 'run_id' => 'run-'.$this->polls,
                 'workflow_type' => 'limited', 'payload_codec' => 'avro', 'history_events' => [],
                 'lease_expires_at' => self::time('+30 seconds')]];
-        $empty = ['task' => null, 'poll_status' => 'empty', 'server_capabilities' => self::CARRY];
+        $empty = ['task' => null, 'poll_status' => 'empty'];
         $activities = 0;
-        $transport = new FakeTransport(handler: function (string $method, string $uri, array $headers, ?array $body) use ($busy, $activity, $task, $empty, &$activities): array {
+        $transport = FakeTransport::forWorker(handler: function (string $method, string $uri, array $headers, ?array $body) use ($busy, $activity, $task, $empty, &$activities): array {
             $path = (string) parse_url($uri, PHP_URL_PATH);
 
             return match (true) {
@@ -162,13 +160,13 @@ final class WorkerRunLimitsTest extends TestCase
                 $method === 'DELETE' => $this->called('deregister', ['deregistered' => true]),
                 str_ends_with($path, '/workflow-tasks/poll') => $busy ? $task() : $empty,
                 str_ends_with($path, '/activity-tasks/poll') => $activity && ++$activities === 1 ? ['poll_status' => 'leased',
-                    'server_capabilities' => self::CARRY, 'task' => ['task_id' => 'activity', 'activity_attempt_id' => 'attempt',
+                    'task' => ['task_id' => 'activity', 'activity_attempt_id' => 'attempt',
                         'lease_owner' => 'limited', 'activity_type' => 'limited', 'payload_codec' => 'avro']] : $empty,
                 str_ends_with($path, '/query-tasks/poll') => $empty,
                 str_ends_with($path, '/heartbeat') => ['task_id' => basename(dirname($path)), 'workflow_task_attempt' => 1,
                     'lease_owner' => 'limited', 'renewed' => true],
                 str_ends_with($path, '/complete') => $this->called('complete '.basename(dirname($path)),
-                    ['completed' => true] + (isset($body['workflow_poll']) ? ['workflow_poll' => ['leased' => true, 'answer' => $task()]] : [])),
+                    ['completed' => true] + ($activity && isset($body['workflow_poll']) ? ['workflow_poll' => ['leased' => true, 'answer' => $task()]] : [])),
                 default => throw new RuntimeException("Unexpected request {$method} {$uri}"),
             };
         });

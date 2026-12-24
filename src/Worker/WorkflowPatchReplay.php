@@ -11,19 +11,27 @@ use UnexpectedValueException;
 /** @internal The current logical turn during one replay of a tracked history. */
 final class WorkflowPatchReplay
 {
+    /** Steps that go on in the turn that records them. */
+    private const WITHOUT_WAIT = ['SideEffectRecorded', 'VersionMarkerRecorded', 'MemoUpserted', 'SearchAttributesUpserted',
+        'CancellationScopeOpened'];
+
     private int $turn = 1;
+
+    /** @var (\Closure(): ?int)|null */
+    private ?\Closure $nextStep = null;
 
     /**
      * @param array<int|string, string> $states
      * @param array<int|string, true> $stagedMarkers
      * @param array<int, int> $applyingTurns
+     * @param array<int, int> $stepTurns The turn that recorded each step.
      */
     private function __construct(
         private readonly WorkflowTaskTurnProjection $projection,
         private readonly array $states,
         private readonly array $stagedMarkers,
         private readonly array $applyingTurns,
-        private readonly ?int $pendingAt,
+        private readonly array $stepTurns,
         private readonly ?SdkBehaviorFlags $behaviorFlags,
     ) {
     }
@@ -89,8 +97,25 @@ final class WorkflowPatchReplay
             }
         }
 
-        return new self($projection, $states, $stagedMarkers, $applyingTurns,
-            $pending === null ? null : $pending['history_sequence'] - 1, $behaviorFlags);
+        return new self($projection, $states, $stagedMarkers, $applyingTurns, self::stepTurns($projection), $behaviorFlags);
+    }
+
+    /** @return array<int, int> */
+    private static function stepTurns(WorkflowTaskTurnProjection $projection): array
+    {
+        $stepTurns = [];
+        $turn = 0;
+        foreach ($projection->events as $offset => $event) {
+            while (($projection->turns[$turn]['history_end_sequence'] ?? PHP_INT_MAX) <= $offset) {
+                ++$turn;
+            }
+            $sequence = $event['payload']['sequence'] ?? null;
+            if (is_int($sequence) && isset($projection->turns[$turn])) {
+                $stepTurns[$sequence] ??= $projection->turns[$turn]['turn_sequence'];
+            }
+        }
+
+        return $stepTurns;
     }
 
     /**
@@ -183,18 +208,48 @@ final class WorkflowPatchReplay
         return $this->states[$id] ?? (isset($this->stagedMarkers[$id]) ? 'unready' : null);
     }
 
+    /** @param \Closure(): ?int $nextStep The sequence of the first recorded step that the workflow hasn't reached yet. */
+    public function follow(\Closure $nextStep): void
+    {
+        $this->nextStep = $nextStep;
+    }
+
+    /** The code after the step that this event ended. */
     public function resumeAt(int $historyOffset): void
     {
-        if ($historyOffset >= 0 && $historyOffset < count($this->projection->events)) {
-            $this->turn = max($this->turn, $this->applyingTurns[$historyOffset + 1] ?? $this->turn);
+        $event = $this->projection->events[$historyOffset] ?? null;
+        if ($event === null) {
+            return;
+        }
+        $turn = $this->applyingTurns[$historyOffset + 1] ?? null;
+        if ($turn !== null) {
+            $this->turn = max($this->turn, $turn);
+        } elseif (!in_array($event['event_type'] ?? $event['type'] ?? null, self::WITHOUT_WAIT, true)) {
+            $this->resumeAfterWait($historyOffset);
         }
     }
 
-    public function resumePendingCondition(): void
+    /**
+     * The code after a wait for whose end the Server names no turn, such as a group, a child or a condition. It ran in
+     * the turn that recorded the workflow's next step. Without such a step, it ran in the first turn that began after
+     * the end of the wait, or it runs now.
+     */
+    public function resumeAfterWait(?int $historyOffset = null): void
     {
-        if ($this->pendingAt !== null) {
-            $this->resumeAt($this->pendingAt);
+        $step = $this->nextStep?->__invoke();
+        $turn = $step !== null ? ($this->stepTurns[$step] ?? null) : ($historyOffset !== null ? $this->turnAfter($historyOffset) : null);
+        $this->turn = max($this->turn, $turn ?? count($this->projection->turns));
+    }
+
+    private function turnAfter(int $historyOffset): ?int
+    {
+        foreach ($this->projection->turns as $turn) {
+            if ($turn['history_start_sequence'] > $historyOffset) {
+                return $turn['turn_sequence'];
+            }
         }
+
+        return null;
     }
 
     /** @param array<string, mixed> $event */

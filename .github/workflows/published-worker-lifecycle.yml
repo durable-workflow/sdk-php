@@ -14,7 +14,7 @@ on:
       sdk_version:
         description: Exact published PHP SDK version
         type: string
-        default: '3.69.2'
+        default: '3.70.0'
       candidate_source:
         description: Optional exact SDK commit for prepublication dist qualification
         type: string
@@ -31,10 +31,10 @@ jobs:
       run:
         shell: bash --noprofile --norc -e -o pipefail {0}
     env:
-      SDK_VERSION: ${{ inputs.sdk_version || '3.69.2' }}
+      SDK_VERSION: ${{ inputs.sdk_version || '3.70.0' }}
       CANDIDATE_SOURCE: ${{ inputs.candidate_source || (github.event_name != 'workflow_dispatch' && github.sha) || '' }}
-      SERVER_VERSION: '3.57.0'
-      SERVER_IMAGE: ghcr.io/durable-workflow/server@sha256:50e353f1dc3b243867200b2573fffe047c2b567655e2dc2e57d8ab94175fd3ac
+      SERVER_VERSION: '3.77.1'
+      SERVER_IMAGE: ghcr.io/durable-workflow/server@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
       # worker-lifecycle-v1 fixture and the receipt validator (.github#542 and #562), with the
       # provisional delivery matrix (.github#584 and #668).
       LIFECYCLE_CONTRACT: 6a0e1b21c558ef14ea3f81d8cd3ac66f1867955e

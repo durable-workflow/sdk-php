@@ -10,7 +10,6 @@ use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Testing\WorkflowClientFake;
-use DurableWorkflow\Version;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
@@ -35,7 +34,7 @@ final class MessageStreamTest extends TestCase
         self::assertSame([
             ['message-1', 1, ['one']],
             ['message-2', 2, ['two']],
-        ], $codec->decodeEnvelope($result->commands[0]['result']));
+        ], $codec->decodeEnvelope($result->commands[array_key_last($result->commands)]['result']));
         self::assertSame([
             ['stream_name' => 'orders', 'through_position' => 2],
         ], $result->messageStreamCursors);
@@ -55,7 +54,7 @@ final class MessageStreamTest extends TestCase
             self::messageEvent($codec, 'message-2', 2, ['two']),
         ], [], 'php-workers');
 
-        self::assertSame(2, $codec->decodeEnvelope($result->commands[0]['result']));
+        self::assertSame(2, $codec->decodeEnvelope($result->commands[array_key_last($result->commands)]['result']));
         self::assertSame(2, $result->messageStreamCursors[0]['through_position']);
     }
 
@@ -98,8 +97,8 @@ final class MessageStreamTest extends TestCase
         $resumedWorker = $replayer->replay($workflow, $history, [], 'php-workers');
         $replacementWorker = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
 
-        self::assertSame('complete_workflow', $resumedWorker->commands[0]['type']);
-        self::assertSame(['message-1'], $codec->decodeEnvelope($resumedWorker->commands[0]['result']));
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($resumedWorker->commands, 'type'));
+        self::assertSame(['message-1'], $codec->decodeEnvelope($resumedWorker->commands[array_key_last($resumedWorker->commands)]['result']));
         self::assertSame($resumedWorker->commands, $replacementWorker->commands);
         self::assertSame([
             ['stream_name' => 'orders', 'through_position' => 1],
@@ -123,6 +122,121 @@ final class MessageStreamTest extends TestCase
         self::assertSame([
             ['stream_name' => 'orders', 'after_position' => 2],
         ], $result->messageStreamWaits);
+    }
+
+    /** The Server hands a run's position over with its start. Nothing has applied it when the first task begins. */
+    public function testARunThatContinuesAnotherOneReadsBehindThePositionItWasGiven(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $workflow = static fn (WorkflowContext $context): array => $context->messageStream('orders')->receiveOne()->arguments;
+        $start = [self::arrived(self::cursorEvent($codec, 1), 'position'), self::arrived(self::messageEvent($codec, 'message-2', 2, ['two']), 'message-2')];
+
+        $first = (new Replayer($codec))->replay($workflow, $start, [], 'php-workers');
+        self::assertSame(['message-stream:orders:1'], array_column($first->commands, 'condition_key'));
+        self::assertSame([['stream_name' => 'orders', 'after_position' => 1]], $first->messageStreamWaits);
+
+        $opened = self::waitOpened($first->commands[0], 1);
+        $result = (new Replayer($codec))->replay($workflow, [...$start, $opened, self::applied('position'), self::applied('message-2')], [], 'php-workers');
+        self::assertSame(['two'], $codec->decodeEnvelope($result->commands[1]['result']));
+        self::assertSame([['stream_name' => 'orders', 'through_position' => 2]], $result->messageStreamCursors);
+    }
+
+    /** Until Server 3.78.0: PHP SDK 3.69 read messages that the Server hadn't applied. Only the stream's cursor tells. */
+    public function testAMessageThatTheReleaseBeforeReadUnappliedIsReadAgain(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $workflow = static function (WorkflowContext $context): array {
+            $read = $context->messageStream('orders')->receiveOne()->messageId;
+            $context->sleep(60);
+
+            return [$read, ...array_map(static fn ($message): string => $message->messageId, $context->messageStream('orders')->receive(5))];
+        };
+        $history = [self::arrived(self::messageEvent($codec, 'message-1', 1, ['one']), 'message-1'), self::timerScheduled(1), self::cursorAdvanced(1),
+            self::arrived(self::messageEvent($codec, 'message-2', 2, ['two']), 'message-2'), self::timerFired(1)];
+
+        $waiting = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
+        self::assertSame(['message-stream:orders:1'], array_column($waiting->commands, 'condition_key'));
+
+        $result = (new Replayer($codec))->replay($workflow, [...$history, self::waitOpened($waiting->commands[0], 2),
+            self::applied('message-1'), self::applied('message-2')], [], 'php-workers');
+        self::assertSame(['message-1', 'message-2'], $codec->decodeEnvelope($result->commands[1]['result']));
+    }
+
+    /** Until Server 3.78.0: PHP SDK 3.69 filled a batch up when it replayed it. Its later waits count from there. */
+    public function testABatchOfTheReleaseBeforeHasWhatItReadLast(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $workflow = static function (WorkflowContext $context): array {
+            $read = array_map(static fn ($message): string => $message->messageId, $context->messageStream('orders')->receive(2));
+            $context->sleep(60);
+
+            return [...$read, $context->messageStream('orders')->receiveOne()->messageId];
+        };
+        $history = [self::arrived(self::messageEvent($codec, 'message-1', 1, ['one']), 'message-1'), self::timerScheduled(1), self::cursorAdvanced(1),
+            self::arrived(self::messageEvent($codec, 'message-2', 2, ['two']), 'message-2'), self::timerFired(1)];
+        $waiting = (new Replayer($codec))->replay($workflow, [...$history, self::cursorAdvanced(2)], [], 'php-workers');
+        self::assertSame(['message-stream:orders:2'], array_column($waiting->commands, 'condition_key'));
+
+        $opened = self::waitOpened($waiting->commands[0], 2);
+        $opened['payload']['condition_wait_occurrence_id'] = 'php:condition-wait:1';
+        $history = [...$history, $opened, self::cursorAdvanced(2),
+            self::arrived(self::messageEvent($codec, 'message-3', 3, ['three']), 'message-3'), self::applied('message-3')];
+        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
+        self::assertSame(['message-1', 'message-2', 'message-3'], $codec->decodeEnvelope($result->commands[1]['result']));
+    }
+
+    /** Until Server 3.78.0: a wait that the release before opened can end in this one. What it reads then isn't an earlier read. */
+    public function testAWaitOfTheReleaseBeforeEndsInThisOne(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $workflow = static function (WorkflowContext $context): array {
+            $read = array_map(static fn ($message): string => $message->messageId, $context->messageStream('orders')->receive(2));
+
+            return [$read, $context->messageStream('orders')->receiveOne()->messageId];
+        };
+        $replay = static fn (array $history): array => (new Replayer($codec))->replay($workflow, $history, [], 'php-workers')->commands;
+        $earlier = static function (array $event): array {
+            $event['payload']['condition_wait_occurrence_id'] = "php:condition-wait:{$event['payload']['sequence']}";
+
+            return $event;
+        };
+        $satisfied = static fn (int $sequence): array => ['event_type' => 'ConditionWaitSatisfied', 'payload' => ['sequence' => $sequence,
+            'condition_wait_id' => "wait-{$sequence}"]];
+        $history = [$earlier(self::waitOpened($replay([])[0], 1)), self::arrived(self::messageEvent($codec, 'message-1', 1, ['one']), 'message-1'), $earlier($satisfied(1))];
+        // A task history shows that 3.76.0 applied the message. An exported one doesn't.
+        $applied = $history;
+        $applied[1]['payload']['workflow_sequence'] = 1;
+        $second = $earlier(self::waitOpened($replay($applied)[0], 2));
+        $after = [$second, self::cursorAdvanced(1), self::arrived(self::messageEvent($codec, 'message-2', 2, ['two']), 'message-2'), self::applied('message-2'),
+            $satisfied(2), self::cursorAdvanced(2)];
+
+        foreach ([$applied, $history] as $start) {
+            $result = $replay([...$start, ...$after]);
+            self::assertSame([['message-1'], 'message-2'], $codec->decodeEnvelope($result[0]['result']));
+        }
+    }
+
+    /** What this release has read says nothing about the size of an earlier batch. */
+    public function testABatchKeepsItsSize(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $workflow = static function (WorkflowContext $context): array {
+            $read = array_map(static fn ($message): string => $message->messageId, $context->messageStream('orders')->receive(2));
+            $context->sleep(60);
+
+            return [$read, $context->messageStream('orders')->receiveOne()->messageId];
+        };
+        $opened = self::waitOpened((new Replayer($codec))->replay($workflow, [], [], 'php-workers')->commands[0], 1);
+        $satisfied = static fn (int $sequence): array => ['event_type' => 'ConditionWaitSatisfied', 'payload' => ['sequence' => $sequence,
+            'condition_wait_id' => "wait-{$sequence}"]];
+        $history = [$opened, self::arrived(self::messageEvent($codec, 'message-1', 1, ['one']), 'message-1'), self::applied('message-1'), $satisfied(1),
+            self::timerScheduled(2), self::cursorAdvanced(1), self::arrived(self::messageEvent($codec, 'message-2', 2, ['two']), 'message-2'), self::timerFired(2)];
+        $waiting = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
+        self::assertSame(['message-stream:orders:1'], array_column($waiting->commands, 'condition_key'));
+
+        $result = (new Replayer($codec))->replay($workflow, [...$history, self::waitOpened($waiting->commands[0], 3), self::applied('message-2'),
+            $satisfied(3), self::cursorAdvanced(2)], [], 'php-workers');
+        self::assertSame([['message-1'], 'message-2'], $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
     public function testTypedAvroArgumentsSurviveDuplicateDeliveryAndWorkerReplacement(): void
@@ -149,8 +263,8 @@ final class MessageStreamTest extends TestCase
 
         $firstWorker = $replayer->replay($workflow, $history, [], 'php-workers');
         $replacementWorker = $replayer->replay($workflow, $history, [], 'php-workers');
-        $firstResult = $codec->decodeEnvelope($firstWorker->commands[0]['result']);
-        $replacementResult = $codec->decodeEnvelope($replacementWorker->commands[0]['result']);
+        $firstResult = $codec->decodeEnvelope($firstWorker->commands[array_key_last($firstWorker->commands)]['result']);
+        $replacementResult = $codec->decodeEnvelope($replacementWorker->commands[array_key_last($replacementWorker->commands)]['result']);
 
         self::assertEquals($firstResult, $replacementResult);
         self::assertEquals($values, $replacementResult[0]);
@@ -236,13 +350,6 @@ final class MessageStreamTest extends TestCase
         $client->assertMessageAppended('workflow-1', 'orders', 'message-1', [['n' => 1]]);
     }
 
-    public function testMessageStreamsRequireWorkerProtocolOneFifteen(): void
-    {
-        self::assertFalse(Version::supportsMessageStreams('1.14'));
-        self::assertTrue(Version::supportsMessageStreams('1.15'));
-        self::assertSame('1.20', Version::WORKER_PROTOCOL);
-    }
-
     /**
      * @param list<mixed> $arguments
      * @return array<string, mixed>
@@ -267,6 +374,51 @@ final class MessageStreamTest extends TestCase
                 'payload_codec' => 'avro',
             ],
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     * @return array<string, mixed>
+     */
+    private static function arrived(array $event, string $id): array
+    {
+        $event['payload']['signal_id'] = $id;
+
+        return $event;
+    }
+
+    /** @return array<string, mixed> */
+    private static function cursorAdvanced(int $position): array
+    {
+        return ['event_type' => 'MessageCursorAdvanced', 'payload' => ['stream_key' => 'orders', 'previous_position' => $position - 1, 'new_position' => $position]];
+    }
+
+    /** @return array<string, mixed> */
+    private static function timerScheduled(int $sequence): array
+    {
+        return ['event_type' => 'TimerScheduled', 'payload' => ['sequence' => $sequence, 'timer_id' => "timer-{$sequence}", 'delay_seconds' => 60]];
+    }
+
+    /** @return array<string, mixed> */
+    private static function timerFired(int $sequence): array
+    {
+        return ['event_type' => 'TimerFired', 'payload' => ['sequence' => $sequence, 'timer_id' => "timer-{$sequence}", 'delay_seconds' => 60]];
+    }
+
+    /** @return array<string, mixed> */
+    private static function applied(string $id): array
+    {
+        return ['event_type' => 'SignalApplied', 'payload' => ['signal_id' => $id, 'signal_name' => WorkflowContext::MESSAGE_STREAM_SIGNAL]];
+    }
+
+    /**
+     * @param array<string, mixed> $command
+     * @return array<string, mixed>
+     */
+    private static function waitOpened(array $command, int $sequence): array
+    {
+        return ['event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => $sequence, 'condition_wait_id' => "wait-{$sequence}",
+            'condition_key' => $command['condition_key'], 'condition_definition_fingerprint' => $command['condition_definition_fingerprint']]];
     }
 
     /** @return array<string, mixed> */

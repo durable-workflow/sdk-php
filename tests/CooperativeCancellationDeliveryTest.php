@@ -9,7 +9,6 @@ use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker\CancellationDelivery;
 use InvalidArgumentException;
-use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -38,22 +37,10 @@ final class CooperativeCancellationDeliveryTest extends TestCase
     {
         $ack = [...self::ack(), 'call_kind' => 'selection_handle', 'operation_sequence' => 1, 'operation_sequence_span' => 2];
         $transport = new FakeTransport([$ack]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         $client->deliverWorkflowCancellation('task/1', 'worker-a', 3, self::boundary($ack));
         self::assertSame(1, $transport->requests[0]['body']['operation_sequence']);
         self::assertSame(2, $transport->requests[0]['body']['operation_sequence_span']);
-    }
-
-    public function testPreviousProtocolRefusesDeliveryBeforeMutation(): void
-    {
-        $transport = new FakeTransport();
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.19');
-        try {
-            $client->deliverWorkflowCancellation('task/1', 'worker-a', 3, self::boundary());
-            self::fail('Protocol 1.19 must refuse cooperative delivery.');
-        } catch (LogicException) {
-            self::assertSame([], $transport->requests);
-        }
     }
 
     #[DataProvider('pendingDeliveryKinds')]
@@ -64,7 +51,7 @@ final class CooperativeCancellationDeliveryTest extends TestCase
             'operation_sequence' => null, 'operation_sequence_span' => null,
             'reason' => $reason, 'claim_released' => true];
         $transport = new FakeTransport([$pending]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         self::assertSame($pending, $client->deliverWorkflowCancellation('task/1', 'worker-a', 3,
             self::boundary(['call_kind' => $kind, ...($kind === 'selection_handle' ? ['operation_sequence' => 1] : [])])));
     }
@@ -85,7 +72,7 @@ final class CooperativeCancellationDeliveryTest extends TestCase
     {
         $transport = new FakeTransport([['delivered' => false, 'task_id' => 'task/1',
             'reason' => 'cancellation_waiting_for_child']]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         $this->expectException(ServerException::class);
         $client->deliverWorkflowCancellation('task/1', 'worker-a', 3, self::boundary());
     }
@@ -95,7 +82,7 @@ final class CooperativeCancellationDeliveryTest extends TestCase
     {
         $transport = new FakeTransport([[...['delivered' => false, 'task_id' => 'task/1',
             'reason' => $reason, 'claim_released' => true], ...$change]]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         $this->expectException(ServerException::class);
         $client->deliverWorkflowCancellation('task/1', 'worker-a', 3, self::boundary(['call_kind' => $kind]));
     }
@@ -123,7 +110,7 @@ final class CooperativeCancellationDeliveryTest extends TestCase
     public function testInvalidLeaseIsRejectedBeforeMutation(string $task, string $owner, int $attempt): void
     {
         $transport = new FakeTransport();
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         try {
             $client->deliverWorkflowCancellation($task, $owner, $attempt, self::boundary());
             self::fail('Invalid leases must fail before mutation.');
@@ -141,7 +128,7 @@ final class CooperativeCancellationDeliveryTest extends TestCase
     public function testMalformedOrChangedDeliveryAcknowledgmentIsRejected(array $change): void
     {
         $transport = new FakeTransport([[...self::ack(), ...$change]]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         try {
             $client->deliverWorkflowCancellation('task/1', 'worker-a', 3, self::boundary());
             self::fail('Acknowledgments must match the complete authored boundary.');
@@ -164,18 +151,12 @@ final class CooperativeCancellationDeliveryTest extends TestCase
     public function testOptedInWorkerProtocolDoesNotChangeControlPlaneProtocol(): void
     {
         $transport = new FakeTransport([[], []]);
-        $client = new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20');
+        $client = new Client('https://server.example', transport: $transport);
         $client->clusterInfo();
         $client->heartbeatWorkflowTask('task', 'worker-a', 3);
         self::assertSame('2', $transport->requests[0]['headers']['X-Durable-Workflow-Control-Plane-Version']);
         self::assertArrayNotHasKey('X-Durable-Workflow-Protocol-Version', $transport->requests[0]['headers']);
         self::assertSame('1.20', $transport->requests[1]['headers']['X-Durable-Workflow-Protocol-Version']);
-    }
-
-    public function testUnsupportedProtocolCannotBeAdvertised(): void
-    {
-        $this->expectException(InvalidArgumentException::class);
-        new Client('https://server.example', workerProtocolVersion: '2.0');
     }
 
     private static function ack(): array

@@ -57,7 +57,8 @@ final class StepNeverStartedTest extends TestCase
     #[DataProvider('finishedWorkflows')]
     public function testAWorkflowThatStartedOrCancelledItsStepsCompletes(Closure $workflow): void
     {
-        self::assertSame(['complete_workflow'], array_column($this->commands($workflow), 'type'));
+        $commands = $this->commands($workflow);
+        self::assertSame('complete_workflow', $commands[array_key_last($commands)]['type']);
     }
 
     /** @return iterable<string, array{Closure}> */
@@ -231,7 +232,7 @@ final class StepNeverStartedTest extends TestCase
     {
         $sent = [];
         $lines = [];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$sent, $history): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$sent, $history): array {
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 3600];
             }

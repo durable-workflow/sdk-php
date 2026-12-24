@@ -29,7 +29,7 @@ final class WorkerAuthoringTest extends TestCase
 {
     public function testClassHandlersAreDiscoveredAndExercisedThroughThePublicHarness(): void
     {
-        $worker = Worker::create(new Client('https://server.example', transport: new FakeTransport()), 'php-workers')
+        $worker = Worker::create(new Client('https://server.example', transport: FakeTransport::forWorker()), 'php-workers')
             ->register(GreetingWorkflow::class, GreetingActivities::class);
 
         self::assertSame(['greeter'], $worker->contracts()['workflows']);
@@ -57,7 +57,7 @@ final class WorkerAuthoringTest extends TestCase
 
     public function testInvalidAttributedContractExplainsTheRemediationBeforePolling(): void
     {
-        $transport = new FakeTransport();
+        $transport = FakeTransport::forWorker();
         $worker = Worker::create(new Client('https://server.example', transport: $transport), 'php-workers');
 
         try {
@@ -73,7 +73,7 @@ final class WorkerAuthoringTest extends TestCase
 
     public function testConstructorDependenciesRequireAndUseTheNarrowPsrContainerContract(): void
     {
-        $client = new Client('https://server.example', transport: new FakeTransport());
+        $client = new Client('https://server.example', transport: FakeTransport::forWorker());
 
         $this->expectException(InvalidWorkerDefinition::class);
         $this->expectExceptionMessage('Pass a PSR-11 container');
@@ -99,7 +99,7 @@ final class WorkerAuthoringTest extends TestCase
             }
         };
         $worker = Worker::create(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'php-workers',
             $container,
         )->register(DependentActivities::class);
@@ -114,7 +114,7 @@ final class WorkerAuthoringTest extends TestCase
         $logger = new RecordingLogger();
         $events = [];
         $worker = Worker::create(
-            new Client('https://server.example', transport: new FakeTransport([
+            new Client('https://server.example', transport: FakeTransport::forWorker([
                 ['registered' => true, 'heartbeat_interval_seconds' => 10],
                 ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
             ])),
@@ -137,7 +137,7 @@ final class WorkerAuthoringTest extends TestCase
 
     public function testHighLevelWorkerAdvertisesTheCompleteManagedCapabilitySet(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
@@ -172,8 +172,6 @@ final class WorkerAuthoringTest extends TestCase
                     'query_tasks',
                     'workflow_updates',
                     'durable_history_replay',
-                    'condition_wait_input_order',
-                    'condition_wait_resolution_clock',
                     'lease_registration_token',
                     'grouped_condition_wait_replay',
                     'workflow_entry_arguments_validation',
@@ -188,7 +186,9 @@ final class WorkerAuthoringTest extends TestCase
                     'cross_kind_poll_wake',
                     'sticky_history_suffix',
                     'activity_heartbeat_resume',
-                    'task_delivery_offers',
+                    'parallel_group_policies',
+                    'cooperative_cancellation',
+                    'nexus_cooperative_cancellation',
                 ],
                 'capability_manifest' => [
                     'local_activities' => [
@@ -206,8 +206,20 @@ final class WorkerAuthoringTest extends TestCase
                         'minimum_protocol_version' => '1.18',
                         'implementation' => 'bounded_exact_identity_cache',
                 ],
+                    'parallel_group_policies' => ['supported' => true, 'version' => 1, 'policies' => ['propagate', 'cancel_remaining', 'settle']],
                     'continue_as_new_target_build' => ['supported' => true, 'minimum_protocol_version' => '1.21'],
                     'sticky_history_suffix' => ['supported' => true, 'minimum_protocol_version' => '1.18', 'version' => 1],
+                    'nexus_cooperative_cancellation' => [
+                        'supported' => true,
+                        'minimum_protocol_version' => '1.20',
+                        'implementation' => 'owned_workflow_run_canonical_delivery',
+                        'binding_kinds' => ['workflow_run'],
+                    ],
+                    'cooperative_cancellation' => [
+                        'supported' => true,
+                        'minimum_protocol_version' => '1.20',
+                        'implementation' => 'authored_call_canonical_delivery',
+                    ],
                 ],
                 'max_concurrent_workflow_tasks' => 1,
                 'max_concurrent_activity_tasks' => 1,
@@ -223,7 +235,7 @@ final class WorkerAuthoringTest extends TestCase
         $fingerprints = [];
 
         for ($index = 0; $index < 2; ++$index) {
-            $transport = new FakeTransport([
+            $transport = FakeTransport::forWorker([
                 ['registered' => true],
                 ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
             ]);
@@ -251,7 +263,7 @@ final class WorkerAuthoringTest extends TestCase
     public function testExplicitShutdownDeregistersTheWorker(): void
     {
         $worker = null;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -290,7 +302,7 @@ final class WorkerAuthoringTest extends TestCase
     public function testHandlerFailuresReachTheStandardLogger(): void
     {
         $logger = new RecordingLogger();
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true],
             ['task' => null, 'poll_status' => 'empty'],
             ['poll_status' => 'leased', 'task' => [

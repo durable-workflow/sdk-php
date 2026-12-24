@@ -55,4 +55,9 @@ jobs:
             '{repositories: {sdk: {type: "path", url: $url, options: {symlink: false, versions: {"durable-workflow/sdk": $version}}}}}' \
             > "$COMPOSER_HOME/config.json"
       - name: Follow the guide
-        run: python3 -u scripts/ci/run-first-install.py "${{ matrix.guide }}" < "build/site/${{ matrix.page }}/index.html"
+        env:
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
+        run: |
+          # `dw` with this Server may come out after this SDK. The daily run uses the released `dw`.
+          if [ "$SCHEDULED" != true ]; then DW_FROM_IMAGE="$(jq -er '.. | .image? // empty' docs/quickstart-contract.json)"; export DW_FROM_IMAGE; fi
+          python3 -u scripts/ci/run-first-install.py "${{ matrix.guide }}" < "build/site/${{ matrix.page }}/index.html"

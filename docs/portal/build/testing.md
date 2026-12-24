@@ -113,6 +113,7 @@ self::assertSame('complete_workflow', $result->commands[0]['type']);
 - The replay calls no activity. It gives the workflow the recorded results.
 - It throws `NonDeterministicWorkflow` when a step is missing, new or in another place, and names the step. To change the steps of open runs safely, use [versions](/build/workflows-activities/#evolve-workflow-code-with-version-markers).
 - It also fails when a step gets other **arguments** than the recorded ones, and shows both values. That finds a renamed input field that an open run reads as empty. If you changed them on purpose, add `acceptChangedArguments: ['quickstart.php.greet']`.
+- Changed options, such as a timeout or a retry policy, don't fail it. A step that is already there keeps the recorded ones.
 - Keep one history for each way through a workflow. The file has the real input and results, so take a run without private data.
 
 ## Run one test with a real Server

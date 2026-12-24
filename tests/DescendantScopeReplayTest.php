@@ -93,7 +93,26 @@ final class DescendantScopeReplayTest extends TestCase
 
     public static function changes(): iterable
     {
-        foreach (['shield', 'prefix', 'activity', 'activity-policy', 'timer', 'child', 'child-policy', 'layout', 'size'] as $change) {
+        foreach (['prefix', 'activity', 'child', 'layout', 'size'] as $change) {
+            yield $change => [$change];
+        }
+    }
+
+    #[DataProvider('changedOptions')]
+    public function test_a_committed_delivery_arrives_at_members_with_other_options(string $change): void
+    {
+        $fixture = self::fixture('group');
+        $before = $after = [];
+        $original = $this->replay(self::workflow($fixture, $before), $fixture);
+        $changed = $this->replay(self::workflow($fixture, $after, $change), $fixture);
+        self::assertEquals($original->commands, $changed->commands);
+        self::assertSame(['grandchild', 'child', 'parent'], array_keys($after));
+        self::assertSame(array_keys($before), array_keys($after));
+    }
+
+    public static function changedOptions(): iterable
+    {
+        foreach (['shield', 'activity-policy', 'timer', 'child-policy'] as $change) {
             yield $change => [$change];
         }
     }
@@ -132,16 +151,6 @@ final class DescendantScopeReplayTest extends TestCase
         }
     }
 
-    public function test_pending_ancestor_delivery_cannot_run_cleanup(): void
-    {
-        $fixture = self::fixture('timer');
-        array_pop($fixture['history']);
-        $entered = false;
-        $this->expectException(WorkflowClaimAborted::class);
-        try { $this->replay(static function () use (&$entered): void { $entered = true; }, $fixture); }
-        finally { self::assertFalse($entered); }
-    }
-
     #[DataProvider('pendingRequests')]
     public function test_pending_ancestor_prepares_before_inherited_requests_exist(string $layout, bool $inherited): void
     {
@@ -153,8 +162,7 @@ final class DescendantScopeReplayTest extends TestCase
         $observed = [];
         $workflow = self::workflow($fixture, $observed);
         $replay = static fn () => (new Replayer(new AvroPayloadCodec()))->replay($workflow,
-            $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true);
+            $fixture['history'], [], 'php-workers', $fixture['task']);
         $result = $replay();
         self::assertSame([], $observed);
         self::assertSame([], $result->commands);
@@ -210,7 +218,7 @@ final class DescendantScopeReplayTest extends TestCase
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
             localActivityExecutor: static function (): never { self::fail('An unadmitted callback cannot execute.'); },
-            prepareLocalActivities: $prepare, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            prepareLocalActivities: $prepare);
     }
 
     private static function workflow(array $fixture, array &$observed, string $change = '', string $cleanup = ''): callable
@@ -243,7 +251,7 @@ final class DescendantScopeReplayTest extends TestCase
                                                 'cancellation_policy' => $change === 'activity-policy' ? 'abandon' : 'try_cancel', 'schedule_to_close_timeout' => 60]);
                                             $timer = $workflow->deferTimer($change === 'timer' ? 42 : 3600);
                                             $child = $workflow->deferChildWorkflow($change === 'child' ? 'changed' : 'original-child', [], [
-                                                'cancellation_policy' => $change === 'child-policy' ? 'abandon' : 'wait_cancellation_completed', 'parent_close_policy' => 'request_cancel']);
+                                                'cancellation_policy' => $change === 'child-policy' ? 'abandon' : 'wait_cancellation_completed', 'parent_close_policy' => 'request_cancellation']);
                                             $condition = $workflow->deferCondition([PopulatedScopeGroupReplayTest::class, 'condition'], 'ready', 30);
                                             $members = $change === 'layout' ? [$activity, $timer, $child, $condition]
                                                 : [$activity, new ParallelWorkflowCommand([$timer, $child]), $condition];

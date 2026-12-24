@@ -116,18 +116,6 @@ final class QueryTaskAuthorityTest extends TestCase
         }
     }
 
-    public function testProtocol119DoesNotCallTheStatusEndpoint(): void
-    {
-        $transport = new FakeTransport();
-        $client = new Client('http://runtime', transport: $transport, workerProtocolVersion: '1.19');
-        try {
-            $client->queryTaskStatus('query-1', 'worker-1', 1);
-            self::fail('Protocol 1.19 issued a status request.');
-        } catch (\InvalidArgumentException) {
-            self::assertSame([], $transport->requests);
-        }
-    }
-
     public function testInsufficientBoundedIoTimeAbandonsOnlyTheOriginalClaim(): void
     {
         $authority = new QueryTaskAuthority(new Client('http://runtime'), self::task(), 'worker-1', 'queue', false);
@@ -139,7 +127,7 @@ final class QueryTaskAuthorityTest extends TestCase
     public function testOrdinaryUnboundedTransportKeepsLocalTimingWithoutClaimingLiveObservation(): void
     {
         $task = self::task();
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use ($task): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use ($task): array {
             return match (true) {
                 str_ends_with($uri, '/register') => ['server_capabilities' => ['query_task_authority' => true]],
                 str_ends_with($uri, '/query-tasks/poll') => ['task' => $task],
@@ -161,30 +149,14 @@ final class QueryTaskAuthorityTest extends TestCase
             static fn (array $request): bool => str_contains($request['uri'], '/status')));
     }
 
-    public function testRequiredAuthorityRefusesUnsupportedDiscoveryBeforeRegistration(): void
-    {
-        $requests = [];
-        $client = self::client(static function (RequestInterface $request) use (&$requests): array {
-            $requests[] = [$request->getMethod(), $request->getUri()->getPath()];
-            return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['query_task_authority' => false]]];
-        });
-        $worker = new Worker($client, 'queue', requireQueryTaskAuthority: true);
-        try {
-            $worker->run(0);
-            self::fail('Unsupported runtime registered a strong-authority Worker.');
-        } catch (WorkflowClaimAborted) {
-            self::assertSame([['GET', '/api/cluster/info']], $requests);
-        }
-    }
-
-    public function testRequiredAuthorityRefusesUnsupervisedPayloadTransportBeforeAnyRequest(): void
+    public function testRequiredAuthorityRefusesUnsupervisedPayloadTransportBeforeItRegisters(): void
     {
         $transport = new class implements \DurableWorkflow\Transport\Transport,
             \DurableWorkflow\Transport\BoundedTransport, \DurableWorkflow\Transport\BoundedPayloadTransport {
             public int $requests = 0;
             public function supportsBoundedRequests(): bool { return true; }
             public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
-            { ++$this->requests; return []; }
+            { ++$this->requests; return ['version' => '3.77.0']; }
             public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
             { ++$this->requests; return []; }
             public function fetchPayload(string $uri, array $headers, int $maxBytes): string
@@ -197,7 +169,7 @@ final class QueryTaskAuthorityTest extends TestCase
             $worker->run(0);
             self::fail('A payload transport without authority supervision registered.');
         } catch (WorkflowClaimAborted) {
-            self::assertSame(0, $transport->requests);
+            self::assertSame(1, $transport->requests, 'Only the start check.');
         }
     }
 

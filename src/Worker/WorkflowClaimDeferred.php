@@ -6,10 +6,9 @@ namespace DurableWorkflow\Worker;
 
 /**
  * @internal Leave the current workflow task claim without completing or
- * failing it. Either the Server parked this workflow and released the claim,
- * or this task's Server cannot accept a command the replay requires (#269: an
- * anchored condition-wait reopen without condition_wait_occurrence_deadline),
- * so the claim is left to its lease or another ordinary authority transition.
+ * failing it: the Server parked this workflow and released the claim, or
+ * the worker isn't registered for what the replay requires, so the claim is
+ * left to its lease.
  */
 final class WorkflowClaimDeferred extends WorkflowClaimAborted
 {

@@ -1,0 +1,140 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DurableWorkflow\Worker;
+
+use Composer\Autoload\ClassLoader;
+use DurableWorkflow\Client;
+use DurableWorkflow\Transport\RequestBudget;
+use Throwable;
+
+/**
+ * @internal A process that renews the lease of a workflow task while a local activity keeps the worker busy.
+ *
+ * Otherwise the Server gives a task away whose local activity takes longer than a minute, and the activity runs
+ * again and again. The Server decides who may complete the task. So this process answers nothing, and the worker
+ * doesn't wait for it.
+ */
+final class WorkflowLeaseHelper
+{
+    private const START_SECONDS = 5;
+    private const READY = "ready\n";
+
+    /** @var resource|null */
+    private $process = null;
+    /** @var array<int, resource> */
+    private array $pipes = [];
+    private string $configuration = '';
+    private int $parent;
+
+    public function __construct(private readonly Client $client, private readonly float $intervalSeconds = 10.0)
+    {
+        $this->parent = (int) getmypid();
+    }
+
+    /** @throws WorkflowClaimAborted before the activity starts, if nothing could renew the lease */
+    public function hold(string $taskId, string $owner, int $attempt): void
+    {
+        $configuration = json_encode($this->client->activityLeaseProcessConfiguration(), JSON_THROW_ON_ERROR);
+        if (!is_resource($this->process) || !proc_get_status($this->process)['running'] || $configuration !== $this->configuration) {
+            $this->stop();
+            $this->start($configuration);
+        }
+        $this->send(['task_id' => $taskId, 'owner' => $owner, 'attempt' => $attempt]);
+    }
+
+    public function release(): void
+    {
+        $this->send(null);
+    }
+
+    public function stop(): void
+    {
+        [$process, $pipes, $this->process, $this->pipes] = [$this->process, $this->pipes, null, []];
+        array_map(fclose(...), array_filter($pipes, is_resource(...)));
+        // A forked child has copies of both, and the process isn't its own.
+        if (is_resource($process) && $this->parent === getmypid()) {
+            proc_terminate($process, 9);
+            proc_close($process);
+        }
+    }
+
+    public function __destruct()
+    {
+        $this->stop();
+    }
+
+    private function start(string $configuration): void
+    {
+        $autoload = null;
+        foreach (ClassLoader::getRegisteredLoaders() as $directory => $loader) {
+            if (realpath((string) $loader->findFile(Client::class)) === realpath(__DIR__.'/../Client.php')) {
+                $autoload = $directory.'/autoload.php';
+            }
+        }
+        $process = $autoload === null ? false : @proc_open([PHP_BINARY, '-d', 'auto_prepend_file=', '-d', 'auto_append_file=',
+            __DIR__.'/activity-lease-maintainer.php', $autoload, 'workflow'],
+            [['pipe', 'r'], ['pipe', 'w'], ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w']],
+            $pipes, options: ['bypass_shell' => true]);
+        if ($process !== false) {
+            [$this->process, $this->pipes, $this->configuration] = [$process, $pipes, $configuration];
+            $this->send(['parent' => $this->parent, 'client' => $configuration, 'interval' => $this->intervalSeconds]);
+            $read = [$pipes[1]];
+            $none = null;
+            if (@stream_select($read, $none, $none, self::START_SECONDS) === 1 && fgets($pipes[1]) === self::READY) {
+                return;
+            }
+        }
+        $this->stop();
+        throw new WorkflowClaimAborted('The local activity was not started, because the PHP process that keeps its workflow task could not start. '
+            .'The Server gives the task out again. An activity that is called with activity() needs no workflow task.');
+    }
+
+    /** @param array<string, mixed>|null $message */
+    private function send(?array $message): void
+    {
+        if (isset($this->pipes[0])) {
+            @fwrite($this->pipes[0], json_encode($message, JSON_THROW_ON_ERROR)."\n");
+        }
+    }
+
+    /** The process itself. It ends with its worker. */
+    public static function run(): void
+    {
+        $start = json_decode((string) fgets(STDIN), true, 64, JSON_THROW_ON_ERROR);
+        $client = ActivityLeaseMaintainer::client(json_decode((string) $start['client'], true, 64, JSON_THROW_ON_ERROR))
+            ->withBoundedWorkerRequests();
+        echo self::READY;
+        stream_set_blocking(STDIN, false);
+        $task = $last = null;
+        $due = INF;
+        $attempt = 0;
+        while (!feof(STDIN) && (!function_exists('posix_getppid') || posix_getppid() === $start['parent'])) {
+            while (($line = fgets(STDIN)) !== false) {
+                $task = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
+                if ($task !== null && $task !== $last) {
+                    // The next activity of the same task doesn't start the time anew: many short ones take long too.
+                    [$last, $due, $attempt] = [$task, microtime(true) + $start['interval'], 0];
+                }
+            }
+            if ($task === null || microtime(true) < $due) {
+                $read = [STDIN];
+                $none = null;
+                $wait = $task === null ? 1_000_000 : (int) (min(1.0, max(0.0, $due - microtime(true))) * 1_000_000);
+                if (@stream_select($read, $none, $none, intdiv($wait, 1_000_000), $wait % 1_000_000) === false) {
+                    usleep(100000);
+                }
+                continue;
+            }
+            try {
+                $client->heartbeatWorkflowTask($task['task_id'], $task['owner'], $task['attempt'], new RequestBudget(5));
+                $client->heartbeatWorker($task['owner'], ['workflow_available' => 0, 'activity_available' => 0,
+                    'session_available' => 0], new RequestBudget(5), $start['parent']);
+                [$due, $attempt] = [microtime(true) + $start['interval'], 0];
+            } catch (Throwable $error) {
+                $due = TransientFailure::is($error) ? microtime(true) + TransientFailure::delay(++$attempt) : INF;
+            }
+        }
+    }
+}

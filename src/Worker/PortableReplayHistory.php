@@ -32,7 +32,9 @@ final class PortableReplayHistory
         ] + self::closedTurns($body, $decoded);
 
         return [
-            'events' => $events,
+            // An export holds one run, so its events don't name their namespace. A history with scopes is checked for a
+            // single one.
+            'events' => array_map(static fn (array $event): array => $event + ['namespace' => 'export'], $events),
             'input' => self::input($body, $decoded, $codec),
             'task' => $task,
             'queue' => isset($workflow->queue) ? self::requiredText($workflow->queue) : null,

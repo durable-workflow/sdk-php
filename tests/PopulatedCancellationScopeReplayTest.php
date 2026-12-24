@@ -9,7 +9,6 @@ use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ScopedCancellationContext;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -122,30 +121,34 @@ final class PopulatedCancellationScopeReplayTest extends TestCase
     public static function changedCalls(): iterable
     {
         yield 'Activity type' => ['activity-try_cancel', 'type'];
-        yield 'Activity policy' => ['activity-try_cancel', 'policy'];
-        yield 'timer delay' => ['timer', 'delay'];
         yield 'child type' => ['child-try_cancel', 'type'];
-        yield 'child policy' => ['child-try_cancel', 'policy'];
-        yield 'child parent policy' => ['child-try_cancel', 'parent-policy'];
         yield 'condition key' => ['condition', 'key'];
-        yield 'condition timeout' => ['condition', 'timeout'];
         yield 'condition predicate' => ['condition', 'predicate'];
         yield 'omitted completed prefix' => ['timer', 'prefix'];
         yield 'changed call kind' => ['timer', 'kind'];
         yield 'new shield at delivery' => ['timer', 'shield'];
     }
 
-    public function test_worker_default_still_refuses_populated_scope_delivery_before_entry(): void
+    #[DataProvider('changedOptions')]
+    public function test_a_committed_delivery_arrives_at_a_call_with_other_options(string $scenario, string $change): void
     {
-        $entered = false;
-        $fixture = self::fixture('activity-try_cancel');
-        $this->expectException(WorkflowClaimAborted::class);
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                $fixture['history'], [], 'php-workers', $fixture['task'], allowCancellationScopeAuthoring: true);
-        } finally {
-            self::assertFalse($entered);
-        }
+        $fixture = self::fixture($scenario);
+        $context = null;
+        $prior = null;
+        $original = $this->replay(self::workflow($fixture, $context, $prior), $fixture);
+        $context = null;
+        $changed = $this->replay(self::workflow($fixture, $context, $prior, $change), $fixture);
+        self::assertInstanceOf(ScopedCancellationContext::class, $context);
+        self::assertEquals($original->commands, $changed->commands);
+    }
+
+    public static function changedOptions(): iterable
+    {
+        yield 'Activity policy' => ['activity-try_cancel', 'policy'];
+        yield 'timer delay' => ['timer', 'delay'];
+        yield 'child policy' => ['child-try_cancel', 'policy'];
+        yield 'child parent policy' => ['child-try_cancel', 'parent-policy'];
+        yield 'condition timeout' => ['condition', 'timeout'];
     }
 
     public function test_descendant_marker_still_requires_its_original_authored_boundary(): void
@@ -165,7 +168,7 @@ final class PopulatedCancellationScopeReplayTest extends TestCase
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
             localActivityExecutor: $prepared ? static function (): never { self::fail('Replay cannot execute an unadmitted cleanup callback.'); } : null,
-            prepareLocalActivities: $prepared, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            prepareLocalActivities: $prepared);
     }
 
     private static function workflow(array $fixture, ?ScopedCancellationContext &$context, mixed &$prior, string $change = ''): callable
@@ -181,7 +184,7 @@ final class PopulatedCancellationScopeReplayTest extends TestCase
                             'cancellation_policy' => $policy, 'schedule_to_close_timeout' => 60,
                         ]),
                         'child' => $workflow->childWorkflow($change === 'type' ? 'changed' : 'original-child', [], [
-                            'cancellation_policy' => $policy, 'parent_close_policy' => $change === 'parent-policy' ? 'abandon' : 'request_cancel',
+                            'cancellation_policy' => $policy, 'parent_close_policy' => $change === 'parent-policy' ? 'abandon' : 'request_cancellation',
                         ]),
                         'timer' => $workflow->sleep($change === 'delay' ? 42 : 3600),
                         'condition' => $workflow->waitCondition($change === 'predicate' ? static fn () => false : [self::class, 'condition'],

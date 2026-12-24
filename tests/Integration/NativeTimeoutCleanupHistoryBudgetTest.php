@@ -48,13 +48,13 @@ final class NativeTimeoutCleanupHistoryBudgetTest extends TestCase
     {
         $client = $this->client();
         $queue = 'php-timeout-cleanup-refused-'.bin2hex(random_bytes(4));
-        foreach ([false, true] as $withPlainWorker) {
-            if ($withPlainWorker) {
-                // A worker without cooperative cancellation does not advertise timeout cleanup.
-                $this->spawn($client, $queue, 'plain', cooperative: false);
+        foreach ([false, true] as $withActivityWorker) {
+            if ($withActivityWorker) {
+                // A worker with activities only can't clean up a workflow.
+                $this->spawn($client, $queue, 'activities');
             }
             try {
-                $client->startWorkflow(Scenario::CLEANUP, $queue.'-'.(int) $withPlainWorker, $queue,
+                $client->startWorkflow(Scenario::CLEANUP, $queue.'-'.(int) $withActivityWorker, $queue,
                     executionTimeoutSeconds: 30, timeoutCleanupSeconds: 10);
                 self::fail('The start was admitted without a capable worker.');
             } catch (TimeoutCleanupNotSupported $refused) {
@@ -227,7 +227,7 @@ final class NativeTimeoutCleanupHistoryBudgetTest extends TestCase
     }
 
     /** Fork a worker and wait for its registration. */
-    private function spawn(Client $client, string $queue, string $role, bool $cooperative = true): void
+    private function spawn(Client $client, string $queue, string $role): void
     {
         $workerId = $queue.'-'.$role;
         $pid = pcntl_fork();
@@ -236,7 +236,7 @@ final class NativeTimeoutCleanupHistoryBudgetTest extends TestCase
             try {
                 // The workflow worker keeps its claims, which the replay fixtures replay.
                 $transport = $role === 'workflows' ? new ObservedTransport(null, ObservedTransport::claimRecorder($this->claims($queue))) : null;
-                $worker = new Worker($this->connect($transport), $queue, workerId: $workerId, enableCooperativeCancellation: $cooperative);
+                $worker = new Worker($this->connect($transport), $queue, workerId: $workerId, activityProcesses: true);
                 if ($role === 'activities') {
                     $worker->registerActivity(Scenario::RELEASE,
                         static fn (ActivityContext $context, bool $timeout): string => $timeout ? 'released at the deadline' : 'released');

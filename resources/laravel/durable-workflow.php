@@ -66,10 +66,10 @@ return [
             'capacity' => 100,
             'ttl_seconds' => 300, // Positive integer, at most 3600 seconds.
         ],
-        // Lets a cancelled workflow run its cleanup, and turns on cancellation scopes. Each activity
-        // then runs in a child process. Needs the pcntl and posix extensions.
-        'cooperative_cancellation' => env('DURABLE_WORKFLOW_COOPERATIVE_CANCELLATION', false),
-        // With cooperative cancellation: how many seconds a stopping worker lets its running activity
+        // Runs each activity in its own process, so that a cancellation can stop one that sends no
+        // heartbeat. Needs the pcntl and posix extensions.
+        'activity_processes' => env('DURABLE_WORKFLOW_ACTIVITY_PROCESSES', false),
+        // With activity processes: how many seconds a stopping worker lets its running activity
         // go on. Then the activity ends and its retry policy applies. Null waits until it ends.
         'shutdown_timeout_seconds' => env('DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT'),
         // How many seconds a running worker goes on while the Server refuses its token (401 or 403).

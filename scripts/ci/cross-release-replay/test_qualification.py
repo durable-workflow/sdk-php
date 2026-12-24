@@ -76,15 +76,40 @@ class QualificationTest(unittest.TestCase):
             manifest = {
                 "artifact": package.artifact("3.44.0", "b" * 64),
                 "source_revision": revision,
-                "runtime": {
-                    "kind": "native", "backend": "sqlite", "version": qualify.NATIVE_VERSION,
-                    "image_index": qualify.NATIVE_INDEX,
-                },
+                "runtime": {"kind": "native", "backend": "sqlite", "version": "3.35.0", "image_index": "sha256:" + "d" * 64},
             }
             qualify.write_json(directory / "manifest.json", manifest)
             self.assertEqual("b" * 64, qualify.retained_identity(directory, "3.44.0", revision))
             with self.assertRaisesRegex(RuntimeError, "differs from the registry tag"):
                 qualify.retained_identity(directory, "3.44.0", "c" * 40)
+
+    def test_the_new_release_goes_back_to_the_old_one_only_on_the_same_server(self):
+        for previous, consumer in (("server-2", "old"), ("server-1", "new")):
+            with (
+                TemporaryDirectory() as temporary,
+                patch.object(run, "assert_retained_replay"), patch.object(run, "native"),
+                patch.object(run, "capture_direction") as directions,
+            ):
+                run.capture_pair("old", "new", (previous, "server-2"), [], Path(temporary) / "out", None, {})
+                self.assertEqual([("old", "new"), ("new", consumer)], [call.args[:2] for call in directions.call_args_list])
+                self.assertEqual(["server-2", "server-2"], [call.args[3] for call in directions.call_args_list])
+
+    def test_decisions_are_compared_without_their_place_in_history(self):
+        def record(sequence, **wait):
+            return {"checkpoint_history_sequence": sequence, "terminal": {"status": "completed", "result": 1}, "decisions": [
+                {"index": 1, "history_sequence": sequence, "commands": [{"sequence": 1, "command_type": "open_condition_wait",
+                    "authored": {"name": "a", "predicate": "p", "options": wait}}]}]}
+
+        self.assertEqual(run.authored(record(4, condition_wait_occurrence_id="0")), run.authored(record(9)))
+        self.assertNotEqual(run.authored(record(4, timeout_seconds=1)), run.authored(record(4)))
+
+    def test_only_the_servers_default_retry_policy_is_no_decision(self):
+        def record(**chosen):
+            return {"terminal": None, "decisions": [{"commands": [{"sequence": 1, "command_type": "schedule_activity",
+                "authored": {"activity_type": "a", "arguments": None, "options": {"queue": "q", **chosen}}}]}]}
+
+        self.assertEqual(run.authored(record()), run.authored(record(retry_policy=run.DEFAULT_RETRY_POLICY)))
+        self.assertNotEqual(run.authored(record()), run.authored(record(retry_policy={**run.DEFAULT_RETRY_POLICY, "max_attempts": 3})))
 
     def test_worker_and_offline_replay_use_neutral_container_paths(self):
         consumer = run.Consumer(Path("/home/build/package/vendor/autoload.php"), "sha256:" + "a" * 64)
@@ -106,7 +131,7 @@ class QualificationTest(unittest.TestCase):
         family = "single-activity"
         original = {
             "checkpoint_history_sequence": 6,
-            "decisions": [{"commands": [{"authored": {"arguments": "original"}}]}],
+            "decisions": [{"commands": [{"command_type": "schedule_activity", "authored": {"arguments": "original"}}]}],
             "terminal": {"status": "completed", "result": "unchanged"},
         }
         candidate = deepcopy(original)

@@ -98,4 +98,4 @@ The [API reference](/api/) lists what each `$context` holds.
 
 For an update check, an exception from the interceptor means that no decision was made. The update isn't accepted, and the caller can try again.
 
-With `enableCooperativeCancellation`, activities run in a process of their own, and so does `executeActivity()`. A value that it changes in memory isn't visible in the worker.
+With `activityProcesses: true`, activities run in a process of their own, and so does `executeActivity()`. A value that it changes in memory isn't visible in the worker.

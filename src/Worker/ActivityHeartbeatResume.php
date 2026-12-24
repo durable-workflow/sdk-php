@@ -44,10 +44,7 @@ final class ActivityHeartbeatResume
     public static function fromPoll(array $response, string $namespace, string $workerId, string $taskQueue): self
     {
         $task = $response['task'] ?? null;
-        $capabilities = $response['server_capabilities'] ?? null;
-        $capability = is_array($capabilities) ? ($capabilities[self::CAPABILITY] ?? null) : null;
-        if (!is_array($task) || !is_array($capability) || ($capability['supported'] ?? null) !== true
-            || ($capability['version'] ?? null) !== 1) {
+        if (!is_array($task)) {
             return self::unavailable();
         }
         $hasDetails = array_key_exists('last_heartbeat_details', $task);

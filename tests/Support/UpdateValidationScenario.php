@@ -35,7 +35,7 @@ final class UpdateValidationScenario
             $arguments, $history, $codec, &$commands, &$leased,
         ): array {
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['worker_protocol' => ['version' => '1.20', 'server_capabilities' => [
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => [
                     'update_validation_tasks' => true,
                     'synchronous_update_validation' => [
                         'supported' => true, 'acceptance_boundary' => 'validator_approved',

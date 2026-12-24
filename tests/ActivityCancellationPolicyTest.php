@@ -16,11 +16,10 @@ use PHPUnit\Framework\TestCase;
 
 final class ActivityCancellationPolicyTest extends TestCase
 {
-    public function testChangedRemotePolicyIsRejectedDuringReplay(): void
+    public function testAScheduledActivityKeepsItsPolicyWhenTheCodeChanges(): void
     {
         $history = [self::event('ActivityScheduled', 'wait_cancellation_completed')];
-        $this->expectException(NonDeterministicWorkflow::class);
-        $this->replay($history, ['cancellation_policy' => 'try_cancel']);
+        self::assertSame([], $this->replay($history, ['cancellation_policy' => 'try_cancel'])->commands);
     }
 
     #[DataProvider('policyProvider')]
@@ -68,8 +67,7 @@ final class ActivityCancellationPolicyTest extends TestCase
         self::assertSame('complete_workflow', $result->commands[0]['type']);
         self::assertSame('done', (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
 
-        $this->expectException(NonDeterministicWorkflow::class);
-        $this->replay($history);
+        self::assertSame($result->commands, $this->replay($history)->commands);
     }
 
     public function testConflictingCanonicalPoliciesAreRejected(): void

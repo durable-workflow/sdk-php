@@ -99,7 +99,7 @@ final class ServiceOperationHistory
                     $this->reject("Authored service {$field} changed during replay.");
                 }
             }
-            foreach (['wait_timeout_seconds', 'target_workflow_instance_id', 'target_workflow_run_id'] as $field) {
+            foreach (['target_workflow_instance_id', 'target_workflow_run_id'] as $field) {
                 if (isset($command->attributes[$field], $surface[$field])
                     && $surface[$field] !== $command->attributes[$field]) {
                     $this->reject("Authored service {$field} changed during replay.");
@@ -114,8 +114,7 @@ final class ServiceOperationHistory
                 $this->reject('Authored service mode changed during replay.');
             }
             if (array_key_exists('request_payload', $payload) && $payload['request_payload'] !== null
-                // Compare in canonical map order: history written as Avro JSON by Native 3.53.0 to
-                // 3.56.0 holds sorted map entries, this codec insertion order (server#1598, #1794).
+                // The order of a map's entries has no meaning, so it never counts as a change.
                 && AvroPayloadCodec::canonicalize($this->codec->encode($this->decode($payload['request_payload'])))
                     !== AvroPayloadCodec::canonicalize($this->codec->encode($command->attributes['request_payload_value'] ?? null))) {
                 $this->reject('Authored service request changed during replay.');

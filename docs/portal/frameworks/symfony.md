@@ -119,7 +119,7 @@ final class GreetingActivity
 }
 ```
 
-Give every activity both options: `start_to_close_timeout` says how long one attempt may take, and `retry_policy` how often it's tried. Without them, an activity whose worker is killed fails after 5 minutes and isn't tried again.
+Give every activity a `start_to_close_timeout`: it says how long one attempt may take. Without it, the Server notices only after 5 minutes that a worker was killed. `retry_policy` says how often the activity is tried. [Without a limit](/build/failures-retries/#how-often-an-activity-is-tried), it's tried until it succeeds.
 
 The command, `src/Command/GreetCommand.php`, starts the workflow and waits for its result:
 
@@ -255,8 +255,8 @@ All of them are under `durable_workflow` in the file from step 3:
 | `credentials.control_token`, `credentials.worker_token` | | [Separate tokens](#run-it-in-production) for the application and the worker |
 | `request_timeout_seconds` | 60 | How long a request of the application may take |
 | `worker_request_timeout_seconds` | 60 | The same for the worker's requests. Waiting for tasks has its own limit, `poll_timeout_seconds` |
-| `worker.cooperative_cancellation` | `false` | [A cancelled workflow can clean up](/build/workers/#let-a-cancelled-workflow-clean-up). Run at least two workers with it |
-| `worker.shutdown_timeout_seconds` | no limit | How long a stopping worker waits for its activity. See [Graceful shutdown](/operate/graceful-shutdown/) |
+| `worker.activity_processes` | `false` | [Each activity runs in its own process](/build/workers/#run-each-activity-in-its-own-process), so that a cancellation can stop it at any point |
+| `worker.shutdown_timeout_seconds` | no limit | With activity processes: how long a stopping worker waits for its activity. See [Graceful shutdown](/operate/graceful-shutdown/) |
 | `worker.refused_token_timeout` | 300 | How long the worker goes on [when its token is refused](/build/workers/#a-refused-token) |
 | `worker.changed_arguments` | `off` | What happens when [changed code gives a finished activity other arguments](/build/workers/#changed-arguments) |
 | `worker.session_capabilities`, `worker.max_concurrent_worker_sessions` | none, 10 | [A series of activities on one worker](/build/workers/#run-a-series-of-activities-on-one-worker) |

@@ -51,7 +51,7 @@ if (($argv[3] ?? null) === '--worker') {
         }
     }, $stopAfterStart === 'yes' && $carrier !== 'keep');
     $client = new Client($url, namespace: $namespace, workerToken: 'claimed-task-worker', transport: $transport);
-    $worker = new Worker($client, $queue, workerId: $workerId, enableCooperativeCancellation: $cooperative === 'yes');
+    $worker = new Worker($client, $queue, workerId: $workerId, activityProcesses: $cooperative === 'yes');
     $worker->registerWorkflow('qualification.lifecycle.parent', static function (
         WorkflowContext $context, string $mode, string $childQueue, array $options,
     ): array {
@@ -242,7 +242,7 @@ $cases = [
     ['continue', []],
     ['retry', ['retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [0]]]],
 ];
-foreach (['abandon', 'request_cancel', 'terminate', 'request_cancellation'] as $policy) {
+foreach (['abandon', 'terminate', 'request_cancellation'] as $policy) {
     $cases[] = ['close', ['parent_close_policy' => $policy]];
 }
 foreach (['abandon', 'try_cancel', 'wait_cancellation_completed'] as $policy) {
@@ -296,8 +296,8 @@ foreach ($cases as [$mode, $options]) {
         }
 
         if ($mode === 'cancel') {
-            $request = $parent->requestCancellation('Qualification parent cancellation.', 20);
-            $repeat = $parent->requestCancellation('Repeated request must not reset the budget.', 30);
+            $request = $parent->cancel('Qualification parent cancellation.', 20);
+            $repeat = $parent->cancel('Repeated request must not reset the budget.', 30);
             lifecycleCheck($repeat['duplicate'] === true, 'a repeated cancellation is recognized');
             foreach (['request_id', 'cleanup_deadline_at'] as $field) {
                 lifecycleCheck($request['cancellation_request'][$field] === $repeat['cancellation_request'][$field], 'repeated cancellation preserves '.$field);

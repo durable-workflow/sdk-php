@@ -903,44 +903,6 @@ def _canonical_context_history(
             )
         return {"updates": updates}
 
-    if workflow_type == "golden.worker-update":
-        accepted: Mapping[str, Any] = {}
-        for index, raw_event in reversed(list(enumerate(value))):
-            event = _object(raw_event, f"replay history[{index}]")
-            if _payload_value(event, "event_type", "type") != "UpdateAccepted":
-                continue
-            raw_payload = event.get("payload")
-            payload = raw_payload if isinstance(raw_payload, Mapping) else {}
-            if payload.get("update_id") == "update-1":
-                accepted = payload
-                break
-        effective_update_name = (
-            accepted["update_name"]
-            if accepted.get("update_name") is not None
-            else "golden.update"
-        )
-        return {
-            "worker_update": {
-                "update_name": (
-                    payload_projector.project(
-                        "worker-update-name",
-                        effective_update_name,
-                    )
-                    if payload_projector is not None
-                    else _php_string_value(effective_update_name)
-                ),
-                "arguments": _canonical_payload_envelope(
-                    (
-                        accepted.get("arguments")
-                        if accepted.get("arguments") is not None
-                        else workflow_input
-                    ),
-                    payload_projector,
-                    operation="worker-update-arguments",
-                ),
-            }
-        }
-
     return None
 
 
@@ -2289,6 +2251,25 @@ def _ref_files(root: Path, ref: str) -> dict[str, bytes]:
     }
 
 
+def _older_than_the_previous_release(root: Path, base_ref: str, paths: set[str]) -> set[str]:
+    """The paths that a release before the previous one already had.
+
+    A running workflow survives the step from one minor release to the next. A
+    recorded case proves nothing after that, so it may go, whole.
+    """
+    tags = [
+        tuple(int(part) for part in tag.split("."))
+        for tag in _run(["git", "tag", "--merged", base_ref], root).split()
+        if re.fullmatch(r"\d+\.\d+\.\d+", tag)
+    ]
+    older = [tag for tag in tags if tag[:2] < max(tags)[:2]]
+    if not older:
+        return set()
+    release = ".".join(str(part) for part in max(older))
+    recorded = _run(["git", "ls-tree", "-r", "--name-only", "-z", release], root).split("\0")
+    return paths.intersection(recorded)
+
+
 def _matches(path: str, pattern: str) -> bool:
     path_segments = path.split("/")
     pattern_segments = pattern.split("/")
@@ -2617,6 +2598,7 @@ def validate(
     added_paths: set[str] = set()
     base_files: dict[str, bytes] = {}
     base_evidence: list[Evidence] = []
+    retired: set[str] = set()
     if base_ref and not ZERO_COMMIT.fullmatch(base_ref):
         _run(["git", "rev-parse", "--verify", f"{base_ref}^{{commit}}"], root)
         changed, added_paths = _changed_paths(root, base_ref)
@@ -2629,6 +2611,14 @@ def validate(
         )
         if raw_base_policy is not None:
             _require_policy_extension(base_policy, policy, str(policy_path))
+        replay_policy = {"categories": {
+            name: category for name, category in policy["categories"].items() if name == "replay"
+        }}
+        retired = _older_than_the_previous_release(
+            root, base_ref, _fixture_paths(replay_policy, base_files) - set(current_files)
+        )
+        for path in retired:
+            del base_files[path]
         # Apply current coverage to both revisions so selector expansion cannot
         # manufacture growth from pre-existing fixture evidence.
         for path in _fixture_paths(policy, base_files):
@@ -2667,6 +2657,8 @@ def validate(
         for superseded in item.supersedes:
             previous = current_by_id.get(superseded)
             if previous is None:
+                if item.path not in added_paths:
+                    continue  # the case it replaced is retired
                 raise CorpusError(f"{item.identity} supersedes unknown fixture {superseded}")
             # protocol_version names the protocol the evidence was recorded
             # under. A replacement at the same protocol raises fixture_revision.

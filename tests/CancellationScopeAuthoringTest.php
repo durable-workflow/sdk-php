@@ -12,6 +12,7 @@ use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -101,14 +102,12 @@ final class CancellationScopeAuthoringTest extends TestCase
         self::assertSame('root-sibling', (new AvroPayloadCodec())->decodeEnvelope($this->replay($handler, $history)->commands[0]['result']));
     }
 
-    #[DataProvider('changedOpenings')]
-    public function test_changed_authoring_fails_before_entering_changed_body(string $parent, bool $shield): void
+    public function test_changed_parent_fails_before_entering_changed_body(): void
     {
         $entered = false;
-        $history = [self::opening(1), self::opening(2, 'scope-two', $parent, $shield)];
+        $history = [self::opening(1), self::opening(2, 'scope-two', 'root', true)];
         try {
-            $this->replay(static fn (WorkflowContext $context) => $context->cancellationScope(static fn () =>
-                $context->cancellationScope(static function () use (&$entered): void { $entered = true; }, shieldParent: true)), $history);
+            $this->replay(self::nested($entered), $history);
             self::fail('Changed scope must not enter its body.');
         } catch (NonDeterministicWorkflow $error) {
             self::assertSame('cancellation_scope_opening_changed', $error->reason);
@@ -116,9 +115,21 @@ final class CancellationScopeAuthoringTest extends TestCase
         }
     }
 
-    public static function changedOpenings(): array
+    private static function nested(bool &$entered): callable
     {
-        return ['parent' => ['root', true], 'shield' => ['scope-one', false]];
+        return static function (WorkflowContext $context) use (&$entered): void {
+            $context->cancellationScope(static function () use ($context, &$entered): void {
+                $context->cancellationScope(static function () use (&$entered): void { $entered = true; }, shieldParent: true);
+            });
+        };
+    }
+
+    public function test_changed_shielding_enters_the_recorded_scope(): void
+    {
+        $entered = false;
+        $history = [self::opening(1), self::opening(2, 'scope-two', 'scope-one', false)];
+        $this->replay(self::nested($entered), $history);
+        self::assertTrue($entered);
     }
 
     #[DataProvider('invalidOpenings')]
@@ -205,7 +216,7 @@ final class CancellationScopeAuthoringTest extends TestCase
     }
 
     #[DataProvider('unsupportedCancellationHistories')]
-    public function test_authoring_candidate_still_refuses_unqualified_delivery_before_workflow_entry(?string $eventKind, array $task): void
+    public function test_a_cancellation_without_its_request_stops_the_replay_before_workflow_entry(?string $eventKind, array $task): void
     {
         $history = [self::opening(1)];
         if ($eventKind !== null) {
@@ -214,10 +225,9 @@ final class CancellationScopeAuthoringTest extends TestCase
         $entered = false;
         try {
             (new Replayer(new AvroPayloadCodec()))->replay(static function () use (&$entered): void { $entered = true; },
-                $history, [], 'php-workers', ['run_id' => 'run-one', ...$task], allowCancellationScopeAuthoring: true);
-            self::fail('Authored scopes do not qualify cancellation delivery.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());
+                $history, [], 'php-workers', ['run_id' => 'run-one', ...$task]);
+            self::fail('A cancellation without its request must not replay.');
+        } catch (NonDeterministicWorkflow|WorkflowClaimAborted|\InvalidArgumentException $error) {
             self::assertFalse($entered);
         }
     }
@@ -226,34 +236,36 @@ final class CancellationScopeAuthoringTest extends TestCase
     {
         return [
             'scope request' => ['CancellationScopeRequested', []], 'scope delivery' => ['CancellationScopeDelivered', []],
-            'scope conflict' => ['CancellationScopeRequestConflicted', []],
             'run request' => ['CooperativeCancellationRequested', []], 'run delivery' => ['CooperativeCancellationDelivered', []],
             'task terminal observation' => [null, ['cancel_requested' => true]],
             'task cooperative observation' => [null, ['cancellation_request' => []]],
         ];
     }
 
-    #[DataProvider('booleanValues')]
-    public function test_local_callback_in_a_run_with_scopes_is_refused_before_execution(bool $insideScope): void
+    public function test_a_local_activity_runs_only_outside_a_scope(): void
     {
-        $executed = false;
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use ($insideScope): mixed {
-                $context->cancellationScope(static fn () => $insideScope ? $context->localActivity('local') : null);
-                return $context->localActivity('local');
-            }, [self::opening(1)], [], 'php-workers',
-                ['run_id' => 'run-one'], localActivityExecutor: static function () use (&$executed): array { $executed = true; return []; },
-                allowCancellationScopeAuthoring: true);
-            self::fail('Scoped local work needs selective supervision.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringContainsString('cancellation_scope_local_activity_not_supported', $error->getMessage());
-            self::assertFalse($executed);
-        }
-    }
+        $ran = 0;
+        $local = static function () use (&$ran): array {
+            ++$ran;
 
-    public static function booleanValues(): array
-    {
-        return [[true], [false]];
+            return ['outcome' => 'completed', 'result' => 'done', 'attempts' => []];
+        };
+        $replay = static fn (bool $insideScope): ReplayResult => (new Replayer(new AvroPayloadCodec()))->replay(
+            static function (WorkflowContext $context) use ($insideScope): mixed {
+                $context->cancellationScope(static fn () => $insideScope ? $context->localActivity('local') : null);
+
+                return $context->localActivity('local');
+            }, [self::opening(1)], [], 'php-workers', ['run_id' => 'run-one'],
+            localActivityExecutor: $local);
+        self::assertSame(['record_local_activity', 'complete_workflow'], array_column($replay(false)->commands, 'type'));
+        self::assertSame(1, $ran);
+
+        $this->expectExceptionMessage('cancellation_scope_local_activity_not_supported');
+        try {
+            $replay(true);
+        } finally {
+            self::assertSame(1, $ran);
+        }
     }
 
     public function test_scope_cannot_open_inside_atomic_operation_capture(): void
@@ -329,7 +341,7 @@ final class CancellationScopeAuthoringTest extends TestCase
         ];
     }
 
-    public function test_exhausted_prefix_reconciliation_does_not_publish_workflow_failure_or_enter_scope_body(): void
+    public function test_a_prefix_that_the_server_never_confirms_does_not_publish_workflow_failure_or_enter_scope_body(): void
     {
         $fake = new FakeTransport([
             ['task' => ['task_id' => 'task', 'workflow_id' => 'workflow', 'run_id' => 'run-one',
@@ -338,6 +350,7 @@ final class CancellationScopeAuthoringTest extends TestCase
             ['task_id' => 'task', 'lease_owner' => 'owner', 'workflow_task_attempt' => 4, 'renewed' => true],
             new TransportException('First reply lost.', transientConnectionFailure: true),
             new TransportException('Second reply lost.', transientConnectionFailure: true),
+            ['checkpointed' => false],
             ['failed' => true], ['task' => null, 'poll_status' => 'empty'],
         ]);
         $transport = new class($fake) implements BoundedTransport {
@@ -352,8 +365,8 @@ final class CancellationScopeAuthoringTest extends TestCase
                 return $this->send($method, $uri, $headers, $body);
             }
         };
-        $worker = new Worker(new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.20'),
-            'queue', workerId: 'owner', enableCooperativeCancellation: true, enableCancellationScopes: true);
+        $worker = new Worker(new Client('https://server.example', transport: $transport),
+            'queue', workerId: 'owner', activityProcesses: true);
         $entered = false;
         $effects = 0;
         $worker->registerWorkflow('scope-workflow', static function (WorkflowContext $context) use (&$entered, &$effects): void {
@@ -364,10 +377,11 @@ final class CancellationScopeAuthoringTest extends TestCase
         self::assertFalse($entered);
         self::assertSame(1, $effects);
         $operations = array_map(static fn (array $request): string => basename($request['uri']), $fake->requests);
-        self::assertSame(['checkpoint', 'checkpoint', 'fail'], array_values(array_filter($operations,
+        self::assertSame(['checkpoint', 'checkpoint', 'checkpoint', 'fail'], array_values(array_filter($operations,
             static fn (string $operation): bool => in_array($operation, ['checkpoint', 'open', 'fail', 'complete'], true))));
         self::assertSame($fake->requests[2]['body'], $fake->requests[3]['body']);
-        self::assertSame(WorkflowClaimAborted::class, $fake->requests[4]['body']['failure']['type']);
+        self::assertSame($fake->requests[2]['body'], $fake->requests[4]['body']);
+        self::assertSame(WorkflowClaimAborted::class, $fake->requests[5]['body']['failure']['type']);
     }
 
     /** @param callable(WorkflowContext): mixed $handler
@@ -376,7 +390,7 @@ final class CancellationScopeAuthoringTest extends TestCase
     private function replay(callable $handler, array $history): \DurableWorkflow\Worker\ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($handler, $history, [], 'php-workers',
-            ['run_id' => 'run-one'], allowCancellationScopeAuthoring: true);
+            ['run_id' => 'run-one']);
     }
 
     /** @return array<string, mixed> */

@@ -115,7 +115,7 @@ final class WorkerShutdownRetryTest extends TestCase
 
     public function testUnboundedCustomAdapterMakesOneFencedAttempt(): void
     {
-        $transport = new FakeTransport([self::registration(), self::temporaryFailure(), self::receipt()]);
+        $transport = FakeTransport::forWorker([self::registration(), self::temporaryFailure(), self::receipt()]);
         $events = [];
         $worker = null;
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-a',
@@ -133,17 +133,15 @@ final class WorkerShutdownRetryTest extends TestCase
         }
     }
 
-    public function testMalformedCapabilityCannotFallBackToUnfencedDeletion(): void
+    public function testAMalformedRegistrationTokenIsRefused(): void
     {
-        foreach ([['registration_token' => self::TOKEN],
-            ['server_capabilities' => 'malformed'],
-            ['server_capabilities' => ['worker_deregistration_fencing' => ['supported' => true]]]] as $fields) {
+        foreach ([['registration_token' => 'short'], ['registration_token' => 7]] as $fields) {
             $now = 1000.0;
             $transport = new ShutdownBoundedTransport([['registered' => true, ...$fields]]);
             $worker = $this->worker($transport, $now);
             try {
                 $worker->run(0);
-                self::fail('Malformed capability fell back to legacy shutdown.');
+                self::fail('The Worker started with a malformed token.');
             } catch (ServerException $error) {
                 self::assertSame('invalid_worker_registration_fence', $error->reason);
                 self::assertCount(1, $transport->requests);
@@ -252,7 +250,7 @@ final class ShutdownBoundedTransport implements BoundedTransport
 
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
-        return $this->respond($method, $uri, $body, null);
+        return str_ends_with($uri, '/cluster/info') ? ['version' => '3.77.0'] : $this->respond($method, $uri, $body, null);
     }
 
     public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array

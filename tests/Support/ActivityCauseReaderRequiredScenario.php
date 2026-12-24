@@ -24,7 +24,7 @@ final class ActivityCauseReaderRequiredScenario
         $polls = 0;
         $abandon = null;
         $worker = null;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$completed, &$failed, &$reader, &$polls, &$worker): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$completed, &$failed, &$reader, &$polls, &$worker): array {
             if (str_ends_with($uri, '/api/worker/register')) {
                 $reader = in_array('activity_failure_cause_chain_reader', $body['capabilities'] ?? [], true);
 

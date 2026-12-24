@@ -6,7 +6,6 @@ namespace DurableWorkflow\Worker;
 
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\ServerException;
-use DurableWorkflow\Exception\TaskDeliveryUncertain;
 use DurableWorkflow\Version;
 
 /** Classifies full worker poll response envelopes using protocol fields. */
@@ -45,8 +44,7 @@ final class PollResponse
      */
     public static function isTransientFailure(ServerException $exception): bool
     {
-        if ($exception instanceof TaskDeliveryUncertain
-            || $exception->isTransientConnectionFailure() || $exception->isTransientUpstreamFailure()
+        if ($exception->isTransientConnectionFailure() || $exception->isTransientUpstreamFailure()
             || self::isTransientPayloadFailure($exception)) {
             return true;
         }

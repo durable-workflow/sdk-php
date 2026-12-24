@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests\Support;
 
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use RuntimeException;
@@ -48,7 +47,7 @@ final class NativeCancellationScopeWaitScenario
             throw new RuntimeException('A Native scope fixture names its recorded workflow_id and run_id in workflow.task.');
         }
 
-        return NativeCancellationScopeScenario::replayWith(self::workflow(...), CancellationScopeCapability::version1WithWaits(),
+        return NativeCancellationScopeScenario::replayWith(self::workflow(...),
             $history, $input, $task);
     }
 
@@ -62,7 +61,7 @@ final class NativeCancellationScopeWaitScenario
      * - `kept`: the scoped wait needs two `go` signals; one arrives while the
      *   `stop` update's task is open, before the fence.
      * - `handle`: a child wins a scoped selection against the wait; the scope
-     *   cancels itself and the wait's handle is the delivery boundary.
+     *   cancels itself, and the cancellation reaches the handle of the lost wait.
      * - `timer`: as `handle`, but the delivery lands at a scoped timer first,
      *   and the fenced wait's handle raises the same cancellation afterwards.
      *

@@ -18,49 +18,41 @@ use Psr\Http\Message\RequestInterface;
 
 final class ServiceOperationWorkerTest extends TestCase
 {
-    public function testWorkerRequiresAdvertisedServiceSupportBeforeSubmittingItsCommand(): void
+    public function testAWorkerSubmitsAServiceOperation(): void
     {
-        foreach ([false, true] as $supported) {
-            $commands = null;
-            $failure = null;
-            $transport = new FakeTransport(handler: static function (
-                string $method, string $uri, array $headers, ?array $body,
-            ) use ($supported, &$commands, &$failure): array {
-                if (str_ends_with($uri, '/workflow-tasks/poll')) {
-                    return ['server_capabilities' => ['supported_workflow_task_commands' => $supported ? ['start_service_operation'] : []],
-                        'poll_status' => 'leased', 'task' => ['task_id' => 'call-task', 'workflow_task_attempt' => 1,
-                            'lease_owner' => 'worker-1', 'workflow_id' => 'caller', 'run_id' => 'caller-run',
-                            'workflow_type' => 'nexus.caller', 'payload_codec' => 'avro', 'history_events' => []]];
-                }
-                if (str_ends_with($uri, '/call-task/heartbeat')) {
-                    return ['task_id' => 'call-task', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];
-                }
-                if (str_ends_with($uri, '/call-task/complete')) {
-                    $commands = $body['commands'];
-                    return ['completed' => true];
-                }
-                if (str_ends_with($uri, '/call-task/fail')) {
-                    $failure = $body['failure']['message'] ?? null;
-                    return ['recorded' => true];
-                }
-                if (str_ends_with($uri, '/activity-tasks/poll')) {
-                    return ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
-                }
-                self::fail("Unexpected request {$method} {$uri}");
-            });
-            $worker = new Worker(new Client('https://runtime.test', transport: $transport), 'callers', workerId: 'worker-1');
-            $worker->registerWorkflow('nexus.caller', static fn (WorkflowContext $context) =>
-                $context->serviceOperation('billing', 'invoices', 'create', ['invoice_id' => 42]));
-            self::assertTrue($worker->tick(0));
-            if ($supported) {
-                self::assertNull($failure);
-                self::assertSame('start_service_operation', $commands[0]['type']);
-                self::assertSame(['invoice_id' => 42], (new AvroPayloadCodec())->decodeEnvelope($commands[0]['request_payload']));
-            } else {
-                self::assertNull($commands);
-                self::assertStringContainsString('service_operations_unavailable', (string) $failure);
+        $commands = null;
+        $failure = null;
+        $transport = new FakeTransport(handler: static function (
+            string $method, string $uri, array $headers, ?array $body,
+        ) use (&$commands, &$failure): array {
+            if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                return ['poll_status' => 'leased', 'task' => ['task_id' => 'call-task', 'workflow_task_attempt' => 1,
+                        'lease_owner' => 'worker-1', 'workflow_id' => 'caller', 'run_id' => 'caller-run',
+                        'workflow_type' => 'nexus.caller', 'payload_codec' => 'avro', 'history_events' => []]];
             }
-        }
+            if (str_ends_with($uri, '/call-task/heartbeat')) {
+                return ['task_id' => 'call-task', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];
+            }
+            if (str_ends_with($uri, '/call-task/complete')) {
+                $commands = $body['commands'];
+                return ['completed' => true];
+            }
+            if (str_ends_with($uri, '/call-task/fail')) {
+                $failure = $body['failure']['message'] ?? null;
+                return ['recorded' => true];
+            }
+            if (str_ends_with($uri, '/activity-tasks/poll')) {
+                return ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
+            }
+            self::fail("Unexpected request {$method} {$uri}");
+        });
+        $worker = new Worker(new Client('https://runtime.test', transport: $transport), 'callers', workerId: 'worker-1');
+        $worker->registerWorkflow('nexus.caller', static fn (WorkflowContext $context) =>
+            $context->serviceOperation('billing', 'invoices', 'create', ['invoice_id' => 42]));
+        self::assertTrue($worker->tick(0));
+        self::assertNull($failure);
+        self::assertSame('start_service_operation', $commands[0]['type']);
+        self::assertSame(['invoice_id' => 42], (new AvroPayloadCodec())->decodeEnvelope($commands[0]['request_payload']));
     }
 
     public function testHistoryPayloadsUseBoundedAuthenticatedDownloadsAndKeepUserMetadataOpaque(): void

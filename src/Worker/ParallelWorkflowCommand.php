@@ -92,6 +92,38 @@ class ParallelWorkflowCommand
         $this->keys = $keys;
     }
 
+    /**
+     * The same group with the failure policy that history recorded. What a failure does to the other members is an
+     * option. Whether the group waits for all of them, or ends at the first failure, still has to match.
+     *
+     * @internal
+     */
+    public function withRecordedFailurePolicy(mixed $recorded): self
+    {
+        $settles = $this->failurePolicy === ParallelGroupPolicies::SETTLE;
+        if ($this->mode !== 'all' || $recorded === $this->failurePolicy || ($recorded !== null && !ParallelGroupPolicies::supports($recorded))
+            || $settles !== ($recorded === ParallelGroupPolicies::SETTLE)) {
+            return $this;
+        }
+        $operations = [];
+        foreach ($this->operations as $index => $operation) {
+            $operations[$this->keys[$index]] = match (true) {
+                $operation instanceof self => $operation->withRecordedFailurePolicy($recorded),
+                // Under this policy, a member can't have been recorded as one that has to end first.
+                $recorded === ParallelGroupPolicies::CANCEL_REMAINING
+                    && ($operation->command->attributes['cancellation_policy'] ?? null) === 'wait_cancellation_completed'
+                    => new DeferredWorkflowOperation($operation->command->withAttributes(['cancellation_policy' => 'try_cancel'])),
+                default => $operation,
+            };
+        }
+
+        $group = new self($operations, $this->mode, $recorded);
+        $group->authored = $this->authored?->withRecordedFailurePolicy($recorded);
+        $group->authoredOffsets = $this->authoredOffsets;
+
+        return $group;
+    }
+
     public function leafCount(): int
     {
         $count = 0;
@@ -107,7 +139,7 @@ class ParallelWorkflowCommand
      * group started and so have nothing to record. Its results still have every
      * authored member, with true for each one left out.
      *
-     * @internal
+     * @internal It goes away with {@see EarlierConditionWaits}.
      * @param array<int, true> $offsets
      */
     public function withoutHeldConditions(array $offsets): self
@@ -458,22 +490,41 @@ class ParallelWorkflowCommand
     }
 
     /**
-     * The result of a select() whose condition at $winnerIndex was decided when it began. No member was started.
+     * The result of a selection whose condition at $offset comes true in this task.
+     *
+     * @internal
+     * @param array<int, mixed> $flatResults
+     * @param array<int, mixed> $flatFailures
+     * @param array<int, string> $operationIdentities
+     */
+    public function selectionWonBy(
+        int $baseSequence, int $offset, array $flatResults, array $flatFailures, WorkflowContext $context, array $operationIdentities,
+    ): SelectionResult {
+        $index = 0;
+        for ($end = 0; $end <= $offset; ++$index) {
+            $operation = $this->operations[$index];
+            $end += $operation instanceof self ? $operation->leafCount() : 1;
+        }
+
+        return $this->selectionResult($baseSequence, ['member_index' => $index - 1], [$offset => true] + $flatResults, $flatFailures,
+            $context->workflowId, $context->runId, $operationIdentities);
+    }
+
+    /**
+     * The result of a select() whose member at $winnerIndex was already decided when it began. No other one started.
      *
      * @internal
      */
-    public function decidedResult(int $winnerIndex, bool $value, WorkflowContext $context): SelectionResult
+    public function decidedResult(int $winnerIndex, mixed $value, WorkflowContext $context): SelectionResult
     {
         $handles = [];
         foreach ($this->operations as $index => $operation) {
             $key = $this->keys[$index];
-            $identity = $operation instanceof DeferredWorkflowOperation
-                ? ($operation->command->attributes['condition_wait_occurrence_id'] ?? null) : null;
             $handles[$key] = new DurableOperationHandle(
                 $key,
                 $index,
                 self::operationKind($operation),
-                is_string($identity) ? $identity : "not-started:{$index}",
+                "not-started:{$index}",
                 0,
                 $operation instanceof self ? $operation->leafCount() : 1,
                 '',
@@ -481,7 +532,7 @@ class ParallelWorkflowCommand
                 $context->workflowId,
                 $context->runId,
                 new UnstartedOperation($index === $winnerIndex
-                    ? static fn (): bool => $value
+                    ? static fn (): mixed => $value
                     : static fn (): mixed => $context->startAfterSelection($operation)),
             );
         }

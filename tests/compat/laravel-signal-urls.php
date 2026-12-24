@@ -43,7 +43,6 @@ if ($handler instanceof Handler) {
 }
 
 $server = new class implements Transport {
-    public bool $supported = true;
     public ?TransportException $failure = null;
     private int $posts = 0;
     /** @var array<string, array{string, list<mixed>}> */
@@ -51,9 +50,6 @@ $server = new class implements Transport {
 
     public function send(string $method, string $uri, array $headers, ?array $body = null): array
     {
-        if ($method === 'GET' && str_ends_with($uri, '/cluster/info')) {
-            return ['capabilities' => ['command_request_keys' => $this->supported]];
-        }
         if ($method !== 'POST' || $body === null) {
             throw new RuntimeException('Unexpected runtime request in signed signal test.');
         }
@@ -115,7 +111,7 @@ function assertSignedSignalResponse(Response $response, int $status): void
 $arguments = [['amount' => 1.0], 'note <plain>'];
 $url = DurableWorkflow::signalUrl('invoice 1', 'closed-run', 'approve', $arguments, new DateInterval('PT5M'));
 if (!DurableWorkflow::signalUrlsSupported()) {
-    throw new RuntimeException('The installed Laravel client did not discover signal URL support.');
+    throw new RuntimeException('The installed Laravel client does not support signal URLs.');
 }
 $page = signedSignalRequest($kernel, 'GET', $url);
 assertSignedSignalResponse($page, 200);
@@ -154,12 +150,6 @@ $expired = DurableWorkflow::signalUrl('invoice 1', 'closed-run', 'approve', $arg
 assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $expired), 403);
 assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $url, str_repeat('x', 1025)), 413);
 
-$server->supported = false;
-assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $url), 501);
-if ($server->postCount() !== 0) {
-    throw new RuntimeException('The installed route sent a signal to a Server without command request keys.');
-}
-$server->supported = true;
 assertSignedSignalResponse(signedSignalRequest($kernel, 'POST', $url), 202);
 $bodyOverride = json_encode([
     'workflow_id' => 'another invoice',
@@ -177,7 +167,6 @@ if (!str_ends_with($requestPath, '/workflows/invoice%201/runs/closed-run/signal/
 }
 
 $expectedWarnings = [
-    501 => 'command_request_keys_unavailable',
     409 => 'request_id_conflict',
     410 => 'http_404',
     502 => 'transport_failure',

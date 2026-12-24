@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -14,7 +15,7 @@ use PHPUnit\Framework\TestCase;
 final class CancellationScopeReplayAdmissionTest extends TestCase
 {
     #[DataProvider('unsupportedScopeHistory')]
-    public function test_unqualified_worker_refuses_scoped_history_before_entering_workflow_code(array $event): void
+    public function test_a_malformed_scope_history_stops_the_replay_before_workflow_code(array $event): void
     {
         $entered = false;
         try {
@@ -23,10 +24,9 @@ final class CancellationScopeReplayAdmissionTest extends TestCase
 
                 return 'must not run';
             }, [$event], [], 'php-workers');
-            self::fail('An unqualified worker must not skip a scope boundary or silently execute scoped work as root.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());
-            self::assertStringContainsString('PHP worker', $error->getMessage());
+            self::fail('A scope without its opening must not be skipped, and its work must not run as root work.');
+        } catch (NonDeterministicWorkflow|WorkflowClaimAborted $error) {
+            self::assertStringContainsString('scope', strtolower($error->getMessage()));
             self::assertFalse($entered);
         }
     }
@@ -34,7 +34,7 @@ final class CancellationScopeReplayAdmissionTest extends TestCase
     public static function unsupportedScopeHistory(): array
     {
         $cases = [];
-        foreach (['CancellationScopeOpened', 'CancellationScopeRequested', 'CancellationScopeDeliveryPrepared', 'CancellationScopeDelivered', 'CancellationScopeRequestConflicted'] as $kind) {
+        foreach (['CancellationScopeOpened', 'CancellationScopeRequested', 'CancellationScopeDeliveryPrepared', 'CancellationScopeDelivered'] as $kind) {
             $cases[$kind] = [['event_type' => $kind, 'payload' => ['scope_id' => 'canonical-scope']]];
         }
         foreach (['ActivityScheduled', 'TimerScheduled', 'ChildWorkflowScheduled', 'ActivityStarted'] as $kind) {

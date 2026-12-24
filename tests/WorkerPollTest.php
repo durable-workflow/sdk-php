@@ -24,7 +24,7 @@ final class WorkerPollTest extends TestCase
     {
         foreach (['uncaught', 'translated', 'handled', 'timed_out'] as $outcome) {
             $commands = null;
-            $transport = new FakeTransport(handler: static function (
+            $transport = FakeTransport::forWorker(handler: static function (
                 string $method,
                 string $uri,
                 array $headers,
@@ -117,10 +117,10 @@ final class WorkerPollTest extends TestCase
         }
     }
 
-    public function testMemoUpdateRequiresAndUsesAdvertisedRuntimeCapability(): void
+    public function testAWorkerSendsAMemoUpdate(): void
     {
         $commands = null;
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -184,78 +184,12 @@ final class WorkerPollTest extends TestCase
         self::assertSame(['codec', 'blob'], array_keys($commands[0]['entries'] ?? []));
     }
 
-    public function testMemoUpdateFailsTaskBeforeCompletionWhenRuntimeCapabilityIsAbsent(): void
-    {
-        $completed = false;
-        $failureMessage = null;
-        $transport = new FakeTransport(handler: static function (
-            string $method,
-            string $uri,
-            array $headers,
-            ?array $body,
-        ) use (&$completed, &$failureMessage): array {
-            if (str_ends_with($uri, '/api/worker/workflow-tasks/poll')) {
-                return [
-                    'server_capabilities' => ['workflow_memo_updates' => ['supported' => false]],
-                    'poll_status' => 'leased',
-                    'task' => [
-                        'task_id' => 'memo-task-unsupported',
-                        'workflow_task_attempt' => 1,
-                        'lease_owner' => 'worker-1',
-                        'workflow_id' => 'memo-workflow-unsupported',
-                        'run_id' => 'memo-run-unsupported',
-                        'workflow_type' => 'memo.workflow',
-                        'payload_codec' => 'avro',
-                        'history_events' => [],
-                    ],
-                ];
-            }
-            if (str_ends_with($uri, '/api/worker/workflow-tasks/memo-task-unsupported/heartbeat')) {
-                return [
-                    'task_id' => 'memo-task-unsupported',
-                    'workflow_task_attempt' => 1,
-                    'lease_owner' => 'worker-1',
-                    'renewed' => true,
-                ];
-            }
-            if (str_ends_with($uri, '/api/worker/workflow-tasks/memo-task-unsupported/complete')) {
-                $completed = true;
-
-                return ['completed' => true];
-            }
-            if (str_ends_with($uri, '/api/worker/workflow-tasks/memo-task-unsupported/fail')) {
-                $failureMessage = $body['failure']['message'] ?? null;
-
-                return ['recorded' => true];
-            }
-            if (str_ends_with($uri, '/api/worker/activity-tasks/poll')) {
-                return ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
-            }
-
-            self::fail("Unexpected worker request: {$method} {$uri}");
-        });
-        $worker = new Worker(
-            new Client('https://server.example', transport: $transport),
-            'memo-workers',
-            workerId: 'worker-1',
-        );
-        $worker->registerWorkflow('memo.workflow', static function (WorkflowContext $context): string {
-            $context->upsertMemo(['stage' => 'processing']);
-
-            return 'done';
-        });
-
-        self::assertTrue($worker->tick(0));
-        self::assertFalse($completed);
-        self::assertStringContainsString('workflow_memo_updates_unavailable', (string) $failureMessage);
-    }
-
     public function testSagaCompensationFailureReachesFrameworkLoggerAndEventDiagnostics(): void
     {
         $codec = new AvroPayloadCodec();
         $commands = null;
         $diagnostics = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -380,7 +314,7 @@ final class WorkerPollTest extends TestCase
     {
         $commands = null;
         $diagnostics = [];
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -456,7 +390,7 @@ final class WorkerPollTest extends TestCase
 
     public function testRunAdvertisesHandlerDerivedContractsForEveryWorkflow(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
@@ -598,7 +532,7 @@ final class WorkerPollTest extends TestCase
     public function testDuplicateSignalDeclarationsFailLocally(): void
     {
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'queue',
         );
         $worker->declareSignal('orders.process', 'approve');
@@ -612,7 +546,7 @@ final class WorkerPollTest extends TestCase
     public function testRuntimeMessageStreamTransportCannotBeDeclaredAsAUserSignal(): void
     {
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'queue',
         );
 
@@ -629,7 +563,7 @@ final class WorkerPollTest extends TestCase
         string $expectedKind,
     ): void {
         $worker = new Worker(
-            new Client('https://server.example', transport: new FakeTransport()),
+            new Client('https://server.example', transport: FakeTransport::forWorker()),
             'queue',
         );
 
@@ -651,9 +585,9 @@ final class WorkerPollTest extends TestCase
     public function testRegisteredUpdateHandlerCompletesAWorkerUpdateTask(): void
     {
         $completedCommand = null;
-        $codecClient = new Client('https://server.example', transport: new FakeTransport());
+        $codecClient = new Client('https://server.example', transport: FakeTransport::forWorker());
         $arguments = $codecClient->payloadCodec()->envelope([41]);
-        $transport = new FakeTransport(handler: static function (
+        $transport = FakeTransport::forWorker(handler: static function (
             string $method,
             string $uri,
             array $headers,
@@ -674,9 +608,8 @@ final class WorkerPollTest extends TestCase
                         'run_id' => 'run-1',
                         'workflow_type' => 'counter',
                         'payload_codec' => 'avro',
-                        'workflow_update_id' => 'update-1',
                         'history_events' => [[
-                            'event_type' => 'UpdateAccepted',
+                            'event_type' => 'UpdateApplied',
                             'payload' => [
                                 'update_id' => 'update-1',
                                 'update_name' => 'increment',
@@ -756,7 +689,7 @@ final class WorkerPollTest extends TestCase
     #[DataProvider('stalePollResponses')]
     public function testStalePollStopsEveryTaskKind(array $responses, int $expectedRequestCount): void
     {
-        $transport = new FakeTransport($responses);
+        $transport = FakeTransport::forWorker($responses);
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'queue',
@@ -793,7 +726,7 @@ final class WorkerPollTest extends TestCase
             'reason' => 'worker_draining',
             'worker_status' => 'draining',
         ];
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             TransportException::fromResponse(409, $response, json_encode($response, JSON_THROW_ON_ERROR)),
         ]);
         $worker = new Worker(
@@ -808,7 +741,7 @@ final class WorkerPollTest extends TestCase
 
     public function testOrdinaryEmptyPollsRemainIdle(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['task' => null, 'poll_status' => 'timeout'],
             ['task' => null, 'poll_status' => 'empty'],
             ['task' => null, 'poll_status' => 'workflow_task_pending'],
@@ -836,7 +769,7 @@ final class WorkerPollTest extends TestCase
         $workDelivered = false;
         $workCompleted = false;
 
-        $transport = new FakeTransport(handler: function (
+        $transport = FakeTransport::forWorker(handler: function (
             string $method,
             string $uri,
             array $headers,
@@ -939,7 +872,7 @@ final class WorkerPollTest extends TestCase
 
     public function testManagedLongPollLeavesTimeToHeartbeatBeforeTheNegotiatedCadence(): void
     {
-        $transport = new FakeTransport([
+        $transport = FakeTransport::forWorker([
             ['registered' => true, 'heartbeat_interval_seconds' => 10],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
@@ -962,7 +895,7 @@ final class WorkerPollTest extends TestCase
     {
         $now = 0.0;
         $heartbeatTimes = [];
-        $transport = new FakeTransport(handler: function (
+        $transport = FakeTransport::forWorker(handler: function (
             string $method,
             string $uri,
             array $headers,
@@ -1023,7 +956,7 @@ final class WorkerPollTest extends TestCase
 
     public function testStoppedPollResponseStopsTheWorker(): void
     {
-        $transport = new FakeTransport([[
+        $transport = FakeTransport::forWorker([[
             'task' => null,
             'poll_status' => 'stopped',
             'reason' => 'worker_stopped',

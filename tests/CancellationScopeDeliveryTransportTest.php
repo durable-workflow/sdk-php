@@ -51,30 +51,12 @@ final class CancellationScopeDeliveryTransportTest extends TestCase
     }
 
     #[DataProvider('phases')]
-    public function test_original_budget_and_bounded_worker_transport_are_required(string $phase): void
-    {
-        $transport = self::transport();
-        foreach ([false, true] as $bounded) {
-            $client = self::client($transport);
-            if ($bounded) { $client = $client->withBoundedWorkerRequests(); }
-            try {
-                $client->cancellationScopeOperation('task', 'owner', 1, $phase, self::boundary(),
-                    $bounded ? null : new RequestBudget(5));
-                self::fail('Scope delivery cannot allocate fresh or unbounded authority.');
-            } catch (LogicException) {
-                self::assertSame([], $transport->requests);
-            }
-        }
-    }
-
-    #[DataProvider('phases')]
-    public function test_previous_protocol_refuses_the_new_controls_without_io(string $phase): void
+    public function test_an_original_budget_is_required(string $phase): void
     {
         $transport = self::transport();
         try {
-            (new Client('https://server.example', transport: $transport, workerProtocolVersion: '1.19'))->withBoundedWorkerRequests()
-                ->cancellationScopeOperation('task', 'owner', 1, $phase, self::boundary(), new RequestBudget(5));
-            self::fail('Protocol 1.19 must refuse scope delivery.');
+            self::client($transport)->cancellationScopeOperation('task', 'owner', 1, $phase, self::boundary());
+            self::fail('Scope delivery cannot allocate fresh authority.');
         } catch (LogicException) {
             self::assertSame([], $transport->requests);
         }
@@ -141,7 +123,7 @@ final class CancellationScopeDeliveryTransportTest extends TestCase
     private static function client(BoundedTransport $transport): Client
     {
         return new Client('https://server.example', transport: $transport, namespace: 'tenant',
-            controlToken: 'control', workerToken: 'worker', workerProtocolVersion: '1.20');
+            controlToken: 'control', workerToken: 'worker');
     }
 
     private static function transport(bool $loseReply = false): CancellationScopeDeliveryTransportProbe

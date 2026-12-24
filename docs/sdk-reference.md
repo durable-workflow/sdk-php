@@ -27,8 +27,7 @@ runnable path.
 ## Protect payloads with application-held keys
 
 Supply a `PayloadProtection` configuration to each PHP client and Worker that
-handles protected payloads. Use a compatible Native Server and PHP with
-`ext-sodium`. The SDK encrypts Avro values before sending them to the Server or
+handles protected payloads. PHP needs `ext-sodium`. The SDK encrypts Avro values before sending them to the Server or
 an external payload store and authenticates them using the namespace and the
 logical payload boundary. Clients and workers receive keys from the
 application's secret store. Each key is 32 raw bytes.
@@ -96,18 +95,17 @@ $client = new Client('http://server:8080', token: 'operator-token', avroJson: tr
 The client sends Avro JSON only where the Server switch for that route is on,
 which `GET /api/cluster/info` advertises under `capabilities`. The client reads
 discovery with the request's own credential at most once a minute, and
-`clusterInfo()` or `workerClusterInfo()` refreshes it. The last column is the
-first Native release with that switch:
+`clusterInfo()` or `workerClusterInfo()` refreshes it:
 
-| Route and member | Discovery member | Native Server |
-| --- | --- | --- |
-| `signalWorkflow()` without a run: `input` | `avro_json_signal_input_v1` | 3.53.0 |
-| `signalWorkflow()` with a run: `input` | `avro_json_selected_run_signal_input_v1` | 3.54.0 |
-| `signalWithStart()`: `signal_input` only | `avro_json_signal_with_start_input_v1` | 3.54.0 |
-| `updateWorkflow()` and `updateWorkflowReceipt()`: `input` | `avro_json_update_input_v1` | 3.56.0 |
-| `appendMessageStream()`: `input` | `avro_json_message_stream_input_v1` | 3.56.0 |
-| Activity complete, fail and heartbeat: `result`, `failure.details`, a binary heartbeat `details` envelope | `avro_json_activity_worker_input_v1` | 3.55.0 |
-| Workflow-task completion and checkpoint commands, activity-continuation commands, query-task `result_envelope` | `avro_json_workflow_worker_input_v1` | 3.55.0 |
+| Route and member | Discovery member |
+| --- | --- |
+| `signalWorkflow()` without a run: `input` | `avro_json_signal_input_v1` |
+| `signalWorkflow()` with a run: `input` | `avro_json_selected_run_signal_input_v1` |
+| `signalWithStart()`: `signal_input` only | `avro_json_signal_with_start_input_v1` |
+| `updateWorkflow()` and `updateWorkflowReceipt()`: `input` | `avro_json_update_input_v1` |
+| `appendMessageStream()`: `input` | `avro_json_message_stream_input_v1` |
+| Activity complete, fail and heartbeat: `result`, `failure.details`, a binary heartbeat `details` envelope | `avro_json_activity_worker_input_v1` |
+| Workflow-task completion and checkpoint commands, activity-continuation commands, query-task `result_envelope` | `avro_json_workflow_worker_input_v1` |
 
 Everything else stays binary Avro: start input (including the start `input`
 of `signalWithStart()`), query arguments, schedules, run-scoped stream items
@@ -122,10 +120,7 @@ JSON. Signals and updates always carry a `request_id`, and stream appends a
 Three admitted members stay binary on purpose: the `result` of
 `record_side_effect` and `record_local_activity` commands, and the activity
 result of an activity continuation. Workflow code has already read those values
-in the order PHP built them. Native 3.53.0 to 3.56.0 store an Avro JSON payload
-with its map entries in UTF-8 key order, and the ingress discovery members do
-not say whether the answering Server still does, so binary is the form whose
-stored order is known on every Server.
+in the order PHP built them.
 
 Discovery describes the instance that answered. If another instance refuses
 the codec during a rolling deploy or rollback (`422 unsupported_payload_codec`,
@@ -134,21 +129,9 @@ as binary, under the same key or lease. The refusal wrote nothing, so the
 resend is the first write. That route then stays binary until discovery is
 read again. Every other refusal is raised as before.
 
-Since 3.56.0 a workflow worker on an opted-in client also asks for Avro JSON
-workflow-task responses (`DW_AVRO_JSON_WORKFLOW_TASK_RESPONSES_ENABLED`), but
-only under `avro_json_workflow_task_responses_v2`. It lists that flag at
-registration only when discovery advertises the descriptor
-`{"supported": true, "version": 2}` under `worker_protocol.server_capabilities`
-(Native 3.57.0 and later), and keeps the registration's `registration_token`
-only when the registration reply advertises the same descriptor. It sends the
-token on its polls, history pages and completions, and the Server answers with
-Avro JSON payloads. The worker never lists
-`avro_json_workflow_task_responses_v1`, and removes it from a capability list
-passed to `registerWorker()`. A Server that advertises only v1 is Native 3.56.0
-or older, whose Avro JSON input stored maps sorted, so its workers keep
-receiving binary, as with 3.55.1. Version 2 is the Server's promise that every
-map arrives in its stored order
-([server#1794](https://github.com/durable-workflow/server/issues/1794)).
+A workflow worker on an opted-in client also asks for Avro JSON workflow-task
+responses if the Server's switch `DW_AVRO_JSON_WORKFLOW_TASK_RESPONSES_ENABLED`
+is on. Every map arrives in its stored order.
 
 The client turns every Avro JSON payload in an answer back into binary before
 any SDK code reads it, writing each map's entries in the order its members
@@ -158,28 +141,15 @@ the same map order a binary worker sees for the same history. A run can move
 between an opted-in worker and a binary worker, in a mixed fleet or on
 rollback, and replay sees one order.
 
-Since 3.57.0 an activity worker on an opted-in client also asks for Avro JSON
-activity arguments (`DW_AVRO_JSON_ACTIVITY_ARGUMENTS_ENABLED`), only under
-`avro_json_activity_arguments_v2`, and only together with
-[provisional activity delivery](#provisional-activity-delivery), whose
-deliveries are the only ones that carry them. It lists the flag when discovery
-advertises the v2 descriptor `{"supported": true, "version": 2}` and
-`activity_delivery_release_v1` (Native 3.57.0 and later). It sends the
-registration token on its activity polls only when the registration reply
-advertises both. The worker never lists `avro_json_activity_arguments_v1`, for
-the reason it never lists the v1 responses flag. Arguments still arrive as
-binary from a Server with the switch off, on rollback, or past a projection
-bound, and the activity sees the same values either way, maps in their stored
-order.
+An activity worker on an opted-in client also asks for Avro JSON activity
+arguments (`DW_AVRO_JSON_ACTIVITY_ARGUMENTS_ENABLED`), together with
+[provisional activity delivery](#provisional-activity-delivery). Arguments
+still arrive as binary from a Server with the switch off or past a projection
+bound, and the activity sees the same values either way.
 
 Map order: the client writes Avro JSON members in the order of the PHP array,
-and reads Avro JSON members back in the order they arrive, at every depth. A
-Server from Native 3.57.0 on stores an Avro JSON payload in its member order, so
-a signal, update or activity result sent as Avro JSON reads back in the order it
-was written, exactly as if it had been sent in binary. Native 3.53.0 to 3.56.0
-stored Avro JSON input with its maps in UTF-8 key order, and payloads they
-stored keep those bytes. Replay compares signal and service-operation arguments
-without regard to map order, so either kind of history replays.
+and reads them back in the order they arrive, at every depth. The Server stores
+them in that order too.
 
 Strict JSON-only mode is not exposed. The SDK always ships a binary codec, so
 SDK workers use the negotiated mode with binary fallback. See
@@ -204,21 +174,18 @@ values larger than 4096 bytes before sending them.
 
 ## Pause activity dispatch on a task queue
 
-With an operator credential and a Server that advertises
-`task_queue_activity_dispatch_pause` (native 3.8.0 and later), you can pause
-activity dispatch on one task queue of the client's namespace and resume it:
+With an operator credential, you can pause activity dispatch on one task queue
+of the client's namespace and resume it:
 
 ```php
-if ($client->clusterInfo()->supportsTaskQueueActivityDispatchPause()) {
-    $paused = $client->pauseTaskQueueActivityDispatch('payments', 'payments vendor outage');
-    // $paused['outcome'] is 'paused', or 'already_paused' with the original pause.
+$paused = $client->pauseTaskQueueActivityDispatch('payments', 'payments vendor outage');
+// $paused['outcome'] is 'paused', or 'already_paused' with the original pause.
 
-    $state = $client->describeTaskQueueActivityDispatch('payments');
-    // $state['activity_dispatch']['state'] is 'paused' or 'active'.
+$state = $client->describeTaskQueueActivityDispatch('payments');
+// $state['activity_dispatch']['state'] is 'paused' or 'active'.
 
-    $resumed = $client->resumeTaskQueueActivityDispatch('payments');
-    // $resumed['outcome'] is 'resumed', or 'not_paused' when nothing changed.
-}
+$resumed = $client->resumeTaskQueueActivityDispatch('payments');
+// $resumed['outcome'] is 'resumed', or 'not_paused' when nothing changed.
 ```
 
 Each call returns the Server's answer: `namespace`, `task_queue`,
@@ -234,11 +201,7 @@ Pause and resume are sent once and never retried, so a lost answer never
 repeats a pause. Read the state with `describeTaskQueueActivityDispatch()`
 instead. A worker credential, or a tenant credential for another namespace,
 gets a `ServerException` with status 403. An invalid reason or queue name gets
-status 422 with Laravel validation `errors` in `details`. A Server without the
-routes (published PHP Server 2.x, older native) answers 404, which the SDK raises
-as `DurableWorkflow\Exception\ServerCapabilityUnavailable`: a
-`ServerException` with status 501, reason `backend_capability_unavailable` and
-`capability` `task_queue_activity_dispatch_pause`. Nothing was changed.
+status 422 with `errors` in `details`.
 
 ## Bounded workflow observations
 
@@ -272,11 +235,8 @@ composer init --name=acme/durable-php-quickstart --no-interaction
 composer require durable-workflow/sdk
 ```
 
-The package declares its supported Server baseline in Composer metadata. In its `composer.json`,
-`supported-server-release-baselines` under `extra.durable-workflow` maps each Server major to the
-first release that this SDK supports. A tool that reads the map should refuse it when a major is
-missing or a floor's major differs from its key. `supported-server-versions` holds the 2.x floor
-for tools that don't know the map.
+The package's `composer.json` names the first Server that it works with: `minimum-server-version` under
+`extra.durable-workflow`. A worker checks it when it starts.
 
 Contributors testing the current source branch can install it directly:
 
@@ -518,7 +478,7 @@ preserves received ID spelling and never manufactures an execution ID from a
 task, attempt or session ID. Prepared local callbacks expose the validated
 Server execution ID; inline local/Server-free callbacks without one report
 null. Session callbacks use the actual claim field when present. The same
-accessor is used in ordinary and cooperative remote execution.
+accessor is used with and without `activityProcesses`.
 
 ## Report activity failure causes
 
@@ -537,9 +497,8 @@ throw new ActivityFailure('ledger.limit_exceeded', 'The ledger limit was exceede
         new FailureCause('ledger.connection_reset', 'Connection reset.')));
 ```
 
-The Worker sends the causes only when the Server advertises
-`activity_failure_cause_chain` version 1 (Native with
-`DW_ACTIVITY_FAILURE_CAUSES_ENABLED=true`). Causes are descriptive: the
+The Worker sends the causes if `DW_ACTIVITY_FAILURE_CAUSES_ENABLED=true` is set
+on the Server. Causes are descriptive: the
 top-level type, flag and retry policy alone decide retries. Under payload
 protection the Worker sends no causes. PHP class names, stack traces and
 source locations are never sent.
@@ -597,14 +556,14 @@ $worker->registerActivity('batch.import', function (ActivityContext $context, ar
 `lastHeartbeatCheckpoint()` returns an `ActivityHeartbeatCheckpoint`, or null
 when the supported claim has no checkpoint, such as a first attempt or a retry
 whose earlier attempts recorded none. It throws
-`ActivityHeartbeatResumeUnavailable` when the Server or claim does not carry
-the contract, and for local activities and Server-free tests. Unavailable is
+`ActivityHeartbeatResumeUnavailable` when the claim carries no such
+information, for local activities and in tests without a Server. Unavailable is
 never reported as an empty checkpoint.
 
 The checkpoint's `details()` returns a fresh copy of the acknowledged
 details. `acknowledgedAt` is the original RFC 3339 acknowledgement time and
 `acknowledgedAtTime()` is the same instant in UTC with microsecond precision.
-`contractVersion` and `heartbeatResumeVersion()` name the negotiated protocol
+`contractVersion` and `heartbeatResumeVersion()` name the protocol
 version. Version 1 has no per-checkpoint write sequence.
 
 The received checkpoint does not change while the attempt runs. A heartbeat
@@ -655,9 +614,7 @@ to choose it, or the SDK generates one per call. The receipt and any
 lost a response can retry with the same key. The SDK never resends a signal or
 update by itself.
 
-On a Server that advertises `command_request_keys` (native 3.9.0 and later,
-`$client->clusterInfo()->supportsCommandRequestKeys()`), the key is a durable
-command key on the workflow instance:
+The key is a durable command key on the workflow instance:
 
 - A retry with the same name, arguments and run target returns the original
   receipt and writes nothing. A signal receipt then carries `retained: true`
@@ -692,11 +649,6 @@ try {
 }
 ```
 
-Older Servers (PHP Server 2.x and native up to 3.8) don't compare input under a
-key: a repeated signal key records a second signal, and an update retried with
-changed arguments returns the original receipt. Keep business-event handling
-idempotent there.
-
 ### Updates that are still running
 
 `$handle->update()` and `Client::updateWorkflow()` wait for the update to
@@ -720,13 +672,11 @@ try {
 `waitFor: 'accepted'` returns the acceptance receipt as before.
 `updateWorkflowReceipt()` always returns the raw receipt.
 
-On a Server that advertises `update_outcome_reads` (native 3.6.0 and later),
 `Client::updateOutcome($workflowId, $pending->updateId)` reads the same
 update's outcome by its id instead, without submitting it again. It waits for
 completion by default and returns the decoded result, throws
 `UpdateStillPending` while the update is still running, and throws
-`UpdateFailed` for a failed update or `update_not_found`. On a Server without
-the capability it throws a `LogicException` rather than resubmitting.
+`UpdateFailed` for a failed update or `update_not_found`.
 `updateOutcomeReceipt()` returns the raw receipt.
 
 A pending outcome read preserves the stable `updateId` and points callers to
@@ -814,10 +764,9 @@ type, visibility-query, page-size, and continuation-token filtering. Pass a
 non-null `nextPageToken` back unchanged with the same namespace and filters to
 read the next page. See the protocol guide for the paging and error contract.
 
-`listWorkers()` reads one page of worker registrations. Native Server 3.13.0
-and later return at most 100 registrations per page in worker id order with a
-`next_page_token`; older Servers return every registration in one response
-without a token. `listAllWorkers()` follows the tokens with the same filters
+`listWorkers()` reads one page of worker registrations. The Server
+returns at most 100 registrations per page in worker id order with a
+`next_page_token`. `listAllWorkers()` follows the tokens with the same filters
 for at most `Client::LIST_ALL_WORKERS_MAX_PAGES` (50) requests by default and
 returns the last page with `workers` holding every registration read.
 `next_page_token` is null when the list is complete and is the unread token
@@ -1015,10 +964,7 @@ validator takes a `QueryContext` followed by the update's arguments. Use
 `registerUpdateValidator($workflowType, $updateName, $callable)` with the
 low-level API, after `registerUpdate()` for the same name.
 
-The worker registers the update in its `update_validators` contract and
-advertises `update_validation_tasks`. Registration is refused with
-`update_validation_tasks_unavailable` when the Server does not advertise
-synchronous update validation. The worker then polls workflow and update
+The worker registers the update in its `update_validators` contract. It then polls workflow and update
 validation tasks together. For each validation task, it runs only the
 validator against the run's committed history:
 
@@ -1236,17 +1182,6 @@ records the outcome, and the call returns an `ExternalSignalResult` whose
 with a `reason`. A failed outcome is a returned value, not an exception. Replay
 returns the recorded result without sending the signal again, and a changed
 target, run, name or arguments fails replay with `external_signal_mismatch`.
-The worker refuses the command with `signal_external_workflow_unavailable`
-before submitting it when the runtime does not advertise
-`signal_external_workflow`; native Server 3.15.0 and later advertise it.
-`Client::signalWithStart()` likewise needs native Server 3.15.0 or later,
-which advertises `signal_with_start`, and throws `ServerCapabilityUnavailable`
-before sending anything on an older Server.
-
-The PHP SDK does not expose update-validator authoring. Worker registration
-therefore declares an empty `update_validators` list for every workflow type;
-capability discovery and Server admission must not infer validator parity from
-the presence of ordinary update handlers.
 
 The callable registration methods remain the intentional low-level escape
 hatch. For example, replay-consumed signals can be declared directly:
@@ -1269,18 +1204,19 @@ the Server retries that attempt as `worker_deregistered` under the activity's
 retry policy. The
 managed worker also returns when any task poll reports a server stop or drain
 (`draining` or `stopped`); empty and timeout polls remain idle. If the Server
-reports `stale_worker_registration`, for example after a host pause or network
+reports `stale_worker_registration` or `worker_registration_superseded`, for example after a host pause or network
 partition longer than the registration-freshness window, `run()` drops the
 fenced claims, registers again and keeps polling. It does the same after
 `worker_not_registered`: the Server has no record of the worker, for example
 because it started with an empty database. It logs `worker.reregistered`
 with short fingerprints of the old and new incarnation and increments the
 `durable_workflow_worker_reregistrations` counter. Construct the worker with
-`stopOnStaleRegistration: true` to stop after `stale_worker_registration`
-instead. Registration also negotiates the worker heartbeat cadence.
+`stopOnStaleRegistration: true` to stop after these two answers instead. If
+another process has registered the same worker ID, the worker always stops, with
+an error that names the ID. The Server's answer to the registration sets the worker's heartbeat cadence.
 Managed long polls are bounded by that cadence and heartbeat checks run between
 workflow, activity, and query polls, so an idle polling cycle cannot silently
-consume the server's registration freshness window. Invalid advertised cadence
+consume the server's registration freshness window. Invalid cadence
 values leave the worker's configured safe fallback in effect.
 
 Low-level worker integrations can call `pollWorkflowTaskResponse()`,
@@ -1319,8 +1255,8 @@ already have recorded. A repeated activity completion is answered by its
 committed receipt. A repeated failure report or query answer that the Server
 refuses with a 409 for the same task is settled: the Server already owns the
 outcome, and the worker logs `worker.outcome_already_settled`. Handlers never
-run again because of an outage. With `enableCooperativeCancellation`, a
-supervised activity's `heartbeat()` is repeated the same way, and its reply
+run again because of an outage. With `activityProcesses: true`, an
+activity's `heartbeat()` is repeated the same way, and its reply
 must still match the original task, attempt and lease and allow the activity to
 continue.
 
@@ -1339,8 +1275,8 @@ leaves it to its lease when the Server refuses the failure too, and polls
 again. A refused workflow completion is reported with the reason
 `workflow_task_refused`, so the Server retries the task with a growing delay.
 When a refusal says that the Server already offers the task again
-(`recorded: false` with `task_status: ready`, as `update_queued_behind_wake`
-does), the worker drops the task without a failure. `worker.handler_failed`,
+(`recorded: false` with `task_status: ready`), the worker drops the task without
+a failure. `worker.handler_failed`,
 `worker.task_unfinished` and `worker.task_abandoned` name the workflow ID, run
 ID, task and error. `tick()` throws these errors to its caller.
 
@@ -1368,33 +1304,17 @@ that advances with consumed history. Every replay of the same history returns
 the same values, so workflow code can use it for deadlines and elapsed time.
 
 - **At workflow entry**, before any durable step, it returns the run's start
-  from the workflow task's `replay_clock` carrier (`WorkerReplayClock` v1, sent
-  by Server 3.6.0 and later). A redrive successor whose history proves the
+  from the workflow task's `replay_clock` carrier (`WorkerReplayClock` v1). A redrive successor whose history proves the
   original start uses that start.
 - **After a supported durable step** (an activity, a plain timer, a child
   workflow or a validated all-group of those) it returns that step's recorded
   time. After `select()`, it returns the recorded time of the validated
   selection decision.
-- **After `waitCondition()`** returns `true`, it keeps the value it had before
-  the wait. This holds when the predicate is already true, when a signal or
-  update satisfies it, and on every replay. If the clock was unavailable before
-  the wait, it stays unavailable. The Server records the satisfied time only
-  when the next workflow task completes, so the first execution cannot read
-  it, and replay never uses it.
-- **With the condition-wait resolution clock** (a Server that offers
-  `condition_wait_resolution_clock`, durable-workflow/.github#525), a new root
-  wait records the `task_start_v1` policy. The task that first runs past that
-  wait confirms it, and the clock returns the instant the Server bound to that
-  wait for the task, or keeps its value when none is bound. An ordered-input wait resolved by an update returns
-  that task's instant too. Replay reads the same instant from the
-  `ConditionWaitSatisfied` event. An event without that instant keeps the
-  previous value; an invalid one makes the clock unavailable.
-- **After a condition wait times out**, it returns the recorded time of the
-  wait's fired timeout timer. That timer fires before the workflow task that
-  resumes the workflow, so the first execution and every replay read the same
-  instant. An ordered-input wait, a zero timeout and a timeout whose recorded
-  `ConditionWaitTimedOut` time differs from the timer keep the value from
-  before the wait.
+- **After `waitCondition()`** returns `true`, it is the time when the workflow
+  task began that found the condition true. The Server records it as
+  `resolved_at`, so every replay reads the same instant.
+- **After a condition's time limit**, it is the recorded time at which the limit
+  ended the wait.
 - **Repeated reads** between two durable steps return the same value.
 
 A deadline loop around a durable timer therefore terminates, and the difference
@@ -1417,8 +1337,7 @@ Where the SDK cannot prove a time, `replayNow()` throws
 any other value. An unhandled `ReplayClockUnavailable` fails the workflow. The
 clock is unavailable:
 
-- at entry when the task carries no valid `replay_clock` (Servers older than
-  3.6.0, or a run whose start the Server cannot prove);
+- at entry when the Server cannot prove the run's start;
 - after inline and local operations: `sideEffect()`, version markers
   (`getVersion()`), local activities, memo or search-attribute upserts and any
   other command that is not a supported durable step (for example the
@@ -1427,8 +1346,6 @@ clock is unavailable:
 - inside `waitCondition()` predicates and `parallel()`/`all()` builder
   closures;
 - after other group modes and when the selection decision has no valid recorded time;
-- after a condition timeout whose timeout timer is missing, duplicated or
-  does not match the wait;
 - inside query, update and update-validator handlers;
 - once cancellation is requested, and inside a cancellation scope.
 
@@ -1439,26 +1356,9 @@ what its workflow task computed.
 Do not use timestamps to order emitted events. Order them by stream offset,
 outbox sequence or a workflow-local counter.
 
-**Upgrading:** earlier releases reported `replayNow()` as unavailable at
-entry. A running workflow whose code branches on that, for example by
-catching `ReplayClockUnavailable` at entry and taking another path, takes the
-other branch when it replays on the new SDK. The same happens during a rolling
-deploy that mixes SDK versions, or when the Server is upgraded to 3.6.0 or
-later. Version such code or drain those runs before you upgrade.
-
-Before SDK 3.37.0, a satisfied condition wait made the clock unavailable on
-the first execution and returned the `ConditionWaitSatisfied` time on replay,
-and a Native Server condition timeout left it unavailable. A run that is in
-flight when you upgrade and reads the clock after a satisfied wait now replays
-the value from before the wait. If that read decided a durable command, guard
-the code with a workflow version marker or drain those runs before you
-upgrade.
-
 ## Completion-carried polls
 
-SDK 3.10.0 can request the next task on a task completion when the runtime
-advertises the matching capability: `workflow_task_completion_activity_poll`,
-`activity_completion_workflow_poll`, or `workflow_task_completion_workflow_poll`.
+The Worker can request the next task when it completes one.
 The Worker reserves a free slot for that task kind. Workflow carriers request
 only workflow tasks; when both carriers are sent, activity dispatch has priority.
 
@@ -1470,12 +1370,12 @@ attempt has an uncertain outcome. It does not mark the queue empty. Lost
 completion acknowledgements retain the original request ID for recovery.
 Grant freshness includes the original completion transit and
 time spent waiting to dispatch. Shutdown finishes a known delivered lease before
-returning. Runtimes without the capability keep the ordinary polling path.
+returning.
 
 ## Workflow task completion size limit
 
 Each command's arguments must fit the Server's per-payload limit
-(`DW_MAX_PAYLOAD_BYTES`, 2 MiB by default). Server 3.6.0 also bounds a whole
+(`DW_MAX_PAYLOAD_BYTES`, 2 MiB by default). The Server also bounds a whole
 workflow-task completion that carries commands at 16 payload limits, 32 MiB by
 default, so a large fan-out of small commands completes. A larger completion is
 refused with 413 `payload_too_large` and `limit_kind:
@@ -1505,7 +1405,7 @@ The Server records a completion in one history transaction, bounded by its
 `history_transaction_size` (events), `history_transaction_bytes` and
 `history_transaction_rows` structural limits. `ActivityScheduled` events repeat
 their arguments, so a fan-out that fits the completion size limit can still
-exceed a lowered `DW_V2_LIMIT_HISTORY_TRANSACTION_BYTES`. Native Server 3.13.0
+exceed a lowered `DW_V2_LIMIT_HISTORY_TRANSACTION_BYTES`. The Server
 defaults that budget to four times the completion size limit, and refuses a
 completion over it with 409 `history_transaction_limit_exceeded`, naming
 `limit_kind`, the measured `current_value` and the `configured_limit`. The
@@ -1587,9 +1487,9 @@ container a class name must have no required constructor arguments.
 
 | Hook | Context | `$next` returns |
 | --- | --- | --- |
-| `executeWorkflowTask($context, $next)` | `workerId`, `taskQueue`, `namespace`, `task`, `taskId`, `workflowType`, `workflowId`, `runId`, `workflowTaskAttempt`, `historyLength`, `replaying` (also `replayState()`), `updateId`, `observabilitySupported` | `WorkflowTaskOutcome` with a copy of the commands |
-| `executeActivity($context, $next)` | `workerId`, `taskQueue`, `namespace`, `task`, `activityType`, `arguments`, `attemptNumber`, `taskId`, `activityAttemptId`, `workflowId`, `runId`, `local`, `activityContext`, `observabilitySupported` | the activity result |
-| `executeQueryTask($context, $next)` | `workerId`, `taskQueue`, `namespace`, `task`, `taskId`, `workflowType`, `queryName`, `workflowId`, `runId`, `arguments`, `queryContext`, `observabilitySupported` | the query result |
+| `executeWorkflowTask($context, $next)` | `workerId`, `taskQueue`, `namespace`, `task`, `taskId`, `workflowType`, `workflowId`, `runId`, `workflowTaskAttempt`, `historyLength`, `replaying` (also `replayState()`), `updateId` | `WorkflowTaskOutcome` with a copy of the commands |
+| `executeActivity($context, $next)` | `workerId`, `taskQueue`, `namespace`, `task`, `activityType`, `arguments`, `attemptNumber`, `taskId`, `activityAttemptId`, `workflowId`, `runId`, `local`, `activityContext` | the activity result |
+| `executeQueryTask($context, $next)` | `workerId`, `taskQueue`, `namespace`, `task`, `taskId`, `workflowType`, `queryName`, `workflowId`, `runId`, `arguments`, `queryContext` | the query result |
 
 Workflow-task interceptors cannot break determinism:
 
@@ -1632,8 +1532,7 @@ Activity and query interceptors may change arguments with
 activity results are recorded once and queries record nothing. Activity
 exceptions pass through every interceptor unless one handles them. Activity
 interceptors wrap remote and local activities (`local` tells them apart). With
-cooperative cancellation, remote, cooperative local and prepared local activity
-callbacks and their interceptors run in the activity's child process, so memory
+`activityProcesses: true`, activities and their interceptors run in the activity's child process, so memory
 changes there do not reach the worker process. When interceptors are
 configured, `enableActivityContinuation` keeps the ordinary activity completion,
 so every workflow task still runs through `executeWorkflowTask`. When tracing is configured, the built-in worker spans stay
@@ -1674,7 +1573,7 @@ attempt, grant deadline and poll transit time. A held or uncertain workflow
 slot prevents another completion-carried workflow poll.
 
 Activity-scheduling, cancellation, retained local failures, telemetry and metrics
-keep their synchronous behavior. Cooperative cancellation mode, injected HTTP
+keep their synchronous behavior. `activityProcesses: true`, injected HTTP
 clients, streamed requests, progress callbacks and an earlier discovery or
 payload request also keep completion I/O synchronous. The transport arm belongs
 to one Fiber and is consumed by its first request; retries cannot suspend it
@@ -1689,14 +1588,10 @@ improvement or default change is claimed.
 
 ## Provisional activity delivery
 
-Since 3.57.0 a `Worker` with activities lists `activity_delivery_release_v1`
-at registration. When the registration reply advertises
-`{"supported": true, "version": 1}` for that worker, namespace and queue, Native
-reserves each ordinary activity poll for the worker instead of starting the
+The Server reserves each activity that it hands to a `Worker` instead of starting the
 attempt, and marks the task `admission_required: true`
 ([contract](https://github.com/durable-workflow/server/blob/main/docs/contracts/activity-delivery-admission.md)).
-Nothing changes otherwise: a Server that does not advertise it, completion-carried
-and offer deliveries, worker sessions and local activities keep the ordinary claim.
+Activities that arrive with a completion, worker sessions and local activities start at once.
 
 - **Admission.** Before the activity runs, the worker posts
   `POST /api/worker/activity-tasks/{id}/admit` with the delivery's
@@ -1722,8 +1617,7 @@ A low-level `Client::registerWorker()` caller opts in by listing
 
 ## Activity runtime lease maintenance
 
-The managed Worker starts a separate PHP CLI maintenance process when the
-runtime registration advertises `activity_lease_renewal`. It renews only the
+The managed Worker starts a separate PHP CLI maintenance process. It renews only the
 original activity attempt and reports the Worker slots as busy. Ordinary
 activity code still runs in the original Worker process, including captured
 memory, dependency-injected services and application-owned connections.
@@ -1793,8 +1687,7 @@ The file runs in the helper, so create new transport/authentication objects
 there. Do not return inherited database or HTTP handles. Worker credentials
 and claim metadata travel over the private input pipe, not command arguments.
 The SDK refuses custom configurations without this bootstrap rather than
-silently replacing their TLS, proxy or authentication behavior. Runtimes that
-do not advertise the capability retain their existing lease behavior.
+silently replacing their TLS, proxy or authentication behavior.
 
 ## Receive repeated input with Message Streams
 

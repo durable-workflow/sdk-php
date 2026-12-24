@@ -32,7 +32,6 @@ final class LeaseRegistrationTokenTest extends TestCase
             '/worker/activity-tasks/t-1/complete', '/worker/activity-tasks/t-1/fail',
             '/worker/activity-tasks/t-1/heartbeat', '/worker/activity-tasks/t-1/renew-lease',
             '/worker/activity-tasks/t-1/acknowledge-cancellation', '/worker/activity-tasks/t-1/continuation/complete',
-            '/worker/activity-tasks/t-1/continuation/history',
             '/worker/query-tasks/q-1/complete', '/worker/query-tasks/q-1/fail',
             '/worker/update-validation-tasks/t-1/approve', '/worker/update-validation-tasks/t-1/reject',
         ] as $path) {

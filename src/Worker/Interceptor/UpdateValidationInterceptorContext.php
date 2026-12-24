@@ -30,7 +30,6 @@ final class UpdateValidationInterceptorContext
         public readonly string $runId,
         public readonly array $arguments,
         public readonly QueryContext $queryContext,
-        public readonly bool $observabilitySupported = false,
     ) {
     }
 }

@@ -49,10 +49,10 @@ final class Configuration implements ConfigurationInterface
         $cacheChildren = $stickyCache->children();
         $cacheChildren->integerNode('capacity')->defaultValue(100)->min(1);
         $cacheChildren->integerNode('ttl_seconds')->defaultValue(300)->min(1)->max(3600);
-        $worker->children()->booleanNode('cooperative_cancellation')->defaultFalse()
-            ->info('Lets a cancelled workflow run its cleanup, and turns on cancellation scopes. Activities then run in a child process. Needs pcntl and posix.');
+        $worker->children()->booleanNode('activity_processes')->defaultFalse()
+            ->info('Runs each activity in its own process, so that a cancellation can stop one that sends no heartbeat. Needs pcntl and posix.');
         $worker->children()->floatNode('shutdown_timeout_seconds')->defaultNull()->min(0)
-            ->info('With cooperative cancellation: how long a stopping worker lets its running activity go on. Null waits until it ends.');
+            ->info('With activity processes: how long a stopping worker lets its running activity go on. Null waits until it ends.');
         $worker->children()->floatNode('refused_token_timeout')->defaultValue(300)->min(0)
             ->info('How many seconds a running worker goes on while the Server refuses its token. Zero stops at the first refusal.');
         $worker->children()->enumNode('changed_arguments')->values(['off', 'warn', 'block'])->defaultValue('off')

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Tests\Support\ActivityGrantScenario;
 use DurableWorkflow\Worker;
@@ -593,7 +594,36 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         $state = $this->state();
         self::assertSame([], $state['outcomes'] ?? []);
         self::assertSame([], $this->paths($state, '/api/worker/activity-tasks/task/complete'));
-        self::assertCount($reports, $this->paths($state, '/api/worker/activity-tasks/task/fail'));
+        self::assertCount($reports, $this->paths($state, '/api/worker/activity-tasks/task/acknowledge-cancellation'));
+        self::assertSame([], $this->paths($state, '/api/worker/activity-tasks/task/fail'));
+    }
+
+    /** The heartbeat is the first to learn of the cancellation, or the renewal of the lease already has. */
+    #[TestWith([[], 0])]
+    #[TestWith([['renew_refuse_after' => 1, 'renew_refuse_reason' => 'activity_cancelled'], 2_800_000])]
+    public function testAHeartbeatTellsTheActivityThatItWasCancelled(array $configuration, int $wait): void
+    {
+        $seen = null;
+        $events = [];
+        $worker = $this->worker(['lease_seconds' => 6, 'cancel_requested' => true] + $configuration,
+            listener: static function (string $event) use (&$events): void { $events[] = $event; });
+        $worker->registerActivity('slow', static function (ActivityContext $context) use (&$seen, $wait): void {
+            usleep($wait);
+            try {
+                $context->heartbeat();
+            } catch (\Throwable $error) {
+                $seen = $error::class;
+                throw $error;
+            }
+        });
+        $worker->tick(0);
+        $state = $this->state();
+        self::assertSame(ActivityCancelled::class, $seen);
+        self::assertSame([], [...$this->paths($state, '/api/worker/activity-tasks/task/fail'),
+            ...$this->paths($state, '/api/worker/activity-tasks/task/complete')]);
+        self::assertCount(1, $this->paths($state, '/api/worker/activity-tasks/task/acknowledge-cancellation'));
+        self::assertContains('worker.activity_cancelled', $events);
+        self::assertNotContains('worker.claim_aborted', $events);
     }
 
     /** @return list<array<string, mixed>> */
@@ -761,11 +791,11 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
             static fn (array $request): bool => str_ends_with($request['path'], '/complete'))));
     }
 
-    private function worker(array $configuration = [], ?Client $client = null): Worker
+    private function worker(array $configuration = [], ?Client $client = null, ?\Closure $listener = null): Worker
     {
         file_put_contents($this->directory.'/state.json', json_encode($configuration, JSON_THROW_ON_ERROR));
         $worker = new Worker($client ?? new Client($this->uri, namespace: 'tenant',
-            controlToken: 'must-not-reach-maintenance', workerToken: 'fixture-worker'), 'queue', workerId: 'owner');
+            controlToken: 'must-not-reach-maintenance', workerToken: 'fixture-worker'), 'queue', workerId: 'owner', diagnosticListener: $listener);
         // tick() is the real polling/execution path; only registration setup is
         // supplied directly so this fixture remains independent of rollout APIs.
         (new \ReflectionProperty($worker, 'registered'))->setValue($worker, true);

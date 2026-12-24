@@ -8,7 +8,6 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Worker\CancellationPolicy;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -19,50 +18,6 @@ use PHPUnit\Framework\TestCase;
 /** Native cancellation scope execution, server cancellation_scopes v1 (sdk-php#702). */
 final class CancellationScopeExecutionTest extends TestCase
 {
-    public const DESCRIPTOR = [
-        'supported' => true, 'version' => 1, 'minimum_protocol_version' => '1.20',
-        'worker_capability' => 'cooperative_cancellation', 'request_command' => 'request_scope_cancellation',
-        'routes' => ['open', 'checkpoint', 'prepare', 'deliver'],
-        'member_kinds' => ['activity', 'timer', 'child_workflow'],
-        'refused_member_kinds' => ['signal_wait', 'condition_wait', 'local_activity'],
-        'activity_cancellation_policies' => ['try_cancel', 'wait_cancellation_completed'],
-        'child_cancellation_policies' => ['try_cancel', 'wait_cancellation_completed', 'abandon'],
-        'child_request_context' => 'durable-workflow.cancellation-context/v1',
-        'competing_roots' => 'conflict_recorded',
-    ];
-
-    public function test_the_version_1_descriptor_enables_scope_execution(): void
-    {
-        $capability = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => self::DESCRIPTOR]);
-        self::assertNotNull($capability);
-        self::assertSame(['activity', 'timer', 'child_workflow'], $capability->memberKinds);
-        self::assertSame(['try_cancel', 'wait_cancellation_completed'], $capability->activityCancellationPolicies);
-        self::assertTrue($capability->admitsMember('child_workflow'));
-        self::assertFalse($capability->admitsMember('condition_wait'));
-    }
-
-    /** @param array<string, mixed> $capabilities */
-    #[DataProvider('unsupportedDescriptors')]
-    public function test_a_missing_or_other_descriptor_keeps_scopes_off(mixed $capabilities): void
-    {
-        self::assertNull(CancellationScopeCapability::fromServerCapabilities($capabilities));
-    }
-
-    public static function unsupportedDescriptors(): array
-    {
-        return [
-            'Native 3.57.0' => [['cooperative_cancellation' => true]],
-            'no capabilities' => [null],
-            'not supported' => [['cancellation_scopes' => ['supported' => false] + self::DESCRIPTOR]],
-            'version 2' => [['cancellation_scopes' => ['version' => 2] + self::DESCRIPTOR]],
-            'other protocol' => [['cancellation_scopes' => ['minimum_protocol_version' => '1.21'] + self::DESCRIPTOR]],
-            'other worker capability' => [['cancellation_scopes' => ['worker_capability' => 'other'] + self::DESCRIPTOR]],
-            'other command' => [['cancellation_scopes' => ['request_command' => 'other'] + self::DESCRIPTOR]],
-            'missing route' => [['cancellation_scopes' => ['routes' => ['open', 'prepare', 'deliver']] + self::DESCRIPTOR]],
-            'boolean flag' => [['cancellation_scopes' => true]],
-        ];
-    }
-
     public function test_cancel_authors_the_request_and_keeps_running_without_raising(): void
     {
         $handler = static function (WorkflowContext $context): string {
@@ -145,82 +100,6 @@ final class CancellationScopeExecutionTest extends TestCase
         }
     }
 
-    public function test_a_server_without_the_capability_refuses_cancel_before_any_command(): void
-    {
-        try {
-            $this->replay(static function (WorkflowContext $context): void {
-                $context->cancellationScope(static fn (CancellationScope $scope) => $scope->cancel());
-            }, [self::opening(1)], capability: null);
-            self::fail('Native 3.57.0 does not run the request command.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringStartsWith('cancellation_scope_execution_not_supported:', $error->getMessage());
-        }
-    }
-
-    public function test_a_worker_without_scope_authoring_refuses_the_scope(): void
-    {
-        $entered = false;
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use (&$entered): void {
-                $context->cancellationScope(static function () use (&$entered): void { $entered = true; });
-            }, [], [], 'php-workers', ['run_id' => 'run-one']);
-            self::fail('Scopes need the advertised capability.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringStartsWith('cancellation_scope_execution_not_supported:', $error->getMessage());
-            self::assertFalse($entered);
-        }
-    }
-
-    /** @param callable(WorkflowContext): mixed $body */
-    #[DataProvider('refusedMembers')]
-    public function test_refused_members_fail_before_any_command(callable $body, string $reason): void
-    {
-        try {
-            $this->replay(static fn (WorkflowContext $context) => $context->cancellationScope(static fn () => $body($context)),
-                [self::opening(1)]);
-            self::fail('The Server refuses this scope member.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringStartsWith($reason.':', $error->getMessage());
-        }
-    }
-
-    public static function refusedMembers(): array
-    {
-        return [
-            'condition wait' => [static fn (WorkflowContext $context) => $context->waitCondition(static fn (): bool => false),
-                'cancellation_scope_condition_wait_not_supported'],
-            'deferred condition' => [static fn (WorkflowContext $context) => $context->deferCondition(static fn (): bool => false),
-                'cancellation_scope_condition_wait_not_supported'],
-            'abandon activity' => [static fn (WorkflowContext $context) => $context->deferActivity('work', [], [
-                'cancellation_policy' => CancellationPolicy::Abandon, 'schedule_to_close_timeout' => 60]),
-                'cancellation_scope_activity_abandon_not_supported'],
-        ];
-    }
-
-    public function test_a_policy_the_descriptor_does_not_list_is_refused(): void
-    {
-        $narrow = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => [
-            'child_cancellation_policies' => ['try_cancel'], 'member_kinds' => ['activity', 'timer'],
-        ] + self::DESCRIPTOR]);
-        try {
-            $this->replay(static fn (WorkflowContext $context) => $context->cancellationScope(
-                static fn () => $context->deferChildWorkflow('child', [], ['cancellation_policy' => 'try_cancel'])), [self::opening(1)], $narrow);
-            self::fail('A kind the descriptor does not list is refused.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringStartsWith('cancellation_scope_child_workflow_not_supported:', $error->getMessage());
-        }
-        $policies = CancellationScopeCapability::fromServerCapabilities(['cancellation_scopes' => [
-            'child_cancellation_policies' => ['try_cancel'],
-        ] + self::DESCRIPTOR]);
-        try {
-            $this->replay(static fn (WorkflowContext $context) => $context->cancellationScope(
-                static fn () => $context->deferChildWorkflow('child')), [self::opening(1)], $policies);
-            self::fail('A policy the descriptor does not list is refused.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringStartsWith('cancellation_scope_child_workflow_policy_not_supported:', $error->getMessage());
-        }
-    }
-
     public function test_scoped_members_carry_the_scope_and_waits_outside_it_stay_allowed(): void
     {
         $result = $this->replay(static function (WorkflowContext $context): array {
@@ -271,17 +150,10 @@ final class CancellationScopeExecutionTest extends TestCase
     /** @param callable(WorkflowContext): mixed $handler
      * @param list<array<string, mixed>> $history
      */
-    private function replay(callable $handler, array $history, CancellationScopeCapability|false|null $capability = false): ReplayResult
-    {
-        return $this->replayWith($handler, $history, $capability === false ? CancellationScopeCapability::version1() : $capability);
-    }
-
-    /** @param list<array<string, mixed>> $history */
-    private function replayWith(callable $handler, array $history, ?CancellationScopeCapability $capability): ReplayResult
+    private function replay(callable $handler, array $history): ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($handler, $history, [], 'php-workers',
-            ['run_id' => 'run-one', 'workflow_id' => 'workflow-one'], allowCancellationScopeAuthoring: true,
-            replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true, cancellationScopes: $capability);
+            ['run_id' => 'run-one', 'workflow_id' => 'workflow-one']);
     }
 
     /** @return array<string, mixed> */

@@ -52,13 +52,14 @@ final class WorkerStalePayloadPolicyTest extends TestCase
                 $path = $request->getUri()->getPath();
                 $this->paths[] = $path;
                 if ($path === '/api/cluster/info') {
-                    if (++$this->discoveries > 1 && $this->discoveryOutages-- > 0) {
+                    // The first read is the start check, the second the policy.
+                    if (++$this->discoveries > 2 && $this->discoveryOutages-- > 0) {
                         $this->now += 5.0;
                         ($options['on_stats'] ?? static fn () => null)(new TransferStats($request, null, 0.0, 7));
 
                         return Create::rejectionFor(new ConnectException('Connection refused', $request));
                     }
-                    $answer = ['limits' => ['max_payload_bytes' => $this->limit], 'namespace' => ['external_payload_storage' => [
+                    $answer = ['version' => '3.77.0', 'limits' => ['max_payload_bytes' => $this->limit], 'namespace' => ['external_payload_storage' => [
                         'status' => 'available', 'threshold_bytes' => $this->limit,
                         'transport' => ['schema' => 'durable-workflow.v2.runtime-external-payload-transport.v1', 'version' => 1,
                             'reference_schema' => RuntimePayloads::SCHEMA, 'mode' => 'authenticated_namespace_runtime',
@@ -69,7 +70,9 @@ final class WorkerStalePayloadPolicyTest extends TestCase
                         unset($answer['namespace']);
                     }
                     // The operator lowers the inline limit right after this Worker read the old one.
-                    $this->limit = WorkerStalePayloadPolicyTest::NEW_LIMIT;
+                    if ($this->discoveries > 1) {
+                        $this->limit = WorkerStalePayloadPolicyTest::NEW_LIMIT;
+                    }
 
                     return self::json(200, $answer);
                 }
@@ -155,7 +158,7 @@ final class WorkerStalePayloadPolicyTest extends TestCase
 
         self::assertCount(1, $runs, 'The activity ran once; its result was never recomputed.');
         self::assertSame(1, $server->refusals, 'One inline attempt met the lowered limit.');
-        self::assertSame(2, $server->discoveries, 'The stale policy was dropped and read again.');
+        self::assertSame(3, $server->discoveries, 'The stale policy was dropped and read again.');
         self::assertSame(1, $server->uploads, 'The result was externalised under the new limit.');
         self::assertIsArray($server->completion);
         self::assertSame('ep_01ARZ3NDEKTSV4RRFFQ69G5FAV', $server->completion['result']['external_payload']['reference_id'] ?? null);
@@ -202,7 +205,7 @@ final class WorkerStalePayloadPolicyTest extends TestCase
         $worker->run(0);
 
         self::assertCount(1, $runs);
-        self::assertSame(2, $server->discoveries, 'The policy was read again before giving up.');
+        self::assertSame(3, $server->discoveries, 'The policy was read again before giving up.');
         self::assertNull($server->completion);
         self::assertIsArray($server->failure, 'The attempt is reported as failed.');
         self::assertSame('ActivityResultTooLarge', $server->failure['failure']['type'] ?? null, 'The same in every SDK.');

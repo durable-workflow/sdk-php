@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Worker\ConditionWaitResolutionClock;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -109,9 +108,7 @@ final class HistoryEventTypesTest extends TestCase
         }
 
         $replayer = new Replayer(new AvroPayloadCodec());
-        $replayer->useConditionOccurrenceDeadline(true);
 
-        return $replayer->replay($workflow, $history, [], 'orders',
-            [ConditionWaitResolutionClock::AUTHORING => true])->commands;
+        return $replayer->replay($workflow, $history, [], 'orders')->commands;
     }
 }

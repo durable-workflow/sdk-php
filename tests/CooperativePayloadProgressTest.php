@@ -41,7 +41,7 @@ final class CooperativePayloadProgressTest extends TestCase
                 return new FulfilledPromise(new Response(200, [], '{"acknowledged":true}'));
             }]);
             $worker = new Worker(new Client('http://runtime', transport: new Psr18Transport($http)), 'queue',
-                workerId: 'worker-1', clock: static function () use (&$now): float { return $now; }, enableCooperativeCancellation: true);
+                workerId: 'worker-1', clock: static function () use (&$now): float { return $now; }, activityProcesses: true);
             $observer = (new \ReflectionMethod($worker, 'workerPayloadProgress'))->invoke($worker, '/worker/workflow-tasks/poll', [],
                 ['task' => ['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1']], null);
             $observer();
@@ -64,7 +64,7 @@ final class CooperativePayloadProgressTest extends TestCase
             return new FulfilledPromise(new Response(200, [], '{"acknowledged":true}'));
         }]);
         $worker = new Worker(new Client('http://runtime', transport: new Psr18Transport($http)), 'queue',
-            workerId: 'worker-1', enableCooperativeCancellation: true);
+            workerId: 'worker-1', activityProcesses: true);
         (new \ReflectionProperty($worker, 'registered'))->setValue($worker, true);
         try {
             $observer = (new \ReflectionMethod($worker, 'workerPayloadProgress'))->invoke($worker, '/worker/query-tasks/poll', [],
@@ -97,7 +97,7 @@ final class CooperativePayloadProgressTest extends TestCase
             return new FulfilledPromise(new Response(200, [], '{"acknowledged":true}'));
         }]);
         $worker = new Worker(new Client('http://runtime', transport: new Psr18Transport($http)), 'queue',
-            workerId: 'worker-1', clock: static function () use (&$now): float { return $now; }, enableCooperativeCancellation: true);
+            workerId: 'worker-1', clock: static function () use (&$now): float { return $now; }, activityProcesses: true);
         (new \ReflectionProperty($worker, 'registered'))->setValue($worker, true);
         $observer = (new \ReflectionMethod($worker, 'workerPayloadProgress'))->invoke($worker, '/worker/activity-tasks/poll', [],
             ['task' => ['task_id' => 'task-1', 'activity_attempt_id' => 'attempt-1', 'lease_owner' => 'worker-1']], null);

@@ -8,7 +8,6 @@ use Closure;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\HeldConditionWorkflows;
 use DurableWorkflow\Worker\CancellationScope;
-use DurableWorkflow\Worker\CancellationScopeCapability;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -43,31 +42,26 @@ final class ConditionCancellationReplayTest extends TestCase
         'cancel-scope-timer' => ['next cancelled', 'after'],
     ];
 
-    /** @return iterable<string, array{string, string, ?int, list<array<string, mixed>>}> */
+    /** @return iterable<string, array{string, string, list<array<string, mixed>>}> */
     public static function recordedRuns(): iterable
     {
         foreach (glob(__DIR__.'/fixtures/condition-cancellation/*.json') ?: [] as $path) {
             $fixture = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
             foreach ($fixture['runs'] as $type => $run) {
-                yield basename($path, '.json').' '.$type => [$type, $run['run_id'], $run['events_before_upgrade'], $run['history']];
+                yield basename($path, '.json').' '.$type => [$type, $run['run_id'], $run['history']];
             }
         }
     }
 
     /** @param list<array<string, mixed>> $history */
     #[DataProvider('recordedRuns')]
-    public function testRecordedRunsReplayToTheirResult(string $type, string $runId, ?int $upgradedAt, array $history): void
+    public function testRecordedRunsReplayToTheirResult(string $type, string $runId, array $history): void
     {
         self::assertContains(array_pop($history)['event_type'], ['WorkflowCompleted', 'WorkflowCancelled']);
         $result = $this->replay(self::workflows()[$type], $history, $type, $runId);
 
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame(self::RESULTS[$type], (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
-        if ($upgradedAt !== null) {
-            // The history 3.63.1 could not replay any further.
-            $result = $this->replay(self::workflows()[$type], array_slice($history, 0, $upgradedAt), $type, $runId);
-            self::assertNotContains('complete_workflow', array_column($result->commands, 'type'));
-        }
     }
 
     public function testEveryWorkflowIsRecorded(): void
@@ -79,8 +73,6 @@ final class ConditionCancellationReplayTest extends TestCase
         }
         self::assertSame(array_keys(self::RESULTS), array_keys(self::workflows()));
         self::assertSame(array_keys(self::RESULTS), $recorded['sdk-3.63.2']);
-        self::assertSame(['key', 'no-key', 'timeout', 'cancel-next-wait', 'cancel-next-timer', 'cancel-update',
-            'cancel-scope-own-keys', 'cancel-scope-same-key', 'cancel-scope-no-key'], $recorded['sdk-3.63.1-upgraded']);
     }
 
     /** @return iterable<string, array{?string, ?string, int}> */
@@ -96,11 +88,12 @@ final class ConditionCancellationReplayTest extends TestCase
     public function testASecondOpeningBelongsToItsRecordedCall(?string $first, ?string $second, int $expected): void
     {
         $calls = 0;
-        $workflow = static function (WorkflowContext $context) use (&$calls): void {
-            $context->cancellationScope(static function (CancellationScope $scope) use ($context, &$calls): void {
+        $workflow = static function (WorkflowContext $context) use (&$calls, $expected): void {
+            $context->cancellationScope(static function (CancellationScope $scope) use ($context, &$calls, $expected): void {
                 foreach ([1, 2] as $call) {
                     $calls = $call;
-                    $context->waitCondition(static fn (): bool => false, 'ready');
+                    // A signal that leaves the condition false opens its wait again. Only a true one goes on to the next call.
+                    $context->waitCondition(static fn (): bool => $call < $expected, 'ready');
                 }
             });
         };
@@ -145,12 +138,9 @@ final class ConditionCancellationReplayTest extends TestCase
     private function replay(Closure $workflow, array $history, string $type, string $runId): ReplayResult
     {
         $replayer = new Replayer(new AvroPayloadCodec());
-        $replayer->useConditionOccurrenceDeadline(true);
 
         return $replayer->replay($workflow, $history, [], 'waits', [
             'workflow_id' => $type, 'workflow_type' => $type, 'run_id' => $runId,
-            'condition_wait_resolution_clock_authoring' => true,
-        ], allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: true,
-            cancellationScopes: CancellationScopeCapability::version1WithWaits());
+        ]);
     }
 }

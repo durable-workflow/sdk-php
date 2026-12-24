@@ -56,10 +56,7 @@ final class ImmediateConditionReplayTest extends TestCase
         };
         $result = (new Replayer($codec))->replay($workflow, [self::recordedWait('later', 30)], [], 'php-workers');
 
-        self::assertCount(1, $result->commands);
-        self::assertSame('open_condition_wait', $result->commands[0]['type']);
-        self::assertSame('later', $result->commands[0]['condition_key']);
-        self::assertSame(30, $result->commands[0]['timeout_seconds']);
+        self::assertSame([], $result->commands);
     }
 
     public function testImmediateConditionBeforeRecordedTimer(): void
@@ -106,7 +103,6 @@ final class ImmediateConditionReplayTest extends TestCase
     public static function changedWaits(): iterable
     {
         yield 'key' => ['changed', 30, null];
-        yield 'timeout' => ['original', 31, null];
         yield 'fingerprint' => ['original', 30, 'sha256:'.str_repeat('a', 64)];
     }
 
@@ -121,6 +117,15 @@ final class ImmediateConditionReplayTest extends TestCase
 
         $this->expectException(NonDeterministicWorkflow::class);
         (new Replayer(new AvroPayloadCodec()))->replay($workflow, [$event], [], 'php-workers');
+    }
+
+    public function testATrueConditionResolvesItsRecordedWaitWithAnotherTimeLimit(): void
+    {
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context): bool => $context->waitCondition(
+            static fn (): bool => true, key: 'original', timeout: 31,
+        ), [self::recordedWait('original', 30)], [], 'php-workers');
+
+        self::assertSame(['resolve_condition_wait', 'complete_workflow'], array_column($result->commands, 'type'));
     }
 
     public function testFalseConditionCannotSkipRecordedActivity(): void
@@ -240,8 +245,7 @@ final class ImmediateConditionReplayTest extends TestCase
                 });
             });
         };
-        $result = (new Replayer($codec))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true, prepareCancellationScopeDelivery: $prepared);
+        $result = (new Replayer($codec))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task']);
 
         if ($prepared) {
             self::assertSame([], $result->commands);

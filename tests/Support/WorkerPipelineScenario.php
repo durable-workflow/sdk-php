@@ -89,7 +89,7 @@ final class WorkerPipelineScenario
             }
             if ($mode === 'worker_metrics') $arguments['metrics'] = $recorder;
             if ($mode === 'worker_telemetry') $arguments['telemetry'] = new ExecutionTelemetry();
-            if ($mode === 'cooperative') $arguments['enableCooperativeCancellation'] = true;
+            if ($mode === 'cooperative') $arguments['activityProcesses'] = true;
             $worker = new Worker($client, 'pipeline', ...$arguments);
             $calls = [];
             $worker->registerWorkflow('pipeline.workflow', static function (WorkflowContext $context, int $task) use ($record, &$calls, &$worker, $options, $mode): mixed {

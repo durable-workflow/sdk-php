@@ -13,7 +13,6 @@ use DurableWorkflow\Worker\WorkflowContext;
 use DurableWorkflow\Worker\WorkflowReplayState;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
-use RuntimeException;
 use Stringable;
 
 final class WorkflowLoggerTest extends TestCase
@@ -219,14 +218,14 @@ final class WorkflowLoggerTest extends TestCase
             self::workflowTask('task-broken', []) + ['workflow_type' => 'broken'],
             ['task_id' => 'task-update', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1',
                 'workflow_id' => 'counter-1', 'run_id' => 'run-c', 'workflow_type' => 'counter', 'payload_codec' => 'avro',
-                'workflow_update_id' => 'update-1', 'history_events' => [[
-                    'event_type' => 'UpdateAccepted',
+                'history_events' => [[
+                    'event_type' => 'UpdateApplied',
                     'payload' => ['update_id' => 'update-1', 'update_name' => 'increment', 'arguments' => $codec->envelope([1])],
                 ]]],
         ];
         $tasks[0]['workflow_type'] = 'broken';
         $tasks[0]['arguments'] = $codec->envelope([]);
-        $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$tasks): array {
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$tasks): array {
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true];
             }
@@ -340,7 +339,7 @@ final class WorkflowLoggerTest extends TestCase
 
         // Two Worker instances: the second task runs after a worker restart.
         foreach ($tasks as $task) {
-            $transport = new FakeTransport(handler: static function (string $method, string $uri) use (&$task): array {
+            $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$task): array {
                 if (str_ends_with($uri, '/register')) {
                     return ['registered' => true];
                 }

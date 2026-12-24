@@ -238,8 +238,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         self::assertTrue(mkdir($directory, 0700));
         $fixture = self::fixture();
         $transport = new ScopedCleanupReceiptTransport($fixture['late_control']);
-        $client = (new Client('https://server.example', transport: $transport,
-            workerProtocolVersion: '1.20'))->withBoundedWorkerRequests();
+        $client = (new Client('https://server.example', transport: $transport))->withBoundedWorkerRequests();
         $pids = [];
         $admission = $fixture['late_duplicate_admission'];
         $started = hrtime(true) / 1e9;
@@ -304,7 +303,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         };
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers', $fixture['task'],
             localActivityExecutor: static function (): never { throw new LogicException('Replay must never execute a cleanup callback inline.'); },
-            prepareLocalActivities: true, allowCancellationScopeAuthoring: true, replayCommittedCancellationScopes: true);
+            prepareLocalActivities: true);
     }
 
     private static function history(array $fixture, string $stage): array
