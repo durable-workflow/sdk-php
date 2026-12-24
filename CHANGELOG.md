@@ -6,6 +6,23 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A step with a value that no Server can accept now fails in the line where the workflow writes it**
+  (durable-workflow/.github#989). Until now, the Server refused the whole task, and the worker sent it again without an end. A run
+  that stands still for such a reason **now fails** as soon as a worker with this release takes it, and the error names the option:
+  - The type of an activity or a child workflow, a change ID, or a name of a service that is empty or has a space at one of its ends.
+    The same holds for the signal name and the IDs in `signalExternalWorkflow()`.
+  - A `retry_policy` of an activity or a child workflow whose `max_attempts` isn't a whole number from 1 on, whose
+    `backoff_seconds` isn't a list of whole numbers, or, for an activity, whose `non_retryable_error_types` has an empty text. Numbers as text
+    or as `2.0` now work for child workflows as well.
+  - A time limit of an activity or a child workflow that is `true`, 0 or negative.
+  - An empty `queue` of a child workflow. An empty `queue` of an activity still means the workflow's own queue.
+  - A workflow stream without a name, or its error without a reason.
+  - A map or an object as a search attribute.
+  - `getVersion()` with a minimum above the maximum.
+- An empty change ID and a wrong range in `getVersion()` throw `InvalidArgumentException` instead of `NonDeterministicWorkflow`.
+
 ### Removed
 
 - **Runs that began before Server 3.77.1 and PHP SDK 3.70.0 are no longer supported** (#879). Let them finish with 3.70.0, or
