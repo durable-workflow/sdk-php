@@ -6,6 +6,21 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- **Runs that began before Server 3.77.1 and PHP SDK 3.70.0 are no longer supported** (#879). Let them finish with 3.70.0, or
+  terminate them and start them again. Runs that began with 3.70.0 go on.
+  Many older runs go on as well, but nothing tests that any more. These don't:
+  - **A run that stops** with `NonDeterministicWorkflow`. Go back to 3.70.0, and it goes on where it was. It's a run that has
+    waited for a message of a stream, one that a signal left waiting because the condition was still false, and one that reached a condition
+    that was already true.
+  - **A run that is being cancelled during the upgrade** can get the cancellation at the wait before the step where it stands.
+- A condition or a `select()` that is decided at once, added to the code of an open run, now stops the run with
+  `NonDeterministicWorkflow`, as any other added step does. Until now, the replay took it for one that PHP SDK 3.69 had left out of
+  the history. Use `patched()` or `getVersion()` for such a change.
+- Portable histories that Server 3.76 or earlier exported are refused with "Portable history checksum verification failed" if they
+  hold an empty map or a map with the keys 0, 1 and so on.
+
 ## [3.70.0] - 2026-12-24
 
 **This release needs Server 3.77.1 or later. Upgrade the Server and all workers together.**

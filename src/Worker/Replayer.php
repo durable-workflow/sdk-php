@@ -333,8 +333,7 @@ final class Replayer
         $steps = $this->recordedSteps($history, $scopes, $scopedWaitClock);
         // Update-authored scope requests are transparent to the body too (sdk-php#704), and so are the signal waits of an
         // imported run: this SDK waits for a signal with a condition.
-        $unauthoredSequences = AppliedMessages::earlierMarkers($history) + self::updateScopeRequestSequences($history)
-            + self::signalWaitSequences($history);
+        $unauthoredSequences = self::updateScopeRequestSequences($history) + self::signalWaitSequences($history);
         $messages = AppliedMessages::fromHistory($history);
         $stepsBySequence = [];
         foreach ($steps as $step) {
@@ -425,9 +424,6 @@ final class Replayer
         $stepCursor = 0;
         $commands = [];
         $nextSequence = 1;
-        foreach ($steps as $step) {
-            $unauthoredSequences += $step['reopened_sequences'] ?? [];
-        }
         $messages->bind(static function () use (&$stepCursor, &$steps): ?int {
             return $steps[$stepCursor]['recorded_order'] ?? null;
         });
@@ -476,31 +472,13 @@ final class Replayer
                     $this->assertDurableHandleExecutionIdentity($suspended, $context);
                     $suspended = $condition;
                 }
-                if ($recordedStep !== null || $completedHistory || isset($cancelledCalls[$nextSequence])) {
-                    $earlier = $this->earlierCondition($suspended, array_slice($steps, $stepCursor, self::leafCount($suspended)),
-                        !$strictSequences && $recordedStep !== null ? $recordedStep['sequence'] : $nextSequence,
-                        $cancelledCalls[$nextSequence] ?? null);
-                    if ($earlier !== null) {
-                        $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $earlier['result']);
+                if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select' && $recordedStep !== null
+                    && !isset($cancelledCalls[$nextSequence])) {
+                    $won = $this->recordedWinner($suspended, array_slice($steps, $stepCursor, $suspended->leafCount()),
+                        $strictSequences ? $nextSequence : $recordedStep['sequence']);
+                    if ($won !== null) {
+                        $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $won);
                         continue;
-                    }
-                    if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select') {
-                        $raceSteps = array_slice($steps, $stepCursor, $suspended->leafCount());
-                        $raceSequence = !$strictSequences && $recordedStep !== null ? $recordedStep['sequence'] : $nextSequence;
-                        $won = isset($cancelledCalls[$nextSequence]) ? null : $this->recordedWinner($suspended, $raceSteps, $raceSequence);
-                        if ($won === null && $recordedStep !== null && $recordedStep['sequence'] === $raceSequence && $messages->isEarlier($recordedStep['recorded_order'])
-                            && EarlierConditionWaits::leftOut($suspended, $recordedStep, $raceSequence)) {
-                            $won = $this->decidedMember($suspended, $raceSteps, $raceSequence);
-                        }
-                        if ($won !== null) {
-                            $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $won);
-                            continue;
-                        }
-                    }
-                    if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'all'
-                        && (!isset($cancelledCalls[$nextSequence]) || ($recordedStep['sequence'] ?? null) === $nextSequence)) {
-                        $suspended = EarlierConditionWaits::recordedGroup($suspended, array_slice($steps, $stepCursor, $suspended->leafCount()),
-                            !$strictSequences && $recordedStep !== null ? $recordedStep['sequence'] : $nextSequence);
                     }
                 }
                 if ($suspended instanceof ParallelWorkflowCommand && $recordedStep !== null) {
@@ -513,11 +491,6 @@ final class Replayer
                 }
                 $followingSequence = $nextSequence + ($suspended instanceof ParallelWorkflowCommand
                     ? count($suspended->leafDescriptors($nextSequence)) : ($suspended instanceof WorkflowCommand ? 1 : 0));
-                $passedEarlier = EarlierConditionWaits::passed($suspended instanceof DurableOperationHandle
-                    ? array_intersect_key($stepsBySequence, array_flip(range($suspended->baseSequence, $suspended->baseSequence + $suspended->size - 1)))
-                    : array_slice($steps, $stepCursor, $followingSequence - $nextSequence), $steps, $followingSequence);
-                // A handle takes no sequence of its own, so the cancellation at this one can belong to the call behind it.
-                $isBehind = $passedEarlier && $suspended instanceof DurableOperationHandle && ($cancelledCalls[$nextSequence] ?? null) !== 'selection_handle';
                 foreach ($scopeDeliveries as $scopeSequence => $scopeDelivery) {
                     if (isset($consumedScopeDeliveries[$scopeSequence])) {
                         continue;
@@ -527,7 +500,7 @@ final class Replayer
                         throw new NonDeterministicWorkflow('Workflow passed its committed scope cancellation boundary.', $scopeSequence,
                             reason: 'cancellation_scope_boundary_mismatch');
                     }
-                    if ($scopeSequence !== $nextSequence || $isBehind) {
+                    if ($scopeSequence !== $nextSequence) {
                         break;
                     }
                     $boundary = $this->cancellationBoundary($suspended, $nextSequence, $stepsBySequence, $delivery->requestId, $delivery);
@@ -567,7 +540,7 @@ final class Replayer
                     $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $delivered);
                     continue 2;
                 }
-                $pending = $passedEarlier ? null : $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor, $followingSequence, $now);
+                $pending = $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor, $followingSequence, $now);
                 // A request this workflow authored is delivered only at an await after its own
                 // sequence: the calls before it had already run when it was requested.
                 if ($pending !== null && ($authoredScopeRequests[$pending['context']->requestId] ?? 0) >= $nextSequence) {
@@ -624,7 +597,7 @@ final class Replayer
                             reason: 'cooperative_cancellation_boundary_mismatch',
                         );
                     }
-                    if ($delivery !== null && $delivery->sequence === $nextSequence && !$isBehind) {
+                    if ($delivery !== null && $delivery->sequence === $nextSequence) {
                         if ($boundary != $delivery || $context->isCancellationShielded()
                             || !$this->isRootCancellationBoundary($suspended, $delivery, $stepsBySequence, $context)) {
                             throw new NonDeterministicWorkflow(
@@ -652,7 +625,7 @@ final class Replayer
                         // request although the workflow already went on. The next open wait gets the cancellation.
                         $boundary = null;
                     }
-                    if ($delivery === null && $boundary !== null && !$passedEarlier && !$context->isCancellationShielded()
+                    if ($delivery === null && $boundary !== null && !$context->isCancellationShielded()
                         && $cancellation->eligible(
                             $boundary->operationSequence ?? $boundary->sequence,
                             $boundary->operationSequence === null ? $boundary->sequenceSpan : $boundary->operationSequenceSpan,
@@ -676,7 +649,7 @@ final class Replayer
                     $this->assertCommandMatchesStep($suspended, $recordedStep);
                     $this->assertConditionWaitCompatible($recordedStep, $suspended);
                     if (self::conditionHolds($suspended, $messages)) {
-                        $commands[] = self::resolveConditionWait($recordedStep['open_sequence'] ?? $recordedStep['sequence']);
+                        $commands[] = self::resolveConditionWait($recordedStep['sequence']);
                         ++$stepCursor;
                         $nextSequence = max($nextSequence, $recordedStep['sequence'] + 1);
                         $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task, true);
@@ -789,7 +762,7 @@ final class Replayer
                             if ($command->type === 'open_condition_wait') {
                                 $waitScope = $command->attributes['cancellation_scope_id'] ?? 'root';
                                 if ($waitScope === 'root' || $committedScopes->pendingRequestForScope($waitScope, $scopes) === null) {
-                                    $openConditions[$offset] = ['command' => $command, 'sequence' => $step['open_sequence'] ?? $step['sequence']];
+                                    $openConditions[$offset] = ['command' => $command, 'sequence' => $step['sequence']];
                                     continue;
                                 }
                                 // Its scope's pending cancellation ends this wait.
@@ -1073,12 +1046,6 @@ final class Replayer
                     return $this->result($commands, $context);
                 }
 
-                if ($context->recordsInDeliveredScope($suspended)
-                    && $this->refusedByAnEarlierWorker($suspended, $steps[$stepCursor] ?? null, $completedHistory)) {
-                    $suspended = $this->throwIntoExecution($execution, $businessReplayClock, WorkflowContext::refusedInDeliveredScope());
-                    continue;
-                }
-
                 if ($suspended->type === 'record_version_marker') {
                     $changeId = (string) $suspended->attributes['change_id'];
                     $min = (int) $suspended->attributes['min_supported'];
@@ -1186,12 +1153,6 @@ final class Replayer
                         $this->assertConditionWaitCompatible($step, $suspended);
                         if (!$step['resolved']) {
                             return $this->result($commands, $context);
-                        }
-                        if (EarlierConditionWaits::isFalseNow($suspended, $step, $steps[$stepCursor] ?? null)) {
-                            if (EarlierConditionWaits::openedAgain($step, $steps[$stepCursor])) {
-                                continue;
-                            }
-                            throw EarlierConditionWaits::unfounded($step);
                         }
                         $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($step));
                         if ($step['failure'] instanceof Throwable) {
@@ -1421,22 +1382,6 @@ final class Replayer
             array_map(static fn (array $event): mixed => $event['event_type'] ?? $event['type'] ?? null, $history)) !== [];
     }
 
-    /**
-     * Up to 3.65.0, a cancelled scope refused these records. Workflow code that caught the refusal went on, so its
-     * history has another entry in the record's place, or none if the workflow then ended. It gets the refusal again.
-     * A version marker is no such case: without its entry, the call counts as added later and selects the old path.
-     *
-     * @param array<string, mixed>|null $step
-     */
-    private function refusedByAnEarlierWorker(WorkflowCommand $record, ?array $step, bool $completedHistory): bool
-    {
-        if ($record->type === 'record_version_marker') {
-            return false;
-        }
-
-        return $step === null ? $completedHistory : $step['shape'] !== $record->historyShape;
-    }
-
     /** Whether the condition of an open wait is true now. */
     private static function conditionHolds(WorkflowCommand $condition, AppliedMessages $messages): bool
     {
@@ -1462,7 +1407,25 @@ final class Replayer
         $command = $handle->operation instanceof DeferredWorkflowOperation ? $handle->operation->command : null;
 
         return $command?->type === 'open_condition_wait'
-            && ($cancelledHere || ($step['resolved'] ?? false) !== true || EarlierConditionWaits::awaitedWhileOpen($history, $step, $next)) ? $command : null;
+            && ($cancelledHere || ($step['resolved'] ?? false) !== true || self::awaitedWhileOpen($history, $step, $next)) ? $command : null;
+    }
+
+    /**
+     * Whether the workflow took its next step while the wait of a condition that had lost its race was still open. The
+     * wait ended later, for example with its cancellation scope. The next step is then the await() of the condition.
+     *
+     * @param list<array<string, mixed>> $history
+     * @param array<string, mixed>|null $lost the condition's step in the race
+     * @param array<string, mixed>|null $next the next recorded step
+     */
+    private static function awaitedWhileOpen(array $history, ?array $lost, ?array $next): bool
+    {
+        if (!isset($lost['resolution_order'], $next['sequence'])) {
+            return false;
+        }
+
+        return in_array($next['sequence'], array_map(static fn (array $event): mixed => $event['payload']['sequence'] ?? null,
+            array_slice($history, 0, $lost['resolution_order'])), true);
     }
 
     /**
@@ -1475,11 +1438,11 @@ final class Replayer
      */
     private function decidedMember(ParallelWorkflowCommand $race, array $steps, int $sequence): ?int
     {
-        if ($steps !== [] && EarlierConditionWaits::recordsGroup($race->leafDescriptors($sequence), $steps)) {
+        if ($steps !== [] && ConditionSteps::recordsGroup($race->leafDescriptors($sequence), $steps)) {
             return null;
         }
         $members = self::members($race, $sequence);
-        $recorded = array_filter($members, static fn (array $leaves): bool => EarlierConditionWaits::recordsConditions($leaves, $steps));
+        $recorded = array_filter($members, static fn (array $leaves): bool => ConditionSteps::recordsConditions($leaves, $steps));
         foreach ($recorded === [] ? $members : $recorded as $index => $leaves) {
             $waiting = array_filter($leaves, fn (array $leaf): bool => $leaf['operation']->command->type !== 'open_condition_wait'
                 || (($leaf['operation']->command->attributes['timeout_seconds'] ?? null) !== 0
@@ -1502,7 +1465,7 @@ final class Replayer
     private function recordedWinner(ParallelWorkflowCommand $race, array $steps, int $sequence): ?int
     {
         foreach (self::members($race, $sequence) as $index => $leaves) {
-            if (EarlierConditionWaits::recordsConditions($leaves, $steps)
+            if (ConditionSteps::recordsConditions($leaves, $steps)
                 && !in_array(false, array_column(array_slice($steps, 0, count($leaves)), 'resolved'), true)) {
                 return $index;
             }
@@ -1518,42 +1481,12 @@ final class Replayer
             ? $member->leafDescriptors($sequence) : [['operation' => $member, 'group_path' => []]], $race->operations);
     }
 
-    private static function leafCount(mixed $suspended): int
-    {
-        return $suspended instanceof ParallelWorkflowCommand ? $suspended->leafCount() : 1;
-    }
-
-    /**
-     * The result of a condition or a group of conditions that left nothing in the history of an earlier
-     * SDK, because it was decided when the workflow reached it.
-     *
-     * @param list<array<string, mixed>> $steps the recorded steps from here on
-     * @return array{result: mixed}|null
-     */
-    private function earlierCondition(mixed $suspended, array $steps, int $sequence, ?string $cancelledCall): ?array
-    {
-        if ($suspended instanceof WorkflowCommand && $suspended->type === 'open_condition_wait'
-            && ($cancelledCall !== 'condition' || (($steps[0]['shape'] ?? null) === 'condition_wait' && $steps[0]['sequence'] === $sequence))) {
-            $result = EarlierConditionWaits::result($suspended, $steps[0] ?? null);
-
-            return $result === null ? null : ['result' => $result];
-        }
-        if (!$suspended instanceof ParallelWorkflowCommand || $suspended->mode === 'select' || $cancelledCall !== null) {
-            return null;
-        }
-        $group = EarlierConditionWaits::recordedGroup($suspended, $steps, $sequence);
-
-        return $group->operations !== [] ? null : ['result' => $group->failurePolicy === ParallelGroupPolicies::SETTLE
-            ? $group->settledResults([], []) : $group->nestedResults([])];
-    }
-
     /**
      * The accepted scope request due at this call. A shield holds back the requests from outside it, but not
      * one for a scope opened inside it.
      *
-     * Workers before 3.65.1 held that one back too and went on (sdk-php#814). A run that already recorded
-     * a step after this call keeps its outcome, and a later call gets the cancellation. If the scope's cleanup
-     * time is over, the Server takes no delivery any more (server#2054), so the run goes on as with those workers.
+     * If the scope's cleanup time is over, the Server takes no delivery any more (server#2054), so the run goes on
+     * without the cancellation. A replay without a clock sees that by the step that it recorded after this call.
      *
      * @param list<array<string, mixed>> $steps
      * @return array{context: ScopedCancellationContext, time: DateTimeImmutable, index: int}|null
@@ -1772,8 +1705,7 @@ final class Replayer
             $event = $history[$index];
             $type = $event['event_type'] ?? $event['type'] ?? null;
             $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
-            if ($type === 'SignalWaitOpened' || ($type === 'ConditionWaitOpened'
-                && !EarlierConditionWaits::reopened($payload))) {
+            if ($type === 'SignalWaitOpened' || $type === 'ConditionWaitOpened') {
                 return null;
             }
             if ($type !== 'ChildWorkflowAwaited' || !is_array($payload['selection_handle'] ?? null)) {
@@ -2140,11 +2072,7 @@ final class Replayer
      *     parallel_path: list<array<string, mixed>>,
      *     resolution_order: int,
      *     recorded_order?: int,
-     *     open_sequence?: int,
-     *     occurrence_id?: ?string,
-     *     reopened_sequences?: array<int, true>,
      *     cancellation_scope_id?: string,
-     *     cancellation_cleanup?: array<string, string>,
      *     scope_parent?: string,
      *     external_signal?: array{workflow_id: string, run_id: ?string, signal_name: string, arguments: string}
      * }>
@@ -2156,11 +2084,7 @@ final class Replayer
         $steps = [];
         $childPolicies = [];
         $activityPolicies = [];
-        $timerCleanup = [];
         $conditionStepsByWaitId = [];
-        /** @var array<string, array{open_sequence: int, occurrence_id: ?string, reopened_sequences: array<int, true>}> $conditionWaits */
-        $conditionWaits = [];
-        $conditionOccurrences = [];
         $childIdentities = [];
         $requestedChildIds = [];
         $versionMarkerSequences = [];
@@ -2273,10 +2197,6 @@ final class Replayer
             }
 
             if (in_array($type, ['ChildWorkflowScheduled', 'ChildRunStarted', 'ChildRunCompleted', 'ChildRunFailed', 'ChildRunCancelled', 'ChildRunTerminated'], true)) {
-                if (($payload['parent_close_policy'] ?? null) === 'request_cancel') {
-                    // Server 3.76.0 recorded it, and 3.77.0 cancels that child like this. Goes with Server 3.78.0.
-                    $payload['parent_close_policy'] = ParentClosePolicy::RequestCancellation->value;
-                }
                 try {
                     $incomingPolicies = WorkflowCommand::canonicalChildWorkflowPolicies($payload);
                 } catch (\InvalidArgumentException $error) {
@@ -2395,10 +2315,6 @@ final class Replayer
                     resolutionOrder: $resolutionOrder,
                 );
             } elseif ($type === 'TimerScheduled') {
-                if (isset($payload['cancellation_cleanup'])) {
-                    $timerCleanup[$key] = array_intersect_key($payload['cancellation_cleanup'],
-                        array_flip(['scope_id', 'request_id', 'delivery_history_event_id']));
-                }
                 if (!in_array($payload['timer_kind'] ?? null, ['condition_timeout', 'signal_timeout'], true)) {
                     $steps[$key] ??= $this->step(
                         $sequence,
@@ -2698,36 +2614,18 @@ final class Replayer
                     $payload['condition_definition_fingerprint'] ?? null,
                 );
                 $timeoutSeconds = $this->intValue($payload['timeout_seconds'] ?? null);
-                $occurrence = EarlierConditionWaits::occurrence($payload);
-                $first = $occurrence === null ? null : ($conditionOccurrences[$occurrence] ?? null);
-                if ($first === null) {
-                    $steps[$key] ??= $this->step(
-                        $sequence,
-                        'condition_wait',
-                        $this->conditionDetail($conditionKey, $conditionDefinitionFingerprint),
-                        $conditionKey,
-                        $conditionDefinitionFingerprint,
-                        $timeoutSeconds,
-                        $this->parallelPath($payload, $sequence),
-                    );
-                    $conditionWaits[$key] ??= ['open_sequence' => $sequence, 'occurrence_id' => $occurrence, 'reopened_sequences' => []];
-                    $first = $key;
-                } else {
-                    // The wait that a signal closed never ended. A group keeps the place of its member, and a wait on
-                    // its own is where it opened last.
-                    $opened = $steps[$first];
-                    [$place, $passed] = $opened['parallel_path'] === [] ? [$sequence, $opened['sequence']] : [$opened['sequence'], $sequence];
-                    $steps[$first] = $this->step($place, 'condition_wait', $opened['detail'], $opened['condition_key'],
-                        $opened['condition_definition_fingerprint'], $opened['timeout_seconds'], $opened['parallel_path']);
-                    $conditionWaits[$first]['open_sequence'] = $sequence;
-                    $conditionWaits[$first]['reopened_sequences'][$passed] = true;
-                }
-                if ($occurrence !== null) {
-                    $conditionOccurrences[$occurrence] = $first;
-                }
+                $steps[$key] ??= $this->step(
+                    $sequence,
+                    'condition_wait',
+                    $this->conditionDetail($conditionKey, $conditionDefinitionFingerprint),
+                    $conditionKey,
+                    $conditionDefinitionFingerprint,
+                    $timeoutSeconds,
+                    $this->parallelPath($payload, $sequence),
+                );
                 $conditionWaitId = $this->stringValue($payload['condition_wait_id'] ?? null);
                 if ($conditionWaitId !== null) {
-                    $conditionStepsByWaitId[$conditionWaitId] = $first;
+                    $conditionStepsByWaitId[$conditionWaitId] = $key;
                 }
             } elseif (in_array($type, ['ConditionWaitSatisfied', 'ConditionWaitTimedOut'], true)
                 || ($type === 'ConditionWaitCancelled' && isset($payload['parallel_group_cancellation']))
@@ -2771,14 +2669,6 @@ final class Replayer
                 $steps[(string) $sequence]['cancellation_scope_id'] = $membership;
             }
         }
-        foreach ($timerCleanup as $key => $proof) {
-            if (isset($steps[$key])) { $steps[$key]['cancellation_cleanup'] = $proof; }
-        }
-        foreach ($conditionWaits as $key => $wait) {
-            if (($steps[$key]['shape'] ?? null) === 'condition_wait') {
-                $steps[$key] += $wait;
-            }
-        }
         foreach ($requestedChildIds as $key => $requested) {
             $steps[$key]['requested_child_id'] = $requested;
         }
@@ -2795,7 +2685,7 @@ final class Replayer
         ksort($steps, SORT_NUMERIC);
         // An update handler's scope request is not authored by the body either
         // (sdk-php#704): the update's completion recorded it.
-        $unauthored = AppliedMessages::earlierMarkers($history) + self::updateScopeRequestSequences($history);
+        $unauthored = self::updateScopeRequestSequences($history);
 
         return array_values(array_filter($steps, static fn (array $step): bool => !isset($unauthored[$step['sequence']])));
     }
@@ -3760,9 +3650,6 @@ final class Replayer
      *     timeout_seconds: ?int,
      *     parallel_path: list<array<string, mixed>>,
      *     resolution_order: int,
-     *     open_sequence?: int,
-     *     occurrence_id?: ?string,
-     *     reopened_sequences?: array<int, true>
      * }
      */
     private function step(
@@ -3804,9 +3691,6 @@ final class Replayer
      *     timeout_seconds: ?int,
      *     parallel_path: list<array<string, mixed>>,
      *     resolution_order: int,
-     *     open_sequence?: int,
-     *     occurrence_id?: ?string,
-     *     reopened_sequences?: array<int, true>
      * }
      */
     private function resolvedStep(
@@ -3843,9 +3727,7 @@ final class Replayer
         if ($step['value'] instanceof ServiceOperationHistory) {
             $step['value']->assertIntent($command);
         }
-        // Workers before 3.65.2 kept a shielded timer in the cancelled scope. It may stay there.
-        if (!isset($step['cancellation_cleanup'])
-            && ($command->attributes['cancellation_scope_id'] ?? 'root') !== ($step['cancellation_scope_id'] ?? 'root')) {
+        if (($command->attributes['cancellation_scope_id'] ?? 'root') !== ($step['cancellation_scope_id'] ?? 'root')) {
             throw new NonDeterministicWorkflow('Authored operation cancellation scope changed.', $step['sequence'],
                 reason: 'cancellation_scope_membership_changed');
         }

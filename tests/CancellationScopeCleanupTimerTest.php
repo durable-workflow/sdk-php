@@ -22,17 +22,17 @@ final class CancellationScopeCleanupTimerTest extends TestCase
     public function test_cleanup_timer_keeps_original_proof_and_replacement_clock_without_cancelling_parent(): void
     {
         $fixture = self::fixture();
-        // A new timer in the shield belongs to the enclosing scope (durable-workflow/.github#916). One that a worker before
-        // 3.65.2 recorded in the cancelled scope stays there.
+        // A timer in the shield belongs to the enclosing scope (durable-workflow/.github#916).
         self::assertSame([['type' => 'start_timer', 'delay_seconds' => 1, 'cancellation_scope_id' => $fixture['outer_scope_id']]],
             $this->replay($fixture)->commands);
-        self::scheduleCleanup($fixture);
+        self::append($fixture, 'TimerScheduled', ['sequence' => 4, 'timer_id' => 'cleanup-timer', 'delay_seconds' => 1,
+            'fire_at' => '2026-10-04T00:00:09.123456Z', 'cancellation_scope_id' => $fixture['outer_scope_id']], '08');
         self::assertSame([], $this->replay($fixture)->commands);
         // Shielded cleanup must not be fenced again by a later ancestor inventory.
         self::assertSame([], CancellationScopeOperationProjection::fromHistoryPrefix('timer_members',
             $fixture['history'], $fixture['scope_id'], $fixture['task']['run_id']));
         self::append($fixture, 'TimerFired', ['sequence' => 4, 'timer_id' => 'cleanup-timer',
-            'delay_seconds' => 1, 'cancellation_scope_id' => $fixture['scope_id']], '09');
+            'delay_seconds' => 1, 'cancellation_scope_id' => $fixture['outer_scope_id']], '09');
         self::assertSame([['type' => 'start_timer', 'delay_seconds' => 1]], $this->replay($fixture)->commands);
         self::append($fixture, 'TimerScheduled', ['sequence' => 5, 'timer_id' => 'parent-timer',
             'delay_seconds' => 1, 'fire_at' => '2026-10-04T00:00:10.123456Z'], '09');

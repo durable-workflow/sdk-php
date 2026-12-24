@@ -72,9 +72,6 @@ final class PortableReplayHistory
         unset($envelope->integrity);
         try {
             $canonical = self::canonical(self::ordered($envelope));
-            if (hash('sha256', $canonical) !== ($integrity->checksum ?? null)) {
-                $canonical = self::canonical(self::orderedArrays($envelope));
-            }
         } catch (JsonException $error) {
             throw new UnexpectedValueException('Could not canonicalize portable history.', previous: $error);
         }
@@ -215,25 +212,6 @@ final class PortableReplayHistory
     private static function canonical(mixed $value): string
     {
         return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
-    }
-
-    /**
-     * What Servers 3.0 to 3.76.0 compute the checksum over, wrongly: an empty map is a list there, and so is a map
-     * with the keys "0", "1" and so on, although the file shows maps.
-     *
-     * Delete this in the first release after the one for Server 3.77.0. Then no supported Server writes such files.
-     */
-    private static function orderedArrays(mixed $value): mixed
-    {
-        $value = $value instanceof stdClass ? get_object_vars($value) : $value;
-        if (!is_array($value)) {
-            return $value;
-        }
-        if (!array_is_list($value)) {
-            ksort($value, SORT_STRING);
-        }
-
-        return array_map(self::orderedArrays(...), $value);
     }
 
     private static function ordered(mixed $value): mixed

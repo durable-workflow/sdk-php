@@ -272,7 +272,7 @@
                     "child_workflow_instance_id": "child-instance-0",
                     "child_workflow_run_id": "child-run-0",
                     "cancellation_policy": "try_cancel",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -289,7 +289,7 @@
                     "child_workflow_instance_id": "child-instance-1",
                     "child_workflow_run_id": "child-run-1",
                     "cancellation_policy": "wait_cancellation_completed",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -306,7 +306,7 @@
                     "child_workflow_instance_id": "child-instance-2",
                     "child_workflow_run_id": "child-run-2",
                     "cancellation_policy": "abandon",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -473,7 +473,7 @@
                             "child_workflow_instance_id": "child-instance-0",
                             "child_workflow_run_id": "child-run-0",
                             "cancellation_policy": "try_cancel",
-                            "descriptor_hash": "19c48c0ad10c781d4c08900a51fa1d98e4606bc7b65556b12d705d3f49367d07"
+                            "descriptor_hash": "08813b97cd9ceabeac32ee95f90293d78826b80fd49f79ad5a20135fe97c4852"
                         },
                         {
                             "sequence": 15,
@@ -481,7 +481,7 @@
                             "child_workflow_instance_id": "child-instance-1",
                             "child_workflow_run_id": "child-continued-run",
                             "cancellation_policy": "wait_cancellation_completed",
-                            "descriptor_hash": "0d65b5082c06e33b7db952b1d61085a344a4b97b60d982998a4fba6b6e6748ef"
+                            "descriptor_hash": "4edcb28adaacf950219003b1c53adf31283a2a6e8687e51748a4a08bf1ea59cb"
                         },
                         {
                             "sequence": 16,
@@ -489,7 +489,7 @@
                             "child_workflow_instance_id": "child-instance-2",
                             "child_workflow_run_id": "child-run-2",
                             "cancellation_policy": "abandon",
-                            "descriptor_hash": "a6a5e39e958de9cf34a656dc01f417209dae2a5787ab4ee0e169c9e3f08421bd"
+                            "descriptor_hash": "dd9da0637a4367b5011d85ab58e1181e3c65d6567fbffb26fa9642fc60601389"
                         }
                     ],
                     "descendant_members": [],
@@ -1039,7 +1039,7 @@
                     "child_workflow_instance_id": "child-instance-0",
                     "child_workflow_run_id": "child-run-0",
                     "cancellation_policy": "try_cancel",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child",
                     "parallel_group_id": "select-calls:11:6",
                     "parallel_group_kind": "mixed",
@@ -1089,7 +1089,7 @@
                     "child_workflow_instance_id": "child-instance-1",
                     "child_workflow_run_id": "child-run-1",
                     "cancellation_policy": "wait_cancellation_completed",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child",
                     "parallel_group_id": "select-calls:11:6",
                     "parallel_group_kind": "mixed",
@@ -1139,7 +1139,7 @@
                     "child_workflow_instance_id": "child-instance-2",
                     "child_workflow_run_id": "child-run-2",
                     "cancellation_policy": "abandon",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child",
                     "parallel_group_id": "select-calls:11:6",
                     "parallel_group_kind": "mixed",
@@ -1339,7 +1339,7 @@
                             "child_workflow_instance_id": "child-instance-0",
                             "child_workflow_run_id": "child-run-0",
                             "cancellation_policy": "try_cancel",
-                            "descriptor_hash": "d4c2dd2ddf569b6b6b156b4d82f30a59262f30fff94a5d579c737266cfa228a2"
+                            "descriptor_hash": "022069f6564872fa7c1cd23dd6cbdd98c4a3adf23dc8cca91aef5f8c9919c99e"
                         },
                         {
                             "sequence": 15,
@@ -1347,7 +1347,7 @@
                             "child_workflow_instance_id": "child-instance-1",
                             "child_workflow_run_id": "child-continued-run",
                             "cancellation_policy": "wait_cancellation_completed",
-                            "descriptor_hash": "e3eec098ec70e85f527e9bb6cf14faaed9092540e32638b022e23f4c9ef50763"
+                            "descriptor_hash": "d6d92a90c0254e7d651eaf7996dcd62029f78604d96a4230d7ad642c0c312221"
                         },
                         {
                             "sequence": 16,
@@ -1355,7 +1355,7 @@
                             "child_workflow_instance_id": "child-instance-2",
                             "child_workflow_run_id": "child-run-2",
                             "cancellation_policy": "abandon",
-                            "descriptor_hash": "ec6572e50f0c0eb8738ec8d523f93991476d5e501428d03c6e9af0824e53c022"
+                            "descriptor_hash": "8b859de37dc529c8665286f9e0bf767ce02bbbe52f52c02752a4cc1db7e7a00f"
                         }
                     ],
                     "descendant_members": [],
@@ -1767,7 +1767,7 @@
                     "child_workflow_instance_id": "child-instance-0",
                     "child_workflow_run_id": "child-run-0",
                     "cancellation_policy": "try_cancel",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -1784,7 +1784,7 @@
                     "child_workflow_instance_id": "child-instance-1",
                     "child_workflow_run_id": "child-run-1",
                     "cancellation_policy": "wait_cancellation_completed",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -1801,7 +1801,7 @@
                     "child_workflow_instance_id": "child-instance-2",
                     "child_workflow_run_id": "child-run-2",
                     "cancellation_policy": "abandon",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -2101,7 +2101,7 @@
                             "child_workflow_instance_id": "child-instance-0",
                             "child_workflow_run_id": "child-run-0",
                             "cancellation_policy": "try_cancel",
-                            "descriptor_hash": "19c48c0ad10c781d4c08900a51fa1d98e4606bc7b65556b12d705d3f49367d07"
+                            "descriptor_hash": "08813b97cd9ceabeac32ee95f90293d78826b80fd49f79ad5a20135fe97c4852"
                         },
                         {
                             "sequence": 15,
@@ -2109,7 +2109,7 @@
                             "child_workflow_instance_id": "child-instance-1",
                             "child_workflow_run_id": "child-continued-run",
                             "cancellation_policy": "wait_cancellation_completed",
-                            "descriptor_hash": "0d65b5082c06e33b7db952b1d61085a344a4b97b60d982998a4fba6b6e6748ef"
+                            "descriptor_hash": "4edcb28adaacf950219003b1c53adf31283a2a6e8687e51748a4a08bf1ea59cb"
                         },
                         {
                             "sequence": 16,
@@ -2117,7 +2117,7 @@
                             "child_workflow_instance_id": "child-instance-2",
                             "child_workflow_run_id": "child-run-2",
                             "cancellation_policy": "abandon",
-                            "descriptor_hash": "a6a5e39e958de9cf34a656dc01f417209dae2a5787ab4ee0e169c9e3f08421bd"
+                            "descriptor_hash": "dd9da0637a4367b5011d85ab58e1181e3c65d6567fbffb26fa9642fc60601389"
                         }
                     ],
                     "descendant_members": [
@@ -2653,7 +2653,7 @@
                     "child_workflow_instance_id": "child-instance-0",
                     "child_workflow_run_id": "child-run-0",
                     "cancellation_policy": "try_cancel",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -2670,7 +2670,7 @@
                     "child_workflow_instance_id": "child-instance-1",
                     "child_workflow_run_id": "child-run-1",
                     "cancellation_policy": "wait_cancellation_completed",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -2687,7 +2687,7 @@
                     "child_workflow_instance_id": "child-instance-2",
                     "child_workflow_run_id": "child-run-2",
                     "cancellation_policy": "abandon",
-                    "parent_close_policy": "request_cancel",
+                    "parent_close_policy": "request_cancellation",
                     "child_workflow_type": "python-child"
                 }
             },
@@ -3064,7 +3064,7 @@
                             "child_workflow_instance_id": "child-instance-0",
                             "child_workflow_run_id": "child-run-0",
                             "cancellation_policy": "try_cancel",
-                            "descriptor_hash": "19c48c0ad10c781d4c08900a51fa1d98e4606bc7b65556b12d705d3f49367d07"
+                            "descriptor_hash": "08813b97cd9ceabeac32ee95f90293d78826b80fd49f79ad5a20135fe97c4852"
                         },
                         {
                             "sequence": 15,
@@ -3072,7 +3072,7 @@
                             "child_workflow_instance_id": "child-instance-1",
                             "child_workflow_run_id": "child-continued-run",
                             "cancellation_policy": "wait_cancellation_completed",
-                            "descriptor_hash": "0d65b5082c06e33b7db952b1d61085a344a4b97b60d982998a4fba6b6e6748ef"
+                            "descriptor_hash": "4edcb28adaacf950219003b1c53adf31283a2a6e8687e51748a4a08bf1ea59cb"
                         },
                         {
                             "sequence": 16,
@@ -3080,7 +3080,7 @@
                             "child_workflow_instance_id": "child-instance-2",
                             "child_workflow_run_id": "child-run-2",
                             "cancellation_policy": "abandon",
-                            "descriptor_hash": "a6a5e39e958de9cf34a656dc01f417209dae2a5787ab4ee0e169c9e3f08421bd"
+                            "descriptor_hash": "dd9da0637a4367b5011d85ab58e1181e3c65d6567fbffb26fa9642fc60601389"
                         }
                     ],
                     "descendant_members": [

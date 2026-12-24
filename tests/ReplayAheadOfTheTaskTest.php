@@ -30,7 +30,7 @@ final class ReplayAheadOfTheTaskTest extends TestCase
     private const NOT_STEPS = ['__construct', 'replayState', 'isReplaying', 'logger', 'scheduleOrigin', 'saga', 'cancellationShield',
         'isCancellationRequested', 'throwIfCancellationRequested', 'cancellationContext', 'signals', 'updates', 'messageStream',
         'hasPendingMessageStreamMessages', 'messageStreamCursor', 'recordMessageStreamWait', 'consumeMessageStreamMessages',
-        'messageStreamCursorAcknowledgements', 'messageStreamPendingWaits', 'awaitChildWorkflow', 'recordsInDeliveredScope', 'refusedInDeliveredScope'];
+        'messageStreamCursorAcknowledgements', 'messageStreamPendingWaits', 'awaitChildWorkflow'];
 
     /** @return array<string, callable(WorkflowContext): mixed> every kind of step, by the call that starts it */
     private static function steps(): array

@@ -126,36 +126,6 @@ final class DecidedSelectionTest extends TestCase
         self::assertSame('cancelled', self::completed($result));
     }
 
-    /** Up to 3.69, a select() that was already decided left nothing, so the second one has the group ID the first one would have had. */
-    public function testARecordedSelectionIsNotTakenForAnEarlierOneThatRecordedNothing(): void
-    {
-        $workflow = static function (WorkflowContext $context): array {
-            $winners = [];
-            foreach ([true, false] as $holds) {
-                $winners[] = $context->select(['timer' => $context->deferTimer(20), 'more' => $context->deferCondition(static fn (): bool => $holds, 'more')])->key;
-            }
-
-            return $winners;
-        };
-        $second = static fn (WorkflowContext $context): mixed => $context->select(['timer' => $context->deferTimer(20),
-            'more' => $context->deferCondition(static fn (): bool => false, 'more')]);
-        $commands = $this->replay($second, [])->commands;
-        $entry = static fn (int $index): array => array_diff_key($commands[$index], ['type' => true, 'condition_definition_fingerprint' => true]);
-        $timer = ['sequence' => 1, 'timer_id' => 't', ...$entry(0)];
-        $history = [
-            ['id' => 'e1', 'event_type' => 'TimerScheduled', 'payload' => $timer],
-            ['id' => 'e2', 'event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => 2, 'condition_wait_id' => 'w',
-                'condition_wait_occurrence_id' => 'php:condition-wait:1', ...$entry(1)]],
-        ];
-        self::assertSame([], $this->replay($workflow, $history)->commands);
-        $history[] = ['id' => 'e3', 'event_type' => 'TimerFired', 'payload' => $timer];
-        $history[] = ['id' => 'e4', 'event_type' => 'SelectionResolved', 'payload' => ['sequence' => 1, 'selection_group_id' => 'select-calls:1:2',
-            'selection_group_base_sequence' => 1, 'selection_group_size' => 2, 'member_key' => 'timer', 'member_index' => 0, 'member_base_sequence' => 1,
-            'member_size' => 1, 'operation_kind' => 'timer', 'operation_identity' => 't', 'resolution_event_id' => 'e3',
-            'resolution_event_type' => 'TimerFired', 'outcome' => 'completed']];
-        self::assertSame(['more', 'timer'], self::completed($this->replay($workflow, $history)));
-    }
-
     /** The workflow goes on in the task that finds the condition true, and sees the same later. */
     public function testARaceThatAConditionWinsGoesOnInTheSameTask(): void
     {

@@ -40,46 +40,6 @@ final class ScopeLeaveRecordTest extends TestCase
         yield 'search attributes' => ['attributes', 'upsert_search_attributes'];
     }
 
-    #[DataProvider('refusals')]
-    public function testARunThatWentOnAfterAnEarlierWorkersRefusalStillReplays(string $kind): void
-    {
-        ['history' => $history, 'workflow' => $recorded] = self::recorded("scope-leave/{$kind}-refused-on-an-earlier-worker");
-        $refused = [];
-        $workflow = static function (WorkflowContext $context) use ($kind, &$refused): string {
-            try {
-                $context->cancellationScope(static function (CancellationScope $scope) use ($context, $kind, &$refused): void {
-                    $scope->cancel('own request');
-                    try {
-                        $context->sleep(300);
-                    } catch (WorkflowCancelled $cancelled) {
-                        try {
-                            $kind === 'memo' ? $context->upsertMemo(['left' => 'yes']) : $context->sideEffect(static fn (): string => 'leaving');
-                        } catch (WorkflowClaimAborted $error) {
-                            $refused[] = $error->getMessage();
-                        }
-                        throw $cancelled;
-                    }
-                });
-            } catch (WorkflowCancelled) {
-                return 'caught '.$context->activity(NativeScopeLeaveScenario::STEP, ['after']);
-            }
-
-            return 'ended';
-        };
-
-        $commands = $this->replay($workflow, $history, $recorded['task'])->commands;
-
-        self::assertSame(['complete_workflow'], array_column($commands, 'type'));
-        self::assertSame(['cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new command.'], $refused);
-    }
-
-    /** @return iterable<string, array{string}> */
-    public static function refusals(): iterable
-    {
-        yield 'side effect' => ['side-effect'];
-        yield 'memo' => ['memo'];
-    }
-
     public function testAVersionCallAddedToACancelledScopeSelectsTheOldPath(): void
     {
         ['history' => $history, 'workflow' => $recorded] = self::recorded('scope-leave/side-effect-refused-on-an-earlier-worker');

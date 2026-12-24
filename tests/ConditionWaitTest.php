@@ -105,38 +105,6 @@ final class ConditionWaitTest extends TestCase
         yield 'the limit passed' => [[2], 2, 2];
     }
 
-    /**
-     * Up to Server 3.76, a signal that left a condition false ended the wait, and the worker opened it again under the
-     * same occurrence. It is one wait, it ends where it opened last, and the next step follows there.
-     *
-     * @param list<int> $again
-     */
-    #[DataProvider('reopenedWaits')]
-    public function testAWaitThatAnEarlierServerOpenedAgainIsStillOneWait(array $again, ?int $limit, int $last): void
-    {
-        $workflow = static fn (WorkflowContext $context): array => [
-            $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go', 300), $context->activity('next')];
-        $open = ['condition_wait_occurrence_id' => 'php:condition-wait:0', ...$this->replay($workflow, [])->commands[0]];
-        $history = [self::opened(1, $open)];
-        foreach ($again as $sequence) {
-            $history[] = self::signal('other');
-            $history[] = self::event('ConditionWaitSatisfied', self::opened($sequence - 1, $open)['payload']);
-            $history[] = self::opened($sequence, $open);
-        }
-        if ($limit !== null) {
-            $timer = [...self::opened($limit, $open)['payload'], 'timer_id' => 't', 'timer_kind' => 'condition_timeout'];
-            $history = [...$history, self::event('TimerScheduled', $timer), self::event('TimerFired', $timer)];
-            self::assertSame(['schedule_activity'], array_column($this->replay($workflow, $history)->commands, 'type'));
-
-            return;
-        }
-        self::assertSame([], $this->replay($workflow, $history)->commands);
-
-        $commands = $this->replay($workflow, [...$history, self::signal('go')])->commands;
-        self::assertSame(['resolve_condition_wait', 'schedule_activity'], array_column($commands, 'type'));
-        self::assertSame($last, $commands[0]['sequence']);
-    }
-
     private static function votes(int $wanted): Closure
     {
         return static fn (WorkflowContext $context): bool => $context->waitCondition(

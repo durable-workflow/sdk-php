@@ -1454,7 +1454,7 @@
                     "child_workflow_run_id": "original-child-run",
                     "child_workflow_type": "original-child",
                     "cancellation_policy": "try_cancel",
-                    "parent_close_policy": "request_cancel"
+                    "parent_close_policy": "request_cancellation"
                 }
             },
             {
@@ -1573,7 +1573,7 @@
                             "child_workflow_instance_id": "original-child-instance",
                             "child_workflow_run_id": "original-child-run",
                             "cancellation_policy": "try_cancel",
-                            "descriptor_hash": "a958cabe4cf43b14934fed381fcd5ea2fe2ad1b83788dfc3de16c442231a1b23"
+                            "descriptor_hash": "a4bff5910f2cd2ae3078711922dac135252297b1805d1dc2d96aa0907a51990b"
                         }
                     ],
                     "descendant_members": [],
@@ -1869,7 +1869,7 @@
                     "child_workflow_run_id": "original-child-run",
                     "child_workflow_type": "original-child",
                     "cancellation_policy": "wait_cancellation_completed",
-                    "parent_close_policy": "request_cancel"
+                    "parent_close_policy": "request_cancellation"
                 }
             },
             {
@@ -1988,7 +1988,7 @@
                             "child_workflow_instance_id": "original-child-instance",
                             "child_workflow_run_id": "original-child-run",
                             "cancellation_policy": "wait_cancellation_completed",
-                            "descriptor_hash": "ef3b5c2dea5496740fceb297f0715a49d8ed675e9a529df754a19d1aacc60a54"
+                            "descriptor_hash": "0a975746fbe41cef84a0fa750b183e2a078f3ce0dc77dc7ffbd456f76a5748ed"
                         }
                     ],
                     "descendant_members": [],
@@ -2284,7 +2284,7 @@
                     "child_workflow_run_id": "original-child-run",
                     "child_workflow_type": "original-child",
                     "cancellation_policy": "abandon",
-                    "parent_close_policy": "request_cancel"
+                    "parent_close_policy": "request_cancellation"
                 }
             },
             {
@@ -2403,7 +2403,7 @@
                             "child_workflow_instance_id": "original-child-instance",
                             "child_workflow_run_id": "original-child-run",
                             "cancellation_policy": "abandon",
-                            "descriptor_hash": "2798ee25796bf6132d9b8020055ce55b4a46dbf2ea7ad6a2a9261b875247f3b6"
+                            "descriptor_hash": "7a13758b2762842ad8b0ec99c94b147c187ed8e182cc20556560a7411c2dfd9e"
                         }
                     ],
                     "descendant_members": [],

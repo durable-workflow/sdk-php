@@ -25,6 +25,6 @@ parameters:
     ignoreErrors:
         # @phpstan-pure tells users that preparing a step starts nothing. The methods do remember the step.
         -
-            identifiers: [impure.methodCall, possiblyImpure.methodCall, possiblyImpure.new, impure.propertyAssign]
+            identifiers: [impure.methodCall, possiblyImpure.methodCall, possiblyImpure.new]
             path: src/Worker/WorkflowContext.php
     tmpDir: build/phpstan

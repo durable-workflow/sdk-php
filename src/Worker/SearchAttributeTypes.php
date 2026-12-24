@@ -41,7 +41,7 @@ final class SearchAttributeTypes
 
     /**
      * What goes to the Server. It records texts as they are sent, counts the spaces at their ends, and takes no
-     * date with them. Until 3.76, it trimmed texts itself and removed an attribute whose text was empty.
+     * date with them.
      *
      * @template T of array<array-key, mixed>|null
      * @param T $attributes

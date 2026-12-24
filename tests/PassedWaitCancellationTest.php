@@ -15,8 +15,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * A cancellation that is requested while a workflow task ends a wait and goes on to a timer. It belongs to the timer.
  *
- * Both files hold runs of the workflow below. Those in sdk-3.69.2-upgraded.json began with PHP SDK 3.69.2 on Server
- * 3.76.0, which were replaced between that task and the next one. Those in sdk-3.70.0.json ran on Server 3.77.0 alone.
+ * The fixture holds runs of the workflow below, recorded with PHP SDK 3.70.0 on Server 3.77.0.
  */
 final class PassedWaitCancellationTest extends TestCase
 {
@@ -43,27 +42,15 @@ final class PassedWaitCancellationTest extends TestCase
     /** @return iterable<string, array{string, array<string, mixed>}> */
     public static function runs(): iterable
     {
-        foreach (['sdk-3.69.2-upgraded', 'sdk-3.70.0'] as $file) {
-            foreach (self::recorded($file) as $form => $run) {
-                yield "{$file} {$form}" => [$form, $run];
-            }
+        foreach (self::recorded() as $form => $run) {
+            yield $form => [$form, $run];
         }
     }
 
-    /** The rule for the older rows needs a wait that names its occurrence. No run of this release has one, so the rule changes nothing there. */
-    public function testNoWaitOfThisReleaseNamesAnOccurrence(): void
-    {
-        $named = static fn (string $file): array => array_keys(array_filter(self::recorded($file),
-            static fn (array $run): bool => array_filter(array_column(array_column($run['history'], 'payload'), 'condition_wait_occurrence_id')) !== []));
-
-        self::assertSame([], $named('sdk-3.70.0'));
-        self::assertSame(array_keys(self::recorded('sdk-3.69.2-upgraded')), $named('sdk-3.69.2-upgraded'));
-    }
-
     /** @return array<string, array{workflow_id: string, run_id: string, history: list<array<string, mixed>>}> */
-    private static function recorded(string $file): array
+    private static function recorded(): array
     {
-        $runs = json_decode((string) file_get_contents(__DIR__."/fixtures/passed-waits/{$file}.json"), true, flags: JSON_THROW_ON_ERROR);
+        $runs = json_decode((string) file_get_contents(__DIR__.'/fixtures/passed-waits/sdk-3.70.0.json'), true, flags: JSON_THROW_ON_ERROR);
         foreach ($runs as &$run) {
             // An export holds one run, so its events don't name their namespace.
             $run['history'] = array_map(static fn (array $event): array => $event + ['event_type' => $event['type'] ?? null, 'namespace' => 'default'], $run['history']);
