@@ -84,7 +84,7 @@ final class CancellationScopeOperationProjectionTest extends TestCase
         $values = match ($field) {
             'timer_members' => [$scope, 'plain-timer', 10, 'timer-plain', 3601, '2026-10-04T01:00:00.123456Z', null, null, null, null, []],
             'wait_members' => [$scope, 'signal-wait', 'signal', 11, 'signal-wait-id', 'signal-timer', 'signal-timer-id', 30, 'new-inbox', null, null, null, []],
-            default => [$scope, 'child-0', 14, 'child-call-0', 'child-instance-0', 'substituted-child-run', 'try_cancel', 'request_cancel', 'python-child', null, []],
+            default => [$scope, 'child-0', 14, 'child-call-0', 'child-instance-0', 'substituted-child-run', 'try_cancel', 'request_cancellation', 'python-child', null, []],
         };
         $members = $receipt[$field]; $members[0]['descriptor_hash'] = hash('sha256', json_encode($values, JSON_THROW_ON_ERROR));
         if ($field === 'child_members') { $members[0]['child_workflow_run_id'] = 'substituted-child-run'; }

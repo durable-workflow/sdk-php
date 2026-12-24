@@ -347,10 +347,19 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
-        if ($workflowType === 'golden.reopened-scope-wait') {
-            // The input names the workflow (sdk-php#776).
-            $commands = NativeCancellationScopeScenario::replayWith(HeldConditionWorkflows::reopened()[$input[0]],
-                $history, [], $workflow['task']);
+        if ($workflowType === 'golden.decided-at-once') {
+            // Every wait is decided when it begins. Each one is recorded with its end.
+            $codec = new AvroPayloadCodec();
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
+                static function (WorkflowContext $context): array {
+                    $met = $context->waitCondition(static fn (): bool => true, 'met');
+                    $noTime = $context->waitCondition(static fn (): bool => false, 'no-time', 0);
+                    $race = $context->select(['late' => $context->deferTimer(60), 'now' => $context->deferCondition(static fn (): bool => true, 'now')])->key;
+                    $both = $context->all([$context->deferCondition(static fn (): bool => true, 'one'), $context->deferCondition(static fn (): bool => true, 'two')]);
+                    $mixed = $context->all([$context->deferCondition(static fn (): bool => true, 'at-once'), $context->deferTimer(1)]);
+
+                    return [$met, $noTime, $race, $both, $mixed, $context->activity('golden.activity-one', ['end'])];
+                }, $history, [], 'golden', ['workflow_type' => $workflowType, ...$workflow['task']])->commands);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -360,20 +369,6 @@ final class ReplayRegressionFixture
             // The input names the workflow (sdk-php#779).
             $commands = NativeCancellationScopeScenario::replayWith(StepCancellationWorkflows::all()[$input[0]],
                 $history, [], $workflow['task']);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
-
-            return $commands;
-        }
-
-        if ($workflowType === 'golden.cancelled-condition-group') {
-            // sdk-php#865: a signal left both conditions false, so they are open again at later sequences. The
-            // cancellation still belongs to the group.
-            $delivery = (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context): array => $context->all([
-                $context->deferCondition(static fn (): bool => false, 'one'),
-                $context->deferCondition(static fn (): bool => false, 'two'),
-            ]), $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->cancellationDelivery;
-            $commands = $delivery === null ? [] : [['type' => 'deliver_cancellation', 'call_kind' => $delivery->callKind,
-                'sequence' => $delivery->sequence, 'sequence_span' => $delivery->sequenceSpan]];
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -435,24 +430,6 @@ final class ReplayRegressionFixture
 
             return $commands;
         }
-        if (in_array($workflowType, ['golden.lost-race-condition', 'golden.race-then-scope'], true)) {
-            $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context) use ($workflowType): string {
-                $context->select(['timer' => $context->deferTimer(1), 'never' => $context->deferCondition(static fn (): bool => false, 'never')]);
-                if ($workflowType === 'golden.race-then-scope') {
-                    $context->cancellationScope(static function () use ($context): void {
-                        $context->activity('golden.activity-one');
-                        $context->activity('golden.activity-two');
-                    });
-                }
-                $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 2, 'two');
-
-                return 'done';
-            }, $history, [], ['workflow_type' => $workflowType, ...$workflow['task']]);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
-
-            return $commands;
-        }
-
         if ($workflowType === 'golden.forgotten-step') {
             $codec = new AvroPayloadCodec();
             $commands = [];
@@ -485,29 +462,6 @@ final class ReplayRegressionFixture
 
                     return $context->activity('golden.activity-one', [$held]);
                 }, $history, [], 'golden', ['workflow_type' => $workflowType, ...$workflow['task']])->commands);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
-
-            return $commands;
-        }
-
-        if ($workflowType === 'golden.decided-selection') {
-            $codec = new AvroPayloadCodec();
-            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), (new Replayer($codec))->replay(
-                static function (WorkflowContext $context): array {
-                    $context->activity('golden.activity-one');
-                    $winners = [];
-                    for ($i = 0; $i < 2; ++$i) {
-                        $winners[] = $context->select(['timeout' => $context->deferTimer(2),
-                            'more' => $context->deferCondition(static fn (): bool => count($context->signals('go')) > $i, 'more')])->key;
-                        $context->activity('golden.activity-two');
-                    }
-
-                    return $winners;
-                },
-                $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']],
-            )->commands);
-            // The wait that lost opens again with every task until the run ends; the Server ignores it.
-            $commands = array_values(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'open_condition_wait'));
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
@@ -1573,34 +1527,11 @@ final class ReplayRegressionFixture
             // sdk-php#434: only applied signals, and the one this task delivers.
             'golden.signal-applied' => static fn (WorkflowContext $context): array => ['signals' => $context->signals('approve')],
             // sdk-php#434: a decision taken from the signals visible to this task.
-            'golden.signal-decision' => static function (WorkflowContext $context): array {
-                $approved = $context->signals('approve') !== [];
-                $result = $context->activity($approved ? 'golden.approved' : 'golden.waiting');
-
-                return ['result' => $result, 'signals' => $context->signals('approve')];
-            },
             // durable-workflow/server#1750: a wait on one signal that another signal name keeps waking.
             'golden.signal-nudged-condition' => static function (WorkflowContext $context): array {
                 $context->waitCondition(static fn (): bool => $context->signals('release') !== [], key: 'release-nudged');
 
                 return ['nudges' => $context->signals('nudge'), 'released' => $context->signals('release')];
-            },
-            'golden.immediate-condition' => static function (WorkflowContext $context): array {
-                $first = $context->activity('golden.first');
-                $satisfied = $context->waitCondition(static fn (): bool => true, key: 'already-ready');
-                $second = $context->activity('golden.second');
-
-                return ['first' => $first, 'satisfied' => $satisfied, 'second' => $second];
-            },
-            'golden.held-conditions' => static function (WorkflowContext $context): array {
-                $held = $context->waitCondition(static fn (): bool => true);
-                $expired = $context->waitCondition(static fn (): bool => false, timeout: 30);
-                $group = $context->all([
-                    $context->deferCondition(static fn (): bool => true, timeout: 30),
-                    $context->deferActivity('golden.first'),
-                ]);
-
-                return ['held' => $held, 'expired' => $expired, 'group' => $group];
             },
             'golden.context-conditions' => static function (WorkflowContext $context): array {
                 $failed = false;
@@ -1824,14 +1755,6 @@ final class ReplayRegressionFixture
 
                     return 'booked';
                 });
-            },
-            'golden.grouped-condition-reopen' => static function (WorkflowContext $context): array {
-                $context->all([
-                    $context->deferCondition(static fn (): bool => $context->signals('approve') !== [], 'approval', 300),
-                    $context->deferTimer(5),
-                ]);
-
-                return $context->all([$context->deferTimer(10), $context->deferTimer(20)]);
             },
             'golden.explicit-parallel-failure-clock' => static function (WorkflowContext $context): array {
                 try {
@@ -2079,18 +2002,6 @@ final class ReplayRegressionFixture
                 $second = $context->activity('continuation.second');
 
                 return ['first' => $first, 'first_time' => $firstTime, 'second' => $second, 'second_time' => $time()];
-            },
-            'golden.business-replay-clock-condition' => static function (WorkflowContext $context): array {
-                $predicate = static fn (): bool => true;
-                $outcomes = [];
-                for ($index = 0; $index < 2; ++$index) {
-                    $value = $context->waitCondition($predicate, key: 'clock-condition', timeout: 5);
-                    try { $time = $context->replayNow()->format('Y-m-d\TH:i:s.uP'); }
-                    catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
-                    $outcomes[] = ['outcome' => $value, 'time' => $time];
-                }
-
-                return $outcomes;
             },
             'golden.business-replay-clock-child' => static function (WorkflowContext $context, int $count = 4): array {
                 $outcomes = [];

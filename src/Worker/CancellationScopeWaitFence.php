@@ -16,7 +16,7 @@ final class CancellationScopeWaitFence
     public const SCHEMA = 'durable-workflow.scoped-wait-cancellation/v1';
 
     /** The opening fields a wait cancellation copies. */
-    private const IDENTITY = ['signal_name', 'condition_wait_occurrence_id', 'condition_key', 'condition_definition_fingerprint', 'timeout_seconds'];
+    private const IDENTITY = ['signal_name', 'condition_key', 'condition_definition_fingerprint', 'timeout_seconds'];
 
     /** @param array<string, mixed> $event */
     public static function isScopedCancellation(array $event): bool

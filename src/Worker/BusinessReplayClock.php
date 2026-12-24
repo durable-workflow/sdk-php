@@ -152,8 +152,7 @@ final class BusinessReplayClock
 
     /**
      * The end of a condition's wait. A time limit ends it when its timer fires. A condition that came true ends it
-     * at the time the event says: when the task began that found it true. A run from Server 3.76.0 may record none,
-     * and then goes on with the time it had.
+     * at the time the event says: when the task began that found it true.
      *
      * @param array<string, mixed> $step
      */
@@ -161,9 +160,6 @@ final class BusinessReplayClock
     {
         $event = $this->history[$step['resolution_order']];
         $time = self::conditionTime($event);
-        if ($time === null && ReplayClockHistory::kind($event) === 'ConditionWaitSatisfied') {
-            return;
-        }
         $this->time = $this->provesTime($step['sequence']) ? $time : null;
     }
 
@@ -180,7 +176,7 @@ final class BusinessReplayClock
             return ReplayClockHistory::recordedTime($event);
         }
 
-        return ReplayClockHistory::parseTime($event['payload']['resolved_at'] ?? null) ?? EarlierConditionWaits::resolvedAt($event['payload']);
+        return ReplayClockHistory::parseTime($event['payload']['resolved_at'] ?? null);
     }
 
     /** Whether the time of this step can be told from this run's own history. */

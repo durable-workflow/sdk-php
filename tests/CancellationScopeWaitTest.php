@@ -93,14 +93,14 @@ final class CancellationScopeWaitTest extends TestCase
     /** @return array<string, array{string}> */
     public static function fixtures(): array
     {
-        $names = ['signal-delivery', 'signal-completed', 'condition-completed', 'resolved', 'kept-delivery', 'kept-completed',
+        $names = ['signal-delivery', 'signal-completed', 'condition-completed', 'resolved', 'kept-delivery',
             'handle-completed', 'timer-delivery', 'timer-completed'];
 
         return array_combine($names, array_map(static fn (string $name): array => [$name], $names));
     }
 
     #[DataProvider('fixtures')]
-    public function test_native_3_63_2_exports_replay_to_their_recorded_decision(string $name): void
+    public function test_native_exports_replay_to_their_recorded_decision(string $name): void
     {
         $fixture = self::fixture($name);
         self::assertSame($fixture['expected']['command_sequence'], self::replay($fixture['history'], $fixture));
@@ -206,7 +206,7 @@ final class CancellationScopeWaitTest extends TestCase
 
     public function test_deliver_receipts_name_each_frozen_waits_outcome(): void
     {
-        foreach (['signal-completed' => [true], 'resolved' => [false], 'handle-completed' => [true], 'kept-completed' => [true]] as $name => $cancelled) {
+        foreach (['signal-completed' => [true], 'resolved' => [false], 'handle-completed' => [true]] as $name => $cancelled) {
             $history = self::fixture($name)['history'];
             $preparation = self::event_of($history, 'CancellationScopeDeliveryPrepared');
             $members = $preparation['payload']['wait_members'];

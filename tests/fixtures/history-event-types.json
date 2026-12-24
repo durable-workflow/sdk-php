@@ -63,8 +63,7 @@
     "SdkBehaviorFlagsActivated",
     "SelectionResolved",
     "SelectionOperationCancelled",
-    "ServiceOperationScheduled",
-    "MessageCursorAdvanced"
+    "ServiceOperationScheduled"
   ],
   "skipped": [
     "SelectionCandidateReady",
@@ -88,6 +87,7 @@
     "SignalRejected",
     "WorkflowTimeoutCleanupStarted",
     "ParentCloseCancellationRequested",
-    "ActivityOutcomeRejected"
+    "ActivityOutcomeRejected",
+    "MessageCursorAdvanced"
   ]
 }

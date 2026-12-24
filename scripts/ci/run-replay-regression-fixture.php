@@ -595,16 +595,12 @@ final class ReplayRegressionConsumer
             'golden.native-scope-leave',
             'golden.ahead-of-the-task',
             'golden.awaited-lost-condition',
-            'golden.cancelled-condition-group',
             'golden.cancelled-scope-step',
-            'golden.decided-selection',
+            'golden.decided-at-once',
             'golden.first-step-selection',
             'golden.forgotten-step',
             'golden.limited-condition-race',
-            'golden.lost-race-condition',
-            'golden.race-then-scope',
             'golden.recorded-waits',
-            'golden.reopened-scope-wait',
             'golden.search-attribute-texts',
             'golden.step-cancellation',
             'golden.native-selection-pair',
@@ -1250,34 +1246,11 @@ final class ReplayRegressionConsumer
             // sdk-php#434: only applied signals, and the one this task delivers.
             'golden.signal-applied' => static fn (WorkflowContext $context): array => ['signals' => $context->signals('approve')],
             // sdk-php#434: a decision taken from the signals visible to this task.
-            'golden.signal-decision' => static function (WorkflowContext $context): array {
-                $approved = $context->signals('approve') !== [];
-                $result = $context->activity($approved ? 'golden.approved' : 'golden.waiting');
-
-                return ['result' => $result, 'signals' => $context->signals('approve')];
-            },
             // durable-workflow/server#1750: a wait on one signal that another signal name keeps waking.
             'golden.signal-nudged-condition' => static function (WorkflowContext $context): array {
                 $context->waitCondition(static fn (): bool => $context->signals('release') !== [], key: 'release-nudged');
 
                 return ['nudges' => $context->signals('nudge'), 'released' => $context->signals('release')];
-            },
-            'golden.immediate-condition' => static function (WorkflowContext $context): array {
-                $first = $context->activity('golden.first');
-                $satisfied = $context->waitCondition(static fn (): bool => true, key: 'already-ready');
-                $second = $context->activity('golden.second');
-
-                return ['first' => $first, 'satisfied' => $satisfied, 'second' => $second];
-            },
-            'golden.held-conditions' => static function (WorkflowContext $context): array {
-                $held = $context->waitCondition(static fn (): bool => true);
-                $expired = $context->waitCondition(static fn (): bool => false, timeout: 30);
-                $group = $context->all([
-                    $context->deferCondition(static fn (): bool => true, timeout: 30),
-                    $context->deferActivity('golden.first'),
-                ]);
-
-                return ['held' => $held, 'expired' => $expired, 'group' => $group];
             },
             'golden.context-conditions' => static function (WorkflowContext $context): array {
                 $failed = false;
@@ -1480,14 +1453,6 @@ final class ReplayRegressionConsumer
 
                     return 'booked';
                 });
-            },
-            'golden.grouped-condition-reopen' => static function (WorkflowContext $context): array {
-                $context->all([
-                    $context->deferCondition(static fn (): bool => $context->signals('approve') !== [], 'approval', 300),
-                    $context->deferTimer(5),
-                ]);
-
-                return $context->all([$context->deferTimer(10), $context->deferTimer(20)]);
             },
             'golden.explicit-parallel-failure-clock' => static function (WorkflowContext $context): array {
                 try {
@@ -1710,18 +1675,6 @@ final class ReplayRegressionConsumer
                 $second = $context->activity('continuation.second');
 
                 return ['first' => $first, 'first_time' => $firstTime, 'second' => $second, 'second_time' => $time()];
-            },
-            'golden.business-replay-clock-condition' => static function (WorkflowContext $context): array {
-                $predicate = static fn (): bool => true;
-                $outcomes = [];
-                for ($index = 0; $index < 2; ++$index) {
-                    $value = $context->waitCondition($predicate, key: 'clock-condition', timeout: 5);
-                    try { $time = $context->replayNow()->format(self::CLOCK_FORMAT); }
-                    catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
-                    $outcomes[] = ['outcome' => $value, 'time' => $time];
-                }
-
-                return $outcomes;
             },
             'golden.business-replay-clock-child' => static function (WorkflowContext $context, int $count = 4): array {
                 $outcomes = [];

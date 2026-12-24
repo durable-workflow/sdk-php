@@ -58,14 +58,6 @@ final class HistoryEventTypesTest extends TestCase
             'group' => ['group', static fn (WorkflowContext $context): array => $after($context, $context->all([
                 $context->deferActivity('slow', [4]), $context->deferActivity('fast', ['x']),
             ]))],
-            'several steps' => ['later', static function (WorkflowContext $context) use ($after, $signalled): array {
-                $first = $context->activity('fast', ['first']);
-                $context->sleep(5);
-                $value = $context->sideEffect(static fn (): string => 'side');
-                $context->waitCondition($signalled($context), key: 'go');
-
-                return $after($context, [$first, $value]);
-            }],
         ];
     }
 

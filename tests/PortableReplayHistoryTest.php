@@ -68,20 +68,15 @@ final class PortableReplayHistoryTest extends TestCase
         $codec = new AvroPayloadCodec();
         $replayer = new Replayer($codec);
         $echo = static fn (WorkflowContext $context, mixed $value): mixed => $value;
-        foreach (['3.76.0', '3.77.0'] as $server) {
-            $export = (string) file_get_contents(__DIR__."/Fixtures/HistoryExports/server-$server-portable.json");
-            $result = $replayer->replayPortableHistory($echo, $export, 'shared-echo');
-            self::assertSame(['complete_workflow'], array_column($result->commands, 'type'), $server);
+        $export = (string) file_get_contents(__DIR__.'/Fixtures/HistoryExports/server-3.77.0-portable.json');
+        $result = $replayer->replayPortableHistory($echo, $export, 'shared-echo');
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
 
-            $changed = str_replace('"empty_map": {}', '"empty_map": null', $export);
-            self::assertNotSame($export, $changed);
-            try {
-                $replayer->replayPortableHistory($echo, $changed, 'shared-echo');
-                self::fail("A changed export of $server was accepted.");
-            } catch (UnexpectedValueException $error) {
-                self::assertSame('Portable history checksum verification failed.', $error->getMessage());
-            }
-        }
+        $changed = str_replace('"empty_map": {}', '"empty_map": null', $export);
+        self::assertNotSame($export, $changed);
+        $this->expectException(UnexpectedValueException::class);
+        $this->expectExceptionMessage('Portable history checksum verification failed.');
+        $replayer->replayPortableHistory($echo, $changed, 'shared-echo');
     }
 
     public function testChangedOrAmbiguousEnvelopeIsRefusedBeforeTheCallback(): void

@@ -232,9 +232,6 @@ final class WorkflowContext
     /** @var Fiber<mixed, mixed, mixed, mixed>|null */
     private readonly ?Fiber $execution;
 
-    /** How many conditions the workflow has. Only {@see EarlierConditionWaits} reads their numbers. */
-    private int $conditions = 0;
-
     private int $workflowStreamCommandOrdinal = 0;
     private int $serviceOperationOrdinal = 0;
 
@@ -693,7 +690,6 @@ final class WorkflowContext
             self::conditionKey($key),
             ConditionWaitDefinition::fingerprint($condition),
             $timeoutSeconds,
-            $this->conditions++,
         ))));
     }
 
@@ -969,16 +965,7 @@ final class WorkflowContext
     /** @internal Start a select() member that didn't start with the others, because one of them had already won. */
     public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation): mixed
     {
-        if ($operation instanceof ParallelWorkflowCommand) {
-            return $this->suspend($operation);
-        }
-        $command = $operation->command;
-        if ($command->type === 'open_condition_wait') {
-            // The numbers of conditions grow in the order in which they're opened.
-            $command = $command->withConditionNumber($this->conditions++);
-        }
-
-        return $this->suspend($command);
+        return $this->suspend($operation instanceof ParallelWorkflowCommand ? $operation : $operation->command);
     }
 
     /** @param callable(): mixed $operation */
@@ -1507,7 +1494,7 @@ final class WorkflowContext
             return;
         }
         $this->messageStreamMessages = $streams = [];
-        foreach ($this->messages->arrived(self::MESSAGE_STREAM_SIGNAL) as ['event' => $event, 'received' => $received, 'applied' => $applied]) {
+        foreach ($this->messages->arrived(self::MESSAGE_STREAM_SIGNAL) as ['event' => $event, 'applied' => $applied]) {
             $envelope = $this->decodeMessage('signal_input', $event)[0] ?? null;
             $stream = $envelope['stream_name'] ?? null;
             $through = $envelope['through_position'] ?? null;
@@ -1517,8 +1504,7 @@ final class WorkflowContext
             }
             $message = $this->streamMessage($envelope);
             if ($message !== null) {
-                $streams[$message->streamName][$message->position] ??= ['message' => $message,
-                    'from' => $this->messages->readableFrom($message->streamName, $message->position, $received, $applied)];
+                $streams[$message->streamName][$message->position] ??= ['message' => $message, 'from' => $applied];
             }
         }
         foreach ($streams as $stream => $messages) {
@@ -1622,17 +1608,6 @@ final class WorkflowContext
         }
 
         return $scope === 'root' ? $command : $command->withAttributes(['cancellation_scope_id' => $scope]);
-    }
-
-    /** Whether the suspended code writes such a record in a scope whose cancellation it already received. */
-    public function recordsInDeliveredScope(WorkflowCommand $command): bool
-    {
-        return isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && self::belongsToNoScope($command);
-    }
-
-    public static function refusedInDeliveredScope(): WorkflowClaimAborted
-    {
-        return new WorkflowClaimAborted('cancellation_scope_cleanup_authority_missing: a delivered scope cannot admit a new command.');
     }
 
     /** A record that the Server keeps for the run, never for a scope, so a cancelled scope doesn't refuse it (sdk-php#819). */

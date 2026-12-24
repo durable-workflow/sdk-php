@@ -76,18 +76,6 @@ final class ConditionClockTest extends TestCase
         self::assertSame([true, self::BEGAN], self::completed($result));
     }
 
-    /** Up to 3.69, the time was in condition_wait_resolution_clock. A run without it kept its earlier time. */
-    public function testAWaitFromAnEarlierReleaseKeepsItsTime(): void
-    {
-        $handler = self::handler('alone', false);
-        $history = $this->opened($handler, 'alone');
-        $satisfied = self::condition($history);
-
-        self::assertSame([true, null], self::completed($this->replay($handler, [...$history, self::event('ConditionWaitSatisfied', self::RECORDED, $satisfied)], true)));
-        $satisfied['condition_wait_resolution_clock'] = ['schema' => 'durable-workflow.condition-wait-resolution-clock/v1', 'resolved_at' => self::BEGAN];
-        self::assertSame([true, self::BEGAN], self::completed($this->replay($handler, [...$history, self::event('ConditionWaitSatisfied', self::RECORDED, $satisfied)], true)));
-    }
-
     /** all() resumes when its last member ended. */
     public function testAGroupResumesWithItsLastMember(): void
     {

@@ -22,60 +22,19 @@ final class ImmediateConditionReplayTest extends TestCase
         yield 'satisfied before zero timeout' => [true, 0, true];
     }
 
-    #[DataProvider('immediateConditions')]
-    public function testImmediateConditionBetweenRecordedActivities(bool $ready, ?int $timeout, bool $expected): void
+    /** Every wait is recorded, also one that is decided when it begins. So one without a record means that the code was changed. */
+    #[DataProvider('canonicalConditions')]
+    public function testAConditionThatWasAddedToARunningWorkflowIsRefused(bool $ready, ?int $timeout): void
     {
         $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context) use ($ready, $timeout): array {
-            $first = $context->activity('first');
-            $satisfied = $context->waitCondition(static fn (): bool => $ready, key: 'immediate', timeout: $timeout);
-            $second = $context->activity('second');
+        $workflow = static function (WorkflowContext $context) use ($ready, $timeout): mixed {
+            $context->waitCondition(static fn (): bool => $ready, key: 'added', timeout: $timeout);
 
-            return [$first, $satisfied, $second];
+            return $context->activity('recorded');
         };
-        $history = [
-            self::completedActivity($codec, 1, 'first', 17),
-            self::completedActivity($codec, 2, 'second', ['label' => 'café', 'nil' => null]),
-        ];
-
-        foreach ([new Replayer($codec), new Replayer($codec)] as $coldReplayer) {
-            $result = $coldReplayer->replay($workflow, $history, [], 'php-workers');
-            self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
-            self::assertSame([17, $expected, ['label' => 'café', 'nil' => null]], $codec->decodeEnvelope($result->commands[0]['result']));
-        }
-    }
-
-    #[DataProvider('immediateConditions')]
-    public function testImmediateConditionLeavesFollowingRecordedWaitIntact(bool $ready, ?int $timeout, bool $expected): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context) use ($ready, $timeout, $expected): bool {
-            self::assertSame($expected, $context->waitCondition(static fn (): bool => $ready, key: 'immediate', timeout: $timeout));
-
-            return $context->waitCondition(static fn (): bool => false, key: 'later', timeout: 30);
-        };
-        $result = (new Replayer($codec))->replay($workflow, [self::recordedWait('later', 30)], [], 'php-workers');
-
-        self::assertSame([], $result->commands);
-    }
-
-    public function testImmediateConditionBeforeRecordedTimer(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): bool {
-            $ready = $context->waitCondition(static fn (): bool => true, key: 'immediate');
-            $context->sleep(1);
-
-            return $ready;
-        };
-        $history = [
-            ['event_type' => 'TimerScheduled', 'payload' => ['sequence' => 1, 'timer_id' => 'timer:1', 'delay_seconds' => 1]],
-            ['event_type' => 'TimerFired', 'payload' => ['sequence' => 1, 'timer_id' => 'timer:1', 'delay_seconds' => 1]],
-        ];
-        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
-
-        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
-        self::assertTrue($codec->decodeEnvelope($result->commands[0]['result']));
+        $this->expectException(NonDeterministicWorkflow::class);
+        $this->expectExceptionMessage('History contains activity but workflow scheduled condition_wait.');
+        (new Replayer($codec))->replay($workflow, [self::completedActivity($codec, 1, 'recorded', 17)], [], 'php-workers');
     }
 
     public function testRecordedTimeoutWinsWithoutReevaluatingPredicate(): void
@@ -140,19 +99,6 @@ final class ImmediateConditionReplayTest extends TestCase
         (new Replayer($codec))->replay($workflow, [self::completedActivity($codec, 1, 'recorded', 17)], [], 'php-workers');
     }
 
-    public function testSkippingImmediateConditionDoesNotBypassActivityIdentity(): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context): mixed {
-            $context->waitCondition(static fn (): bool => true, key: 'immediate');
-
-            return $context->activity('changed');
-        };
-        $this->expectException(NonDeterministicWorkflow::class);
-        $this->expectExceptionMessage('Recorded activity detail changed from original to changed.');
-        (new Replayer($codec))->replay($workflow, [self::completedActivity($codec, 1, 'original', 17)], [], 'php-workers');
-    }
-
     /** @return iterable<string, array{bool, ?int}> */
     public static function canonicalConditions(): iterable
     {
@@ -183,25 +129,6 @@ final class ImmediateConditionReplayTest extends TestCase
 
         self::assertSame('request-1', $codec->decodeEnvelope($result->commands[0]['result']));
         self::assertSame(0, $evaluations);
-    }
-
-    #[DataProvider('canonicalConditions')]
-    public function testUnrecordedConditionBeforeCanonicalTimerDoesNotConsumeCancellation(bool $ready, ?int $timeout): void
-    {
-        $codec = new AvroPayloadCodec();
-        $workflow = static function (WorkflowContext $context) use ($ready, $timeout): string {
-            $context->waitCondition(static fn (): bool => $ready, key: 'immediate', timeout: $timeout);
-            try {
-                $context->sleep(10);
-            } catch (WorkflowCancelled $cancelled) {
-                return (string) $cancelled->requestId;
-            }
-
-            return 'not cancelled';
-        };
-        $result = (new Replayer($codec))->replay($workflow, self::rootCancellation('timer'), [], 'php-workers', ['run_id' => 'run-1']);
-
-        self::assertSame('request-1', $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
     /** @return iterable<string, array{bool, ?int, bool}> */
