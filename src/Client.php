@@ -100,6 +100,7 @@ use DurableWorkflow\Worker\ActivityLeaseBinding;
 use DurableWorkflow\Worker\ActivityLeaseProcess;
 use DurableWorkflow\Worker\TrackedWorkflowTaskHistory;
 use DurableWorkflow\Worker\SdkBehaviorFlags;
+use DurableWorkflow\Transport\JsonMaps;
 use DurableWorkflow\Transport\PollTransport;
 use DurableWorkflow\Exception\PaginationException;
 use DurableWorkflow\Worker\TransientFailure;
@@ -4005,7 +4006,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $this->worker('POST', self::ACTIVITY_TASK_PATH.$this->segment($taskId).'/heartbeat', [
             'activity_attempt_id' => $activityAttemptId,
             'lease_owner' => $leaseOwner,
-            'details' => $details,
+            'details' => JsonMaps::encodable($details),
         ]);
     }
 

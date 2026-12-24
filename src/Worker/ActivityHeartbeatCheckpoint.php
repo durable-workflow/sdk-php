@@ -6,6 +6,8 @@ namespace DurableWorkflow\Worker;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use DurableWorkflow\Codec\AvroMapValue;
+use DurableWorkflow\Transport\JsonMaps;
 use UnexpectedValueException;
 
 /**
@@ -44,7 +46,7 @@ final class ActivityHeartbeatCheckpoint
             throw self::invalid();
         }
         try {
-            $json = json_encode($details, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            $json = json_encode(JsonMaps::encodable($details), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
         } catch (\JsonException) {
             throw self::invalid();
         }
@@ -55,7 +57,9 @@ final class ActivityHeartbeatCheckpoint
     /** An independent copy of the acknowledged details, without defaults. */
     public function details(): mixed
     {
-        return json_decode($this->detailsJson, true, flags: JSON_THROW_ON_ERROR);
+        $details = JsonMaps::decode($this->detailsJson);
+
+        return $details instanceof AvroMapValue ? $details->toArray() : $details;
     }
 
     /**
