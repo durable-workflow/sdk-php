@@ -1109,7 +1109,7 @@ final class CooperativeCancellationTest extends TestCase
             foreach ([$parentHistory, $childHistory] as $events) {
                 $terminal = array_values(array_filter($events,
                     static fn (array $event): bool => $event['event_type'] === 'WorkflowCancelled'))[0];
-                self::assertSame('Cooperative cancellation completed.', $terminal['payload']['reason']);
+                self::assertSame('connected child cleanup', $terminal['payload']['reason']);
                 self::assertLessThan($deadline, new \DateTimeImmutable($terminal['recorded_at'] ?? $terminal['timestamp']));
             }
             $observations = array_map(static fn (string $line): array => json_decode($line, true, flags: JSON_THROW_ON_ERROR),
