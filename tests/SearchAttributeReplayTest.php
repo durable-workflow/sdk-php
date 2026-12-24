@@ -50,25 +50,6 @@ final class SearchAttributeReplayTest extends TestCase
         self::assertSame(2, $commands[0]['sequence']);
     }
 
-    /** Since 3.77, the Server records texts as they were sent. Until 3.76, it trimmed them and recorded null for an empty one. */
-    public function testTextsReplayAsTheyWereSent(): void
-    {
-        $fixture = json_decode((string) file_get_contents(__DIR__.'/fixtures/search-attributes/texts-as-sent.json'), true, flags: JSON_THROW_ON_ERROR);
-        $workflow = static function (WorkflowContext $context): string {
-            $context->upsertSearchAttributes(['Empty' => '', 'Padded' => '  x  ', 'Spaces' => '   ']);
-            $context->sleep(1);
-
-            return 'done';
-        };
-        $upserted = array_values(array_filter($fixture['history'], static fn (array $event): bool => $event['event_type'] === 'SearchAttributesUpserted'));
-        self::assertSame(['Empty' => '', 'Padded' => '  x  ', 'Spaces' => '   '], $upserted[0]['payload']['attributes']);
-        self::assertSame(['Empty' => 'keyword', 'Padded' => 'string', 'Spaces' => 'string'], $upserted[0]['payload']['attribute_types']);
-
-        $result = (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'search-attribute-replay');
-
-        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
-    }
-
     /** @param array<string, string>|null $types */
     #[DataProvider('textsToSend')]
     public function testTheServerGetsWhatItCanTake(mixed $written, ?array $types, mixed $sent): void

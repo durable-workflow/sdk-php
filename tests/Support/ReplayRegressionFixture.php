@@ -391,6 +391,19 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.search-attribute-texts') {
+            // Recorded with Server 3.77.1, which records texts as they were sent.
+            $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): string {
+                $context->upsertSearchAttributes(['Empty' => '', 'Padded' => '  x  ', 'Spaces' => '   ']);
+                $context->sleep(1);
+
+                return 'done';
+            }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->commands;
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.recorded-waits') {
             // Recorded with Server 3.77.0: one condition that the worker found true, and one that a cancellation ended.
             $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): array {
