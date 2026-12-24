@@ -1251,6 +1251,23 @@ final class ReplayRegressionConsumer
 
                 return ['nudges' => $context->signals('nudge'), 'released' => $context->signals('release')];
             },
+            'golden.refused-step-values' => static function (WorkflowContext $context): array {
+                $refused = [];
+                foreach ([
+                    static fn (): mixed => $context->activity(' golden.first'),
+                    static fn (): mixed => $context->childWorkflow(''),
+                    static fn (): mixed => $context->patched("change\n"),
+                    static fn (): mixed => $context->activity('golden.first', options: ['retry_policy' => ['max_attempts' => true]]),
+                ] as $step) {
+                    try {
+                        $step();
+                    } catch (\InvalidArgumentException $error) {
+                        $refused[] = $error->getMessage();
+                    }
+                }
+
+                return [$context->activity('golden.first'), ...$refused];
+            },
             'golden.context-conditions' => static function (WorkflowContext $context): array {
                 $failed = false;
                 try {

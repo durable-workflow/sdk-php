@@ -1,0 +1,40 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-refused-step-values",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.refused-step-values",
+    "input": []
+  },
+  "history": [
+    {
+      "event_type": "ActivityCompleted",
+      "payload": {
+        "sequence": 1,
+        "activity_type": "golden.first",
+        "result": {
+          "codec": "avro",
+          "blob": "wwHioz3/VYAiNwQW"
+        }
+      }
+    }
+  ],
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "complete_workflow",
+        "result": [
+          11,
+          "The activity type must not begin or end with a space. It is \" golden.first\".",
+          "The child workflow type must not be empty.",
+          "The change ID must not begin or end with a space. It is \"change\\n\".",
+          "Remote activity retry_policy.max_attempts must be a whole number of at least 1, such as 3. It is true."
+        ]
+      }
+    ]
+  }
+}

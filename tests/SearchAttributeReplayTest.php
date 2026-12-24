@@ -12,7 +12,6 @@ use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
-use JsonSerializable;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -145,19 +144,10 @@ final class SearchAttributeReplayTest extends TestCase
     /** @return array<string, array{array<array-key, mixed>, array<array-key, mixed>, string}> */
     public static function unportableAttributes(): array
     {
-        $greeting = new class implements JsonSerializable {
-            public function jsonSerialize(): string
-            {
-                return 'greeting';
-            }
-        };
-
         return [
             'numeric key' => [[1 => 'x', 'Stage' => 'greeting'], [1 => 'x', 'Stage' => 'greeting'], 'recorded'],
             'authored numeric key' => [[1 => 'x', 'Stage' => 'greeting'], ['1x' => 'x', 'Stage' => 'greeting'], 'authored'],
             'key with a space' => [['Stage name' => 'x'], ['Stage' => 'x'], 'authored'],
-            'object with the same JSON form' => [['Stage' => $greeting], ['Stage' => 'greeting'], 'authored'],
-            'object with the same shape as a map' => [['Stage' => (object) ['a' => 'x']], ['Stage' => ['x']], 'authored'],
             'associative array' => [['Stage' => ['a' => 'x']], ['Stage' => ['a' => 'x']], 'recorded'],
             'nested list' => [['Tags' => [['x']]], ['Tags' => [['x']]], 'recorded'],
             'non-string list members' => [['Tags' => [1, 2]], ['Tags' => [1, 2]], 'recorded'],

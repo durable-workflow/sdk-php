@@ -109,7 +109,7 @@ final class WorkflowCommand
         ?ActivityResultKind $resultKind = null,
     ): self {
         return new self('schedule_activity', 'activity', array_merge(self::canonicalRemoteActivityOptions($options), [
-            'activity_type' => $activityType,
+            'activity_type' => StepValue::name($activityType, 'the activity type'),
             'arguments_value' => $arguments,
         ]), activityResultKind: $resultKind);
     }
@@ -123,16 +123,10 @@ final class WorkflowCommand
         self::assertRemoteActivityFields($options, self::REMOTE_ACTIVITY_OPTION_FIELDS, 'options');
         foreach (self::REMOTE_ACTIVITY_TIMEOUT_FIELDS as $field) {
             if (array_key_exists($field, $options)) {
-                $options[$field] = WorkflowDuration::normalize($options[$field], "remote activity {$field}", 1);
+                $options[$field] = StepValue::atLeast(1, WorkflowDuration::normalize($options[$field], "remote activity {$field}", 1), "remote activity {$field}");
             }
         }
-        if (is_string($options['retry_policy'] ?? null) && trim($options['retry_policy']) === '') {
-            unset($options['retry_policy']);
-        }
-        if (is_array($options['retry_policy'] ?? null)) {
-            self::assertRemoteActivityFields($options['retry_policy'], self::ACTIVITY_RETRY_POLICY_FIELDS, 'retry_policy');
-            $options['retry_policy'] = self::retryPolicyToSend($options['retry_policy']);
-        }
+        $options = self::withRetryPolicyToSend($options, 'Remote activity');
         if (!array_key_exists('cancellation_policy', $options)) {
             return $options;
         }
@@ -155,42 +149,72 @@ final class WorkflowCommand
     /**
      * The Server takes integers only, and settings from the environment are texts. An empty one isn't set.
      *
-     * @param array<string, mixed> $policy
+     * @param array<string, mixed> $options
      * @return array<string, mixed>
      */
-    private static function retryPolicyToSend(array $policy): array
+    private static function withRetryPolicyToSend(array $options, string $step): array
     {
+        $policy = $options['retry_policy'] ?? null;
+        if (is_string($policy) && trim($policy) === '') {
+            unset($options['retry_policy']);
+            $policy = null;
+        }
+        if ($policy === null) {
+            return $options;
+        }
+        if (!is_array($policy)) {
+            throw new InvalidArgumentException("{$step} retry_policy must be a map of options.");
+        }
+        self::assertRemoteActivityFields($policy, self::ACTIVITY_RETRY_POLICY_FIELDS, 'retry_policy', $step);
         $policy = array_filter($policy, static fn (mixed $value): bool => !is_string($value) || trim($value) !== '');
         if (isset($policy['max_attempts'])) {
-            $policy['max_attempts'] = self::wholeNumber($policy['max_attempts'], 'max_attempts');
+            $policy['max_attempts'] = self::wholeNumber($policy['max_attempts'], 1, "{$step} retry_policy.max_attempts");
         }
-        if (is_array($policy['backoff_seconds'] ?? null)) {
-            $policy['backoff_seconds'] = array_map(static fn (mixed $seconds): mixed => self::wholeNumber($seconds, 'backoff_seconds'), $policy['backoff_seconds']);
+        if (isset($policy['backoff_seconds'])) {
+            $policy['backoff_seconds'] = array_map(
+                static fn (mixed $seconds): int => self::wholeNumber($seconds, 0, "{$step} retry_policy.backoff_seconds"),
+                self::list($policy['backoff_seconds'], "{$step} retry_policy.backoff_seconds"),
+            );
+        }
+        if (isset($policy['non_retryable_error_types'])) {
+            foreach (self::list($policy['non_retryable_error_types'], "{$step} retry_policy.non_retryable_error_types") as $type) {
+                // The Server leaves an empty one out for a child workflow.
+                if (!is_string($type) || ($step === 'Remote activity' && trim($type) === '')) {
+                    throw new InvalidArgumentException("{$step} retry_policy.non_retryable_error_types must hold non-empty texts.");
+                }
+            }
         }
 
-        return $policy;
+        return array_replace($options, ['retry_policy' => $policy]);
     }
 
-    private static function wholeNumber(mixed $value, string $field): mixed
+    private static function wholeNumber(mixed $value, int $minimum, string $option): int
     {
-        if (!is_string($value) && !is_float($value)) {
-            return $value;
+        $number = is_string($value) || is_float($value) ? WorkflowDuration::wholeNumber($value) : $value;
+        if (!is_int($number) || $number < $minimum) {
+            throw new InvalidArgumentException("{$option} must be a whole number of at least {$minimum}, such as 3. It is "
+                .json_encode($value, JSON_PARTIAL_OUTPUT_ON_ERROR).'.');
         }
 
-        return WorkflowDuration::wholeNumber($value) ?? throw new InvalidArgumentException(
-            "Remote activity retry_policy.{$field} must be a whole number, such as 3. It is ".json_encode($value, JSON_PARTIAL_OUTPUT_ON_ERROR).'.');
+        return $number;
+    }
+
+    /** @return list<mixed> */
+    private static function list(mixed $value, string $option): array
+    {
+        return is_array($value) && array_is_list($value) ? $value : throw new InvalidArgumentException("{$option} must be a list.");
     }
 
     /**
      * @param array<string, mixed> $values
      * @param list<string> $allowed
      */
-    private static function assertRemoteActivityFields(array $values, array $allowed, string $subject): void
+    private static function assertRemoteActivityFields(array $values, array $allowed, string $subject, string $step = 'Remote activity'): void
     {
         foreach (array_keys($values) as $field) {
             if (!in_array($field, $allowed, true)) {
                 $verb = $subject === 'options' ? 'do' : 'does';
-                throw new InvalidArgumentException("Remote activity {$subject} {$verb} not accept the {$field} field.");
+                throw new InvalidArgumentException("{$step} {$subject} {$verb} not accept the {$field} field.");
             }
         }
     }
@@ -208,11 +232,9 @@ final class WorkflowCommand
         mixed $request,
         array $options = [],
     ): self {
-        foreach ([$endpointName, $serviceName, $operationName] as $name) {
-            if (trim($name) === '') {
-                throw new InvalidArgumentException('Service endpoint, service and operation names must be non-empty.');
-            }
-        }
+        StepValue::name($endpointName, 'the service endpoint name');
+        StepValue::name($serviceName, 'the service name');
+        StepValue::name($operationName, 'the service operation name');
         $allowed = ['namespace', 'mode_override', 'wait_for', 'wait_timeout_seconds', 'idempotency_key',
             'target_workflow_instance_id', 'target_workflow_run_id', 'connection', 'queue', 'business_key',
             'labels', 'memo', 'search_attributes', 'duplicate_start_policy'];
@@ -222,6 +244,11 @@ final class WorkflowCommand
             }
         }
         $options = array_filter($options, static fn (mixed $value): bool => $value !== null);
+        foreach (['idempotency_key', 'namespace', 'target_workflow_instance_id', 'target_workflow_run_id'] as $field) {
+            if (is_string($options[$field] ?? null)) {
+                StepValue::unpadded($options[$field], "the service option {$field}");
+            }
+        }
         $options += ['mode_override' => 'sync', 'wait_for' => 'completed'];
         if (isset($options['wait_timeout_seconds'])) {
             $options['wait_timeout_seconds'] = WorkflowDuration::normalize(
@@ -298,11 +325,15 @@ final class WorkflowCommand
                 throw new InvalidArgumentException('Child workflow_id must be a non-empty URL-safe string of at most 128 characters.');
             }
         }
+        if (is_string($options['queue'] ?? null)) {
+            StepValue::notEmpty($options['queue'], 'the queue of the child workflow');
+        }
+        $options = self::withRetryPolicyToSend($options, 'Child workflow');
         $policies = self::canonicalChildWorkflowPolicies($options);
         unset($options['parent_close_policy'], $options['cancellation_policy']);
         foreach (self::CHILD_WORKFLOW_TIMEOUT_FIELDS as $field) {
             if (array_key_exists($field, $options)) {
-                $options[$field] = WorkflowDuration::normalize($options[$field], "child workflow {$field}", 1);
+                $options[$field] = StepValue::atLeast(1, WorkflowDuration::normalize($options[$field], "child workflow {$field}", 1), "child workflow {$field}");
             }
         }
         if (array_key_exists('timeout_cleanup_seconds', $options)) {
@@ -310,7 +341,7 @@ final class WorkflowCommand
         }
 
         return new self('start_child_workflow', 'child_workflow', array_merge($options, $policies, [
-            'workflow_type' => $workflowType,
+            'workflow_type' => StepValue::name($workflowType, 'the child workflow type'),
             'arguments_value' => $arguments,
         ]), activityResultKind: $resultKind);
     }
@@ -390,10 +421,13 @@ final class WorkflowCommand
         if ($length === false || $length < 1 || $length > 191 || trim($workflowId) === '') {
             throw new InvalidArgumentException('The target workflow ID must be a non-blank string of 1 to 191 characters.');
         }
+        StepValue::unpadded($workflowId, 'the target workflow ID');
         InvalidSignalName::assertValid($signalName);
+        StepValue::unpadded($signalName, 'the signal name');
         if ($runId !== null && trim($runId) === '') {
             throw new InvalidArgumentException('The target run ID must be null or a non-blank string.');
         }
+        StepValue::unpadded($runId ?? '', 'the target run ID');
         if (!array_is_list($arguments)) {
             throw new InvalidArgumentException('Signal arguments must be a list of positional values.');
         }
@@ -858,6 +892,11 @@ final class WorkflowCommand
     /** @param array<string, mixed> $directive */
     public static function workflowStream(array $directive): self
     {
+        StepValue::notEmpty($directive['stream_name'], 'the name of the workflow stream');
+        if (isset($directive['error_reason'])) {
+            StepValue::notEmpty($directive['error_reason'], 'the error reason of the workflow stream');
+        }
+
         return new self(
             'record_side_effect',
             'side_effect',
@@ -917,7 +956,7 @@ final class WorkflowCommand
             'record_version_marker',
             'version_marker',
             [
-                'change_id' => $changeId,
+                'change_id' => StepValue::name($changeId, 'the change ID'),
                 'version' => $maxSupported,
                 'min_supported' => $minSupported,
                 'max_supported' => $maxSupported,
@@ -962,6 +1001,11 @@ final class WorkflowCommand
      */
     public static function upsertSearchAttributes(array $attributes, ?array $attributeTypes = null): self
     {
+        foreach ($attributes as $key => $value) {
+            if (is_object($value) || (is_array($value) && !array_is_list($value))) {
+                throw new InvalidArgumentException("Search attribute [{$key}] can't hold a map or an object. Use a text, a number, a boolean or a list of texts.");
+            }
+        }
         $attributes = SearchAttributeTypes::toSend($attributes, $attributeTypes);
         $identity = ['attributes' => $attributes];
         if ($attributeTypes !== null) {

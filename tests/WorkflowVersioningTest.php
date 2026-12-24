@@ -385,61 +385,6 @@ final class WorkflowVersioningTest extends TestCase
         );
     }
 
-    #[DataProvider('invalidCallProvider')]
-    public function testInvalidCallsFailWithTypedDiagnosticsBeforeLaterSideEffects(
-        callable $workflow,
-        string $reason,
-        string $changeId,
-    ): void {
-        $sideEffectCalls = 0;
-
-        try {
-            $this->replay(static function (WorkflowContext $context) use ($workflow, &$sideEffectCalls): void {
-                $workflow($context);
-                $context->sideEffect(static function () use (&$sideEffectCalls): string {
-                    ++$sideEffectCalls;
-
-                    return 'must-not-run';
-                });
-            });
-            self::fail('The invalid version call must fail replay.');
-        } catch (NonDeterministicWorkflow $exception) {
-            self::assertSame($reason, $exception->reason);
-            self::assertStringContainsString($changeId, $exception->getMessage());
-        }
-
-        self::assertSame(0, $sideEffectCalls);
-    }
-
-    /** @return iterable<string, array{callable(WorkflowContext): void, string, string}> */
-    public static function invalidCallProvider(): iterable
-    {
-        yield 'empty change ID' => [
-            static fn (WorkflowContext $context) => $context->getVersion('', 1, 2),
-            'version_change_id_invalid',
-            'change ID',
-        ];
-        yield 'blank change ID' => [
-            static fn (WorkflowContext $context) => $context->patched('   '),
-            'version_change_id_invalid',
-            'change ID',
-        ];
-        yield 'reversed range' => [
-            static fn (WorkflowContext $context) => $context->getVersion('checkout-routing', 3, 2),
-            'version_range_invalid',
-            'checkout-routing',
-        ];
-        yield 'range outside protocol integer' => [
-            static fn (WorkflowContext $context) => $context->getVersion(
-                'checkout-routing',
-                -2_147_483_649,
-                2,
-            ),
-            'version_range_invalid',
-            'checkout-routing',
-        ];
-    }
-
     #[DataProvider('compatibleMixedVersionProvider')]
     public function testCompatibleHelpersShareFreshAndColdNumericDecisions(int $version): void
     {

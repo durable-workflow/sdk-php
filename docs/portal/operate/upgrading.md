@@ -23,8 +23,9 @@ earlier SDK. So upgrade both in one go:
 3. Deploy the new SDK with your workflow code, and start the workers.
 
 Workflows that are running wait in the meantime. Timers, signals and updates that arrive are kept. The
-new workers continue every run that began with the previous release. For runs that are older, read the
-changelog: some have to finish before the upgrade.
+new workers continue every run that began with the previous release. Older runs
+may stop with an error. The changelog says which ones, and
+[Workflows that wait for months](https://durable-workflow.com/docs/deployment#long-waits) says what to do.
 
 A worker checks the Server once, when it starts. If the Server is too old, the worker ends with a message that
 names both versions:
