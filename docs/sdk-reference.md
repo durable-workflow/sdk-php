@@ -1280,6 +1280,10 @@ a failure. `worker.handler_failed`,
 `worker.task_unfinished` and `worker.task_abandoned` name the workflow ID, run
 ID, task and error. `tick()` throws these errors to its caller.
 
+If PHP runs out of memory in a task, it ends the process. The worker's last log line is
+then `worker.out_of_memory` at the level `error`, with the workflow ID, run ID, task and
+`memory_limit`.
+
 If the connection is lost while the worker reads a workflow's history or takes over an activity,
 `run()` sends the request again, up to 5 times. For a history it logs `worker.history_read_retrying`
 at the level `info`. After that it leaves the task, and the Server hands it out again when the lease ends.

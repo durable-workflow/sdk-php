@@ -275,6 +275,8 @@ final class Worker
     private ?\Closure $activityProcessStarted = null;
     /** @var array<string, mixed> the claimed task that errors and log lines belong to */
     private array $currentTask = [];
+    /** Lets the worker still write its last log line when it ran out of memory. */
+    private ?string $memoryReserve = null;
     /** @var array<string, mixed>|null the task whose payloads the last poll read */
     private ?array $claimBeingRead = null;
     /** @var array<string, WorkerSessionOptions> */
@@ -866,6 +868,7 @@ final class Worker
             'contracts' => $this->contracts(),
         ]);
         $this->installSignalHandlers();
+        $this->reportWhenOutOfMemory();
         $runFailure = null;
         try {
             if (!$this->assertServerVersion()) {
@@ -978,6 +981,44 @@ final class Worker
                 throw $this->unsentAtStop;
             }
         }
+    }
+
+    /** PHP ends the process then, and its own message names no run. */
+    private function reportWhenOutOfMemory(): void
+    {
+        if ($this->memoryReserve !== null) {
+            return;
+        }
+        $this->memoryReserve = str_repeat(' ', 64 * 1024);
+        $reference = \WeakReference::create($this);
+        $process = getmypid();
+        register_shutdown_function(static function () use ($reference, $process): void {
+            // A forked process has this function too.
+            if (getmypid() === $process) {
+                $reference->get()?->reportOutOfMemory();
+            }
+        });
+    }
+
+    private function reportOutOfMemory(): void
+    {
+        $this->memoryReserve = '';
+        $error = error_get_last();
+        if (!$this->managedRun || $this->currentTask === [] || !str_starts_with($error['message'] ?? '', 'Allowed memory size of ')) {
+            return;
+        }
+        $limit = (string) ini_get('memory_limit');
+        ini_set('memory_limit', (string) (memory_get_usage(true) + 16 * 1024 * 1024));
+        $task = $this->currentTask;
+        $kind = match (true) {
+            isset($task['query_task_id']) => 'query',
+            isset($task['update_validation_task_id']) => 'update_validation',
+            isset($task['activity_attempt_id']) => 'activity',
+            default => 'workflow',
+        };
+        $this->diagnostic('worker.out_of_memory', $this->taskContext($kind, $task) + ['memory_limit' => $limit,
+            'message' => "PHP's memory_limit of {$limit} is too small for this task, so PHP ends the worker. "
+                .'The Server hands the task out again, and the next worker can end the same way. Raise the limit.'], 'error');
     }
 
     private static function newWorkerId(): string
