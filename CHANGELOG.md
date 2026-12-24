@@ -6,11 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-**This release needs Server 3.77.0 or later. Upgrade the Server and all workers together.**
+**This release needs Server 3.77.1 or later. Upgrade the Server and all workers together.**
 
-- **How to upgrade:** stop all workers, upgrade the Server to 3.77.0, and start the workers with this SDK. Server 3.77.0
+- **How to upgrade:** stop all workers, upgrade the Server to 3.77.1, and start the workers with this SDK. Server 3.77.1
   refuses workers with an earlier SDK, and this SDK doesn't start with an earlier Server. The
   worker then ends with "This SDK needs Durable Workflow Server 3.77.0 or later", and the version that it found.
+  Use 3.77.1 all the same: Server 3.77.0 was never published.
 - **Workflows that are running** wait meanwhile and go on where they were. Runs from Server 3.76 with PHP SDK 3.69 are tested.
   Two rare forms don't. Let such runs finish before the upgrade, or terminate them and start them again:
   - **A workflow waits until one of two signals is there, then looks which one.** If the other signal arrives as well before the
@@ -20,20 +21,25 @@ project follows [Semantic Versioning](https://semver.org/).
   - A `select()` was decided at once by the workflow's own data, and the run is being cancelled during the upgrade. If the run
     has had no signal, no update and no wait for a condition so far, it stands still until its cleanup time is over.
 - **`cancel()` now lets the workflow clean up.** To close a run at once, as `cancel()` did until now, use `terminate()`.
+  A run with more than 10,000 history events still closes at once, without a cleanup. Let long workflows continue as new
+  before that. The answer shows it: its `outcome` is `cancelled` instead of `cancellation_requested`.
 - **Activities without a retry policy are now tried until they succeed**, with waits of 1, 2, 4 and up to 100 seconds. That's
-  how Server 3.77.0 treats every SDK. Until now, they had one attempt. Check your activities before the upgrade:
+  how Server 3.77.1 treats every SDK. Until now, they had one attempt. Check your activities before the upgrade:
   - An error that trying again can't fix, such as a declined card, has to be reported with `ActivityFailure::nonRetryable()`.
     Otherwise the workflow doesn't get to its `catch` block, and a saga undoes nothing.
   - A step that must not run twice needs `'retry_policy' => ['max_attempts' => 1]`.
   - A policy without `backoff_seconds` now waits too. `'backoff_seconds' => []` tries again at once.
   - An activity that is open during the upgrade keeps its policy, and local activities keep one attempt.
+- **Very large answers need memory.** The Server accepts up to 33.5 MB from one workflow task and fails the run above that. With
+  PHP's usual `memory_limit` of 128 MB, a worker can run out of memory before that. PHP then ends it with "Allowed memory
+  size … exhausted". At about 36 MB this happens now, where PHP SDK 3.69 could still report the failure.
 - **What it brings:** a cancelled workflow cleans up on every worker, without a setting, wherever it waits. A
   condition ends its wait once, at a time that doesn't change. All signals and updates that have arrived
   come with one task, in the order in which they arrived.
 
 ### Removed
 
-These public names are gone. Most of them asked whether the Server can do something. Server 3.77.0 can do all of it.
+These public names are gone. Most of them asked whether the Server can do something. Server 3.77.1 can do all of it.
 
 | Gone | Instead |
 | --- | --- |
@@ -74,7 +80,7 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 - You can change the options of a step while runs are open: timeouts, retry and cancellation policies, the duration of
   a timer, the time limit of a condition, and whether a scope is shielded. A recorded step keeps its recorded options.
   Until now, some of these changes stopped every open run with `NonDeterministicWorkflow`.
-- With Server 3.77.0, a worker that stops leaves its worker sessions to the next worker. `WorkerSession::close()` and
+- With Server 3.77.1, a worker that stops leaves its worker sessions to the next worker. `WorkerSession::close()` and
   `Client::closeWorkerSession()` end a session for good, unless you give the reason `worker_shutdown`.
 - `enableActivityContinuation: true` now does the same as leaving it out. Only `false` turns it off.
 
@@ -127,7 +133,7 @@ them, so the SDK refused them, although nobody had changed them.
 
 ### Fixed
 
-- Servers 3.0 to 3.76.0 compute the checksum as if an empty map were `[]`. Server 3.77.0 computes it over the file
+- Servers 3.0 to 3.76.0 compute the checksum as if an empty map were `[]`. Server 3.77.1 computes it over the file
   as it is. The SDK accepts both. A changed file still fails (#876).
 
 ## [3.69.1] - 2026-12-23

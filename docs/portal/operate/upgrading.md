@@ -15,7 +15,7 @@ for every release which Server it needs, what is gone and what to use instead.
 
 ## Upgrade the Server and the workers
 
-PHP SDK 3.70.0 needs Server 3.77.0 or later, and Server 3.77.0 gives no workflow tasks to workers with an
+PHP SDK 3.70.0 needs Server 3.77.1 or later, and Server 3.77.1 gives no workflow tasks to workers with an
 earlier SDK. So upgrade both in one go:
 
 1. Upgrade the Server from the previous release. Don't skip a release.
@@ -31,6 +31,8 @@ names both versions:
 ```text
 This SDK needs Durable Workflow Server 3.77.0 or later. The Server at http://localhost:8080 is 3.76.0.
 ```
+
+Server 3.77.0 was never published, so use 3.77.1.
 
 **Going back:** runs that the new workers continued may not replay on the earlier SDK. Take a
 backup of the Server's database before the upgrade, and restore it if you have to go back.

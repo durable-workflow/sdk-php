@@ -1275,8 +1275,8 @@ leaves it to its lease when the Server refuses the failure too, and polls
 again. A refused workflow completion is reported with the reason
 `workflow_task_refused`, so the Server retries the task with a growing delay.
 When a refusal says that the Server already offers the task again
-(`recorded: false` with `task_status: ready`, as `update_queued_behind_wake`
-does), the worker drops the task without a failure. `worker.handler_failed`,
+(`recorded: false` with `task_status: ready`), the worker drops the task without
+a failure. `worker.handler_failed`,
 `worker.task_unfinished` and `worker.task_abandoned` name the workflow ID, run
 ID, task and error. `tick()` throws these errors to its caller.
 

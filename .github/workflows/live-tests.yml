@@ -30,7 +30,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  SERVER_IMAGE: ghcr.io/durable-workflow/server:3.77.0@sha256:@@DIGEST_3_77_0@@
+  SERVER_IMAGE: ghcr.io/durable-workflow/server:3.77.1@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
 
 jobs:
   live:

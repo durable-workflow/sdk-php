@@ -18,8 +18,8 @@ import run
 PACKAGE_KEY = "durable-workflow-sdk"
 # The Server that this SDK release runs with, and the one that the previous SDK release ran with. The gate upgrades
 # from one to the other while runs are open. Both are the same if the SDK's minimum Server hasn't changed.
-NATIVE_VERSION = "3.77.0"
-NATIVE_INDEX = "sha256:@@DIGEST_3_77_0@@"
+NATIVE_VERSION = "3.77.1"
+NATIVE_INDEX = "sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418"
 PREVIOUS_NATIVE_VERSION = "3.76.0"
 PREVIOUS_NATIVE_INDEX = "sha256:4a7932369462bc6dadf3c3abc1775adda274ad9586e6b401c8ffbffaea41c7a3"
 REORDER = "reorder-after-restart"

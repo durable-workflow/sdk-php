@@ -1851,12 +1851,15 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * Cancel a run. Its workflow cleans up first; if that takes longer than the cleanup time, the Server closes the run.
      * To close it at once, use terminateWorkflow().
      *
-     * A repeated request changes nothing: the first one and its time limit stay. A standalone activity has nothing to
-     * clean up, so it closes at once and `cancellation_request` is null.
+     * A repeated request changes nothing: the first one and its time limit stay.
+     *
+     * Some runs close at once, without a cleanup: a run that no worker has begun, a standalone activity, and a run with
+     * more than 10,000 history events, which has no room for one. Let a long workflow continue as new before that.
      *
      * @param string|null $reason at most 1000 characters
      * @param int|null $cleanupTimeoutSeconds 1 to 3600; the Server's default is 600
-     * @return array<string, mixed>
+     * @return array<string, mixed> the Server's answer. `outcome` is `cancellation_requested`, or `cancelled` if the run
+     *     has closed at once. Then `cancellation_request` is null, and a `message` can say why no cleanup ran.
      */
     public function cancelWorkflow(
         string $workflowId,

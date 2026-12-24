@@ -34,7 +34,7 @@ interface LaravelWorkflowOperationsInterface extends LaravelWorkflowClientInterf
     /**
      * Cancel the run. Its workflow cleans up first. To close the run at once, use terminate().
      *
-     * @return array<string, mixed>
+     * @return array<string, mixed> the Server's answer, see {@see \DurableWorkflow\Client::cancelWorkflow()}. Some runs close without a cleanup.
      */
     public function cancel(string $workflowId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): array;
 

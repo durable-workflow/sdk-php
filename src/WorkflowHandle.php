@@ -115,7 +115,7 @@ final class WorkflowHandle implements CancellableWorkflowHandle
     /**
      * Cancel the run. Its workflow cleans up first. To close the run at once, use terminate().
      *
-     * @return array<string, mixed>
+     * @return array<string, mixed> the Server's answer, see {@see Client::cancelWorkflow()}. Some runs close without a cleanup.
      */
     public function cancel(?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
     {
@@ -125,7 +125,7 @@ final class WorkflowHandle implements CancellableWorkflowHandle
     /**
      * Cancel the selected run. Its workflow cleans up first. To close the run at once, use terminateSelectedRun().
      *
-     * @return array<string, mixed>
+     * @return array<string, mixed> the Server's answer, see {@see Client::cancelWorkflow()}. Some runs close without a cleanup.
      */
     public function cancelSelectedRun(?string $reason = null, ?int $cleanupTimeoutSeconds = null): array
     {
