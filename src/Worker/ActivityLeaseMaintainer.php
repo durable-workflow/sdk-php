@@ -122,7 +122,7 @@ final class ActivityLeaseMaintainer
     }
 
     /** @param array<string, mixed> $configuration */
-    private static function client(array $configuration): Client
+    public static function client(array $configuration): Client
     {
         $client = self::configuredClient($configuration);
         $tokens = $configuration['lease_registration_tokens'] ?? [];

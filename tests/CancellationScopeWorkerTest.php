@@ -151,6 +151,24 @@ final class CancellationScopeWorkerTest extends TestCase
         self::assertSame(1, count(array_filter($transport->fixture['history'], static fn (array $e): bool => $e['event_type'] === 'SideEffectRecorded')));
     }
 
+    /** What the workflow did before the scope is saved by this request alone, so an outage doesn't end it. */
+    public function test_the_retained_prefix_is_sent_until_the_server_takes_it(): void
+    {
+        $fixture = self::fixture();
+        foreach ([5, 6] as $index) { $fixture['history'][$index]['payload']['sequence'] = 4; }
+        $transport = new ScopeWorkerTransport($fixture);
+        $transport->checkpointRefusals = 4;
+        $seen = [];
+        $worker = self::worker($transport);
+        $worker->registerWorkflow('scoped', self::handler($seen, $transport, prefix: true));
+        self::assertTrue($worker->tick(0));
+        self::assertSame([], $transport->failures);
+        self::assertCount(1, $seen);
+        $checkpoints = array_values(array_filter($transport->requests, static fn (array $r): bool => $r['phase'] === 'checkpoint'));
+        self::assertCount(5, $checkpoints);
+        self::assertCount(1, array_unique(array_column($checkpoints, 'body'), SORT_REGULAR));
+    }
+
     public static function prefixReplies(): iterable { yield 'accepted' => [false]; yield 'lost reply' => [true]; }
 
     public function test_a_run_cancelled_during_the_scope_delivery_is_delivered_on_the_same_claim(): void
@@ -300,6 +318,7 @@ final class ScopeWorkerTransport implements BoundedTransport
     public array $completions = [];
     public array $failures = [];
     public ?string $loseReply = null;
+    public int $checkpointRefusals = 0;
     public ?string $fault = null;
     /** @var array<string, mixed> What the Server advertises when the worker registers. */
     public array $capabilities = [];
@@ -357,6 +376,10 @@ final class ScopeWorkerTransport implements BoundedTransport
             return ['task_id' => 'replacement-task', 'workflow_task_attempt' => 19, 'history_events' => $history, 'next_history_page_token' => null];
         }
         if ($phase === 'checkpoint') {
+            if ($this->checkpointRefusals > 0) {
+                --$this->checkpointRefusals;
+                throw TransportException::fromResponse(503, ['reason' => 'storage_unavailable'], '');
+            }
             if (!$this->checkpointed) {
                 array_splice($this->fixture['history'], 5, 0, [[
                     'id' => 'synthetic-prefix-event', 'namespace' => 'sdk-scope-fixture', 'event_type' => 'SideEffectRecorded',

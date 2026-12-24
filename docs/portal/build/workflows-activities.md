@@ -355,9 +355,13 @@ try {
     });
 } catch (WorkflowCancelled $cancelled) {
     // The activity and the child workflow were cancelled. The workflow goes on.
+    $context->cancellationShield(fn () => $context->activity('order.release', [$orderId]));
 }
 $context->activity('order.notify', [$orderId]);
 ```
+
+**Keep the shield around the cleanup:** the whole run may have been cancelled, not only the scope. Without the shield, the first cleanup step then
+receives the run's own cancellation and never starts. A saga needs no shield, because it has its own.
 
 - **Everything started in the scope belongs to it:** activities, timers, child workflows and conditions. Steps that ended before the cancellation keep their result.
 - **`cancel()` doesn't throw.** The next step in the scope that waits throws `WorkflowCancelled`. Catch it outside the scope.

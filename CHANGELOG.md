@@ -73,6 +73,17 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 
 ### Fixed
 
+- **A local activity that takes longer than 60 seconds no longer runs again and again.** Until now, the Server took the
+  workflow task back after a minute and gave it out again, so the activity started once more and the run never ended.
+  The worker could also stop altogether, with "Worker registration was fenced after its leases were recovered".
+  You recognize it by the warning `worker.claim_aborted` with the reason `task_not_leased`, about once a minute for
+  the same run. A small PHP process now renews the task while a local activity runs. You don't have to change
+  anything, and such runs end after the update. A local activity that sent heartbeats wasn't affected.
+- A worker that was silent for more than a minute, for example because its machine was asleep, registers again and
+  goes on. Until now, it stopped if the Server had given its workflow task to another worker in the meantime. With
+  `stopOnStaleRegistration: true`, it still stops.
+- When the Server answers with an error for a while, the worker repeats the report of a finished step until the step's
+  lease is over. Until now, it gave up after about 10 seconds after a 500 or a 503, and the step ran a second time.
 - A cancelled run that waits in `select()` or `all()` for a condition or a child workflow can clean up. Until now,
   it closed without its cleanup after the cleanup time (#865). The way through a cancellation scope isn't needed any more.
 - A cancellation that arrives while a worker finds a condition true goes to the workflow's next step. Until now, it

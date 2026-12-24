@@ -59,7 +59,7 @@ final class ActivityLeaseProcess
         $this->until = hrtime(true) / 1e9 + $authority->remaining();
         $this->fixedUntil = $authority->fixedBound();
         if (!self::available()) {
-            throw new ActivityLeaseMaintenanceException('Automatic activity lease maintenance requires PHP CLI proc_open.');
+            throw new ActivityLeaseMaintenanceException('Activity lease maintenance needs PHP on the command line with proc_open().');
         }
         $configuration = $client->activityLeaseProcessConfiguration();
         $autoload = null;

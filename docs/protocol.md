@@ -196,8 +196,8 @@ from typed fields, not human-readable error text. Stale registrations
 outcomes (`draining`, `stopped`, `worker_draining`, or `worker_stopped`) are
 terminal. `Worker::tick()` stops all subsequent polling on those outcomes.
 Managed `Worker::run()` stops on stop/drain outcomes. On a stale registration,
-whether a poll reports it or a task operation answers HTTP `409`
-`stale_worker_registration`, `run()` drops every claim held by the fenced
+whether a poll reports it or a request answers HTTP `409`
+`stale_worker_registration` or `worker_registration_superseded`, `run()` drops every claim held by the fenced
 incarnation without completing, failing or heartbeating it, registers again
 as a new incarnation and resumes polling. Lease expiry redelivers the dropped
 work. Consecutive recoveries back off with jitter (immediate, then 1 s,

@@ -52,6 +52,12 @@ final class RequestBudget
         $this->restrictAuthorityDeadline($this->monotonicStart + (float) $deadline->format('U.u') - $this->wallStart);
     }
 
+    /** More time for a repeated request, under the same authority. */
+    public function renewed(int $seconds): self
+    {
+        return new self($seconds, $this->authorityDeadline);
+    }
+
     public function remainingSeconds(): int
     {
         $remaining = $this->deadline - hrtime(true) / 1e9;

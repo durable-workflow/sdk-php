@@ -11,6 +11,7 @@ use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class WorkerConnectionRecoveryTest extends TestCase
@@ -182,46 +183,50 @@ final class WorkerConnectionRecoveryTest extends TestCase
         self::assertSame('DELETE', $transport->requests[3]['method']);
     }
 
-    public function testHeartbeatRecoveryCannotReviveASupersededRegistration(): void
+    /** The Server gave this worker's task away while it was silent, for example because its machine was asleep. */
+    #[TestWith([false, 2])]
+    #[TestWith([true, 1])]
+    public function testASupersededWorkerRegistersAgain(bool $stops, int $expectedRegistrations): void
     {
         $now = 0.0;
-        $heartbeatCount = 0;
-        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$heartbeatCount): array {
+        $registrations = 0;
+        $worker = null;
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$registrations, &$worker): array {
             if (str_ends_with($uri, '/register')) {
+                ++$registrations;
+
                 return ['registered' => true, 'heartbeat_interval_seconds' => 10];
             }
             if ($method === 'DELETE') {
                 return ['deregistered' => true];
             }
             if (str_ends_with($uri, '/heartbeat')) {
-                if (++$heartbeatCount === 1) {
-                    throw self::disconnected();
-                }
-                throw TransportException::fromResponse(409, [
-                    'reason' => 'worker_registration_superseded',
-                ], '');
+                throw TransportException::fromResponse(409, ['reason' => 'worker_registration_superseded'], '');
             }
             self::assertStringEndsWith('/workflow-tasks/poll', $uri);
-            $now = 10.0;
+            if ($registrations === 2) {
+                $worker->requestShutdown();
+            }
+            $now += 10.0;
 
             return ['task' => null, 'poll_status' => 'empty'];
         });
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'orders',
+            stopOnStaleRegistration: $stops,
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $us) use (&$now): void { $now += $us / 1_000_000; },
         );
 
         try {
             $worker->run(0);
-            self::fail('A superseded registration must remain fenced.');
+            self::assertFalse($stops);
         } catch (ServerException $exception) {
+            self::assertTrue($stops);
             self::assertSame('worker_registration_superseded', $exception->reason);
         }
-        self::assertSame(2, $heartbeatCount);
-        self::assertCount(5, $transport->requests);
-        self::assertSame('DELETE', $transport->requests[4]['method']);
+        self::assertSame($expectedRegistrations, $registrations);
     }
 
     public function testPendingHeartbeatDoesNotDelayAnAlreadyAcquiredActivity(): void

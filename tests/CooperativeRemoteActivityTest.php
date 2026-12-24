@@ -283,7 +283,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $entered = $this->directory.'/entered';
         // An hour passes once the activity runs, so a worker heartbeat is due.
         $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'owner', activityProcesses: true,
+            'queue', workerId: 'owner', activityProcesses: true, stopOnStaleRegistration: true,
             clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
             file_put_contents($entered, 'entered');

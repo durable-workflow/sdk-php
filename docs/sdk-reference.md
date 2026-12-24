@@ -1204,15 +1204,14 @@ the Server retries that attempt as `worker_deregistered` under the activity's
 retry policy. The
 managed worker also returns when any task poll reports a server stop or drain
 (`draining` or `stopped`); empty and timeout polls remain idle. If the Server
-reports `stale_worker_registration`, for example after a host pause or network
+reports `stale_worker_registration` or `worker_registration_superseded`, for example after a host pause or network
 partition longer than the registration-freshness window, `run()` drops the
 fenced claims, registers again and keeps polling. It does the same after
 `worker_not_registered`: the Server has no record of the worker, for example
 because it started with an empty database. It logs `worker.reregistered`
 with short fingerprints of the old and new incarnation and increments the
 `durable_workflow_worker_reregistrations` counter. Construct the worker with
-`stopOnStaleRegistration: true` to stop after `stale_worker_registration`
-instead. The Server's answer to the registration sets the worker's heartbeat cadence.
+`stopOnStaleRegistration: true` to stop after these two answers instead. The Server's answer to the registration sets the worker's heartbeat cadence.
 Managed long polls are bounded by that cadence and heartbeat checks run between
 workflow, activity, and query polls, so an idle polling cycle cannot silently
 consume the server's registration freshness window. Invalid cadence

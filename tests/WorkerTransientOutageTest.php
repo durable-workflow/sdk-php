@@ -126,6 +126,9 @@ final class WorkerTransientOutageTest extends TestCase
                 $reports[] = substr($uri, strrpos($uri, '/') + 1);
                 throw self::storageUnavailable();
             }
+            if (str_ends_with($uri, '/api/worker/heartbeat')) {
+                return ['worker_id' => 'worker-1', 'acknowledged' => true];
+            }
             if (str_ends_with($uri, '/api/worker/query-tasks/poll')) {
                 return $workflowPolls >= 2 ? ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped']
                     : ['task' => null, 'poll_status' => 'empty'];
@@ -134,16 +137,22 @@ final class WorkerTransientOutageTest extends TestCase
         };
         $events = [];
         $now = 0.0;
+        $gaveUpAt = 0.0;
         $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $handler)), 'orders',
             workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1_000_000; },
-            diagnosticListener: static function (string $event, array $context) use (&$events): void { $events[] = $event; });
+            diagnosticListener: static function (string $event, array $context) use (&$events, &$now, &$gaveUpAt): void {
+                $events[] = $event;
+                $gaveUpAt = $event === 'worker.outcome_retry_exhausted' ? $now : $gaveUpAt;
+            });
         $worker->registerActivity('orders.charge', static fn (ActivityContext $context): string => 'charged');
 
         $worker->run(0);
 
-        self::assertSame(array_fill(0, 9, 'complete'), $reports, 'The first try and eight bounded retries, never a failure report.');
+        self::assertSame(['complete'], array_values(array_unique($reports)), 'Never a failure report.');
+        self::assertGreaterThanOrEqual(60.0, $gaveUpAt, 'The same report is repeated until the lease ends.');
+        self::assertLessThan(66.0, $gaveUpAt);
         self::assertContains('worker.outcome_retry_exhausted', $events);
         self::assertContains('worker.outcome_unpublished', $events);
         self::assertGreaterThanOrEqual(2, $workflowPolls, 'The Worker kept polling after the outage.');

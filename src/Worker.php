@@ -94,6 +94,7 @@ use DurableWorkflow\Worker\WorkflowClaimDeferred;
 use DurableWorkflow\Worker\WorkflowClaimRevoked;
 use DurableWorkflow\Worker\WorkflowContext;
 use DurableWorkflow\Worker\WorkflowFiberSuspension;
+use DurableWorkflow\Worker\WorkflowLeaseHelper;
 use DurableWorkflow\Worker\WorkflowPollGrant;
 use DurableWorkflow\Worker\WorkflowEntryArguments;
 use DurableWorkflow\Worker\StickyWorkflowCache;
@@ -141,8 +142,13 @@ final class Worker
     private const RESERVED_SESSION_CAPABILITY_PREFIXES = [
         'prepared_local_', 'cancellation_scope', 'avro_json_', 'worker_session', 'activity_', 'sdk_', 'workflow_',
     ];
-    /** Untyped-outage retries of one outcome without a maintained lease: up to about 15 s of jittered waits. */
+    /** Untyped-outage retries of a request that isn't in LEASED_REPORTS: up to about 15 s of jittered waits. */
     private const UNTYPED_OUTAGE_MAX_ATTEMPTS = 8;
+    /** If the worker gives up one of these before the lease ends, a step that has run runs again. */
+    private const LEASED_REPORTS = ['activity_complete', 'activity_fail', 'activity_heartbeat', 'workflow_complete', 'workflow_fail',
+        'workflow_heartbeat', 'workflow_checkpoint'];
+    /** The Server's lease of a workflow task. An activity's lease is longer, and the claim names its end. */
+    private const LEASE_SECONDS = 60.0;
     /** A lasting outage is reported as an error after this long, then at this interval. */
     private const OUTAGE_ERROR_AFTER_SECONDS = 60.0;
     private const OUTAGE_ERROR_EVERY_SECONDS = 300.0;
@@ -275,6 +281,7 @@ final class Worker
     private ?int $localActivityFailureDetailsMaxBytes = null;
     private ?ActivityLeaseProcess $activityLeaseProcess = null;
     private ?ActivityLeaseProcess $activityLeaseHelper = null;
+    private ?WorkflowLeaseHelper $workflowLeaseHelper = null;
     /** @var array<string, mixed>|null The activity claim whose lease maintenance is starting. */
     private ?array $claimingActivityTask = null;
     /** @var array<string, float> When each tracked outage began, by tracker. */
@@ -928,6 +935,8 @@ final class Worker
             $this->stopActivityLease();
             $this->activityLeaseHelper?->stop();
             $this->activityLeaseHelper = null;
+            $this->workflowLeaseHelper?->stop();
+            $this->workflowLeaseHelper = null;
             $this->closeWorkerSessions();
             $this->stickyCache->clear();
             if ($this->registered) {
@@ -1060,7 +1069,8 @@ final class Worker
      * Only run() recovers, only from the Server's own answer about this registration, and never past a requested
      * shutdown. `worker_not_registered` means that the Server doesn't know the worker anymore: it started with an
      * empty database, or it heard nothing from the worker for a day. No other process holds the ID then, so
-     * stopOnStaleRegistration doesn't apply.
+     * stopOnStaleRegistration doesn't apply. `worker_registration_superseded` means that the worker was silent
+     * for so long that the Server gave its workflow task to another worker.
      */
     private function recoversFromLostRegistration(Throwable $exception): bool
     {
@@ -1069,7 +1079,8 @@ final class Worker
         }
         for ($error = $exception; $error !== null; $error = $error->getPrevious()) {
             if ($error instanceof ServerException && ($error->reason === 'worker_not_registered'
-                || ($error->status === 409 && $error->reason === 'stale_worker_registration' && !$this->stopOnStaleRegistration))) {
+                || ($error->status === 409 && !$this->stopOnStaleRegistration
+                    && in_array($error->reason, ['stale_worker_registration', 'worker_registration_superseded'], true)))) {
                 return true;
             }
         }
@@ -2079,6 +2090,7 @@ final class Worker
         $uncertainActivityCompletion = false;
         $resentUncertain = false;
         $stopEnd = null;
+        $leaseEnd = null;
         while (true) {
             $stopEnd ??= $this->stopReportEnd($operation);
             if (str_starts_with($operation, 'query_')) {
@@ -2192,11 +2204,11 @@ final class Worker
                 $uncertainActivityCompletion = $uncertainActivityCompletion || $activityBackendUnavailable
                     || ($operation === 'activity_complete' && $claimedTaskTransportFailure);
                 $resentUncertain = $resentUncertain || $claimedTaskTransportFailure;
-                if ($untypedOutage && $stopEnd === null && $attempt >= $this->untypedOutageAttemptLimit($operation)) {
-                    // Retries stay inside the claim: with lease maintenance the
-                    // publication fence ends them when the grant ends; without
-                    // it, a bounded number of attempts does. The Server then
-                    // settles the attempt (lease expiry and re-delivery).
+                $leaseEnd ??= $this->leaseEnd($operation);
+                if ($untypedOutage && $stopEnd === null
+                    && ($leaseEnd === null ? $attempt >= self::UNTYPED_OUTAGE_MAX_ATTEMPTS : $this->now() >= $leaseEnd)) {
+                    // Retries stay inside the claim. The Server then settles
+                    // the attempt (lease expiry and re-delivery).
                     $this->diagnostic('worker.outcome_retry_exhausted', ['worker_id' => $this->workerId,
                         'operation' => $operation, 'attempts' => $attempt + 1, 'exception' => $exception], 'error');
                     throw $exception;
@@ -2331,12 +2343,19 @@ final class Worker
         }
     }
 
-    /** Retries of one outcome through an untyped outage before the Server's lease handling takes over. */
-    private function untypedOutageAttemptLimit(string $operation): int
+    /** Until when a report is repeated through an untyped outage. Null: it isn't one of LEASED_REPORTS. */
+    private function leaseEnd(string $operation): ?float
     {
-        // A maintained activity lease fences publication at the grant's end.
-        return str_starts_with($operation, 'activity_') && $this->activityLeaseProcess !== null
-            ? PHP_INT_MAX : self::UNTYPED_OUTAGE_MAX_ATTEMPTS;
+        if (str_starts_with($operation, 'activity_') && $this->activityLeaseProcess !== null) {
+            // The maintained lease refuses the report itself when it ends.
+            return INF;
+        }
+        if (!in_array($operation, self::LEASED_REPORTS, true)) {
+            return null;
+        }
+        $named = strtotime((string) ($this->currentTask['lease_expires_at'] ?? ''));
+
+        return max($this->now() + self::LEASE_SECONDS, $named === false ? 0.0 : (float) $named);
     }
 
     /**
@@ -4427,18 +4446,13 @@ final class Worker
         $start = $nextSequence - count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $sealed);
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
-        $budget = $scopePrefix ? ($budget ?? new RequestBudget(5)) : null;
-        try {
-            $receipt = $scopePrefix
-                ? $this->client->cancellationScopeOperation($taskId, $owner, $epoch, 'checkpoint', $body, $budget)
-                : $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint', $body);
-        } catch (ServerException $error) {
-            if (!$scopePrefix || (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure())) {
-                throw $error;
-            }
-            $budget->remainingSeconds();
-            $receipt = $this->client->cancellationScopeOperation($taskId, $owner, $epoch, 'checkpoint', $body, $budget);
-        }
+        $budget ??= new RequestBudget(5);
+        // A local activity that has run is only recorded by this request.
+        $receipt = $scopePrefix
+            ? $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
+                $taskId, $owner, $epoch, 'checkpoint', $body, $budget->renewed(5)),
+                ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch])
+            : $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint', $body);
         if (($receipt['checkpointed'] ?? null) !== true || !is_bool($receipt['duplicate'] ?? null)
             || ($receipt['checkpoint_id'] ?? null) !== $checkpointId
             || ($receipt['task_id'] ?? null) !== $taskId || ($receipt['workflow_run_id'] ?? null) !== (string) $task['run_id']
@@ -4455,6 +4469,7 @@ final class Worker
         if (!is_string($token) || trim($token) === '') {
             throw new WorkflowClaimAborted('Scope prefix lacks its original canonical history cursor.');
         }
+        $budget = $budget->renewed(5);
         $history = $this->refreshWorkflowClaimHistory($task, $token, budget: $budget);
         $expected = [];
         $sequence = $start;
@@ -6539,7 +6554,14 @@ final class Worker
                         },
                     );
                 } else {
-                    $result = $callback($localHeartbeat);
+                    $lease = $this->activityLeaseRenewalSupported ? $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client) : null;
+                    $lease?->hold((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
+                        (int) ($task['workflow_task_attempt'] ?? 1));
+                    try {
+                        $result = $callback($localHeartbeat);
+                    } finally {
+                        $lease?->release();
+                    }
                 }
                 if ($this->activityProcesses) {
                     // Check the lease before the result can be encoded or reported.
@@ -7009,7 +7031,8 @@ final class Worker
             return;
         }
         if (!ActivityLeaseProcess::available()) {
-            throw new ActivityLeaseMaintenanceException('Automatic activity lease maintenance requires PHP CLI proc_open.');
+            throw new ActivityLeaseMaintenanceException('A worker with activities needs PHP on the command line with proc_open(), to keep the leases of its tasks. '
+                .'Remove proc_open from disable_functions in php.ini.');
         }
         $this->client->activityLeaseProcessConfiguration();
     }
