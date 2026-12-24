@@ -1634,6 +1634,20 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertSame('worker_shutdown', $transport->requests[3]['body']['reason']);
     }
 
+    /** The Server gives the session of a stopped worker to the next one, and keeps every other closed session closed. */
+    public function testASessionThatIsClosedOnPurposeIsNotHandedOver(): void
+    {
+        $transport = FakeTransport::forWorker([['outcome' => 'closed'], ['outcome' => 'closed']]);
+        $client = new Client('https://server.example', transport: $transport);
+
+        (new Worker($client, 'php-workers', workerId: 'php-holder-1'))
+            ->workerSession(new WorkerSessionOptions(sessionId: 'gpu-render'))->close();
+        $client->closeWorkerSession('php-holder-1', 'gpu-render');
+
+        self::assertSame(['closed_by_activity', 'closed_by_activity'],
+            array_column(array_column($transport->requests, 'body'), 'reason'));
+    }
+
     /**
      * @param array<string, mixed> $task
      * @param list<mixed> $arguments

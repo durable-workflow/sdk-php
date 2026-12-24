@@ -44,8 +44,12 @@ final class WorkerSession
         );
     }
 
-    /** @return array<string, mixed> */
-    public function close(string $reason = 'worker_shutdown'): array
+    /**
+     * Ends the session for good. With the reason `worker_shutdown`, another worker can take it over.
+     *
+     * @return array<string, mixed>
+     */
+    public function close(string $reason = 'closed_by_activity'): array
     {
         if ($this->closed && $this->closeResponse !== null) {
             return $this->closeResponse;

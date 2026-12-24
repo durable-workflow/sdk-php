@@ -121,6 +121,8 @@ Worker::create(
   refused with an `InvalidArgumentException`.
 - **Matching:** the worker needs every name in `requirements`, and may offer more.
 - **Limit:** without `maxConcurrentWorkerSessions`, a worker holds up to 10 sessions.
+- **When the worker stops:** the next worker takes over its sessions, unless they have `allowReacquireAfterFailure: false`.
+  `WorkerSession::close()` ends one for good.
 
 In Laravel, set `worker.session_capabilities` and
 `worker.max_concurrent_worker_sessions` in `config/durable-workflow.php`. In

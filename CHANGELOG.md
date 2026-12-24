@@ -67,6 +67,8 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 - You can change the options of a step while runs are open: timeouts, retry and cancellation policies, the duration of
   a timer, the time limit of a condition, and whether a scope is shielded. A recorded step keeps its recorded options.
   Until now, some of these changes stopped every open run with `NonDeterministicWorkflow`.
+- With Server 3.77.0, a worker that stops leaves its worker sessions to the next worker. `WorkerSession::close()` and
+  `Client::closeWorkerSession()` end a session for good, unless you give the reason `worker_shutdown`.
 - `enableActivityContinuation: true` now does the same as leaving it out. Only `false` turns it off.
 
 ### Fixed

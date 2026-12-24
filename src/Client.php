@@ -3061,7 +3061,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /** @return array<string, mixed> */
-    public function closeWorkerSession(string $workerId, string $sessionId, string $reason = 'worker_shutdown'): array
+    public function closeWorkerSession(string $workerId, string $sessionId, string $reason = 'closed_by_activity'): array
     {
         return $this->worker('DELETE', '/worker/sessions/'.$this->segment($sessionId), [
             'worker_id' => $workerId,
