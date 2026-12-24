@@ -16,6 +16,7 @@ use DurableWorkflow\Exception\InvalidSignalName;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\LocalFailureReports;
+use DurableWorkflow\Failure\ReportedMessage;
 use InvalidArgumentException;
 use LogicException;
 use Throwable;
@@ -628,10 +629,7 @@ final class WorkflowCommand
             if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
                 throw $exception;
             }
-            $message = trim($exception->getMessage());
-            if ($message === '') {
-                $message = sprintf('Local activity failed with %s.', $exception::class);
-            }
+            $message = trim(ReportedMessage::of($exception->getMessage(), $exception::class));
             $outcome = [
                 'outcome' => 'failed',
                 'message' => $message,

@@ -32,6 +32,7 @@ use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
 use DurableWorkflow\Failure\ActivityFailureClassification;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
+use DurableWorkflow\Failure\ReportedMessage;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityHeartbeatResume;
@@ -6132,7 +6133,7 @@ final class Worker
                 'update_id' => $updateId,
                 'message' => match (true) {
                     $exception instanceof UpdateArgumentDecodeFailed => UpdateArgumentDecodeFailed::MESSAGE,
-                    $this->client->payloadProtection() === null => $exception->getMessage(),
+                    $this->client->payloadProtection() === null => ReportedMessage::of($exception->getMessage(), $exception::class),
                     default => 'Protected update failed.',
                 },
                 'exception_type' => $exception instanceof UpdateArgumentDecodeFailed
@@ -6723,9 +6724,7 @@ final class Worker
                     $retry = false;
                     $backoffSeconds = 0;
                 }
-                if ($message === '') {
-                    $message = "Local activity failed with {$type}.";
-                }
+                $message = ReportedMessage::of($message, $type);
                 $sourceBytes = $exception instanceof ActivityExecutionFailure
                     ? ($exception->originalDiagnostics['truncation']['fields']['message']['original_bytes'] ?? null) : null;
                 $localFailureSizes['attempts'][$attemptNumber - 1] = is_int($sourceBytes)
@@ -7885,7 +7884,7 @@ final class Worker
         $command = [
             'type' => 'fail_workflow',
             'message' => $protected && !($exception instanceof PayloadProtectionException && $exception->namesStep())
-                ? 'Protected workflow failed.' : $exception->getMessage(),
+                ? 'Protected workflow failed.' : ReportedMessage::of($exception->getMessage(), $exception::class),
             'exception_type' => $exception::class,
         ];
         if (!$protected) {

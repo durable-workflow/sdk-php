@@ -228,4 +228,17 @@ final class FailureReportTest extends TestCase
         self::assertSame(1, preg_match('//u', $failure['message']));
         self::assertStringContainsString('[truncated failure report;', $failure['message']);
     }
+
+    /** The Server refuses a report without a message, so the activity would start again and again. */
+    public function testAnErrorWithoutAMessageIsReportedByItsType(): void
+    {
+        $transport = new FakeTransport([['failed' => true], ['failed' => true], ['failed' => true]]);
+        $client = new Client('http://recording.invalid', transport: $transport);
+        foreach (['', "  \n", ' x '] as $message) {
+            $client->failActivityTask('task', 'attempt', 'owner', $message, 'PaymentRefused');
+        }
+
+        self::assertSame(['PaymentRefused was thrown without a message.', 'PaymentRefused was thrown without a message.', ' x '],
+            array_map(static fn (array $request): string => $request['body']['failure']['message'], $transport->requests));
+    }
 }

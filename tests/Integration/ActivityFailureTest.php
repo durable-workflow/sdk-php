@@ -13,6 +13,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -48,6 +49,20 @@ final class ActivityFailureTest extends TestCase
             self::assertSame(['period' => '2026-10'],
                 (new \DurableWorkflow\Codec\AvroPayloadCodec())->decodeEnvelope($terminal['exception']['details']));
         }
+    }
+
+    /** The Server refuses a report without a message. Then the activity would start again without an end. */
+    #[TestWith([false, ''])]
+    #[TestWith([false, "  \n"])]
+    #[TestWith([true, ''])]
+    public function testANonRetryableErrorWithoutAMessageEndsTheActivityAtOnce(bool $local, string $message): void
+    {
+        [$result, $terminal] = $this->runActivity($local, [], [], static function (ActivityContext $context) use ($message): never {
+            throw ActivityFailure::nonRetryable(self::TYPE, $message);
+        });
+
+        self::assertSame(['type' => self::TYPE, 'non_retryable' => true, 'message' => self::TYPE.' was thrown without a message.'], $result);
+        self::assertSame(1, $terminal['attempt_number']);
     }
 
     /** @param list<mixed> $arguments */

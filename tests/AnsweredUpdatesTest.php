@@ -45,6 +45,17 @@ final class AnsweredUpdatesTest extends TestCase
         self::assertSame(['one', 'throw', 'two'], self::decoded($commands[5]['result']));
     }
 
+    /** The Server refuses a failure without a message, so the run would stand still. */
+    public function testErrorsWithoutAMessageAreReportedByTheirType(): void
+    {
+        $commands = $this->answer([self::event('WorkflowStarted', []), ...self::applied('one', 'silent')], static function (WorkflowContext $context): never {
+            throw new \DomainException();
+        });
+
+        self::assertSame([['fail_update', 'LogicException was thrown without a message.'], ['fail_workflow', 'DomainException was thrown without a message.']],
+            array_map(static fn (array $command): array => [$command['type'], $command['message']], $commands));
+    }
+
     public function testAnAnsweredUpdateIsNotAnsweredAgain(): void
     {
         $history = [
@@ -184,6 +195,7 @@ final class AnsweredUpdatesTest extends TestCase
         $worker->registerUpdate('answers', 'before', static fn (QueryContext $context, string $value): string => implode(',',
             array_map(static fn (array $event): string => $event['payload']['update_id'], $context->events('UpdateApplied')))
             .' and '.count($context->events('SignalApplied')).' signals');
+        $worker->registerUpdate('answers', 'silent', static fn (QueryContext $context, string $value): never => throw new \LogicException());
         $worker->registerUpdate('answers', 'stop', static function (QueryContext $context, string $value): void {
             $requested = $context->events('CancellationScopeRequested')[0]['payload']['scope_id'] ?? null;
             $context->requestScopeCancellation($requested ?? (string) $context->cancellationScopeId(), $value);

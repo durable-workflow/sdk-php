@@ -19,6 +19,7 @@ use DurableWorkflow\Failure\FailureReportLimiter;
 use DurableWorkflow\Failure\FailureText;
 use DurableWorkflow\Failure\FailureReportLimits;
 use DurableWorkflow\Failure\LocalFailureReports;
+use DurableWorkflow\Failure\ReportedMessage;
 use DurableWorkflow\Exception\QueryFailed;
 use DurableWorkflow\Exception\ScheduleAlreadyExists;
 use DurableWorkflow\Exception\ResponseTooLarge;
@@ -91,8 +92,8 @@ use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\PromotedBuildUnavailable;
 use DurableWorkflow\Worker\ScopeRefusal;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\SearchAttributeTypes;
+use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityLeaseBinding;
@@ -3940,7 +3941,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'activity_attempt_id' => $activityAttemptId,
             'lease_owner' => $leaseOwner,
             'failure' => $this->withoutNulls([
-                'message' => $message,
+                'message' => ReportedMessage::of($message, $failureType),
                 'type' => $failureType,
                 'class' => $failureClass,
                 'non_retryable' => $nonRetryable,
