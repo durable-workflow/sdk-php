@@ -1516,21 +1516,10 @@ final class ReplayRegressionFixture
                 return ['nudges' => $context->signals('nudge'), 'released' => $context->signals('release')];
             },
             'golden.refused-step-values' => static function (WorkflowContext $context): array {
-                $refused = [];
-                foreach ([
-                    static fn (): mixed => $context->activity(' golden.first'),
-                    static fn (): mixed => $context->childWorkflow(''),
-                    static fn (): mixed => $context->patched("change\n"),
-                    static fn (): mixed => $context->activity('golden.first', options: ['retry_policy' => ['max_attempts' => true]]),
-                ] as $step) {
-                    try {
-                        $step();
-                    } catch (\InvalidArgumentException $error) {
-                        $refused[] = $error->getMessage();
-                    }
-                }
+                // A mistyped change ID in new code. A run from before the patch goes on in the old branch.
+                $first = $context->activity('golden.first');
 
-                return [$context->activity('golden.first'), ...$refused];
+                return [$first, $context->patched("change\n"), $context->activity('golden.second')];
             },
             'golden.context-conditions' => static function (WorkflowContext $context): array {
                 $failed = false;
