@@ -5233,7 +5233,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     );
                 }
                 if ($type === 'WorkflowCancelled') {
-                    throw new WorkflowCancelled((string) ($payload['reason'] ?? 'Workflow was cancelled.'));
+                    throw WorkflowCancelled::closed($payload['reason'] ?? null, $payload['cancellation_cleanup']['failure'] ?? null);
                 }
                 if ($type === 'WorkflowTerminated') {
                     throw new WorkflowTerminated((string) ($payload['reason'] ?? 'Workflow was terminated.'));
@@ -5246,7 +5246,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
 
         return match ($status) {
             'completed' => $this->completedRunOutput($workflowId, $runId, $execution),
-            'cancelled', 'canceled' => throw new WorkflowCancelled('Workflow was cancelled.'),
+            'cancelled', 'canceled' => throw WorkflowCancelled::closed(null, $execution->raw['cleanup_failure'] ?? null),
             'terminated' => throw new WorkflowTerminated('Workflow was terminated.'),
             'timed_out', 'timeout' => throw new WorkflowTimedOut('Workflow execution timed out.'),
             default => throw new WorkflowFailed('Workflow failed.'),

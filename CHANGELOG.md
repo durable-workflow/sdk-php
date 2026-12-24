@@ -76,6 +76,9 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 - A cancellation that arrives while a worker finds a condition true goes to the workflow's next step. Until now, it
   went back to the condition, although the workflow had already continued, and the run closed without its cleanup.
   The same goes for a cancellation that arrives while a local activity runs.
+- When the cleanup of a cancelled run fails, everybody can see it. The run has the closed reason `cleanup_failed`, and
+  `WorkflowCancelled` names the error, in its message and in the new `$cleanupFailure`. Until now, such a run looked
+  like one that had cleaned up.
 - With an active staged patch, `patched()` returns `true` after a group, a race, a child workflow, a signal to another
   workflow or a Nexus call too. Until now, it returned `false` there, and the run took the old branch. A run that did
   so stays on the old branch.

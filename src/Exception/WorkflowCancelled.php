@@ -16,12 +16,17 @@ use DurableWorkflow\Worker\ScopedCancellationContext;
  */
 class WorkflowCancelled extends DurableWorkflowException
 {
+    /**
+     * @param array{type: string|null, message: string}|null $cleanupFailure The error that ended the cleanup of a
+     *     cancelled run. Only a client gets it, when it asks for the result.
+     */
     public function __construct(
         string $message = '',
         int $code = 0,
         ?\Throwable $previous = null,
         public readonly ?string $requestId = null,
         public readonly CancellationContext|ScopedCancellationContext|null $context = null,
+        public readonly ?array $cleanupFailure = null,
     ) {
         parent::__construct($message, $code, $previous);
     }
@@ -42,5 +47,23 @@ class WorkflowCancelled extends DurableWorkflowException
         }
 
         return new self($message ?? 'Workflow cancellation was requested.', requestId: $requestId, context: $context);
+    }
+
+    /**
+     * @internal What a client gets for a run that closed as cancelled.
+     *
+     * @param mixed $cleanupFailure The Server's record of the failed cleanup, if there is one.
+     */
+    public static function closed(mixed $reason, mixed $cleanupFailure): self
+    {
+        $message = is_string($reason) && $reason !== '' ? $reason : 'Workflow was cancelled.';
+        if (!is_array($cleanupFailure) || !is_string($cleanupFailure['message'] ?? null)) {
+            return new self($message);
+        }
+        $type = is_string($cleanupFailure['type'] ?? null) ? $cleanupFailure['type'] : null;
+        $error = ($type === null ? '' : $type.': ').$cleanupFailure['message'];
+
+        return new self("$message (The cleanup failed: $error)",
+            cleanupFailure: ['type' => $type, 'message' => $cleanupFailure['message']]);
     }
 }

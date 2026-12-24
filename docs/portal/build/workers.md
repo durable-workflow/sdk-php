@@ -227,6 +227,9 @@ try {
 }
 ```
 
+End the workflow with `throw $cancelled`, as here, or let it return. Any other error means that the cleanup failed. The
+run then closes with `cleanup_failed`, and `result()` throws a `WorkflowCancelled` that names the error.
+
 Inside the shield you can use every step, also `all()`, `select()`, a child workflow or a wait for a signal. Only two things are different:
 
 - **An update isn't handled any more.** Its caller gets an error when the run closes.

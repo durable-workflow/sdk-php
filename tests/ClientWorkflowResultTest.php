@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowFailed;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\WorkflowTimedOut;
@@ -179,6 +180,42 @@ final class ClientWorkflowResultTest extends TestCase
             self::assertSame('Workflow order was not terminal after 0 seconds.', $exception->getMessage());
         }
         self::assertCount(1, $transport->requests);
+    }
+
+    /** @param array{type: string|null, message: string}|null $expected */
+    #[DataProvider('cancelledRuns')]
+    public function testACancelledRunNamesItsFailedCleanup(mixed $reason, mixed $cleanup, string $message, ?array $expected): void
+    {
+        $payload = ['closed_reason' => 'reason_of_a_later_server', 'reason' => $reason, 'cancellation_cleanup' => $cleanup];
+        $run = ['workflow_id' => 'order', 'run_id' => 'run', 'status' => 'cancelled', 'closed_reason' => 'reason_of_a_later_server',
+            'cleanup_failure' => is_array($cleanup) ? ($cleanup['failure'] ?? null) : null];
+        foreach ([[['event_type' => 'WorkflowCancelled', 'payload' => $payload]], []] as $events) {
+            $transport = new FakeTransport([$run, ['events' => $events]]);
+            try {
+                (new Client('https://server.example', transport: $transport))
+                    ->workflowHandle('order', 'run')->resultOfSelectedRun(timeoutSeconds: 0);
+                self::fail('A cancelled run has no result.');
+            } catch (WorkflowCancelled $cancelled) {
+                self::assertSame($expected, $cancelled->cleanupFailure);
+                self::assertSame($events === [] ? str_replace('Customer left.', 'Workflow was cancelled.', $message) : $message,
+                    $cancelled->getMessage());
+            }
+        }
+    }
+
+    /** @return iterable<string, array{mixed, mixed, string, array{type: string|null, message: string}|null}> */
+    public static function cancelledRuns(): iterable
+    {
+        $failure = ['type' => 'ledger.closed', 'message' => 'The refund failed.', 'something_new' => 1];
+        $expected = ['type' => 'ledger.closed', 'message' => 'The refund failed.'];
+        yield 'failed cleanup' => ['Customer left.', ['outcome' => 'failed', 'failure' => $failure],
+            'Customer left. (The cleanup failed: ledger.closed: The refund failed.)', $expected];
+        yield 'failed cleanup without a reason and a type' => [null, ['outcome' => 'failed', 'failure' => ['type' => null] + $failure],
+            'Workflow was cancelled. (The cleanup failed: The refund failed.)', ['type' => null] + $expected];
+        yield 'finished cleanup' => ['Customer left.', ['outcome' => 'completed'], 'Customer left.', null];
+        yield 'an outcome that this SDK does not know' => ['Customer left.', ['outcome' => 'outcome_of_a_later_server', 'failure' => 'new'],
+            'Customer left.', null];
+        yield 'a record that this SDK does not know' => [['new'], 'new', 'Workflow was cancelled.', null];
     }
 
     public function testAnOrdinaryWorkflowFailureRemainsAFailure(): void

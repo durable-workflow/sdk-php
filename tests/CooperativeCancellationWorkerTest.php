@@ -232,6 +232,8 @@ final class CooperativeCancellationWorkerTest extends TestCase
     {
         $marker = ['interruption' => 'timeout_cleanup'];
         $timeout = \DurableWorkflow\Exception\WorkflowTimeoutCleanupRequested::class;
+        $cancelled = \DurableWorkflow\Exception\WorkflowCancelled::class;
+        $asked = ['interruption' => 'cancellation'];
 
         return [
             'uncaught interruption' => [static fn (WorkflowContext $context): mixed => $context->sleep(10),
@@ -275,14 +277,35 @@ final class CooperativeCancellationWorkerTest extends TestCase
                 }
             }, 'timeout', $timeout, null],
             'ordinary cancellation' => [static fn (WorkflowContext $context): mixed => $context->sleep(10),
-                null, \DurableWorkflow\Exception\WorkflowCancelled::class, null],
+                null, $cancelled, $asked],
             'explicit cancellation cause' => [static fn (WorkflowContext $context): mixed => $context->sleep(10),
-                'cancellation', \DurableWorkflow\Exception\WorkflowCancelled::class, null],
+                'cancellation', $cancelled, $asked],
+            'cancellation that the workflow throws again' => [static function (WorkflowContext $context): mixed {
+                try {
+                    return $context->sleep(10);
+                } catch (\DurableWorkflow\Exception\WorkflowCancelled $interrupted) {
+                    throw $interrupted;
+                }
+            }, null, $cancelled, $asked],
+            'cleanup after a cancellation fails' => [static function (WorkflowContext $context): mixed {
+                try {
+                    return $context->sleep(10);
+                } catch (\DurableWorkflow\Exception\WorkflowCancelled $interrupted) {
+                    throw new CooperativeBusinessFailure('The refund failed.', previous: $interrupted);
+                }
+            }, null, CooperativeBusinessFailure::class, null],
+            'an error of its own that looks like the cancellation' => [static function (WorkflowContext $context): mixed {
+                try {
+                    return $context->sleep(10);
+                } catch (\DurableWorkflow\Exception\WorkflowCancelled $interrupted) {
+                    throw new \DurableWorkflow\Exception\WorkflowCancelled('The refund failed.', previous: $interrupted);
+                }
+            }, null, $cancelled, null],
         ];
     }
 
     #[DataProvider('timeoutCleanupOutcomeProvider')]
-    public function testOnlyAnUncaughtTimeoutInterruptionCarriesThePortableMarker(
+    public function testOnlyAnUncaughtInterruptionCarriesThePortableMarker(
         \Closure $workflow,
         ?string $cause,
         string $exceptionType,

@@ -2804,7 +2804,7 @@ final class Replayer
                 reason: 'cancellation_scope_wait_history_invalid');
         }
 
-        return WorkflowCancelled::forContext($context->requestId, $context);
+        return TimeoutCleanup::delivered(WorkflowCancelled::forContext($context->requestId, $context));
     }
 
     /** @param list<array<string, mixed>> $history

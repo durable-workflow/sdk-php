@@ -1080,7 +1080,7 @@ final class WorkflowContext
         }
         $scope = $this->deliveredScopeCancellations[$this->cancellationScopeId] ?? null;
         if ($scope !== null && !$this->isShieldedFrom($this->cancellationScopeId)) {
-            throw WorkflowCancelled::forContext($scope->requestId, $scope);
+            throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($scope->requestId, $scope));
         }
     }
 
@@ -1542,7 +1542,7 @@ final class WorkflowContext
                 $this->refuse(new WorkflowClaimAborted("cancelled_scope_step_limit: the workflow started more than 1,000 steps in cancellation scope {$scope} "
                     .'after its cancellation. Let the scope end, or start the cleanup in cancellationShield().'));
             }
-            throw WorkflowCancelled::forContext($delivered->requestId, $delivered);
+            throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($delivered->requestId, $delivered));
         }
         foreach (array_reverse(array_keys($this->scopeShieldDepths)) as $enclosing) {
             if (!isset($this->deliveredScopeCancellations[$enclosing])) {

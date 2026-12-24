@@ -321,7 +321,7 @@ final class Worker
     /** @var (\Closure(): void)|null */
     private ?\Closure $unbindActivityLease = null;
     private ?CancellationRequest $claimCancellation = null;
-    private ?string $claimDeliveredCancellationId = null;
+    private ?CancellationHistory $claimCancellationHistory = null;
 
     /** Whether the running local activity is in a shield, which holds the run's cancellation back. */
     private bool $localActivityShielded = false;
@@ -1108,7 +1108,7 @@ final class Worker
         $this->continuationActivityPoll = null;
         $this->workflowPollGrant = null;
         $this->claimCancellation = null;
-        $this->claimDeliveredCancellationId = null;
+        $this->claimCancellationHistory = null;
         $this->queryTaskAuthority = null;
         $this->pollSweepRequested = false;
         $this->otherKindsSkipped = true; // The first tick looks at every kind.
@@ -2901,7 +2901,7 @@ final class Worker
         $previousLocalActivity = $this->workflowExecutedLocalActivity;
         $this->workflowExecutedLocalActivity = false;
         $this->claimCancellation = null;
-        $this->claimDeliveredCancellationId = null;
+        $this->claimCancellationHistory = null;
         $taskId = (string) ($task['task_id'] ?? '');
         $attempt = (int) ($task['workflow_task_attempt'] ?? 1);
         $leaseOwner = (string) ($task['lease_owner'] ?? $this->workerId);
@@ -3184,7 +3184,7 @@ final class Worker
             $this->workflowExecutedLocalActivity = $previousLocalActivity;
             $traceScope?->__invoke();
             $this->claimCancellation = null;
-            $this->claimDeliveredCancellationId = null;
+            $this->claimCancellationHistory = null;
             $this->trackedWorkflowHistory = null;
         }
     }
@@ -3214,7 +3214,7 @@ final class Worker
     /** @return array<string, mixed> */
     private function capturePipelineState(): array
     {
-        return ['cancellation' => $this->claimCancellation, 'delivered' => $this->claimDeliveredCancellationId,
+        return ['cancellation' => $this->claimCancellation, 'delivered' => $this->claimCancellationHistory,
             'grant' => $this->workflowPollGrant, 'started' => $this->workflowPollStartedAt,
             'local' => $this->workflowExecutedLocalActivity, 'managed' => $this->pipelineManagedTick,
             'tracked_history' => $this->trackedWorkflowHistory, 'task' => $this->currentTask,
@@ -3224,7 +3224,7 @@ final class Worker
     private function resetPipelineState(): void
     {
         $this->claimCancellation = null;
-        $this->claimDeliveredCancellationId = null;
+        $this->claimCancellationHistory = null;
         $this->workflowPollGrant = null;
         $this->workflowPollStartedAt = null;
         $this->trackedWorkflowHistory = null;
@@ -3238,7 +3238,7 @@ final class Worker
     private function installPipelineState(array $state): void
     {
         $this->claimCancellation = $state['cancellation'];
-        $this->claimDeliveredCancellationId = $state['delivered'];
+        $this->claimCancellationHistory = $state['delivered'];
         $this->workflowPollGrant = $state['grant'];
         $this->workflowPollStartedAt = $state['started'];
         $this->trackedWorkflowHistory = $state['tracked_history'];
@@ -4090,7 +4090,7 @@ final class Worker
             $observation = $this->claimCancellation === null ? null : $this->claimCancellationObservation();
             $state = CancellationHistory::fromEvents($history, (string) ($task['run_id'] ?? ''),
                 $observation === null ? null : CancellationRequest::fromObservation($observation));
-            $this->claimDeliveredCancellationId = $state->delivery?->requestId;
+            $this->claimCancellationHistory = $state;
             $task['cancellation_request'] = $observation;
             $this->notifyDeliveredWorkflowHistory('history', (string) ($task['task_id'] ?? ''), (int) ($task['workflow_task_attempt'] ?? 1), $history);
             $replay = null;
@@ -6730,7 +6730,7 @@ final class Worker
     private function assertNoCancellationToDeliver(): void
     {
         if ($this->claimCancellation !== null && !$this->localActivityShielded
-            && $this->claimDeliveredCancellationId !== $this->claimCancellation->requestId) {
+            && $this->claimCancellationHistory?->delivery?->requestId !== $this->claimCancellation->requestId) {
             throw new CooperativeCancellationObserved('Cooperative request observed on the actual task heartbeat.');
         }
     }
@@ -7697,7 +7697,7 @@ final class Worker
         }
 
         // The run was cancelled and its workflow passed that on, as it should. That's no error.
-        $cancelled = $kind === 'workflow' && $exception instanceof WorkflowCancelled && $this->claimDeliveredCancellationId !== null;
+        $cancelled = $kind === 'workflow' && $exception instanceof WorkflowCancelled && $this->claimCancellationHistory?->delivery !== null;
         $this->diagnostic('worker.handler_failed', $context, $cancelled ? 'info' : 'error');
     }
 
@@ -7809,7 +7809,7 @@ final class Worker
             $command['failed_activity_execution_id'] = $failedActivityExecutionId;
         }
         // Only a worker that advertised timeout_cleanup may send the marker.
-        $marker = TimeoutCleanup::failureMarker($exception, $runId);
+        $marker = TimeoutCleanup::failureMarker($exception, $runId) ?? TimeoutCleanup::cancellationMarker($exception, $this->claimCancellationHistory);
         if ($marker !== null) {
             $command['failure'] = $marker;
         }

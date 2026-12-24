@@ -22,7 +22,7 @@ next:
 | `WorkflowFailed` | The execution closed as failed. | Surface the recorded failure to the caller. |
 | `WorkflowTimedOut` | A Server deadline closed the run. | Start a new workflow only if business policy permits. |
 | `WorkflowStillRunning` | The client stopped waiting for the result. The run goes on. It extends `WorkflowTimedOut`. | Read the reason in its message, for example a missing worker. Call `result()` again to wait longer. |
-| `WorkflowCancelled` | The run closed as Cancelled, after its cleanup or at the end of the cleanup time. | Look at the run's history to see how far the cleanup came. |
+| `WorkflowCancelled` | The run closed as Cancelled, after its cleanup or at the end of the cleanup time. | If `$cleanupFailure` is set, the cleanup failed with this error, and you may have to finish it by hand. The run's history shows how far it came. |
 | `WorkflowTerminated` | Termination closed the run immediately. | Do not expect workflow-code cleanup after termination. |
 
 ## How often an activity is tried
