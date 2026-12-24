@@ -41,6 +41,32 @@ final class FailureText
         return ['value' => $candidate.$marker, 'changed' => true,
             'original_bytes' => $bytes, 'retained_bytes' => strlen($candidate)];
     }
+
+    /**
+     * PostgreSQL stores no NUL character, so the Server could never record such a report. The name of an anonymous
+     * class has one, followed by the path of its file: "RuntimeException@anonymous\0/app/orders.php:12$0".
+     *
+     * @param array<string, mixed> $report
+     * @return array<string, mixed>
+     */
+    public static function withoutNul(array $report): array
+    {
+        foreach (['message', 'type', 'class', 'exception_type', 'stack_trace'] as $field) {
+            if (is_string($report[$field] ?? null) && str_contains($report[$field], "\0")) {
+                $text = preg_replace('/(?<=@anonymous)\0[^\0]{0,4096}?:\d+\$[0-9a-f]+/', '', $report[$field]) ?? $report[$field];
+                $report[$field] = str_replace("\0", '', $text);
+            }
+        }
+        if (is_array($report['exception'] ?? null)) {
+            $report['exception'] = self::withoutNul($report['exception']);
+        }
+        if (is_array($report['attempts'] ?? null)) {
+            $report['attempts'] = array_map(static fn (mixed $attempt): mixed => is_array($attempt) ? self::withoutNul($attempt) : $attempt, $report['attempts']);
+        }
+
+        return $report;
+    }
+
     public static function minimumBytes(string $original, string $field): int
     {
         return strlen(self::marker($original, $field));

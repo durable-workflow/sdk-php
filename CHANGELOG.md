@@ -126,6 +126,8 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 - An error without a message is reported by its type, such as "DomainException was thrown without a message." Until now, the
   Server refused the report. A workflow or an update that threw such an error stood still. An activity ended with another
   error, and with Server 3.77.1 it would start again and again, even after `ActivityFailure::nonRetryable()`.
+- An activity or a workflow can throw an anonymous class, such as `new class extends RuntimeException {}`, when the Server uses
+  PostgreSQL. Its name has a NUL character, which PostgreSQL doesn't store. Until now, the run stood still and the worker ended.
 - Time limits, `max_attempts` and `backoff_seconds` take whole numbers as texts, such as `'60'` from the environment. Server
   3.77.1 takes integers only. A time limit of `60.0` works too, and a fraction is rounded up, as in `sleep()`. Local
   activities and service calls also take `'60'` as a time limit now. Texts such as `'1e3'` or `'0x10'` are refused with the

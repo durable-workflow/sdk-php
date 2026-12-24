@@ -31,6 +31,7 @@ use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
 use DurableWorkflow\Failure\ActivityFailureClassification;
+use DurableWorkflow\Failure\FailureText;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Failure\ReportedMessage;
 use DurableWorkflow\Worker\ActivityContext;
@@ -6724,7 +6725,7 @@ final class Worker
                     $retry = false;
                     $backoffSeconds = 0;
                 }
-                $message = ReportedMessage::of($message, $type);
+                ['message' => $message, 'type' => $type] = FailureText::withoutNul(['message' => ReportedMessage::of($message, $type), 'type' => $type]);
                 $sourceBytes = $exception instanceof ActivityExecutionFailure
                     ? ($exception->originalDiagnostics['truncation']['fields']['message']['original_bytes'] ?? null) : null;
                 $localFailureSizes['attempts'][$attemptNumber - 1] = is_int($sourceBytes)

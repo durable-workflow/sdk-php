@@ -28,10 +28,17 @@ final class FailureReportLimiter
             return $body;
         }
         if ($kind === 'prepared') {
+            $body['report'] = FailureText::withoutNul($body['report']);
+
             return $this->preparedOutcome($path, $body);
         }
         $carrier = null;
+        if ($kind === 'commands') {
+            $body['commands'] = array_map(fn (mixed $command): mixed => is_array($command) && $this->isFailureCommand($command)
+                ? FailureText::withoutNul($command) : $command, $body['commands']);
+        }
         if ($kind === 'failure') {
+            $body['failure'] = FailureText::withoutNul($body['failure']);
             $carrier = str_contains($path, '/activity-tasks/') ? 'diagnostics' : 'stack_trace';
         }
         return $this->bound($body, $carrier, $kind === 'commands', $this->effectiveLimit(), strlen($path), $enforceRequestLimit);

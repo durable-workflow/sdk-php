@@ -324,6 +324,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      */
     public function normalizeLocalFailure(array $outcome, array $originalSizes = []): array
     {
+        $outcome = FailureText::withoutNul($outcome);
         $limit = $this->failureReports->effectiveLimit();
         try {
             return LocalFailureReports::bound($outcome, $limit, $originalSizes);

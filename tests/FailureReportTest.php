@@ -241,4 +241,29 @@ final class FailureReportTest extends TestCase
         self::assertSame(['PaymentRefused was thrown without a message.', 'PaymentRefused was thrown without a message.', ' x '],
             array_map(static fn (array $request): string => $request['body']['failure']['message'], $transport->requests));
     }
+
+    /** PostgreSQL stores no NUL character. The name of an anonymous class has one, with the path of its file. */
+    public function testAReportHasNoNulCharacter(): void
+    {
+        $error = new class ("Order\0 7") extends \RuntimeException {};
+        self::assertStringContainsString("\0", $error::class);
+        $client = new Client('http://recording.invalid', transport: $transport = new FakeTransport([['failed' => true], ['failed' => true], ['completed' => true]]));
+        $client->failActivityTask('task', 'attempt', 'owner', $error->getMessage(), $error::class, failureClass: $error::class);
+        $client->failActivityTask('task', 'attempt', 'owner', '', $error::class);
+        $attempt = ['attempt_number' => 1, 'outcome' => 'failed', 'message' => $error->getMessage(), 'exception_type' => $error::class];
+        $client->completeWorkflowTask('task', 'owner', 1, [
+            ['type' => 'record_local_activity', 'activity_type' => 'ship', ...$attempt, 'attempts' => [$attempt]],
+            ['type' => 'fail_workflow', 'message' => $error->getMessage(), 'exception_type' => $error::class],
+        ]);
+
+        $type = 'RuntimeException@anonymous';
+        [$first, $second] = array_map(static fn (array $request): array => $request['body']['failure'], array_slice($transport->requests, 0, 2));
+        self::assertSame(['Order 7', $type, $type], [$first['message'], $first['type'], $first['class']]);
+        self::assertSame("{$type} was thrown without a message.", $second['message']);
+        [$local, $failed] = $transport->requests[2]['body']['commands'];
+        foreach ([$local, $local['attempts'][0], $failed] as $report) {
+            self::assertSame(['Order 7', $type], [$report['message'], $report['exception_type']]);
+        }
+        self::assertSame($type, $client->normalizeLocalFailure($attempt)['exception_type']);
+    }
 }
