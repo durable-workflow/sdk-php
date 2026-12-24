@@ -1761,12 +1761,12 @@ jobs:
           mkdir -p build/connected
           DURABLE_WORKFLOW_RUNTIME_URL="$DURABLE_WORKFLOW_SCOPES_URL" connected-php-test scope \
             | tee build/connected/scope-scenarios.log
-          # Every case must run: three child policies and the update-requested cancellation (sdk-php#704).
+          # Every case must run: three child policies, the update-requested cancellation (sdk-php#704) and three cleanups.
           /usr/bin/python3 -I -S -B - build/connected/scope-results.xml <<'PY'
           import sys, xml.etree.ElementTree as ElementTree
           suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
           counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
-          assert counts == {'tests': 4, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
+          assert counts == {'tests': 7, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
           PY
       - name: Retain scope scenario results
         if: ${{ always() }}

@@ -31,8 +31,8 @@ project follows [Semantic Versioning](https://semver.org/).
   - A policy without `backoff_seconds` now waits too. `'backoff_seconds' => []` tries again at once.
   - An activity that is open during the upgrade keeps its policy, and local activities keep one attempt.
 - **Very large answers need memory.** The Server accepts up to 33.5 MB from one workflow task and fails the run above that. With
-  PHP's usual `memory_limit` of 128 MB, a worker can run out of memory before that. PHP then ends it with "Allowed memory
-  size … exhausted". At about 36 MB this happens now, where PHP SDK 3.69 could still report the failure.
+  PHP's usual `memory_limit` of 128 MB, a worker runs out of memory from about 20 MB on, as with PHP SDK 3.69. PHP then ends it
+  with "Allowed memory size … exhausted" (#882). At about 36 MB, PHP SDK 3.69 could still report the failure.
 - **What it brings:** a cancelled workflow cleans up on every worker, without a setting, wherever it waits. A
   condition ends its wait once, at a time that doesn't change. All signals and updates that have arrived
   come with one task, in the order in which they arrived.
