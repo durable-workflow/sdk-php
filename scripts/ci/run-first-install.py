@@ -24,7 +24,7 @@ GUIDES = {
         "4. Run it": '"result":{"greeting":"hello, PHP"}'}, "last": "Clean up"},
     "laravel": {"directory": "durable-greeting", "sections": {
         "Run a first workflow in a new Laravel app": "Hello, Ada!",
-        "Build the service-mode form as Laravel services": "Dear Ada, welcome to Laravel."}, "last": None},
+        "Write workflows as Laravel services": "Dear Ada, welcome to Laravel."}, "last": None},
     "symfony": {"directory": "durable-greeting", "sections": {
         "1. Create the project": None, "2. Start the Server": None, "3. Turn on the bundle": None,
         "4. Save three files": None, "5. Run it": "Hello, Ada!", "Test it": "OK (1 test, "}, "last": None},
