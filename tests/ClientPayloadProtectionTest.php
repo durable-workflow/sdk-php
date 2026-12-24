@@ -261,6 +261,34 @@ final class ClientPayloadProtectionTest extends TestCase
         self::assertStringNotContainsString($privateInput, json_encode($request['body'], JSON_THROW_ON_ERROR));
     }
 
+    public function testDetailsOfAnActivityStayInTheWorkerAndThatIsLoggedOnce(): void
+    {
+        $private = 'private details sentinel';
+        $transport = new FakeTransport(handler: static fn (): array => ['can_continue' => true, 'cancel_requested' => false]);
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $logged = [];
+        $worker = new Worker($client, 'orders', workerId: 'worker-1',
+            diagnosticListener: static function (string $event) use (&$logged): void {
+                $logged[] = $event;
+            });
+        $worker->registerActivity('copy', static function (ActivityContext $context) use ($private): never {
+            $context->heartbeat(['row' => $private]);
+            $context->heartbeat(['row' => $private]);
+            throw new ActivityFailure('orders.invalid', 'No.', [$private]);
+        });
+        $execute = new \ReflectionMethod($worker, 'executeActivityTask');
+        foreach (['one', 'two'] as $task) {
+            $execute->invoke($worker, ['task_id' => $task, 'activity_attempt_id' => 'attempt', 'lease_owner' => 'worker-1',
+                'activity_type' => 'copy', 'arguments' => $client->encodePayload([], 'activity_input')]);
+        }
+
+        self::assertStringNotContainsString($private, json_encode($transport->requests, JSON_THROW_ON_ERROR));
+        self::assertSame(['heartbeat', 'heartbeat', 'fail', 'heartbeat', 'heartbeat', 'fail'],
+            array_map(static fn (array $request): string => basename($request['uri']), $transport->requests));
+        self::assertSame(['worker.heartbeat_details_left_out', 'worker.failure_details_left_out'],
+            array_values(array_filter($logged, static fn (string $event): bool => str_ends_with($event, '_left_out'))));
+    }
+
     public function testProtectedUpdateFailureOmitsConverterMessage(): void
     {
         $privateInput = 'private update input sentinel';

@@ -175,19 +175,24 @@ activity.
 Your workflow code can't catch this error, so a saga doesn't compensate the steps before it. Look for these
 calls before you turn protection on. A step that a running workflow has already recorded replays as before.
 
-### Reasons for a cancellation
+### What stays in the worker
 
-- `$scope->cancel($reason)`: the worker leaves the reason out, because workflow code writes it and it can name a customer.
-  `$cancelled->context->reason` is `null`, and the worker logs `worker.scope_reason_left_out` once.
-- `$client->cancelWorkflow($id, $reason)`: this reason isn't encrypted. Operators read it in Waterline and `dw`.
+The worker leaves these values out and logs that once for each kind:
+
+- The reason in `$scope->cancel($reason)`, because workflow code writes it and it can name a customer.
+  `$cancelled->context->reason` is `null`. The log says `worker.scope_reason_left_out`.
+- The details in `heartbeat($details)`. An activity that is tried again gets no checkpoint, so it starts from the beginning.
+  The log says `worker.heartbeat_details_left_out`.
+- The details of an `ActivityFailure`. Its type and whether it can be tried again are sent. The log says
+  `worker.failure_details_left_out`.
 
 ### What stays readable
 
 Identifiers, type and command names, queues, namespaces, searchable fields,
 and memo remain visible. Automatic worker failure reports use fixed text and
 omit PHP exception traces. Failure types, retry flags, and history sequences
-remain visible. Keep sensitive data out of those fields and logs. Activity
-heartbeat details, checkpoints, managed
-ingress, and server-side projections have separate contracts and lie outside
+remain visible. The reason in `$client->cancelWorkflow($id, $reason)` isn't encrypted either:
+operators read it in Waterline and `dw`. Keep sensitive data out of those fields and logs. Managed
+ingress and server-side projections have separate contracts and lie outside
 this scope. After an ambiguous signal or update response, retry a retained
 prepared command with its original request ID and envelope.

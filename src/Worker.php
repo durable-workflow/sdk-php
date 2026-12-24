@@ -289,8 +289,8 @@ final class Worker
     /** @var array{string, string, string}|null The task, attempt and owner of an activity whose code has ended without a recorded outcome. */
     private ?array $endedActivity = null;
 
-    /** Whether this worker has logged that it leaves the reasons for cancelling a scope out. */
-    private bool $scopeReasonLeftOut = false;
+    /** @var array<string, true> What payload protection leaves out, as far as this worker has logged it. */
+    private array $leftOut = [];
 
     /** Whether the Server closed the ended activity's attempt, so it may wait to hear that the code has stopped. */
     private bool $endedActivityRefused = false;
@@ -4741,7 +4741,7 @@ final class Worker
                 (int) ($task['attempt_number'] ?? 1),
                 heartbeatRequest: fn (array $details): array => $this->retryStorageAdmission(
                     'activity_heartbeat',
-                    fn (): array => $this->client->heartbeatActivityTask($taskId, $attemptId, $leaseOwner, $details),
+                    fn (): array => $this->client->heartbeatActivityTask($taskId, $attemptId, $leaseOwner, $this->withoutHeartbeatDetails($details)),
                 ),
                 taskMetadata: $task,
                 heartbeatResume: $heartbeatResume,
@@ -4801,7 +4801,7 @@ final class Worker
                             // shutdown, the cancellation deadline, a definitive
                             // refusal or its bounded attempts.
                             $reply = $this->retryStorageAdmission('activity_heartbeat', fn (): array =>
-                                $this->client->heartbeatActivityTask($taskId, $attemptId, $leaseOwner, $details));
+                                $this->client->heartbeatActivityTask($taskId, $attemptId, $leaseOwner, $this->withoutHeartbeatDetails($details)));
                             if (($reply['task_id'] ?? null) !== $taskId
                                 || ($reply['activity_attempt_id'] ?? null) !== $attemptId
                                 || ($reply['lease_owner'] ?? null) !== $leaseOwner
@@ -4962,6 +4962,9 @@ final class Worker
                         ? $failure->details : $classification?->cause->details;
                     $protected = $this->client->payloadProtection() !== null;
                     if ($protected) {
+                        if ($details !== null) {
+                            $this->leftOut('failure_details', "the details of failed activities aren't sent.");
+                        }
                         $details = null;
                     } elseif ($details !== null) {
                         try {
@@ -6127,16 +6130,36 @@ final class Worker
                 continue;
             }
             unset($command['reason']);
-            if (!$this->scopeReasonLeftOut) {
-                $this->scopeReasonLeftOut = true;
-                $this->diagnostic('worker.scope_reason_left_out', [
-                    'worker_id' => $this->workerId,
-                    'message' => "Payload protection is on, so the reason that workflows give for cancelling a scope isn't sent or recorded.",
-                ], 'warning');
-            }
+            $this->leftOut('scope_reason', "the reason that workflows give for cancelling a scope isn't sent or recorded.");
         }
 
         return $commands;
+    }
+
+    /**
+     * @param array<array-key, mixed> $details
+     * @return array<array-key, mixed>
+     */
+    private function withoutHeartbeatDetails(array $details): array
+    {
+        if ($details === [] || $this->client->payloadProtection() === null) {
+            return $details;
+        }
+        $this->leftOut('heartbeat_details', "the details of heartbeats aren't sent. An activity that is tried again gets no checkpoint.");
+
+        return [];
+    }
+
+    /** Log once for each kind that payload protection doesn't cover it, so it stays in this worker. */
+    private function leftOut(string $what, string $message): void
+    {
+        if (isset($this->leftOut[$what])) {
+            return;
+        }
+        $this->leftOut[$what] = true;
+        $this->diagnostic("worker.{$what}_left_out", [
+            'worker_id' => $this->workerId, 'message' => 'Payload protection is on, so '.$message,
+        ], 'warning');
     }
 
     /** Key or protection outages belong to this worker, not to the recorded payload. */
