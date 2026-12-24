@@ -271,14 +271,12 @@ final class WorkflowContext
 
     private readonly AppliedMessages $messages;
 
-    /** How many of the visible message-stream signals are read. */
-    private int $messageStreamSignals = 0;
-
-    /** @var array<string, array<string, true>> the positions and IDs of each stream's read messages */
-    private array $messageStreamSeen = [];
-
-    /** @var array<string, list<MessageStreamMessage>> */
-    private array $messageStreamMessages = [];
+    /**
+     * Each stream's unread messages in their order, with the history position from which on the workflow can read them.
+     *
+     * @var array<string, list<array{message: MessageStreamMessage, from: ?int}>>|null null until the first read
+     */
+    private ?array $messageStreamMessages = null;
 
     /** @var array<string, int> */
     private array $messageStreamCursors = [];
@@ -403,9 +401,7 @@ final class WorkflowContext
 
     public function hasPendingMessageStreamMessages(string $name): bool
     {
-        $this->readMessageStreams();
-
-        return ($this->messageStreamMessages[$name] ?? []) !== [];
+        return $this->availableMessages($name, 1) !== [];
     }
 
     public function messageStreamCursor(string $name): int
@@ -423,15 +419,13 @@ final class WorkflowContext
     /** @return list<MessageStreamMessage> */
     public function consumeMessageStreamMessages(string $name, int $maxItems): array
     {
-        $this->readMessageStreams();
-        $queue = $this->messageStreamMessages[$name] ?? [];
-        $batch = array_slice($queue, 0, $maxItems);
-        $this->messageStreamMessages[$name] = array_slice($queue, count($batch));
+        $batch = $this->availableMessages($name, $maxItems);
         unset($this->messageStreamWaits[$name]);
 
         if ($batch !== []) {
             $last = $batch[array_key_last($batch)];
             $this->messageStreamCursors[$name] = $last->position;
+            $this->messageStreamMessages[$name] = array_slice($this->messageStreamMessages[$name], count($batch));
         }
 
         return $batch;
@@ -1427,71 +1421,67 @@ final class WorkflowContext
         return $this->historyPayloadFault;
     }
 
-    /** Read the message-stream signals that became visible since the last read. */
+    /** @return list<MessageStreamMessage> the next messages of a stream that the workflow can read now */
+    private function availableMessages(string $name, int $maxItems): array
+    {
+        $this->readMessageStreams();
+        $available = [];
+        foreach ($this->messageStreamMessages[$name] ?? [] as ['message' => $message, 'from' => $from]) {
+            if (count($available) === $maxItems || $from === null || !$this->messages->shows($from)) {
+                break;
+            }
+            $available[] = $message;
+        }
+
+        return $available;
+    }
+
+    /**
+     * Read the run's message streams from history. A run that continues another one begins with the position of each
+     * stream, which counts from its arrival. No step stands before it.
+     */
     private function readMessageStreams(): void
     {
-        $signals = array_slice($this->messages->signals(self::MESSAGE_STREAM_SIGNAL), $this->messageStreamSignals);
-        $this->messageStreamSignals += count($signals);
-        foreach ($this->signalArguments($signals) as $arguments) {
-            if (count($arguments) !== 1 || !is_array($arguments[0])) {
+        if ($this->messageStreamMessages !== null) {
+            return;
+        }
+        $this->messageStreamMessages = $streams = [];
+        foreach ($this->messages->arrived(self::MESSAGE_STREAM_SIGNAL) as ['event' => $event, 'received' => $received, 'applied' => $applied]) {
+            $envelope = $this->signalArguments([$event])[0][0] ?? null;
+            $stream = $envelope['stream_name'] ?? null;
+            $through = $envelope['through_position'] ?? null;
+            if (is_string($stream) && is_int($through) && ($envelope['schema'] ?? null) === self::MESSAGE_STREAM_CURSOR_SCHEMA) {
+                $this->messageStreamCursors[$stream] = max($through, $this->messageStreamCursors[$stream] ?? 0);
                 continue;
             }
-            $envelope = $arguments[0];
-            $streamName = $envelope['stream_name'] ?? null;
-            $throughPosition = $envelope['through_position'] ?? null;
-            if (($envelope['schema'] ?? null) === self::MESSAGE_STREAM_CURSOR_SCHEMA
-                && is_string($streamName)
-                && is_int($throughPosition)
-                && $throughPosition >= 0) {
-                $this->messageStreamCursors[$streamName] = max(
-                    $throughPosition,
-                    $this->messageStreamCursors[$streamName] ?? 0,
-                );
-                $this->messageStreamMessages[$streamName] = array_values(array_filter(
-                    $this->messageStreamMessages[$streamName] ?? [],
-                    static fn (MessageStreamMessage $message): bool => $message->position > $throughPosition,
-                ));
+            $message = $this->streamMessage($envelope);
+            if ($message !== null) {
+                $streams[$message->streamName][$message->position] ??= ['message' => $message,
+                    'from' => $this->messages->readableFrom($message->streamName, $message->position, $received, $applied)];
+            }
+        }
+        foreach ($streams as $stream => $messages) {
+            ksort($messages);
+            $this->messageStreamMessages[$stream] = array_values(array_filter($messages,
+                fn (int $position): bool => $position > ($this->messageStreamCursors[$stream] ?? 0), ARRAY_FILTER_USE_KEY));
+        }
+    }
 
-                continue;
-            }
-
-            $messageId = $envelope['message_id'] ?? null;
-            $position = $envelope['position'] ?? null;
-            $payloadEnvelope = $envelope['payload_envelope'] ?? null;
-            if (($envelope['schema'] ?? null) !== self::MESSAGE_STREAM_SCHEMA
-                || !is_string($streamName)
-                || !is_string($messageId)
-                || !is_int($position)
-                || $position < 1
-                || !is_array($payloadEnvelope)) {
-                continue;
-            }
-            try {
-                $values = $this->codec->decodeEnvelope($payloadEnvelope);
-            } catch (\Throwable) {
-                continue;
-            }
-            if (!is_array($values) || !array_is_list($values)) {
-                continue;
-            }
-            if ($position <= ($this->messageStreamCursors[$streamName] ?? 0)
-                || isset($this->messageStreamSeen[$streamName]["position:{$position}"])
-                || isset($this->messageStreamSeen[$streamName]["id:{$messageId}"])) {
-                continue;
-            }
-            $this->messageStreamSeen[$streamName]["position:{$position}"] = $this->messageStreamSeen[$streamName]["id:{$messageId}"] = true;
-            $this->messageStreamMessages[$streamName][] = new MessageStreamMessage(
-                $streamName,
-                $messageId,
-                $position,
-                $values,
-            );
+    private function streamMessage(mixed $envelope): ?MessageStreamMessage
+    {
+        $payload = $envelope['payload_envelope'] ?? null;
+        if (($envelope['schema'] ?? null) !== self::MESSAGE_STREAM_SCHEMA || !is_string($envelope['stream_name'] ?? null)
+            || !is_string($envelope['message_id'] ?? null) || !is_int($envelope['position'] ?? null) || !is_array($payload)) {
+            return null;
+        }
+        try {
+            $arguments = $this->codec->decodeEnvelope($payload);
+        } catch (\Throwable) {
+            return null;
         }
 
-        foreach ($this->messageStreamMessages as &$messages) {
-            usort($messages, static fn (MessageStreamMessage $left, MessageStreamMessage $right): int => $left->position <=> $right->position);
-        }
-        unset($messages);
+        return is_array($arguments) && array_is_list($arguments)
+            ? new MessageStreamMessage($envelope['stream_name'], $envelope['message_id'], $envelope['position'], $arguments) : null;
     }
 
     /** End the task at a step that this worker can't do, without showing the workflow an error. See RefusedStep. */
