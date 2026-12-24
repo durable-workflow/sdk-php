@@ -566,12 +566,16 @@ final class WorkflowContext
         }
         $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
             || ($this->cancellationScopeId === 'root' && $this->deliveredCancellationContext !== null);
-        if ($this->hasAuthoredCancellationScopes && (!$this->prepareLocalActivities
-            || ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId)
-                : $this->isCapturing()))) {
-            // A local activity from before the first scope is only replayed. It needs no supervision.
+        if ($this->hasAuthoredCancellationScopes && ($this->prepareLocalActivities
+            ? ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId) : $this->isCapturing())
+            : $this->cancellationScopeId !== 'root')) {
             WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
-                "cancellation_scope_local_activity_not_supported: a local activity can't run in a workflow that has opened a cancellation scope. Use a normal activity.",
+                "cancellation_scope_local_activity_not_supported: a local activity can't run in a cancellation scope. Use a normal activity, or run it outside the scope.",
+            ), $activityType, 'record_local_activity'));
+        }
+        if (!$this->prepareLocalActivities && $this->isCapturing()) {
+            WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
+                "local_activity_group_not_supported: a local activity can't run in a group. Use normal activities, or call the local activities one after the other.",
             ), $activityType, 'record_local_activity'));
         }
         if ($this->prepareLocalActivities && $this->isCapturing() && !$this->prepareLocalActivityGroups) {
@@ -592,7 +596,7 @@ final class WorkflowContext
             $activityType,
             $arguments,
             $options,
-            $this->localActivityExecutor,
+            fn (string $type, array $input, array $settings): array => ($this->localActivityExecutor)($type, $input, $settings, $this->isCancellationShielded()),
             prepared: $this->prepareLocalActivities,
         );
         $command = $this->withCancellationScope($command);

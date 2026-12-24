@@ -322,6 +322,9 @@ final class Worker
     private ?\Closure $unbindActivityLease = null;
     private ?CancellationRequest $claimCancellation = null;
     private ?string $claimDeliveredCancellationId = null;
+
+    /** Whether the running local activity is in a shield, which holds the run's cancellation back. */
+    private bool $localActivityShielded = false;
     private ?TrackedWorkflowTaskHistory $trackedWorkflowHistory = null;
     /** @var (\Closure(string, array<string, mixed>): void)|null */
     private readonly ?\Closure $diagnosticListener;
@@ -4093,9 +4096,11 @@ final class Worker
             $replay = null;
             try {
                 $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, $task,
-                    fn (string $activityType, array $arguments, array $options): array => $this->executeLocalActivity(
-                        $task, $activityType, $arguments, $options,
-                    ), $this->enablePreparedLocalActivities, $this->enablePreparedLocalActivities,
+                    function (string $activityType, array $arguments, array $options, bool $shielded = false) use ($task): array {
+                        $this->localActivityShielded = $shielded;
+
+                        return $this->executeLocalActivity($task, $activityType, $arguments, $options);
+                    }, $this->enablePreparedLocalActivities, $this->enablePreparedLocalActivities,
                     $this->enablePreparedLocalActivities ? ['try_cancel', 'wait_cancellation_completed'] : [],
                     stagedPatchIds: $this->supportedPatchIds,
                     now: new \DateTimeImmutable(),
@@ -4296,21 +4301,8 @@ final class Worker
      */
     private function completionInsteadOf(array $task, array $history, ReplayResult $replay, callable $operation): array|ReplayResult
     {
-        $requested = array_column(array_filter($replay->commands,
-            static fn (array $command): bool => $command['type'] === 'request_scope_cancellation'), 'scope_id');
-        if ($requested !== []) {
+        if (in_array('request_scope_cancellation', array_column($replay->commands, 'type'), true)) {
             // Only a completion can carry a scope's request. The Server then creates the task that delivers it (sdk-php#823).
-            foreach ($history as $event) {
-                if (($event['event_type'] ?? $event['type'] ?? null) === 'CancellationScopeRequested') {
-                    $requested = array_diff($requested, [$event['payload']['scope_id'] ?? null]);
-                }
-            }
-            if ($requested === []) {
-                // It creates none for a scope that already has a request, and the run would wait forever.
-                throw new WorkflowClaimAborted('cancellation_scope_repeated_request: the workflow cancelled a scope again and then opened a scope '
-                    .'or started a local activity in the same workflow task. Remove the second cancel(), or run an activity after it.');
-            }
-
             return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits);
         }
         try {
@@ -4423,7 +4415,7 @@ final class Worker
     ): array {
         foreach ($commands as $command) {
             if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
-                'open_condition_wait', 'resolve_condition_wait'], true)) {
+                'open_condition_wait', 'resolve_condition_wait', ...($scopePrefix ? ['record_local_activity'] : [])], true)) {
                 throw new WorkflowClaimAborted('Prepared local prefix contains an unsupported retained-claim command.');
             }
         }
@@ -4470,7 +4462,7 @@ final class Worker
             $expected[$command['type'] === 'resolve_condition_wait' ? $command['sequence'].':ConditionWaitSatisfied' : $sequence++.':'.match ($command['type']) {
                 'record_side_effect' => 'SideEffectRecorded', 'record_version_marker' => 'VersionMarkerRecorded',
                 'upsert_memo' => 'MemoUpserted', 'upsert_search_attributes' => 'SearchAttributesUpserted',
-                'open_condition_wait' => 'ConditionWaitOpened',
+                'open_condition_wait' => 'ConditionWaitOpened', 'record_local_activity' => 'ActivityScheduled',
             }] = true;
         }
         foreach ($history as $event) {
@@ -6714,7 +6706,7 @@ final class Worker
 
     private function assertNoCancellationToDeliver(): void
     {
-        if ($this->claimCancellation !== null
+        if ($this->claimCancellation !== null && !$this->localActivityShielded
             && $this->claimDeliveredCancellationId !== $this->claimCancellation->requestId) {
             throw new CooperativeCancellationObserved('Cooperative request observed on the actual task heartbeat.');
         }

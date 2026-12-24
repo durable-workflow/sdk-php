@@ -25,6 +25,8 @@ final class RefusedStepTest extends TestCase
         $steps = [
             'local activity on a worker without them' => [static fn (WorkflowContext $c): mixed => $c->localActivity('local'), 'explicitly refuses local activity', false],
             'local activity in a scope' => [$inScope(static fn (WorkflowContext $c): mixed => $c->localActivity('local')), 'cancellation_scope_local_activity_not_supported', true],
+            'local activities in a group' => [static fn (WorkflowContext $c): mixed => $c->all([
+                static fn (): mixed => $c->localActivity('local'), static fn (): mixed => $c->localActivity('local')]), 'local_activity_group_not_supported', true],
             'service operation in a scope' => [$inScope(static fn (WorkflowContext $c): mixed => $c->serviceOperation('endpoint', 'service', 'operation')),
                 'service_operation_authoring_not_supported', true],
             'scope in a group' => [static fn (WorkflowContext $c): mixed => $c->all([static fn (): mixed => $c->cancellationScope(static fn (): mixed => 1)]),
@@ -75,7 +77,7 @@ final class RefusedStepTest extends TestCase
         };
 
         try {
-            $sent = array_column($this->replay($workflow, $scopes && !str_contains($message, 'opening_inside_group') ? self::afterAScopeOpened() : self::afterOneActivity(), [], [], $scopes)->commands, 'type');
+            $sent = array_column($this->replay($workflow, $scopes && !str_contains($message, 'group') ? self::afterAScopeOpened() : self::afterOneActivity(), [], [], $scopes)->commands, 'type');
             self::fail('The task went on with '.json_encode($sent));
         } catch (WorkflowClaimAborted $refusal) {
             self::assertStringContainsString($message, $refusal->getMessage());

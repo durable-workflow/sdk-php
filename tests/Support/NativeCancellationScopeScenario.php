@@ -28,6 +28,54 @@ final class NativeCancellationScopeScenario
     public const STOP_UPDATE = 'stop';
 
     /**
+     * Workflows whose run is cancelled at their second step. Each ends its cleanup with the activity scope.after.
+     *
+     * @return array<string, \Closure(WorkflowContext): void>
+     */
+    public static function cancelledRuns(): array
+    {
+        $after = static fn (WorkflowContext $context): mixed => $context->cancellationShield(static fn (): mixed => $context->activity('scope.after'));
+        $scope = static fn (bool $local): \Closure => static function (WorkflowContext $context) use ($after, $local): void {
+            try {
+                $context->cancellationScope(static function () use ($context): void {
+                    $context->sleep(1);
+                    $context->sleep(30);
+                });
+            } catch (WorkflowCancelled $cancelled) {
+                try {
+                    $context->cancellationScope(static function (CancellationScope $second) use ($context): void {
+                        $second->cancel('not needed');
+                        $context->sleep(60);
+                    });
+                } catch (WorkflowCancelled) {
+                    if ($local) {
+                        $context->cancellationShield(static fn (): mixed => $context->localActivity('scope.local'));
+                        $context->cancellationShield(static fn (): mixed => $context->cancellationScope(static fn (): mixed => $context->activity('scope.after')));
+                    }
+                }
+                $after($context);
+                throw $cancelled;
+            }
+        };
+
+        return [
+            'cancelled.scope' => $scope(false),
+            'cancelled.local-activity' => $scope(true),
+            'cancelled.decided-race' => static function (WorkflowContext $context) use ($after): void {
+                $context->sleep(1);
+                try {
+                    $context->select(['true' => $context->deferCondition(static fn (): bool => true, 'true'),
+                        'work' => $context->deferActivity('scope.after')])->handles['work']->await();
+                    $context->sleep(30);
+                } catch (WorkflowCancelled $cancelled) {
+                    $after($context);
+                    throw $cancelled;
+                }
+            },
+        ];
+    }
+
+    /**
      * @param list<array<string, mixed>> $history
      * @param list<mixed> $input
      * @param array<string, mixed> $task

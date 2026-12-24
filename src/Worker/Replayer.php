@@ -456,8 +456,14 @@ final class Replayer
                         }
                         throw $suspended->refusal;
                     }
-                    // This local activity ran before the workflow opened a scope. No step lies in between, so the clock stays.
+                    // This local activity is in history already. No step lies in between, so the clock stays.
                     $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke(static fn (): mixed => $execution->resume()));
+                    continue;
+                }
+                if ($suspended instanceof WorkflowCommand && $suspended->type === 'request_scope_cancellation' && ($recordedStep['shape'] ?? null) !== 'scope_cancellation'
+                    && self::scopeHasRequest($history, $suspended->attributes['scope_id'])) {
+                    // The scope is cancelled already, for example with the run. Another request changes nothing and isn't recorded.
+                    $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, null);
                     continue;
                 }
                 if ($suspended instanceof DurableOperationHandle && ($cancelledCalls[$nextSequence] ?? null) !== 'selection_handle'
@@ -474,6 +480,14 @@ final class Replayer
                     if ($earlier !== null) {
                         $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $earlier['result']);
                         continue;
+                    }
+                    if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select' && !isset($cancelledCalls[$nextSequence])) {
+                        $won = $this->recordedWinner($suspended, array_slice($steps, $stepCursor, $suspended->leafCount()),
+                            !$strictSequences && $recordedStep !== null ? $recordedStep['sequence'] : $nextSequence);
+                        if ($won !== null) {
+                            $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $won);
+                            continue;
+                        }
                     }
                     if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'all'
                         && (!isset($cancelledCalls[$nextSequence]) || ($recordedStep['sequence'] ?? null) === $nextSequence)) {
@@ -1444,8 +1458,7 @@ final class Replayer
         if ($steps !== [] && EarlierConditionWaits::recordsGroup($race->leafDescriptors($sequence), $steps)) {
             return null;
         }
-        $members = array_map(static fn (DeferredWorkflowOperation|ParallelWorkflowCommand $member): array => $member instanceof ParallelWorkflowCommand
-            ? $member->leafDescriptors($sequence) : [['operation' => $member, 'group_path' => []]], $race->operations);
+        $members = self::members($race, $sequence);
         $recorded = array_filter($members, static fn (array $leaves): bool => EarlierConditionWaits::recordsConditions($leaves, $steps));
         foreach ($recorded === [] ? $members : $recorded as $index => $leaves) {
             $waiting = array_filter($leaves, fn (array $leaf): bool => $leaf['operation']->command->type !== 'open_condition_wait'
@@ -1457,6 +1470,32 @@ final class Replayer
         }
 
         return array_key_first($recorded);
+    }
+
+    /**
+     * The member that decided a race when it began, if the end of its wait is recorded. The race is over then, so a
+     * cancellation that history shows later doesn't belong to it.
+     *
+     * @param list<array<string, mixed>> $steps the recorded steps from here on
+     * @return int|null its position in the race
+     */
+    private function recordedWinner(ParallelWorkflowCommand $race, array $steps, int $sequence): ?int
+    {
+        foreach (self::members($race, $sequence) as $index => $leaves) {
+            if (EarlierConditionWaits::recordsConditions($leaves, $steps)
+                && !in_array(false, array_column(array_slice($steps, 0, count($leaves)), 'resolved'), true)) {
+                return $index;
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<list<array{operation: DeferredWorkflowOperation, group_path: list<array<string, mixed>>}>> the steps of each member, as if it were awaited alone */
+    private static function members(ParallelWorkflowCommand $race, int $sequence): array
+    {
+        return array_map(static fn (DeferredWorkflowOperation|ParallelWorkflowCommand $member): array => $member instanceof ParallelWorkflowCommand
+            ? $member->leafDescriptors($sequence) : [['operation' => $member, 'group_path' => []]], $race->operations);
     }
 
     private static function leafCount(mixed $suspended): int
@@ -3245,6 +3284,18 @@ final class Replayer
         $clock->consume($step);
 
         return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
+    }
+
+    /** @param list<array<string, mixed>> $history */
+    private static function scopeHasRequest(array $history, string $scopeId): bool
+    {
+        foreach ($history as $event) {
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'CancellationScopeRequested' && ($event['payload']['scope_id'] ?? null) === $scopeId) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

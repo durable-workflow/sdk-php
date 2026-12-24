@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\NativeCancellationScopeScenario;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
+use DurableWorkflow\WorkflowHandle;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -112,6 +116,46 @@ final class NativeCancellationScopeTest extends TestCase
         }
     }
 
+    /** The cancellation comes just before the workflow's next step. The cleanup runs to its end, and the export replays without a Server. */
+    #[DataProvider('cancelledRuns')]
+    public function testACancelledRunCleansUpAndItsExportReplays(string $workflow): void
+    {
+        $client = $this->client('DURABLE_WORKFLOW_SCOPES_URL');
+        $queue = 'php-scope-cancelled-'.bin2hex(random_bytes(4));
+        $handle = $client->startWorkflow($workflow, $queue, $queue);
+        $this->spawn($queue, 'cancelled runs');
+        $this->waitFor($client, $handle, 'TimerFired');
+        $handle->cancelSelectedRun('stop', 30);
+        $events = $this->waitFor($client, $handle, 'WorkflowCancelled');
+        $finished = array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityCompleted');
+        self::assertContains('scope.after', array_column(array_column($finished, 'payload'), 'activity_type'), implode(',', array_column($events, 'event_type')));
+
+        $this->expectException(WorkflowCancelled::class);
+        (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(NativeCancellationScopeScenario::cancelledRuns()[$workflow],
+            $client->exportPortableWorkflowHistory($queue, $handle->selectedRunId), $queue);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function cancelledRuns(): iterable
+    {
+        foreach (array_keys(NativeCancellationScopeScenario::cancelledRuns()) as $workflow) {
+            yield $workflow => [$workflow];
+        }
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function waitFor(Client $client, WorkflowHandle $handle, string $kind): array
+    {
+        $deadline = microtime(true) + 45;
+        do {
+            usleep(50_000);
+            $events = $client->workflowHistory($handle->workflowId, $handle->selectedRunId, 500)['events'];
+        } while (!in_array($kind, array_column($events, 'event_type'), true) && microtime(true) < $deadline);
+        self::assertContains($kind, array_column($events, 'event_type'));
+
+        return $events;
+    }
+
     private function client(string $variable): Client
     {
         $url = getenv($variable);
@@ -147,7 +191,13 @@ final class NativeCancellationScopeTest extends TestCase
         try {
             $worker = new Worker($this->connect(), $queue,
                 workerId: $queue.'-'.$role.'-'.getmypid(), activityProcesses: true);
-            if ($role === 'workflows') {
+            if ($role === 'cancelled runs') {
+                foreach (NativeCancellationScopeScenario::cancelledRuns() as $name => $run) {
+                    $worker->registerWorkflow($name, $run);
+                }
+                $worker->registerActivity('scope.after', static fn (ActivityContext $context): string => 'after ran');
+                $worker->registerActivity('scope.local', static fn (ActivityContext $context): string => 'local ran');
+            } elseif ($role === 'workflows') {
                 $worker->registerWorkflow(NativeCancellationScopeScenario::PARENT, NativeCancellationScopeScenario::parent(...));
                 $worker->registerWorkflow(NativeCancellationScopeScenario::UPDATED, NativeCancellationScopeScenario::updated(...));
                 $worker->registerUpdate(NativeCancellationScopeScenario::UPDATED, NativeCancellationScopeScenario::STOP_UPDATE,

@@ -12,6 +12,7 @@ use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -241,26 +242,30 @@ final class CancellationScopeAuthoringTest extends TestCase
         ];
     }
 
-    #[DataProvider('booleanValues')]
-    public function test_local_callback_in_a_run_with_scopes_is_refused_before_execution(bool $insideScope): void
+    public function test_a_local_activity_runs_only_outside_a_scope(): void
     {
-        $executed = false;
-        try {
-            (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use ($insideScope): mixed {
-                $context->cancellationScope(static fn () => $insideScope ? $context->localActivity('local') : null);
-                return $context->localActivity('local');
-            }, [self::opening(1)], [], 'php-workers',
-                ['run_id' => 'run-one'], localActivityExecutor: static function () use (&$executed): array { $executed = true; return []; });
-            self::fail('Scoped local work needs selective supervision.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertStringContainsString('cancellation_scope_local_activity_not_supported', $error->getMessage());
-            self::assertFalse($executed);
-        }
-    }
+        $ran = 0;
+        $local = static function () use (&$ran): array {
+            ++$ran;
 
-    public static function booleanValues(): array
-    {
-        return [[true], [false]];
+            return ['outcome' => 'completed', 'result' => 'done', 'attempts' => []];
+        };
+        $replay = static fn (bool $insideScope): ReplayResult => (new Replayer(new AvroPayloadCodec()))->replay(
+            static function (WorkflowContext $context) use ($insideScope): mixed {
+                $context->cancellationScope(static fn () => $insideScope ? $context->localActivity('local') : null);
+
+                return $context->localActivity('local');
+            }, [self::opening(1)], [], 'php-workers', ['run_id' => 'run-one'],
+            localActivityExecutor: $local);
+        self::assertSame(['record_local_activity', 'complete_workflow'], array_column($replay(false)->commands, 'type'));
+        self::assertSame(1, $ran);
+
+        $this->expectExceptionMessage('cancellation_scope_local_activity_not_supported');
+        try {
+            $replay(true);
+        } finally {
+            self::assertSame(1, $ran);
+        }
     }
 
     public function test_scope_cannot_open_inside_atomic_operation_capture(): void

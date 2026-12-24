@@ -13,6 +13,7 @@ use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\CancellationContext;
 use DurableWorkflow\Worker\CancellationScope;
+use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use LogicException;
@@ -201,11 +202,10 @@ final class CancellationScopeWorkerTest extends TestCase
         self::assertCount(1, $transport->completions);
     }
 
-    /** sdk-php#823: the Server accepts a scope's request only in a completion, and creates a task only for a scope's first one. */
-    #[DataProvider('requestsBeforeAnOpening')]
-    public function test_a_scope_request_before_another_opening_ends_the_task(int $count, array $completed, array $failures): void
+    /** sdk-php#823: the Server accepts a scope's request only in a completion. */
+    public function test_a_scope_request_before_another_opening_ends_the_task(): void
     {
-        $transport = new ScopeWorkerTransport(self::fixture(), $count);
+        $transport = new ScopeWorkerTransport(self::fixture(), 4);
         $worker = self::worker($transport);
         $worker->registerWorkflow('scoped', static fn (WorkflowContext $context): mixed => $context->cancellationScope(
             static fn (): mixed => $context->cancellationScope(static fn (CancellationScope $scope): mixed => $context->cancellationShield(
@@ -216,16 +216,25 @@ final class CancellationScopeWorkerTest extends TestCase
                 }))));
         $worker->run(0);
 
-        self::assertSame($completed, array_map(static fn (array $body): array => array_column($body['commands'], 'type'), $transport->completions));
-        self::assertSame($failures, array_map(static fn (array $body): string => strtok($body['failure']['message'], ',') ?: '', $transport->failures));
+        self::assertSame([['record_side_effect', 'request_scope_cancellation']],
+            array_map(static fn (array $body): array => array_column($body['commands'], 'type'), $transport->completions));
+        self::assertSame([], $transport->failures);
         self::assertSame([], array_intersect(array_column($transport->requests, 'phase'), ['checkpoint', 'open']));
     }
 
-    public static function requestsBeforeAnOpening(): iterable
+    /** The run's cancellation, for example, can cancel a scope before the workflow does. The workflow's request then isn't recorded and takes no number. */
+    public function test_a_scope_that_is_cancelled_already_takes_no_second_request(): void
     {
-        yield 'first request' => [4, [['record_side_effect', 'request_scope_cancellation']], []];
-        yield 'repeated request' => [5, [], ['PHP workflow task execution failed: cancellation_scope_repeated_request: the workflow cancelled '
-            .'a scope again and then opened a scope or started a local activity in the same workflow task. Remove the second cancel()']];
+        $fixture = self::fixture();
+        $commands = static fn (int $count): array => array_column((new Replayer(new AvroPayloadCodec()))->replay(
+            static fn (WorkflowContext $context): mixed => $context->cancellationScope(static fn (): mixed => $context->cancellationScope(
+                static function (CancellationScope $scope) use ($context): mixed {
+                    $scope->cancel('stop');
+
+                    return $context->cancellationShield(static fn (): mixed => $context->sideEffect(static fn (): int => 1));
+                })), array_slice($fixture['history'], 0, $count), [], 'default', $fixture['task'])->commands, 'type');
+        self::assertSame(['request_scope_cancellation', 'record_side_effect', 'complete_workflow'], $commands(4));
+        self::assertSame(['record_side_effect', 'complete_workflow'], $commands(5));
     }
 
     private static function worker(ScopeWorkerTransport $transport): Worker

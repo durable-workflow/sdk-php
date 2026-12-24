@@ -10,6 +10,7 @@ use DurableWorkflow\Exception\DurableOperationCancelled;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -78,6 +79,34 @@ final class DecidedSelectionTest extends TestCase
         self::assertSame(['signal', null, null], self::completed($this->replay($workflow, [...self::satisfied(1, $started[0]),
             ['event_type' => 'TimerScheduled', 'payload' => $timer], ['event_type' => 'TimerFired', 'payload' => $timer],
         ])));
+    }
+
+    /** The end of the condition's wait is recorded, so the race is over. The cancellation belongs to a later step, wherever it stands in history. */
+    #[DataProvider('requestPlaces')]
+    public function testACancellationDoesNotGoBackToARaceThatIsDecided(int $before): void
+    {
+        $workflow = static function (WorkflowContext $context): void {
+            $context->select(['signal' => $context->deferCondition(static fn (): bool => true), 'timer' => $context->deferTimer(20)])->handles['timer']->await();
+            $context->sleep(60);
+        };
+        $timer = ['sequence' => 2, 'timer_id' => 't', 'delay_seconds' => 20];
+        $history = [...self::satisfied(1, $this->replay($workflow, [])->commands[0]),
+            ['event_type' => 'TimerScheduled', 'payload' => $timer], ['event_type' => 'TimerFired', 'payload' => $timer]];
+        $history[1]['payload']['history_sequence'] = 1; // a worker ended the wait
+        array_splice($history, $before, 0, [['event_type' => 'CooperativeCancellationRequested', 'timestamp' => '2099-01-01T00:00:00Z', 'payload' => ['workflow_run_id' => 'run-1',
+            'workflow_command_id' => 'request-1', 'reason' => 'stop', 'cleanup_timeout_seconds' => 120, 'cleanup_deadline_at' => '2099-01-01T00:02:00Z']]]);
+
+        $result = $this->replay($workflow, $history);
+        self::assertSame([], $result->commands);
+        self::assertSame($before < 4 ? 2 : 3, $result->cancellationDelivery?->sequence);
+    }
+
+    /** @return iterable<string, array{int}> how many events stand before the request */
+    public static function requestPlaces(): iterable
+    {
+        yield 'before the race' => [0];
+        yield 'after the race' => [2];
+        yield 'after the timer' => [4];
     }
 
     public function testCancellingAMemberThatWasNotStartedSendsNothing(): void

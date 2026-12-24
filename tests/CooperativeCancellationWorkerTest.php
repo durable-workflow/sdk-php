@@ -830,6 +830,21 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertSame([], $transport->failures);
     }
 
+    /** The shield holds the cancellation back, so there is nothing to deliver before the local activity. */
+    public function testAShieldedLocalActivityRunsWhileTheCancellationWaits(): void
+    {
+        $transport = new CooperativeWorkerTransport();
+        $transport->stopAuxiliaryPolls = false;
+        $worker = $this->worker($transport);
+        $worker->registerWorkflow('cancel', static fn (WorkflowContext $context): mixed =>
+            $context->cancellationShield(static fn (): mixed => $context->localActivity('book')));
+        $worker->registerActivity('book', static fn (ActivityContext $context): string => 'booked');
+        $worker->tick(0);
+        self::assertSame([], $transport->failures);
+        self::assertSame([], $transport->deliveries);
+        self::assertSame(['record_local_activity', 'complete_workflow'], array_column($transport->completions[0]['commands'], 'type'));
+    }
+
     public function testOriginalCleanupDeadlineStopsShieldedBlockedCallback(): void
     {
         $transport = new CooperativeWorkerTransport();

@@ -367,10 +367,8 @@ $context->activity('order.notify', [$orderId]);
 - **Scopes can contain scopes.** Cancelling the outer one, or the whole run, cancels the inner ones too. With `shieldParent: true`, a scope is left out.
 - **An activity with the policy `abandon`** runs on. It needs a `schedule_to_close_timeout`.
 
-**What doesn't work:**
-
-- **A local activity after the workflow has opened a scope.** The run stops with `cancellation_scope_local_activity_not_supported`. Use a normal activity.
-- **Cancelling a scope twice** if the workflow then opens another scope without a step that waits in between.
+**A local activity can't run in a scope.** The run stops there with `cancellation_scope_local_activity_not_supported`. Use a normal activity, or run it
+outside the scope.
 
 ### Cancel a scope from an update
 
