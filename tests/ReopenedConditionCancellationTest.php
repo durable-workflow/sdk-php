@@ -85,6 +85,40 @@ final class ReopenedConditionCancellationTest extends TestCase
         self::assertSame('cleaned up', (new AvroPayloadCodec())->decodeEnvelope($commands[0]['result']));
     }
 
+    /**
+     * The task that ended the wait was handed out before the request, so the end stands behind it. The workflow has gone on.
+     */
+    public function testACancellationDoesNotGoBackToAWaitThatTheWorkflowHasPassed(): void
+    {
+        $workflow = static function (WorkflowContext $context): string {
+            try {
+                $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go');
+            } catch (WorkflowCancelled) {
+                return 'at the wait';
+            }
+            try {
+                $context->sleep(60);
+            } catch (WorkflowCancelled) {
+                return 'at the timer';
+            }
+
+            return 'never';
+        };
+        $history = $this->opened($this->replay($workflow, [])->commands, 1);
+        $wait = $history[0]['payload'];
+        array_push($history, self::event('SignalReceived', ['signal_id' => 'signal-1', 'signal_name' => 'go']), self::requested(),
+            self::event('SignalApplied', ['signal_id' => 'signal-1', 'signal_name' => 'go']), self::event('ConditionWaitSatisfied', $wait));
+
+        // The workflow hasn't gone on yet, so it gets the cancellation at the wait.
+        self::assertSame(1, $this->replay($workflow, $history)->cancellationDelivery?->sequence);
+
+        $history[] = self::event('TimerScheduled', ['sequence' => 2, 'timer_id' => 'timer-1', 'delay_seconds' => 60]);
+        $delivery = $this->replay($workflow, $history)->cancellationDelivery;
+        self::assertSame([2, 'timer'], [$delivery?->sequence, $delivery?->callKind]);
+        $commands = $this->replay($workflow, [...$history, self::delivered($delivery)])->commands;
+        self::assertSame('at the timer', (new AvroPayloadCodec())->decodeEnvelope($commands[0]['result']));
+    }
+
     public function testAConditionThatEndedForGoodKeepsItsResult(): void
     {
         $workflow = self::workflow('lost');

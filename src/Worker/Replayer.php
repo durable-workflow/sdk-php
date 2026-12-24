@@ -506,6 +506,13 @@ final class Replayer
                     throw new NonDeterministicWorkflow('Committed root cancellation cannot replace a scoped operation.', $nextSequence,
                         reason: 'cooperative_cancellation_boundary_mismatch');
                 }
+                $followingSequence = $nextSequence + ($suspended instanceof ParallelWorkflowCommand
+                    ? count($suspended->leafDescriptors($nextSequence)) : ($suspended instanceof WorkflowCommand ? 1 : 0));
+                $passedEarlier = EarlierConditionWaits::passed($suspended instanceof DurableOperationHandle
+                    ? array_intersect_key($stepsBySequence, array_flip(range($suspended->baseSequence, $suspended->baseSequence + $suspended->size - 1)))
+                    : array_slice($steps, $stepCursor, $followingSequence - $nextSequence), $steps, $followingSequence);
+                // A handle takes no sequence of its own, so the cancellation at this one can belong to the call behind it.
+                $isBehind = $passedEarlier && $suspended instanceof DurableOperationHandle && ($cancelledCalls[$nextSequence] ?? null) !== 'selection_handle';
                 foreach ($scopeDeliveries as $scopeSequence => $scopeDelivery) {
                     if (isset($consumedScopeDeliveries[$scopeSequence])) {
                         continue;
@@ -515,7 +522,7 @@ final class Replayer
                         throw new NonDeterministicWorkflow('Workflow passed its committed scope cancellation boundary.', $scopeSequence,
                             reason: 'cancellation_scope_boundary_mismatch');
                     }
-                    if ($scopeSequence !== $nextSequence) {
+                    if ($scopeSequence !== $nextSequence || $isBehind) {
                         break;
                     }
                     $boundary = $this->cancellationBoundary($suspended, $nextSequence, $stepsBySequence, $delivery->requestId, $delivery);
@@ -555,8 +562,7 @@ final class Replayer
                     $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $delivered);
                     continue 2;
                 }
-                $pending = $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor,
-                    $nextSequence + ($suspended instanceof ParallelWorkflowCommand ? count($suspended->leafDescriptors($nextSequence)) : ($suspended instanceof WorkflowCommand ? 1 : 0)), $now);
+                $pending = $passedEarlier ? null : $this->pendingScopeRequest($context, $committedScopes, $scopes, $steps, $stepCursor, $followingSequence, $now);
                 // A request this workflow authored is delivered only at an await after its own
                 // sequence: the calls before it had already run when it was requested.
                 if ($pending !== null && ($authoredScopeRequests[$pending['context']->requestId] ?? 0) >= $nextSequence) {
@@ -613,7 +619,7 @@ final class Replayer
                             reason: 'cooperative_cancellation_boundary_mismatch',
                         );
                     }
-                    if ($delivery !== null && $delivery->sequence === $nextSequence) {
+                    if ($delivery !== null && $delivery->sequence === $nextSequence && !$isBehind) {
                         if ($boundary != $delivery || $context->isCancellationShielded()
                             || !$this->isRootCancellationBoundary($suspended, $delivery, $stepsBySequence, $context)) {
                             throw new NonDeterministicWorkflow(
@@ -641,7 +647,7 @@ final class Replayer
                         // request although the workflow already went on. The next open wait gets the cancellation.
                         $boundary = null;
                     }
-                    if ($delivery === null && $boundary !== null && !$context->isCancellationShielded()
+                    if ($delivery === null && $boundary !== null && !$passedEarlier && !$context->isCancellationShielded()
                         && $cancellation->eligible(
                             $boundary->operationSequence ?? $boundary->sequence,
                             $boundary->operationSequence === null ? $boundary->sequenceSpan : $boundary->operationSequenceSpan,

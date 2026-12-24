@@ -40,6 +40,20 @@ final class EarlierConditionWaits
     }
 
     /**
+     * Whether the workflow has passed a call with a condition: it has ended, and a later step is recorded. A cancellation
+     * then goes to the call where the workflow stands. The end can stand behind the request, because the task that
+     * recorded it began before. Server 3.77.0 records which history that task had, so it needs no later step.
+     *
+     * @param array<array<string, mixed>> $call the recorded steps of this call
+     * @param list<array<string, mixed>> $steps all recorded steps
+     * @param int $followingSequence the first sequence behind the call
+     */
+    public static function passed(array $call, array $steps, int $followingSequence): bool
+    {
+        return array_filter(array_column($call, 'occurrence_id')) !== [] && $steps[array_key_last($steps)]['sequence'] >= $followingSequence;
+    }
+
+    /**
      * Whether the workflow took its next step while the wait of a condition that had lost its race was still open. The
      * wait ended later, for example with its cancellation scope. The next step is then the await() of the condition, or
      * what follows it: until 3.70.0, an await() left nothing if the condition was true.
