@@ -57,6 +57,34 @@ final class ReopenedConditionCancellationTest extends TestCase
         self::assertSame(['schedule_activity'], array_column($this->replay($workflow, $history)->commands, 'type'));
     }
 
+    /** The cancellation takes the place of a condition that never opened. The next recorded condition is the cleanup's, not one after a condition that was true. */
+    public function testAConditionInTheCleanupIsNotTakenForTheCancelledOne(): void
+    {
+        $workflow = static function (WorkflowContext $context): string {
+            try {
+                $context->waitCondition(static fn (): bool => true, 'first');
+            } catch (WorkflowCancelled) {
+                $context->cancellationShield(static fn (): bool => $context->waitCondition(static fn (): bool => true, 'second'));
+
+                return 'cleaned up';
+            }
+
+            return 'went on';
+        };
+        $history = [self::requested()];
+        $delivery = $this->replay($workflow, $history)->cancellationDelivery;
+        self::assertSame([1, 'condition'], [$delivery?->sequence, $delivery?->callKind]);
+        $history[] = self::delivered($delivery);
+        $commands = $this->replay($workflow, $history)->commands;
+        self::assertSame(['open_condition_wait', 'resolve_condition_wait', 'complete_workflow'], array_column($commands, 'type'));
+
+        array_push($history, ...$this->opened([$commands[0]], 2));
+        $history[] = self::event('ConditionWaitSatisfied', $history[2]['payload'] + ['history_sequence' => 2]);
+        $commands = $this->replay($workflow, $history)->commands;
+        self::assertSame(['complete_workflow'], array_column($commands, 'type'));
+        self::assertSame('cleaned up', (new AvroPayloadCodec())->decodeEnvelope($commands[0]['result']));
+    }
+
     public function testAConditionThatEndedForGoodKeepsItsResult(): void
     {
         $workflow = self::workflow('lost');

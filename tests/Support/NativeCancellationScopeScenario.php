@@ -9,6 +9,7 @@ use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\Saga;
 use DurableWorkflow\Worker\WorkflowContext;
 use RuntimeException;
 
@@ -36,6 +37,11 @@ final class NativeCancellationScopeScenario
     {
         $after = static fn (WorkflowContext $context): mixed => $context->cancellationShield(static fn (): mixed => $context->activity('scope.after'));
         $scope = static fn (bool $local): \Closure => static function (WorkflowContext $context) use ($after, $local): void {
+            if ($local) {
+                // In the task that opens the first scope.
+                $context->localActivity('scope.local');
+                $context->saga()->run(static fn (Saga $saga): mixed => $context->localActivity('scope.local'));
+            }
             try {
                 $context->cancellationScope(static function () use ($context): void {
                     $context->sleep(1);

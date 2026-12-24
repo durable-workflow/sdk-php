@@ -1513,7 +1513,7 @@ final class Replayer
     private function earlierCondition(mixed $suspended, array $steps, int $sequence, ?string $cancelledCall): ?array
     {
         if ($suspended instanceof WorkflowCommand && $suspended->type === 'open_condition_wait'
-            && ($cancelledCall !== 'condition' || ($steps[0]['shape'] ?? null) === 'condition_wait')) {
+            && ($cancelledCall !== 'condition' || (($steps[0]['shape'] ?? null) === 'condition_wait' && $steps[0]['sequence'] === $sequence))) {
             $result = EarlierConditionWaits::result($suspended, $steps[0] ?? null);
 
             return $result === null ? null : ['result' => $result];
