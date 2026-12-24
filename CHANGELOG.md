@@ -28,6 +28,11 @@ project follows [Semantic Versioning](https://semver.org/).
   - `getVersion()` with a minimum above the maximum.
 - An empty change ID and a wrong range in `getVersion()` throw `InvalidArgumentException` instead of `NonDeterministicWorkflow`.
 
+### Fixed
+
+- **A map in the details of a heartbeat comes back as a map** (#884). An `AvroMapValue` arrived in the next attempt as
+  `['pairs' => …]`. It's now an `AvroMapValue` again if it's empty or has the keys 0, 1 and so on, and an array otherwise.
+
 ### Removed
 
 - **Runs that began before Server 3.77.1 and PHP SDK 3.70.0 are no longer supported** (#879). Let them finish with 3.70.0, or

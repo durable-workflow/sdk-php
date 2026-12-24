@@ -422,7 +422,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             $this->restoreReportedCapabilities($decoded, $captured, $status);
         }
 
-        return $decoded;
+        return $decoded !== null ? JsonMaps::withHeartbeatDetails($decoded, $rawBody) : $decoded;
     }
 
     /**
@@ -437,7 +437,7 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
             throw TransportException::fromResponse($frame['status'], $frame['body'], $rawBody, $frame['headers']);
         }
 
-        return $frame['body'];
+        return JsonMaps::withHeartbeatDetails($frame['body'], $rawBody);
     }
 
     /**
