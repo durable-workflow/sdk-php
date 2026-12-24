@@ -971,6 +971,7 @@ def main():
         if harness.control_process is not None:
             harness.control_process.process.stdin.close()
         harness.cleanup()
+    candidate = os.environ.get("CANDIDATE_SOURCE")
     document = {
         "schema": "durable-workflow.worker-lifecycle-receipts/v1",
         "sdk": {"name": "durable-workflow/sdk", "version": identity["version"], "sha256": digest},
@@ -978,6 +979,8 @@ def main():
         "cases": cases,
         "provenance": {
             "harness": "scripts/ci/worker-lifecycle/run.py",
+            "sdk_build": f"test build of commit {candidate}, not the published {identity['version']}" if candidate
+                         else f"published {identity['version']} from Packagist",
             "source_revision": os.environ.get("GITHUB_SHA") or source_revision(),
             "sdk_reference": identity["reference"], "sdk_archive_files_verified": compared,
             "php": identity["php"], "worker_protocol": identity["worker_protocol"],

@@ -76,6 +76,9 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 - A cancellation that arrives while a worker finds a condition true goes to the workflow's next step. Until now, it
   went back to the condition, although the workflow had already continued, and the run closed without its cleanup.
   The same goes for a cancellation that arrives while a local activity runs.
+- With an active staged patch, `patched()` returns `true` after a group, a race, a child workflow, a signal to another
+  workflow or a Nexus call too. Until now, it returned `false` there, and the run took the old branch. A run that did
+  so stays on the old branch.
 - `heartbeat()` throws `ActivityCancelled` when the activity was cancelled, as the docs say. Until now, the activity got an
   error about its lost lease, and the worker logged a warning.
 - With each activity in its own process, the result of a local activity is kept when the cancellation arrives just as it ends.

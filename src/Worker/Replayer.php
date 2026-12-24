@@ -368,6 +368,9 @@ final class Replayer
         $replaying = static function () use (&$stepCursor, &$steps, $completedHistory, $patchReplay): bool {
             return $completedHistory || $patchReplay?->committed() === true || $stepCursor < count($steps);
         };
+        $patchReplay?->follow(static function () use (&$stepCursor, &$steps): ?int {
+            return $steps[(int) $stepCursor]['sequence'] ?? null;
+        });
         // Durable progress: recorded steps consumed and new commands appended.
         $this->durableProgress = static function () use (&$stepCursor, &$commands): string {
             $authored = self::authoredCommandCount($commands);
@@ -881,7 +884,7 @@ final class Replayer
                             if (isset($history[$winner['_resolution_order']]['payload']['resolved_at'])) {
                                 // The workflow went on in the task that found the condition true.
                                 $this->advanceCancellationClock($context, $history, [$winner['_resolution_order']]);
-                                $this->patchReplay?->resumeAfterCondition($steps[$stepCursor]['sequence'] ?? null);
+                                $this->patchReplay?->resumeAfterWait();
                                 $businessReplayClock->consumeCondition(['resolution_order' => $winner['_resolution_order'], 'sequence' => $baseSequence]);
                                 $suspended = $this->resume($execution, $businessReplayClock, $selection);
                                 continue;
@@ -941,7 +944,7 @@ final class Replayer
                         continue;
                     }
                     if (in_array('condition_wait', array_column(array_column($clockMembers, 'step'), 'shape'), true)) {
-                        $this->patchReplay?->resumeAfterCondition($steps[$stepCursor]['sequence'] ?? null);
+                        $this->patchReplay?->resumeAfterWait();
                     }
                     $suspended = $this->resumeGroupExecution($execution, $businessReplayClock,
                         $groupResult, $clockMembers, count($descriptors));
@@ -1178,7 +1181,7 @@ final class Replayer
                             $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $step['failure'], $step);
                             continue;
                         }
-                        $this->patchReplay?->resumeAfterCondition($steps[$stepCursor]['sequence'] ?? null);
+                        $this->patchReplay?->resumeAfterWait();
                         $businessReplayClock->consumeCondition($step);
                         $suspended = $this->resume($execution, $businessReplayClock, $step['value']);
                         continue;
@@ -3318,7 +3321,7 @@ final class Replayer
      */
     private function resumeInThisTask(Fiber $execution, BusinessReplayClock $clock, WorkflowContext $context, array $task, mixed $value): mixed
     {
-        $this->patchReplay?->resumeAfterCondition(null);
+        $this->patchReplay?->resumeAfterWait();
         $startedAt = $task['started_at'] ?? null;
         if (is_string($startedAt)) {
             $clock->consumeTaskStart($startedAt);
