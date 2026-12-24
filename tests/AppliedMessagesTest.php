@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Codec\PayloadCodec;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
+use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -143,6 +146,129 @@ final class AppliedMessagesTest extends TestCase
 
             self::assertSame($expected, $this->returned($workflow, $history));
         }
+    }
+
+    /** Decoding every message again at each read made a long run too slow to come back after a restart. */
+    public function testEachMessageIsDecodedOnce(): void
+    {
+        $history = [];
+        for ($number = 1; $number <= 20; ++$number) {
+            array_push($history, ...$this->signal("signal {$number}"), ...$this->update("update {$number}"), ...$this->activity($number, "work-{$number}"));
+        }
+        $codec = $this->observedCodec(static fn (array $arguments): array => $arguments);
+        $workflow = static function (WorkflowContext $context): array {
+            for ($number = 1; $number <= 20; ++$number) {
+                self::assertCount($number, $context->signals('approve'));
+                self::assertCount($number, $context->signals('approve', ActivityResultKind::Text));
+                self::assertSame(["update {$number}"], $context->updates('change')[$number - 1]);
+                $context->activity("work-{$number}");
+            }
+
+            return $context->signals('approve')[19];
+        };
+
+        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers', ['workflow_id' => 'workflow-1', 'run_id' => 'run-1']);
+        self::assertSame(['signal 20'], $this->codec->decodeEnvelope($result->commands[0]['result']));
+        self::assertSame([1], array_values(array_unique($codec->decoded)));
+        self::assertCount(40, $codec->decoded);
+    }
+
+    public function testAWorkflowMayChangeWhatItReads(): void
+    {
+        $change = static function (WorkflowContext $context): array {
+            foreach (['signals' => 'approve', 'updates' => 'change'] as $read => $name) {
+                $first = $context->{$read}($name);
+                $first[0][0]['list'][] = 'added';
+                foreach ($first as &$arguments) {
+                    $arguments = 'replaced';
+                }
+                unset($arguments);
+                if (isset($context->{$read}($name)[0][0]['object'])) {
+                    $context->{$read}($name)[0][0]['object']->state = 'changed';
+                }
+            }
+            $second = [$context->signals('approve')[0][0], $context->updates('change')[0][0]];
+
+            return array_map(static fn (array $value): array => [$value['list'], isset($value['object']) ? $value['object']->state : null], $second);
+        };
+        $history = [...$this->signal('one'), ...$this->update('one')];
+
+        $arrays = $this->observedCodec(static fn (array $arguments): array => [['list' => $arguments]]);
+        $objects = $this->observedCodec(static fn (array $arguments): array => [['list' => $arguments, 'object' => (object) ['state' => 'original']]]);
+        foreach ([[$arrays, null], [$objects, 'original']] as [$codec, $state]) {
+            $result = (new Replayer($codec))->replay($change, $history, [], 'php-workers', ['workflow_id' => 'workflow-1', 'run_id' => 'run-1']);
+            self::assertSame([[['one'], $state], [['one'], $state]], $this->codec->decodeEnvelope($result->commands[0]['result']));
+        }
+    }
+
+    /** The first message that a worker can't read stops the task, also if an earlier read got the ones before it. */
+    public function testAMessageThatCannotBeReadStopsTheReadThatMeetsIt(): void
+    {
+        $broken = $this->received('broken');
+        $broken['payload']['arguments'] = ['codec' => 'avro', 'blob' => 'broken'];
+        $broken['sequence'] = 5;
+        $reads = [];
+        $workflow = static function (WorkflowContext $context) use (&$reads): void {
+            $reads[] = $context->signals('approve');
+            $context->activity('work');
+            try {
+                $context->signals('approve');
+            } catch (\Throwable) {
+                $reads[] = 'stopped';
+            }
+        };
+
+        try {
+            $this->replay($workflow, [...$this->signal('good'), ...$this->activity(1, 'work'), $broken, $this->applied('broken')]);
+            self::fail('The task went on.');
+        } catch (HistoryPayloadTypeMismatch $mismatch) {
+            self::assertSame(5, $mismatch->sequence);
+        }
+        self::assertSame([[['good']], 'stopped'], $reads);
+    }
+
+    /** @param \Closure(list<mixed>): list<mixed> $arguments what the codec makes of a message's arguments */
+    private function observedCodec(\Closure $arguments): PayloadCodec
+    {
+        return new class($this->codec, $arguments) implements PayloadCodec {
+            /** @var array<string, int> how often each message was decoded */
+            public array $decoded = [];
+
+            public function __construct(private readonly PayloadCodec $codec, private readonly \Closure $arguments)
+            {
+            }
+
+            public function name(): string
+            {
+                return $this->codec->name();
+            }
+
+            public function encode(mixed $value): string
+            {
+                return $this->codec->encode($value);
+            }
+
+            public function decode(string $blob): mixed
+            {
+                return $this->codec->decode($blob);
+            }
+
+            public function envelope(mixed $value): array
+            {
+                return $this->codec->envelope($value);
+            }
+
+            public function decodeEnvelope(array|string|null $envelope): mixed
+            {
+                $value = $this->codec->decodeEnvelope($envelope);
+                if (!is_array($value)) {
+                    return $value;
+                }
+                $this->decoded[$envelope['blob']] = ($this->decoded[$envelope['blob']] ?? 0) + 1;
+
+                return ($this->arguments)($value);
+            }
+        };
     }
 
     private static function decision(): \Closure

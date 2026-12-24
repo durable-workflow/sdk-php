@@ -153,10 +153,10 @@ final class AppliedMessages
         }
     }
 
-    /** @return list<array<string, mixed>> the `SignalReceived` events */
+    /** @return array<int, array<string, mixed>> the `SignalReceived` events of all applied signals with this name, by the history position of their application */
     public function signals(string $name): array
     {
-        return $this->visible($this->signals[$name] ?? []);
+        return $this->signals[$name] ?? [];
     }
 
     /**
@@ -203,13 +203,38 @@ final class AppliedMessages
     /** Whether the workflow sees now what history applies at this position. */
     public function shows(int $position): bool
     {
-        return $this->visible([$position => []]) !== [];
+        return $this->visible([$position]) === 1;
     }
 
-    /** @return list<array<string, mixed>> the `UpdateAccepted` events */
+    /** @return array<int, array<string, mixed>> the `UpdateAccepted` events of all applied updates with this name, the same way */
     public function updates(string $name): array
     {
-        return $this->visible($this->updates[$name] ?? []);
+        return $this->updates[$name] ?? [];
+    }
+
+    /**
+     * How many of these messages the workflow sees now. Those are the first ones.
+     *
+     * @param list<int> $positions the history positions of their applications, in order
+     */
+    public function visible(array $positions): int
+    {
+        $end = $this->live || $this->nextStep === null ? null : ($this->nextStep)();
+        if ($end === null) {
+            return count($positions);
+        }
+        [$low, $high] = [0, count($positions)];
+        while ($low < $high) {
+            $middle = ($low + $high) >> 1;
+            $position = $positions[$middle];
+            if (isset($this->behindScopes[$position]) ? $this->behindScopes[$position] <= $end : $position < $end) {
+                $low = $middle + 1;
+            } else {
+                $high = $middle;
+            }
+        }
+
+        return $low;
     }
 
     /**
@@ -252,19 +277,6 @@ final class AppliedMessages
         }
 
         return $sequences;
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $messages
-     * @return list<array<string, mixed>>
-     */
-    private function visible(array $messages): array
-    {
-        $end = $this->live || $this->nextStep === null ? null : ($this->nextStep)();
-
-        return array_values($end === null ? $messages : array_filter($messages,
-            fn (int $position): bool => isset($this->behindScopes[$position]) ? $this->behindScopes[$position] <= $end : $position < $end,
-            ARRAY_FILTER_USE_KEY));
     }
 
     /**

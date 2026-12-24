@@ -19,6 +19,7 @@ use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\Model\ScheduleOrigin;
 use DurableWorkflow\Model\ServiceOperationOptions;
 use DurableWorkflow\Model\ServiceOperationResult;
+use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Transport\RuntimePayloads;
 use InvalidArgumentException;
@@ -270,6 +271,9 @@ final class WorkflowContext
     private array $unusedSteps = [];
 
     private readonly AppliedMessages $messages;
+
+    /** @var array<string, array<string, array{events: list<array<string, mixed>>, positions: list<int>, arguments: list<list<mixed>>, anew: array<int, true>, kind: ActivityResultKind|non-empty-array<string, ActivityResultKind>|null, checked: int}>> what the workflow has read of its signals and updates, by name */
+    private array $readMessages = [];
 
     /**
      * Each stream's unread messages in their order, with the history position from which on the workflow can read them.
@@ -1286,24 +1290,7 @@ final class WorkflowContext
      */
     public function signals(string $signalName, ActivityResultKind|array|null $kind = null): array
     {
-        return $this->signalArguments($this->messages->signals($signalName), self::argumentBinding($kind));
-    }
-
-    /**
-     * @param list<array<string, mixed>> $received
-     * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
-     * @return list<list<mixed>>
-     */
-    private function signalArguments(array $received, ActivityResultKind|array|null $kind = null): array
-    {
-        $signals = [];
-        foreach ($received as $event) {
-            $payload = $event['payload'] ?? [];
-            $signals[] = $this->committedArguments($payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null,
-                'signal_input', 'SignalReceived', is_int($event['sequence'] ?? null) ? $event['sequence'] : null, $kind);
-        }
-
-        return $signals;
+        return $this->messageArguments('signal_input', $signalName, self::argumentBinding($kind));
     }
 
     /**
@@ -1320,11 +1307,80 @@ final class WorkflowContext
      */
     public function updates(string $updateName, ActivityResultKind|array|null $kind = null): array
     {
-        $kind = self::argumentBinding($kind);
+        return $this->messageArguments('update_input', $updateName, self::argumentBinding($kind));
+    }
 
-        return array_map(fn (array $event): array => $this->committedArguments($event['payload']['arguments'] ?? null, 'update_input',
-            (string) ($event['event_type'] ?? $event['type']), is_int($event['sequence'] ?? null) ? $event['sequence'] : null, $kind),
-            $this->messages->updates($updateName));
+    /**
+     * The arguments of the messages that the workflow sees now. Each message is decoded once per replay. The workflow may
+     * change what it gets: an array is a copy, and a message with an object that can change is decoded anew each time.
+     *
+     * @param 'signal_input'|'update_input' $boundary
+     * @param ActivityResultKind|non-empty-array<string, ActivityResultKind>|null $kind
+     * @return list<list<mixed>>
+     */
+    private function messageArguments(string $boundary, string $name, ActivityResultKind|array|null $kind): array
+    {
+        if (!isset($this->readMessages[$boundary][$name])) {
+            $messages = $boundary === 'signal_input' ? $this->messages->signals($name) : $this->messages->updates($name);
+            $this->readMessages[$boundary][$name] = ['events' => array_values($messages), 'positions' => array_keys($messages),
+                'arguments' => [], 'anew' => [], 'kind' => null, 'checked' => 0];
+        }
+        $read = &$this->readMessages[$boundary][$name];
+        if ($kind !== null && $kind !== $read['kind']) {
+            [$read['kind'], $read['checked']] = [$kind, 0];
+        }
+        $count = $this->messages->visible($read['positions']);
+        for ($index = $kind === null ? count($read['arguments']) : min($read['checked'], count($read['arguments'])); $index < $count; ++$index) {
+            if (!isset($read['arguments'][$index])) {
+                $read['arguments'][$index] = $this->decodeMessage($boundary, $read['events'][$index]);
+                if (self::canChange($read['arguments'][$index])) {
+                    $read['anew'][$index] = true;
+                }
+            }
+            if ($kind !== null) {
+                $this->assertArgumentKind($read['arguments'][$index], $kind, $read['events'][$index]);
+                $read['checked'] = $index + 1;
+            }
+        }
+        $arguments = $count === count($read['arguments']) ? $read['arguments'] : array_slice($read['arguments'], 0, $count);
+        foreach ($read['anew'] as $index => $_) {
+            if ($index < $count) {
+                $arguments[$index] = $this->decodeMessage($boundary, $read['events'][$index]);
+            }
+        }
+
+        return $arguments;
+    }
+
+    /**
+     * @param array<string, mixed> $event
+     * @return list<mixed>
+     */
+    private function decodeMessage(string $boundary, array $event): array
+    {
+        $payload = $event['payload'] ?? [];
+
+        return $this->committedArguments($boundary === 'signal_input' ? $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null
+            : $payload['arguments'] ?? null, $boundary, (string) ($event['event_type'] ?? $event['type']), is_int($event['sequence'] ?? null) ? $event['sequence'] : null);
+    }
+
+    /** Whether a decoded value holds an object that workflow code can change. The Avro values can't be changed. */
+    private static function canChange(mixed $value): bool
+    {
+        if ($value instanceof AvroMapValue) {
+            $value = $value->toArray();
+        }
+        if (is_array($value)) {
+            foreach ($value as $entry) {
+                if ((is_array($entry) || is_object($entry)) && self::canChange($entry)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return is_object($value) && !$value instanceof AvroBinaryValue;
     }
 
     /**
@@ -1336,7 +1392,6 @@ final class WorkflowContext
      * that event's sequence. The fault survives a catch in workflow code, so a
      * compatible worker can resume the run.
      *
-     * @param ActivityResultKind|array<string, ActivityResultKind>|null $kind
      * @return list<mixed>
      */
     private function committedArguments(
@@ -1344,7 +1399,6 @@ final class WorkflowContext
         string $boundary,
         string $event,
         ?int $sequence,
-        ActivityResultKind|array|null $kind = null,
     ): array {
         if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
             throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence,
@@ -1358,13 +1412,20 @@ final class WorkflowContext
             throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence);
         }
 
-        $arguments = is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
-        if ($kind !== null && !self::argumentMatches($arguments, $kind)) {
-            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence,
-                HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
-        }
+        return is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
+    }
 
-        return $arguments;
+    /**
+     * @param list<mixed> $arguments
+     * @param ActivityResultKind|non-empty-array<string, ActivityResultKind> $kind
+     * @param array<string, mixed> $event
+     */
+    private function assertArgumentKind(array $arguments, ActivityResultKind|array $kind, array $event): void
+    {
+        if (!self::argumentMatches($arguments, $kind)) {
+            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch((string) ($event['event_type'] ?? $event['type']),
+                is_int($event['sequence'] ?? null) ? $event['sequence'] : null, HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
+        }
     }
 
     /**
@@ -1447,7 +1508,7 @@ final class WorkflowContext
         }
         $this->messageStreamMessages = $streams = [];
         foreach ($this->messages->arrived(self::MESSAGE_STREAM_SIGNAL) as ['event' => $event, 'received' => $received, 'applied' => $applied]) {
-            $envelope = $this->signalArguments([$event])[0][0] ?? null;
+            $envelope = $this->decodeMessage('signal_input', $event)[0] ?? null;
             $stream = $envelope['stream_name'] ?? null;
             $through = $envelope['through_position'] ?? null;
             if (is_string($stream) && is_int($through) && ($envelope['schema'] ?? null) === self::MESSAGE_STREAM_CURSOR_SCHEMA) {
