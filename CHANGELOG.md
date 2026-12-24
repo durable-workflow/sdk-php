@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.70.0] - 2026-12-24
+
 **This release needs Server 3.77.1 or later. Upgrade the Server and all workers together.**
 
 - **How to upgrade:** stop all workers, upgrade the Server to 3.77.1, and start the workers with this SDK. Server 3.77.1
