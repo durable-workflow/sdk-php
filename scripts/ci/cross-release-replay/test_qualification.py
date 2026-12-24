@@ -1,3 +1,4 @@
+from argparse import Namespace
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
@@ -82,6 +83,24 @@ class QualificationTest(unittest.TestCase):
             self.assertEqual("b" * 64, qualify.retained_identity(directory, "3.44.0", revision))
             with self.assertRaisesRegex(RuntimeError, "differs from the registry tag"):
                 qualify.retained_identity(directory, "3.44.0", "c" * 40)
+
+    def test_only_the_retained_release_may_run_against_itself(self):
+        revision = "a" * 40
+        with TemporaryDirectory() as temporary:
+            corpus = Path(temporary)
+            directory = corpus / "sets/php" / qualify.PACKAGE_KEY / "3.70.0/sqlite"
+            directory.mkdir(parents=True)
+            qualify.write_json(directory / "manifest.json", {"source_revision": revision})
+            for version, commit in (("3.71.0", revision), ("3.71.0", "b" * 40), ("3.70.0", "b" * 40)):
+                args = Namespace(reference=True, version=version, candidate_revision=commit)
+                with patch.object(package, "fetch_registry") as registry:
+                    with self.assertRaisesRegex(RuntimeError, "only for the one retained release"):
+                        qualify.resolve_packages(args, corpus)
+                registry.assert_not_called()
+            args = Namespace(reference=True, version="3.70.0", candidate_revision=revision)
+            with patch.object(package, "fetch_registry", side_effect=ConnectionError("allowed")):
+                with self.assertRaisesRegex(ConnectionError, "allowed"):
+                    qualify.resolve_packages(args, corpus)
 
     def test_the_new_release_goes_back_to_the_old_one_only_on_the_same_server(self):
         for previous, consumer in (("server-2", "old"), ("server-1", "new")):

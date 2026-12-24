@@ -1401,7 +1401,7 @@ jobs:
         with:
           repository: durable-workflow/.github
           # Advance after the retained set for the newly published release merges.
-          ref: 65e99663616893f15e0590267c285333cfe00cbd
+          ref: 4f2760ac78e806ad75cb4f8b4013aa1cab4dd7d1
           path: .cross-release-corpus
           sparse-checkout: conformance/cross-release-replay
           persist-credentials: false
@@ -1414,7 +1414,7 @@ jobs:
           REPLAY_MODE: ${{ steps.replay.outputs.mode }}
           REPLAY_VERSION: ${{ steps.replay.outputs.version }}
           REPLAY_REVISION: ${{ steps.replay.outputs.revision }}
-          CORPUS_REVISION: 65e99663616893f15e0590267c285333cfe00cbd
+          CORPUS_REVISION: 4f2760ac78e806ad75cb4f8b4013aa1cab4dd7d1
           SDK_PHP_CI_CONTAINER_PREFIX: sdk-rust-php-replay
         run: |
           set -euo pipefail
@@ -1422,9 +1422,12 @@ jobs:
           corpus=.cross-release-corpus/conformance/cross-release-replay
           args=()
           if [[ "$REPLAY_MODE" = reference ]]; then
-            REPLAY_VERSION=3.69.2
-            REPLAY_REVISION=527b7d4539eb1f86c63933609bf8b7f7306b3eee
-            args+=(--candidate-sha256 33779e305d92153794d8df55a0707849e17d57d4e08297d5061c39044a376c4a)
+            # The corpus keeps the newest release only. It runs against itself.
+            manifests=("$corpus"/sets/php/durable-workflow-sdk/*/sqlite/manifest.json)
+            [[ "${#manifests[@]}" == 1 ]]
+            REPLAY_VERSION=$(jq -er .artifact.version "${manifests[0]}")
+            REPLAY_REVISION=$(jq -er .source_revision "${manifests[0]}")
+            args+=(--reference)
           fi
           python3 -I -S -B scripts/ci/cross-release-replay/qualify.py \
             --corpus "$corpus" --corpus-revision "$CORPUS_REVISION" \

@@ -34,6 +34,10 @@ The run ID and the history before the restart must stay the same.
 `NATIVE_VERSION` and `PREVIOUS_NATIVE_VERSION` in `qualify.py` name the two
 Server releases. After an SDK release, set the previous one to the current one.
 
+If a pull request changes this gate but not the SDK's version, the retained
+release runs against itself (`--reference`). The corpus keeps only the newest
+release, so there is no earlier one to upgrade from.
+
 The reorder control feeds the second recorded activity result at the first
 result boundary, in a live run and in the offline export. Both must report
 the same shape mismatch. Workers use the fixed container paths `/app/fixture`
