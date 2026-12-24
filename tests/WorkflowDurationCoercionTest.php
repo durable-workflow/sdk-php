@@ -102,9 +102,10 @@ final class WorkflowDurationCoercionTest extends TestCase
     }
 
     /** Remote activity and child workflow options passed numeric strings through to the server. */
-    public function testActivityAndChildOptionsPassNumericStringsThroughUnchanged(): void
+    /** The Server takes integers only. Settings from the environment are texts. */
+    public function testActivityAndChildOptionsBecomeWholeSeconds(): void
     {
-        foreach (['30', '1.5', '3600', ' 30'] as $value) {
+        foreach ([['30', 30], [' 30', 30], ['+30', 30], ['60 seconds', 60], [60.0, 60], [1.5, 2]] as [$value, $seconds]) {
             $activity = self::commandsFor(static fn (WorkflowContext $context) => $context->activity('send-email', [], [
                 'start_to_close_timeout' => $value,
                 'schedule_to_start_timeout' => $value,
@@ -112,30 +113,67 @@ final class WorkflowDurationCoercionTest extends TestCase
                 'heartbeat_timeout' => $value,
             ]))[0];
             foreach (['start_to_close_timeout', 'schedule_to_start_timeout', 'schedule_to_close_timeout', 'heartbeat_timeout'] as $field) {
-                self::assertSame($value, $activity[$field]);
+                self::assertSame($seconds, $activity[$field]);
             }
 
             $child = self::commandsFor(static fn (WorkflowContext $context) => $context->childWorkflow('child', [], [
                 'execution_timeout_seconds' => $value,
                 'run_timeout_seconds' => $value,
             ]))[0];
-            self::assertSame($value, $child['execution_timeout_seconds']);
-            self::assertSame($value, $child['run_timeout_seconds']);
+            self::assertSame($seconds, $child['execution_timeout_seconds']);
+            self::assertSame($seconds, $child['run_timeout_seconds']);
         }
     }
 
-    /** Local activity and service waits required integers before, and still reject numeric strings the same way. */
-    public function testLocalActivityAndServiceOptionsKeepRejectingNumericStrings(): void
+    public function testARetryPolicyTakesNumbersFromTheEnvironment(): void
     {
-        try {
-            WorkflowCommand::canonicalLocalActivityOptions(['start_to_close_timeout' => '30']);
-            self::fail('Expected the local activity timeout string to be rejected.');
-        } catch (\InvalidArgumentException $error) {
-            self::assertSame('Local activity start_to_close_timeout must be a positive integer when provided.', $error->getMessage());
-        }
+        $activity = self::commandsFor(static fn (WorkflowContext $context) => $context->activity('send-email', [], [
+            'retry_policy' => ['max_attempts' => '3', 'backoff_seconds' => ['1', 2.0]],
+        ]))[0];
+        self::assertSame(['max_attempts' => 3, 'backoff_seconds' => [1, 2]], $activity['retry_policy']);
 
-        $this->expectExceptionMessage('Service wait_timeout_seconds must be a non-negative integer.');
-        WorkflowCommand::serviceOperation('billing', 'invoices', 'create', [], ['wait_timeout_seconds' => '30']);
+        // An empty setting isn't set.
+        $activity = self::commandsFor(static fn (WorkflowContext $context) => $context->activity('send-email', [], [
+            'retry_policy' => ['max_attempts' => '', 'backoff_seconds' => [1]],
+        ]))[0];
+        self::assertSame(['backoff_seconds' => [1]], $activity['retry_policy']);
+        self::assertArrayNotHasKey('retry_policy', WorkflowCommand::activity('send-email', [], ['retry_policy' => ''])->attributes);
+    }
+
+    /** The Server can't take these, so the run would stand still. */
+    #[DataProvider('noWholeNumbers')]
+    public function testOtherTextsAreRefusedWithTheNameOfTheOption(string $text): void
+    {
+        foreach ([
+            'retry_policy.max_attempts' => ['retry_policy' => ['max_attempts' => $text]],
+            'retry_policy.backoff_seconds' => ['retry_policy' => ['backoff_seconds' => [$text]]],
+            'start_to_close_timeout' => ['start_to_close_timeout' => $text],
+        ] as $option => $options) {
+            if ($text === '60 seconds' && $option === 'start_to_close_timeout') {
+                continue;
+            }
+            try {
+                WorkflowCommand::activity('send-email', [], $options);
+                self::fail("{$option} took ".json_encode($text));
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString($option, $error->getMessage());
+            }
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function noWholeNumbers(): iterable
+    {
+        foreach (['60 seconds', '0x10', '1e3', '1.5', '-3', 'three'] as $text) {
+            yield $text => [$text];
+        }
+    }
+
+    public function testLocalActivityAndServiceOptionsTakeNumericStringsToo(): void
+    {
+        self::assertSame(['start_to_close_timeout' => 30], WorkflowCommand::canonicalLocalActivityOptions(['start_to_close_timeout' => '30']));
+        self::assertSame(30, WorkflowCommand::serviceOperation('billing', 'invoices', 'create', [], ['wait_timeout_seconds' => '30'])
+            ->attributes['wait_timeout_seconds']);
     }
 
     /**

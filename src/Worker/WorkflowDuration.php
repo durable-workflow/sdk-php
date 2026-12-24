@@ -116,18 +116,31 @@ final class WorkflowDuration
     }
 
     /**
-     * Convert a duration string or interval option value. Numbers, numeric strings and every other
-     * value pass through unchanged to the option's existing validation.
+     * Convert a duration to whole seconds, because the Server takes integers only. Every other value passes
+     * through unchanged to the option's own validation.
      *
      * @param int<0, 1> $minimum
      */
     public static function normalize(mixed $value, string $parameter, int $minimum = 0): mixed
     {
-        if ((is_string($value) && !is_numeric($value)) || $value instanceof DateInterval) {
+        if (is_string($value) && is_numeric($value)) {
+            return self::wholeNumber($value) ?? throw self::invalid($parameter, $value, "it isn't a whole number");
+        }
+        if (is_string($value) || $value instanceof DateInterval) {
             return self::seconds($value, $parameter, $minimum);
         }
 
-        return $value;
+        return is_float($value) && is_finite($value) ? (int) ceil($value) : $value;
+    }
+
+    /** 3 for "3", " 3" and 3.0, and null for "1e3", "0x10" and 1.5. */
+    public static function wholeNumber(string|float $value): ?int
+    {
+        if (is_float($value)) {
+            return floor($value) === $value && abs($value) < self::MAX_SECONDS ? (int) $value : null;
+        }
+
+        return preg_match('/\A\+?(\d{1,15})\z/', trim($value), $match) === 1 ? (int) $match[1] : null;
     }
 
     /** @param int<0, 1> $minimum */
