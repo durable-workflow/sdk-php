@@ -20,8 +20,8 @@ PACKAGE_KEY = "durable-workflow-sdk"
 # from one to the other while runs are open. Both are the same if the SDK's minimum Server hasn't changed.
 NATIVE_VERSION = "3.77.1"
 NATIVE_INDEX = "sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418"
-PREVIOUS_NATIVE_VERSION = "3.76.0"
-PREVIOUS_NATIVE_INDEX = "sha256:4a7932369462bc6dadf3c3abc1775adda274ad9586e6b401c8ffbffaea41c7a3"
+PREVIOUS_NATIVE_VERSION = "3.77.1"
+PREVIOUS_NATIVE_INDEX = "sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418"
 REORDER = "reorder-after-restart"
 MANIFEST = "manifest.json"
 
@@ -90,6 +90,7 @@ def cli_arguments():
     parser.add_argument("--version", required=True)
     parser.add_argument("--candidate-revision", required=True)
     parser.add_argument("--candidate-sha256")
+    parser.add_argument("--reference", action="store_true", help="run the retained release against itself, to test the gate")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if not (
@@ -101,9 +102,18 @@ def cli_arguments():
     return args
 
 
+def check_reference(sets, version, revision):
+    """Only the retained release itself may run against itself, never a release candidate."""
+    retained = [(path.parent.name, read_json(path / MANIFEST)["source_revision"]) for path in sets.glob("*/sqlite")]
+    if retained != [(version, revision)]:
+        raise RuntimeError(f"--reference is only for the one retained release, not for {version} at {revision}")
+
+
 def resolve_packages(args, corpus):
+    if args.reference:
+        check_reference(corpus / "sets" / "php" / PACKAGE_KEY, args.version, args.candidate_revision)
     releases = package.fetch_registry()
-    prior_version = package.predecessor_of(args.version, releases)
+    prior_version = args.version if args.reference else package.predecessor_of(args.version, releases)
     prior_revision = package.registry_revision(prior_version, releases[prior_version])
     retained = corpus / "sets" / "php" / PACKAGE_KEY / prior_version / "sqlite"
     expected_prior = retained_identity(retained, prior_version, prior_revision)
