@@ -433,7 +433,7 @@ final class WorkerStaleRegistrationTest extends TestCase
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 30, 'registration_token' => str_repeat('a', 32)];
             }
-            if ($method === 'DELETE') {
+            if (str_ends_with($uri, '/deregister')) {
                 throw TransportException::fromResponse(409, ['reason' => 'worker_registration_lost_authority'], '');
             }
             $worker->requestShutdown();
@@ -443,7 +443,7 @@ final class WorkerStaleRegistrationTest extends TestCase
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1');
         $worker->run(0);
 
-        self::assertSame('DELETE', $transport->requests[array_key_last($transport->requests)]['method']);
+        self::assertStringEndsWith('/deregister', $transport->requests[array_key_last($transport->requests)]['uri']);
     }
 
     public function testProcessesForkedFromOneWorkerHaveTheirOwnIds(): void
