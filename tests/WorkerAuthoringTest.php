@@ -186,6 +186,7 @@ final class WorkerAuthoringTest extends TestCase
                     'cross_kind_poll_wake',
                     'sticky_history_suffix',
                     'activity_heartbeat_resume',
+                    'parallel_group_policies',
                     'cooperative_cancellation',
                     'nexus_cooperative_cancellation',
                 ],
@@ -205,6 +206,7 @@ final class WorkerAuthoringTest extends TestCase
                         'minimum_protocol_version' => '1.18',
                         'implementation' => 'bounded_exact_identity_cache',
                 ],
+                    'parallel_group_policies' => ['supported' => true, 'version' => 1, 'policies' => ['propagate', 'cancel_remaining', 'settle']],
                     'continue_as_new_target_build' => ['supported' => true, 'minimum_protocol_version' => '1.21'],
                     'sticky_history_suffix' => ['supported' => true, 'minimum_protocol_version' => '1.18', 'version' => 1],
                     'nexus_cooperative_cancellation' => [

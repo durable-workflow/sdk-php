@@ -341,7 +341,7 @@ final class CancellationScopeAuthoringTest extends TestCase
         ];
     }
 
-    public function test_exhausted_prefix_reconciliation_does_not_publish_workflow_failure_or_enter_scope_body(): void
+    public function test_a_prefix_that_the_server_never_confirms_does_not_publish_workflow_failure_or_enter_scope_body(): void
     {
         $fake = new FakeTransport([
             ['task' => ['task_id' => 'task', 'workflow_id' => 'workflow', 'run_id' => 'run-one',
@@ -350,6 +350,7 @@ final class CancellationScopeAuthoringTest extends TestCase
             ['task_id' => 'task', 'lease_owner' => 'owner', 'workflow_task_attempt' => 4, 'renewed' => true],
             new TransportException('First reply lost.', transientConnectionFailure: true),
             new TransportException('Second reply lost.', transientConnectionFailure: true),
+            ['checkpointed' => false],
             ['failed' => true], ['task' => null, 'poll_status' => 'empty'],
         ]);
         $transport = new class($fake) implements BoundedTransport {
@@ -376,10 +377,11 @@ final class CancellationScopeAuthoringTest extends TestCase
         self::assertFalse($entered);
         self::assertSame(1, $effects);
         $operations = array_map(static fn (array $request): string => basename($request['uri']), $fake->requests);
-        self::assertSame(['checkpoint', 'checkpoint', 'fail'], array_values(array_filter($operations,
+        self::assertSame(['checkpoint', 'checkpoint', 'checkpoint', 'fail'], array_values(array_filter($operations,
             static fn (string $operation): bool => in_array($operation, ['checkpoint', 'open', 'fail', 'complete'], true))));
         self::assertSame($fake->requests[2]['body'], $fake->requests[3]['body']);
-        self::assertSame(WorkflowClaimAborted::class, $fake->requests[4]['body']['failure']['type']);
+        self::assertSame($fake->requests[2]['body'], $fake->requests[4]['body']);
+        self::assertSame(WorkflowClaimAborted::class, $fake->requests[5]['body']['failure']['type']);
     }
 
     /** @param callable(WorkflowContext): mixed $handler
