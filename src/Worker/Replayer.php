@@ -4243,7 +4243,10 @@ final class Replayer
     private function recordedSearchAttributeTypes(array $attributes, mixed $types, int $sequence): array
     {
         try {
-            return SearchAttributeTypes::canonical($attributes, $types);
+            // The Server records an empty text as it was sent, with a type beside it.
+            $values = array_map(static fn (mixed $value): mixed => is_string($value) && trim($value) === '' ? null : $value, $attributes);
+
+            return SearchAttributeTypes::canonical($values, $types);
         } catch (\InvalidArgumentException $error) {
             throw new NonDeterministicWorkflow(
                 $error->getMessage(), $sequence, reason: 'search_attribute_types_malformed',
