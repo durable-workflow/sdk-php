@@ -124,6 +124,11 @@ final class ConsoleLogger extends AbstractLogger
                     : 'workflow "'.self::text($context['workflow_type'] ?? '').'"';
 
                 return "The worker couldn't finish a task of {$of}: ".($error ?? 'unknown error').' The Server hands it out again.'.$this->ids($context);
+            case 'worker.out_of_memory':
+                $of = isset($context['activity_type']) ? 'activity "'.self::text($context['activity_type']).'"'
+                    : 'workflow "'.self::text($context['workflow_type'] ?? '').'"';
+
+                return "The worker ran out of memory in a task of {$of}. ".self::text($context['message'] ?? '').$this->ids($context);
             case 'worker.steps_not_started':
                 $steps = is_array($context['steps'] ?? null) ? implode(', ', array_map(self::text(...), $context['steps'])) : '';
 

@@ -27,6 +27,7 @@ A plain PHP worker prints warnings and errors on standard error, if you don't pa
 | `WorkflowStillRunning` | The reason in its message | Start a worker, or correct the name of the task queue, workflow or activity. |
 | `The workflow ID … is already in use` | Whether a run with this ID exists | Choose a new ID, or pass `duplicatePolicy: 'use-existing'` to join an open run. |
 | `NonDeterministicWorkflow` | Deployed build and committed command sequence | Restore replay-compatible code or route old histories correctly. |
+| `worker.out_of_memory` in the log, and the worker ended | The workflow ID, run ID and `memory_limit` in the same entry | Raise PHP's `memory_limit`. See [memory](/build/workers/#how-much-memory-a-worker-needs). |
 | `worker.handler_failed` or `worker.task_abandoned` in the log | The workflow ID, run ID and error in the same entry | Only that task failed, and the worker keeps running. See [what happens next](/build/workers/#one-failing-task-doesnt-stop-the-worker). |
 | Worker process ends without `worker.stopped` | Memory limit, `exit()` in a handler, system log | PHP can't catch it. Run the worker [under a supervisor](/build/workers/#errors-that-end-the-process). |
 | Worker exits after a poll | `poll_status` and `reason` in the log | The Server is draining or stopped the worker. Start it again when the Server is ready. |
