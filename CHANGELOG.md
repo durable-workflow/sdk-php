@@ -12,6 +12,13 @@ project follows [Semantic Versioning](https://semver.org/).
   refuses workers with an earlier SDK, and this SDK doesn't start with an earlier Server. The
   worker then ends with "This SDK needs Durable Workflow Server 3.77.0 or later", and the version that it found.
 - **Workflows that are running** wait meanwhile and go on where they were. Runs from Server 3.76 with PHP SDK 3.69 are tested.
+  Two rare forms don't. Let such runs finish before the upgrade, or terminate them and start them again:
+  - **A workflow waits until one of two signals is there, then looks which one.** If the other signal arrives as well before the
+    next step has ended, PHP SDK 3.69 can change its choice, because it also shows later signals during a replay (#875).
+    This release stays with the first choice. If a later wait doesn't fit that, the run stops with an error that
+    names the wait. If all waits fit, nothing can notice it, and **the run can go on with a wrong value**.
+  - A `select()` was decided at once by the workflow's own data, and the run is being cancelled during the upgrade. If the run
+    has had no signal, no update and no wait for a condition so far, it stands still until its cleanup time is over.
 - **`cancel()` now lets the workflow clean up.** To close a run at once, as `cancel()` did until now, use `terminate()`.
 - **Activities without a retry policy are now tried until they succeed**, with waits of 1, 2, 4 and up to 100 seconds. That's
   how Server 3.77.0 treats every SDK. Until now, they had one attempt. Check your activities before the upgrade:
@@ -86,6 +93,9 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
   each other again and again, until both stopped. Now the process that registered last goes on. The other one finishes the
   activity that it's running and stops with an error that names the ID. Give each process an ID of its own, or leave
   the ID out. Processes that your application forks from one `Worker` then get different IDs too.
+- **A run that reads thousands of signals or updates goes on after a restart of its worker.** Until now, `signals()` and
+  `updates()` decoded all messages of the name again at each call. A replay of 2,000 signals, read one by one, took
+  minutes. That's longer than a workflow task may take, so the run stood still. Now it takes less than a second.
 - When the Server answers with an error for a while, the worker repeats the report of a finished step until the step's
   lease is over. Until now, it gave up after about 10 seconds after a 500 or a 503, and the step ran a second time.
 - A cancelled run that waits in `select()` or `all()` for a condition or a child workflow can clean up. Until now,
