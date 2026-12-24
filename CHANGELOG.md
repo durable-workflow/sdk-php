@@ -84,6 +84,9 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
   Until now, some of these changes stopped every open run with `NonDeterministicWorkflow`.
 - With Server 3.77.1, a worker that stops leaves its worker sessions to the next worker. `WorkerSession::close()` and
   `Client::closeWorkerSession()` end a session for good, unless you give the reason `worker_shutdown`.
+- Search attributes keep the spaces at their ends, because Server 3.77.1 records texts as they were sent. Two are sent without
+  the spaces: a date, and a text that is over its limit only because of them (2,048 bytes, or 255 for a keyword and a list
+  item). An empty text for a number, a date, a yes/no value or a list still removes the attribute.
 - `enableActivityContinuation: true` now does the same as leaving it out. Only `false` turns it off.
 
 ### Fixed
@@ -120,6 +123,15 @@ In `composer.json`, `extra.durable-workflow.minimum-server-version` replaces `su
 - `heartbeat()` throws `ActivityCancelled` when the activity was cancelled, as the docs say. Until now, the activity got an
   error about its lost lease, and the worker logged a warning.
 - With each activity in its own process, the result of a local activity is kept when the cancellation arrives just as it ends.
+- An error without a message is reported by its type, such as "DomainException was thrown without a message." Until now, the
+  Server refused the report. A workflow or an update that threw such an error stood still. An activity ended with another
+  error, and with Server 3.77.1 it would start again and again, even after `ActivityFailure::nonRetryable()`.
+- An activity or a workflow can throw an anonymous class, such as `new class extends RuntimeException {}`, when the Server uses
+  PostgreSQL. Its name has a NUL character, which PostgreSQL doesn't store. Until now, the run stood still and the worker ended.
+- Time limits, `max_attempts` and `backoff_seconds` take whole numbers as texts, such as `'60'` from the environment. Server
+  3.77.1 takes integers only. A time limit of `60.0` works too, and a fraction is rounded up, as in `sleep()`. Local
+  activities and service calls also take `'60'` as a time limit now. Texts such as `'1e3'` or `'0x10'` are refused with the
+  name of the option. Until now, the run stood still.
 
 ## [3.69.2] - 2026-12-23
 

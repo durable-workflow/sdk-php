@@ -157,7 +157,7 @@ final class TimeoutCleanupStartTest extends TestCase
         foreach ([
             [['timeout_cleanup_seconds' => 0], 'from 1 to 86400'],
             [['timeout_cleanup_seconds' => 86_401], 'from 1 to 86400'],
-            [['timeout_cleanup_seconds' => 1.5], 'whole number of seconds'],
+            [['timeout_cleanup_seconds' => true], 'whole number of seconds'],
             [['timeout_cleanup_seconds' => 60, 'run_timeout_seconds' => 60], 'shorter than its run timeout (60 s)'],
             [['timeout_cleanup_seconds' => '2 minutes', 'execution_timeout_seconds' => 90], 'shorter than its execution timeout (90 s)'],
         ] as [$options, $message]) {

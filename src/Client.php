@@ -19,6 +19,7 @@ use DurableWorkflow\Failure\FailureReportLimiter;
 use DurableWorkflow\Failure\FailureText;
 use DurableWorkflow\Failure\FailureReportLimits;
 use DurableWorkflow\Failure\LocalFailureReports;
+use DurableWorkflow\Failure\ReportedMessage;
 use DurableWorkflow\Exception\QueryFailed;
 use DurableWorkflow\Exception\ScheduleAlreadyExists;
 use DurableWorkflow\Exception\ResponseTooLarge;
@@ -91,6 +92,7 @@ use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\PromotedBuildUnavailable;
 use DurableWorkflow\Worker\ScopeRefusal;
+use DurableWorkflow\Worker\SearchAttributeTypes;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\ActivityDelivery;
@@ -322,6 +324,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      */
     public function normalizeLocalFailure(array $outcome, array $originalSizes = []): array
     {
+        $outcome = FailureText::withoutNul($outcome);
         $limit = $this->failureReports->effectiveLimit();
         try {
             return LocalFailureReports::bound($outcome, $limit, $originalSizes);
@@ -723,7 +726,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'run_timeout_seconds' => $runTimeoutSeconds,
             'duplicate_policy' => $duplicatePolicy,
             'memo' => $memo,
-            'search_attributes' => $searchAttributes,
+            'search_attributes' => SearchAttributeTypes::toSend($searchAttributes),
             'priority' => $priority,
             'fairness_key' => $fairnessKey,
             'fairness_weight' => $fairnessWeight,
@@ -1445,7 +1448,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'execution_timeout_seconds' => $executionTimeoutSeconds,
             'run_timeout_seconds' => $runTimeoutSeconds,
             'memo' => $memo,
-            'search_attributes' => $searchAttributes,
+            'search_attributes' => SearchAttributeTypes::toSend($searchAttributes),
             'business_key' => $businessKey,
             'priority' => $priority,
             'fairness_key' => $fairnessKey,
@@ -2177,7 +2180,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'jitter_seconds' => $jitterSeconds,
                 'max_runs' => $maxRuns,
                 'memo' => $memo,
-                'search_attributes' => $searchAttributes,
+                'search_attributes' => SearchAttributeTypes::toSend($searchAttributes),
                 'paused' => $paused ?: null,
                 'note' => $note,
             ]));
@@ -3939,7 +3942,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'activity_attempt_id' => $activityAttemptId,
             'lease_owner' => $leaseOwner,
             'failure' => $this->withoutNulls([
-                'message' => $message,
+                'message' => ReportedMessage::of($message, $failureType),
                 'type' => $failureType,
                 'class' => $failureClass,
                 'non_retryable' => $nonRetryable,

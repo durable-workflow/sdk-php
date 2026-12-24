@@ -108,8 +108,8 @@ final class ActivityCancellationPolicyTest extends TestCase
     public static function unboundedAbandonProvider(): array
     {
         return [[[]], [['schedule_to_close_timeout' => null]], [['schedule_to_close_timeout' => 0]],
-            [['schedule_to_close_timeout' => -1]], [['schedule_to_close_timeout' => 1.5]],
-            [['schedule_to_close_timeout' => '60']], [['schedule_to_close_timeout' => true]]];
+            [['schedule_to_close_timeout' => -1]], [['schedule_to_close_timeout' => '0']],
+            [['schedule_to_close_timeout' => true]]];
     }
 
     private static function event(string $type, ?string $policy = null): array

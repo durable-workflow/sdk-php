@@ -16,6 +16,7 @@ use DurableWorkflow\Exception\InvalidSignalName;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\LocalFailureReports;
+use DurableWorkflow\Failure\ReportedMessage;
 use InvalidArgumentException;
 use LogicException;
 use Throwable;
@@ -128,8 +129,12 @@ final class WorkflowCommand
                 $options[$field] = WorkflowDuration::normalize($options[$field], "remote activity {$field}", 1);
             }
         }
+        if (is_string($options['retry_policy'] ?? null) && trim($options['retry_policy']) === '') {
+            unset($options['retry_policy']);
+        }
         if (is_array($options['retry_policy'] ?? null)) {
             self::assertRemoteActivityFields($options['retry_policy'], self::ACTIVITY_RETRY_POLICY_FIELDS, 'retry_policy');
+            $options['retry_policy'] = self::retryPolicyToSend($options['retry_policy']);
         }
         if (!array_key_exists('cancellation_policy', $options)) {
             return $options;
@@ -148,6 +153,35 @@ final class WorkflowCommand
         $options['cancellation_policy'] = $policy;
 
         return $options;
+    }
+
+    /**
+     * The Server takes integers only, and settings from the environment are texts. An empty one isn't set.
+     *
+     * @param array<string, mixed> $policy
+     * @return array<string, mixed>
+     */
+    private static function retryPolicyToSend(array $policy): array
+    {
+        $policy = array_filter($policy, static fn (mixed $value): bool => !is_string($value) || trim($value) !== '');
+        if (isset($policy['max_attempts'])) {
+            $policy['max_attempts'] = self::wholeNumber($policy['max_attempts'], 'max_attempts');
+        }
+        if (is_array($policy['backoff_seconds'] ?? null)) {
+            $policy['backoff_seconds'] = array_map(static fn (mixed $seconds): mixed => self::wholeNumber($seconds, 'backoff_seconds'), $policy['backoff_seconds']);
+        }
+
+        return $policy;
+    }
+
+    private static function wholeNumber(mixed $value, string $field): mixed
+    {
+        if (!is_string($value) && !is_float($value)) {
+            return $value;
+        }
+
+        return WorkflowDuration::wholeNumber($value) ?? throw new InvalidArgumentException(
+            "Remote activity retry_policy.{$field} must be a whole number, such as 3. It is ".json_encode($value, JSON_PARTIAL_OUTPUT_ON_ERROR).'.');
     }
 
     /**
@@ -628,10 +662,7 @@ final class WorkflowCommand
             if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
                 throw $exception;
             }
-            $message = trim($exception->getMessage());
-            if ($message === '') {
-                $message = sprintf('Local activity failed with %s.', $exception::class);
-            }
+            $message = trim(ReportedMessage::of($exception->getMessage(), $exception::class));
             $outcome = [
                 'outcome' => 'failed',
                 'message' => $message,
@@ -948,6 +979,7 @@ final class WorkflowCommand
      */
     public static function upsertSearchAttributes(array $attributes, ?array $attributeTypes = null): self
     {
+        $attributes = SearchAttributeTypes::toSend($attributes, $attributeTypes);
         $identity = ['attributes' => $attributes];
         if ($attributeTypes !== null) {
             $identity['attribute_types'] = SearchAttributeTypes::canonical($attributes, $attributeTypes);

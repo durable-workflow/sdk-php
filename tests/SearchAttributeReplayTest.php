@@ -50,6 +50,44 @@ final class SearchAttributeReplayTest extends TestCase
         self::assertSame(2, $commands[0]['sequence']);
     }
 
+    /** @param array<string, string>|null $types */
+    #[DataProvider('textsToSend')]
+    public function testTheServerGetsWhatItCanTake(mixed $written, ?array $types, mixed $sent): void
+    {
+        $upsert = static fn (WorkflowContext $context) => $context->upsertSearchAttributes(['Text' => $written], $types);
+        $command = (new Replayer(new AvroPayloadCodec()))->replay($upsert, [], [], 'search-attribute-replay')->commands[0];
+        self::assertSame($sent, $command['attributes']['Text']);
+
+        foreach ([$sent, is_string($written) ? (trim($written) === '' ? null : trim($written)) : $sent] as $recorded) {
+            $history = [['event_type' => 'SearchAttributesUpserted', 'payload' => ['sequence' => 1, 'attributes' => ['Text' => $recorded]]
+                + ($types === null ? [] : ['attribute_types' => $types])]];
+            self::assertSame(['complete_workflow'], array_column((new Replayer(new AvroPayloadCodec()))
+                ->replay($upsert, $history, [], 'search-attribute-replay')->commands, 'type'));
+        }
+    }
+
+    /** @return iterable<string, array{mixed, array<string, string>|null, mixed}> */
+    public static function textsToSend(): iterable
+    {
+        $text = str_repeat('x', 2048);
+        $keyword = str_repeat('x', 255);
+        yield 'as written' => ['  x  ', null, '  x  '];
+        yield 'as written, declared' => ['  x  ', ['Text' => 'keyword'], '  x  '];
+        yield 'empty' => ['', null, ''];
+        yield 'empty text' => ['', ['Text' => 'string'], ''];
+        yield 'only spaces, as a keyword' => ['   ', ['Text' => 'keyword'], '   '];
+        yield 'empty number' => ['', ['Text' => 'int'], null];
+        yield 'empty date' => ['  ', ['Text' => 'datetime'], null];
+        yield 'empty list' => ['', ['Text' => 'keyword_list'], null];
+        yield 'date' => [' 2026-12-24T10:00:00Z ', null, '2026-12-24T10:00:00Z'];
+        yield 'declared date' => [' 2026-12-24T10:00:00Z ', ['Text' => 'datetime'], '2026-12-24T10:00:00Z'];
+        yield 'date as a text' => [' 2026-12-24T10:00:00Z ', ['Text' => 'string'], ' 2026-12-24T10:00:00Z '];
+        yield 'text at its limit' => [$text.'  ', null, $text];
+        yield 'keyword at its limit' => [$keyword.'  ', ['Text' => 'keyword'], $keyword];
+        yield 'longer than a keyword' => [$keyword.'  ', null, $keyword.'  '];
+        yield 'list' => [[' a ', $keyword.'  '], ['Text' => 'keyword_list'], [' a ', $keyword]];
+    }
+
     /** @param array<string, mixed> $attributes */
     #[DataProvider('changedCalls')]
     public function testChangedSearchAttributeValuesAreRejected(array $attributes): void

@@ -40,6 +40,43 @@ final class SearchAttributeTypes
     }
 
     /**
+     * What goes to the Server. It records texts as they are sent, counts the spaces at their ends, and takes no
+     * date with them. Until 3.76, it trimmed texts itself and removed an attribute whose text was empty.
+     *
+     * @template T of array<array-key, mixed>|null
+     * @param T $attributes
+     * @return T
+     */
+    public static function toSend(?array $attributes, mixed $types = null): ?array
+    {
+        foreach ($attributes ?? [] as $key => $value) {
+            $type = is_array($types) ? ($types[$key] ?? null) : null;
+            $attributes[$key] = is_array($value)
+                ? array_map(static fn (mixed $item): mixed => self::withinLimit($item, 255), $value)
+                : self::textToSend($value, $type);
+        }
+
+        return $attributes;
+    }
+
+    private static function textToSend(mixed $value, mixed $type): mixed
+    {
+        if (is_string($value) && trim($value) === '' && in_array($type, ['int', 'float', 'bool', 'datetime', 'keyword_list'], true)) {
+            return null;
+        }
+        if (is_string($value) && in_array($type, [null, 'datetime'], true) && self::dateTime($value)) {
+            return trim($value);
+        }
+
+        return self::withinLimit($value, $type === 'keyword' ? 255 : 2048);
+    }
+
+    private static function withinLimit(mixed $text, int $bytes): mixed
+    {
+        return is_string($text) && strlen($text) > $bytes && strlen(trim($text)) <= $bytes ? trim($text) : $text;
+    }
+
+    /**
      * @param array<array-key, mixed> $attributes
      * @return array<string, string>
      */
@@ -71,8 +108,8 @@ final class SearchAttributeTypes
         }
 
         return match ($type) {
-            'string' => self::stringValue($value, 2048),
-            'keyword' => self::stringValue($value, 255),
+            'string' => self::stringValue($value, 2048, allowBlank: true),
+            'keyword' => self::stringValue($value, 255, allowBlank: true),
             'keyword_list' => self::keywordList($value),
             'int' => is_int($value),
             'float' => is_int($value) || (is_float($value) && is_finite($value)),
@@ -98,7 +135,6 @@ final class SearchAttributeTypes
             return false;
         }
         foreach ($value as $item) {
-            // Core allows blank list items, unlike standalone string attributes.
             if (!self::stringValue($item, 255, allowBlank: true)) {
                 return false;
             }
