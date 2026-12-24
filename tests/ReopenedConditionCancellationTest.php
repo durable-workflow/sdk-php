@@ -208,6 +208,39 @@ final class ReopenedConditionCancellationTest extends TestCase
         self::assertSame([1, 2], (new AvroPayloadCodec())->decodeEnvelope($commands[1]['result']));
     }
 
+    /** PHP SDK 3.69 could end a wait and go on, although its condition is false in a replay. The workflow must not work with what isn't there. */
+    public function testAWaitThatEndedWithoutItsConditionStopsTheRun(): void
+    {
+        $gone = false;
+        $workflow = static function (WorkflowContext $context) use (&$gone): void {
+            $context->waitCondition(static fn (): bool => count($context->signals('go')) > 1, 'two');
+            $gone = true;
+            $context->sleep(60);
+        };
+        $signal = ['signal_id' => 'signal-1', 'signal_name' => 'go'];
+        $opened = $this->opened($this->replay($workflow, [])->commands, 1)[0];
+        $ended = self::event('ConditionWaitSatisfied', $opened['payload']);
+        $timer = self::event('TimerScheduled', ['sequence' => 2, 'timer_id' => 'timer-1', 'delay_seconds' => 60]);
+        $history = [$opened, self::event('SignalReceived', $signal), self::event('SignalApplied', $signal + ['value' => null]), $ended, $timer];
+
+        try {
+            $this->replay($workflow, $history);
+            self::fail('The workflow went on.');
+        } catch (NonDeterministicWorkflow $stopped) {
+            self::assertSame('earlier_condition_not_met', $stopped->reason);
+            self::assertStringContainsString('"two"', $stopped->getMessage());
+            self::assertStringContainsString('Terminate this run and start it again.', $stopped->getMessage());
+            self::assertFalse($gone);
+        }
+
+        // This release ends a wait only if its condition is true, so its waits need no such check.
+        foreach ([0, 3] as $row) {
+            unset($history[$row]['payload']['condition_wait_occurrence_id']);
+        }
+        self::assertSame([], $this->replay($workflow, $history)->commands);
+        self::assertTrue($gone);
+    }
+
     public function testAConditionThatEndedForGoodKeepsItsResult(): void
     {
         $workflow = self::workflow('lost');

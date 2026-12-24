@@ -1187,8 +1187,11 @@ final class Replayer
                         if (!$step['resolved']) {
                             return $this->result($commands, $context);
                         }
-                        if (EarlierConditionWaits::openedAgain($step, $steps[$stepCursor] ?? null) && !$suspended->conditionSatisfied()) {
-                            continue;
+                        if (EarlierConditionWaits::isFalseNow($suspended, $step, $steps[$stepCursor] ?? null)) {
+                            if (EarlierConditionWaits::openedAgain($step, $steps[$stepCursor])) {
+                                continue;
+                            }
+                            throw EarlierConditionWaits::unfounded($step);
                         }
                         $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($step));
                         if ($step['failure'] instanceof Throwable) {

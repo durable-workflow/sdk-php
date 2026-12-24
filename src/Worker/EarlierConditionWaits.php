@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Worker;
 
 use DateTimeImmutable;
+use DurableWorkflow\Exception\NonDeterministicWorkflow;
 
 /**
  * @internal Reads the condition waits that PHP SDK 3.69 and Server 3.76.0 recorded. This class goes away with
@@ -40,16 +41,39 @@ final class EarlierConditionWaits
     }
 
     /**
-     * Whether the next recorded step can be this wait, opened again under a new occurrence ID. A signal ended it but
-     * left the condition false. PHP SDK 3.69 counted the conditions anew then, and its count could change (sdk-php#875).
+     * Whether a wait that ended as fulfilled has a false condition at the workflow's next step. Either the wait opened
+     * again there, or PHP SDK 3.69 had shown the workflow a later signal in a replay and it had chosen another way (sdk-php#875).
      *
      * @param array<string, mixed> $ended the step of the wait
      * @param array<string, mixed>|null $next the next recorded step
      */
-    public static function openedAgain(array $ended, ?array $next): bool
+    public static function isFalseNow(WorkflowCommand $condition, array $ended, ?array $next): bool
     {
-        return isset($ended['occurrence_id'], $next['occurrence_id']) && $ended['value'] === true && $next['detail'] === $ended['detail']
-            && $ended['parallel_path'] === [] && $next['parallel_path'] === [];
+        return isset($ended['occurrence_id'], $next) && $ended['value'] === true && $ended['parallel_path'] === [] && !$condition->conditionSatisfied();
+    }
+
+    /**
+     * Whether the next recorded step is this wait, opened again under a new occurrence ID: PHP SDK 3.69 counted the
+     * conditions anew when a signal ended a wait and left it false.
+     *
+     * @param array<string, mixed> $ended the step of the wait
+     * @param array<string, mixed> $next the next recorded step
+     */
+    public static function openedAgain(array $ended, array $next): bool
+    {
+        return isset($next['occurrence_id']) && $next['detail'] === $ended['detail'] && $next['parallel_path'] === [];
+    }
+
+    /**
+     * The workflow must not go on: what it waited for isn't there, and it could work with a wrong value.
+     *
+     * @param array<string, mixed> $ended the step of the wait
+     */
+    public static function unfounded(array $ended): NonDeterministicWorkflow
+    {
+        return new NonDeterministicWorkflow(sprintf('The wait for the condition %s ended with PHP SDK 3.69, but the condition is false in this replay. '
+            .'That SDK could show the workflow a later signal and change its way. Terminate this run and start it again.',
+            $ended['condition_key'] === null ? 'without a key' : '"'.$ended['condition_key'].'"'), $ended['sequence'], reason: 'earlier_condition_not_met');
     }
 
     /**
