@@ -301,6 +301,11 @@ that no worker gets the task earlier.
 with a value that the worker can't decode. The run's diagnostics name the value, and
 the run goes on once a new worker process that can decode it takes over.
 
+# Child workflows
+
+`ChildWorkflowTest` runs three child workflows in one `all()`, lets one of them fail with each `failurePolicy`, and checks
+the identity of a child that the parent starts first and awaits later.
+
 # A signal to another workflow
 
 `ExternalSignalTest` signals one workflow from another and compares the arguments that arrive.
