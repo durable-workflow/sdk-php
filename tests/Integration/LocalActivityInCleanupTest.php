@@ -76,6 +76,20 @@ final class LocalActivityInCleanupTest extends TestCase
         self::assertSame(1, substr_count($this->log(), 'refund ended'), $this->log());
     }
 
+    /** sdk-php#922: the Server leases the task of a cancelled run for a few seconds only. */
+    public function testALongOneRunsOnceInACancelledRun(): void
+    {
+        $this->startWorker(false, 25);
+        $this->startWorker(false, 25);
+        $client = $this->client();
+        $client->startWorkflow('cleanup', $this->id, $this->id, ['the run is cancelled']);
+        $this->until(fn (): bool => in_array('TimerScheduled', $this->events($client), true));
+        $client->cancelWorkflow($this->id, cleanupTimeoutSeconds: 120);
+        $this->until(fn (): bool => $client->describeWorkflow($this->id)->status === 'cancelled', 60);
+
+        self::assertSame(1, substr_count($this->log(), 'refund began'), $this->log());
+    }
+
     /** Therefore the docs ask for an idempotency key. */
     public function testItRunsAgainAfterItsWorkerIsKilled(): void
     {
@@ -129,7 +143,7 @@ final class LocalActivityInCleanupTest extends TestCase
         return $result.', '.$context->activity('after');
     }
 
-    private function startWorker(bool $processes): int
+    private function startWorker(bool $processes, int $seconds = 6): int
     {
         $known = substr_count($this->log(), 'worker.registered');
         $worker = pcntl_fork();
@@ -155,9 +169,9 @@ final class LocalActivityInCleanupTest extends TestCase
             $worker = new Worker(new Client((string) getenv('DURABLE_WORKFLOW_RUNTIME_URL'), workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'),
                 $this->id, logger: $logger, activityProcesses: $processes);
             $worker->registerWorkflow('cleanup', self::workflow(...));
-            $worker->registerActivity('refund', static function (ActivityContext $context) use ($file): string {
+            $worker->registerActivity('refund', static function (ActivityContext $context) use ($file, $seconds): string {
                 file_put_contents($file, "refund began\n", FILE_APPEND);
-                time_sleep_until(microtime(true) + 6);
+                time_sleep_until(microtime(true) + $seconds);
                 file_put_contents($file, "refund ended\n", FILE_APPEND);
 
                 return 'refunded';
@@ -187,11 +201,11 @@ final class LocalActivityInCleanupTest extends TestCase
         return (string) file_get_contents($this->log);
     }
 
-    private function until(callable $holds): void
+    private function until(callable $holds, int $seconds = 30): void
     {
-        $deadline = microtime(true) + 30;
+        $deadline = microtime(true) + $seconds;
         while (!$holds()) {
-            self::assertLessThan($deadline, microtime(true), "It did not happen in 30 seconds.\n".$this->log());
+            self::assertLessThan($deadline, microtime(true), "It did not happen in {$seconds} seconds.\n".$this->log());
             usleep(200_000);
         }
     }

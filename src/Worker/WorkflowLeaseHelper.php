@@ -15,10 +15,15 @@ use Throwable;
  * Otherwise the Server gives a task away whose local activity takes longer than a minute, and the activity runs
  * again and again. The Server decides who may complete the task. So this process answers nothing, and the worker
  * doesn't wait for it.
+ *
+ * The interval is a third of the shortest lease, the 10 seconds of a cancelled run (sdk-php#922). It doesn't follow the
+ * lease of the task: a cancellation makes that shorter while the activity runs, and the next answer can come too late to
+ * say so.
  */
 final class WorkflowLeaseHelper
 {
     private const START_SECONDS = 5;
+    private const PRESENCE_SECONDS = 10;
     private const READY = "ready\n";
 
     /** @var resource|null */
@@ -28,7 +33,7 @@ final class WorkflowLeaseHelper
     private string $configuration = '';
     private int $parent;
 
-    public function __construct(private readonly Client $client, private readonly float $intervalSeconds = 10.0)
+    public function __construct(private readonly Client $client, private readonly float $intervalSeconds = 3.0)
     {
         $this->parent = (int) getmypid();
     }
@@ -110,12 +115,13 @@ final class WorkflowLeaseHelper
         $task = $last = null;
         $due = INF;
         $attempt = 0;
+        $presence = 0.0;
         while (!feof(STDIN) && (!function_exists('posix_getppid') || posix_getppid() === $start['parent'])) {
             while (($line = fgets(STDIN)) !== false) {
                 $task = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
                 if ($task !== null && $task !== $last) {
                     // The next activity of the same task doesn't start the time anew: many short ones take long too.
-                    [$last, $due, $attempt] = [$task, microtime(true) + $start['interval'], 0];
+                    [$last, $due, $attempt, $presence] = [$task, microtime(true) + $start['interval'], 0, microtime(true) + self::PRESENCE_SECONDS];
                 }
             }
             if ($task === null || microtime(true) < $due) {
@@ -129,8 +135,11 @@ final class WorkflowLeaseHelper
             }
             try {
                 $client->heartbeatWorkflowTask($task['task_id'], $task['owner'], $task['attempt'], new RequestBudget(5));
-                $client->heartbeatWorker($task['owner'], ['workflow_available' => 0, 'activity_available' => 0,
-                    'session_available' => 0], new RequestBudget(5), $start['parent']);
+                if (microtime(true) >= $presence) {
+                    $client->heartbeatWorker($task['owner'], ['workflow_available' => 0, 'activity_available' => 0,
+                        'session_available' => 0], new RequestBudget(5), $start['parent']);
+                    $presence = microtime(true) + self::PRESENCE_SECONDS;
+                }
                 [$due, $attempt] = [microtime(true) + $start['interval'], 0];
             } catch (Throwable $error) {
                 $due = TransientFailure::is($error) ? microtime(true) + TransientFailure::delay(++$attempt) : INF;
