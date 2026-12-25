@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\CancellationScope;
@@ -122,6 +123,35 @@ final class AnsweredUpdatesTest extends TestCase
         self::assertSame([['complete_update', 'complete_update'], false], [
             array_column($answers, 'type'), $requested,
         ], 'That scope is being cancelled already.');
+    }
+
+    /** sdk-php#914: the delivery comes first, and the task goes on if no update cancels a scope. */
+    public function testAnUpdateThatCancelsAScopeWaitsForAPreparedDelivery(): void
+    {
+        $fixture = json_decode((string) file_get_contents(__DIR__.'/fixtures/replay-regressions/update-before-a-prepared-delivery.json'), true);
+        $recorded = $fixture['history'];
+        $delivered = array_pop($recorded);
+        $stopped = array_pop($recorded);
+        self::assertSame('ActivityCancellationAcknowledged', $stopped['event_type']);
+        $ping = array_map(static fn (array $event): array => [...$stopped, 'id' => 'ping-'.$event['event_type'], ...$event], self::applied('two', 'ping'));
+        $answers = static function (array ...$history) use ($fixture): array {
+            foreach ($history as $index => &$event) {
+                $event = ['sequence' => $index + 1] + $event;
+            }
+            unset($event);
+
+            return array_map(static fn (array $command): array => [$command['type'], $command['update_id'] ?? null],
+                ReplayRegressionFixture::answerAnUpdateAfterADelivery($fixture, $history));
+        };
+        $stop = array_values(array_filter($recorded, static fn (array $event): bool => $event['event_type'] === 'UpdateApplied'))[0]['payload']['update_id'];
+
+        self::assertSame([['complete_update', 'two']], $answers(...$recorded, ...$ping), 'The activity is still stopping, and only the other update has its answer.');
+        self::assertSame([['request_scope_cancellation', null], ['complete_update', $stop], ['complete_update', 'two']],
+            $answers(...$recorded, ...[$stopped], ...$ping, ...[$delivered]), 'Both after the delivery.');
+
+        $withoutStop = array_filter($recorded, static fn (array $event): bool => !str_starts_with($event['event_type'], 'Update'));
+        self::assertSame([['complete_update', 'two'], ['start_timer', null]],
+            $answers(...array_values($withoutStop), ...[$stopped], ...$ping, ...[$delivered]), 'The workflow goes on in the same task.');
     }
 
     /**

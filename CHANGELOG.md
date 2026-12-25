@@ -75,6 +75,8 @@ project follows [Semantic Versioning](https://semver.org/).
   in the outer scope and leaves the inner one alone. That also holds if the inner scope is still waiting for an activity to stop. Runs that already
   stand still go on. During an upgrade, only workers with this release can take such a run: 3.70.0 fails its tasks, and the run goes on as soon as
   a new worker gets one.
+- A run stood still if an update cancelled a scope while a scope inside it was cancelled and still waited for an activity to stop. Now the inner
+  scope's cancellation is delivered first, then the update gets its answer. Runs that already stand still go on.
 - **An activity that needs more than 5 seconds to stop is no error in the worker's log** (durable-workflow/server#2054). If it was started in a
   cancelled scope with `wait_cancellation_completed`, the worker logged `worker.handler_failed`, "The Server didn't answer in time", and failed the
   workflow task. Now it leaves the task with the note `worker.cancellation_scope_delivery_waiting`. The run goes on when the activity has stopped.
