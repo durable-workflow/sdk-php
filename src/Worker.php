@@ -7832,11 +7832,10 @@ final class Worker
             $context['saga_failure'] = $exception->diagnosticContext();
         }
 
-        // The run was cancelled and its workflow passed that on, as it should. That's no error.
-        $run = $this->claimCancellationHistory;
-        $cancelled = $kind === 'workflow' && $exception instanceof WorkflowCancelled
-            && ($run?->delivery !== null || ($run?->request !== null && TimeoutCleanup::wasDelivered($exception)));
-        $this->diagnostic('worker.handler_failed', $context, $cancelled ? 'info' : 'error');
+        // The run was cancelled or out of time, and its workflow passed that on, as it should. That's no error.
+        $interrupted = $kind === 'workflow'
+            && TimeoutCleanup::marker($exception, $context['run_id'] ?? null, $this->claimCancellationHistory) !== null;
+        $this->diagnostic('worker.handler_failed', $context, $interrupted ? 'info' : 'error');
     }
 
     /** @param callable(ActivityContext, mixed ...$arguments): mixed $handler
@@ -7947,7 +7946,7 @@ final class Worker
             $command['failed_activity_execution_id'] = $failedActivityExecutionId;
         }
         // Only a worker that advertised timeout_cleanup may send the marker.
-        $marker = TimeoutCleanup::failureMarker($exception, $runId) ?? TimeoutCleanup::cancellationMarker($exception, $this->claimCancellationHistory);
+        $marker = TimeoutCleanup::marker($exception, $runId, $this->claimCancellationHistory);
         if ($marker !== null) {
             $command['failure'] = $marker;
         }

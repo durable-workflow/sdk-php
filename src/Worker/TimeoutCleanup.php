@@ -18,10 +18,11 @@ use Throwable;
  * {@see WorkflowTimeoutCleanupRequested} and the workflow lets it escape, the
  * `fail_workflow` command carries `failure.interruption: "timeout_cleanup"`.
  * The Server then records the cleanup as completed, and the run still closes
- * as timed out. Any other failure, including one that wraps the interruption,
- * is reported as an ordinary failure, which the Server records as failed
- * cleanup. The marker never starts cleanup; the Server accepts it only while
- * the run's own engine timeout request is active.
+ * as timed out. A workflow that waits in a scope gets the request there, and
+ * that counts too (durable-workflow/.github#985). Any other failure, including
+ * one that wraps the interruption, is reported as an ordinary failure, which
+ * the Server records as failed cleanup. The marker never starts cleanup; the
+ * Server accepts it only while the run's own engine timeout request is active.
  *
  * A run that was asked to cancel has the same marker with the value
  * `cancellation` (durable-workflow/server#2195).
@@ -61,33 +62,35 @@ final class TimeoutCleanup
         return $interruption;
     }
 
-    /** Whether the runtime raised this very object into the workflow. */
-    public static function wasDelivered(WorkflowCancelled $interruption): bool
+    /**
+     * The marker for a workflow that ended with the interruption of its own run, or null if it ended with another error.
+     * Without it, the Server records a failed cleanup.
+     *
+     * Only the exact object that the runtime raised counts, and only if it carries the request of this run: at the run
+     * itself, or in a scope that the request reached. A scope that the workflow cancelled itself has a request of its
+     * own. If the cleanup ends with that one, it didn't finish.
+     *
+     * @return array{interruption: string}|null
+     */
+    public static function marker(Throwable $failure, ?string $runId, ?CancellationHistory $run): ?array
     {
-        return isset(self::$delivered[$interruption]);
+        return self::failureMarker($failure, $runId) ?? self::cancellationMarker($failure, $run);
     }
 
     /**
-     * The portable failure marker for an uncaught timeout-cleanup interruption,
-     * or null for any other failure. Only the delivered interruption for the
-     * run's root request is marked: the exact object the runtime raised, whose
-     * context has `cause: timeout`, no parent request and no scope, and names
-     * this run (`$runId`, the claimed task's run; without it nothing is
-     * marked). An exception the application constructs (even with a copied
-     * context), a wrapped interruption and a scoped child are not marked.
+     * The time limit of the run `$runId`. The context names it.
      *
      * @return array{interruption: string}|null
      */
     public static function failureMarker(Throwable $failure, ?string $runId = null): ?array
     {
-        if (!$failure instanceof WorkflowTimeoutCleanupRequested || self::$delivered === null || !isset(self::$delivered[$failure])) {
+        if (!$failure instanceof WorkflowCancelled || !isset(self::$delivered[$failure])) {
             return null;
         }
         $context = $failure->context;
-        if (!$context instanceof CancellationContext || !$context->isTimeout() || $context->scopeOrigin !== null
-            || $context->parentRequestId !== null || $failure->requestId === null
-            || $failure->requestId !== $context->requestId || $context->requestId !== $context->rootRequestId
-            || $runId === null || $context->rootWorkflowRunId !== $runId) {
+        $run = $context instanceof ScopedCancellationContext ? $context->rootContext : $context;
+        if ($context?->isTimeout() !== true || $failure->requestId !== $context->requestId
+            || $run->parentRequestId !== null || $runId === null || $run->rootWorkflowRunId !== $runId) {
             return null;
         }
 
@@ -95,20 +98,23 @@ final class TimeoutCleanup
     }
 
     /**
-     * The marker for a run that was asked to cancel and ends with that cancellation, unchanged. Without it the Server
-     * records a failed cleanup. So any other error has none, also one that has the cancellation as its `previous`.
+     * The cancellation of the run. A context doesn't say whose it is, so it's compared with the run's request.
      *
      * @return array{interruption: string}|null
      */
-    public static function cancellationMarker(Throwable $failure, ?CancellationHistory $run): ?array
+    private static function cancellationMarker(Throwable $failure, ?CancellationHistory $run): ?array
     {
-        if (!$failure instanceof WorkflowCancelled || !isset(self::$delivered[$failure])) {
+        $request = $run?->request;
+        if ($request === null || $request->context?->isTimeout() === true
+            || !$failure instanceof WorkflowCancelled || !isset(self::$delivered[$failure])) {
             return null;
         }
-        $context = $run?->request?->context;
-        $asked = $context !== null ? !$context->isTimeout() : $run?->delivery !== null;
+        // A scope names every request that led to its cancellation. The one of the run has the scope `root`.
+        $requests = $failure->context instanceof ScopedCancellationContext
+            ? array_column(array_filter($failure->context->lineage, static fn (array $entry): bool => $entry['scope_id'] === 'root'), 'request_id')
+            : [$failure->requestId];
 
-        return $asked ? ['interruption' => self::CANCELLATION] : null;
+        return in_array($request->requestId, $requests, true) ? ['interruption' => self::CANCELLATION] : null;
     }
 
     private function __construct()

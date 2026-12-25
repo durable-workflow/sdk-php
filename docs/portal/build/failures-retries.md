@@ -238,7 +238,7 @@ The run always closes timed out. The `WorkflowTimedOut` event records how the
 cleanup ended:
 
 - `completed`: the workflow returned or let the interruption escape;
-- `failed`: it threw another exception;
+- `failed`: it threw another exception, or gave up by cancelling a scope of its own;
 - `expired`: it ran past the hard timeout;
 - `preempted`: it was terminated or cancelled outright.
 

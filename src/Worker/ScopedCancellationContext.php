@@ -155,6 +155,12 @@ final class ScopedCancellationContext
         ]);
     }
 
+    /** Whether the time limit of this run was reached, and its time to clean up began. */
+    public function isTimeout(): bool
+    {
+        return $this->rootContext->isTimeout() && $this->rootWorkflowRunId === $this->workflowRunId;
+    }
+
     public function requestedAt(): DateTimeImmutable
     {
         return $this->rootContext->requestedAt();
