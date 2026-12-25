@@ -466,6 +466,10 @@ final class ReplayRegressionFixture
             return self::executeStagedPatchUnnegotiatedServer($fixture, $history, $input[0]);
         }
 
+        if ($workflowType === 'golden.local-activities-at-a-stop') {
+            return self::executeLocalActivitiesAtAStop($fixture, $history, $input);
+        }
+
         if ($workflowType === 'golden.tracked-scope-opening') {
             return self::executeTrackedScopeOpening($fixture, $history);
         }
@@ -1243,6 +1247,62 @@ final class ReplayRegressionFixture
         }
 
         return $commands;
+    }
+
+    /**
+     * The worker is asked to stop during the first local activity. The stop is the outcome of neither.
+     *
+     * @param array<string, mixed> $fixture
+     * @param list<array<string, mixed>> $history
+     * @param list<string> $names
+     * @return list<array<string, mixed>>
+     */
+    private static function executeLocalActivitiesAtAStop(array $fixture, array $history, array $names): array
+    {
+        $workflowType = $fixture['workflow']['type'];
+        $claim = ['task_id' => 'stopping', 'workflow_task_attempt' => 1];
+        $commands = null;
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
+            use ($workflowType, $history, $claim, &$commands): array {
+            if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                return ['poll_status' => 'leased', 'task' => $claim + [
+                    'worker_id' => 'worker', 'lease_owner' => 'worker', 'workflow_id' => 'workflow', 'run_id' => 'run',
+                    'workflow_type' => $workflowType, 'payload_codec' => 'avro', 'last_history_sequence' => count($history),
+                    'history_events' => $history, 'next_history_page_token' => null,
+                ]];
+            }
+            if (str_ends_with($uri, '/poll')) {
+                return ['task' => null, 'poll_status' => 'empty'];
+            }
+            if (str_ends_with($uri, '/heartbeat')) {
+                return $claim + ['lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/stopping/complete') && is_array($body['commands'] ?? null)) {
+                $commands = $body['commands'];
+
+                return ['recorded' => true, 'outcome' => 'completed', 'run_status' => 'completed'];
+            }
+
+            throw new RuntimeException("Unexpected request: {$method} {$uri}: ".($body['failure']['message'] ?? 'no failure message'));
+        });
+        $worker = new Worker(new Client('https://replay.invalid', transport: $transport), 'queue', workerId: 'worker');
+        $worker->registerActivity('step', static function (ActivityContext $context, string $name) use ($worker): string {
+            $worker->requestShutdown();
+            $context->heartbeat(['at' => $name]);
+
+            return $name;
+        });
+        $worker->registerWorkflow($workflowType, static fn (WorkflowContext $context): string =>
+            implode(', ', array_map(static fn (string $name): string => $context->localActivity('step', [$name]), $names)));
+        $worker->tick(0);
+        $codec = new AvroPayloadCodec();
+        $observed = array_map(static fn (array $command): array => array_intersect_key(self::decodeEnvelopes($command, $codec),
+            ['type' => true, 'outcome' => true, 'result' => true]), $commands ?? []);
+        if ($observed !== $fixture['expected']['command_sequence']) {
+            throw new RuntimeException('A stopping worker must finish the local activities of its task: '.json_encode($observed));
+        }
+
+        return $observed;
     }
 
     /**

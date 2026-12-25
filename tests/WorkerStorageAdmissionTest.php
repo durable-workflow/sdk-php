@@ -399,6 +399,34 @@ final class WorkerStorageAdmissionTest extends TestCase
         }
     }
 
+    public function testAnUnreachableServerDuringAStopIsNoFailureOfTheLocalActivity(): void
+    {
+        $now = 0.0;
+        $heartbeats = 0;
+        $worker = null;
+        $transport = self::taskTransport('workflow', static function (): array {
+            self::fail('The stopping worker must leave the task to another worker.');
+        }, heartbeat: static function (array $body) use (&$heartbeats, &$worker): array {
+            if (++$heartbeats > 1) {
+                $worker->requestShutdown();
+                throw new TransportException('The Server restarts.', transientConnectionFailure: true);
+            }
+
+            return self::leaseRenewed($body);
+        });
+        $worker = self::worker($transport, $now, static function (): void {
+        });
+        $worker->registerActivity('local.receipt', static function (ActivityContext $context): string {
+            $context->heartbeat();
+
+            return 'done';
+        });
+        $worker->registerWorkflow('storage.workflow', static fn (WorkflowContext $context): mixed => $context->localActivity('local.receipt'));
+
+        self::assertTrue($worker->tick(0));
+        self::assertSame(2, $heartbeats);
+    }
+
     public static function localHeartbeatShutdownCases(): array
     {
         return [[false], [true]];

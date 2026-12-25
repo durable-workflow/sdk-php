@@ -26,6 +26,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A worker that is stopped during a local activity no longer makes the run fail.** After SIGTERM, for example in a deployment, the worker recorded
+  the local activity as cancelled, and the workflow failed. With `activityProcesses: true` it ended the activity in the middle, and another
+  worker ran it again. A stopping worker now finishes the local activities of its workflow task, as it does with ordinary activities. If
+  `shutdownTimeoutSeconds` is over or a second signal comes, it leaves the task to another worker, which runs the local activity again, also without a retry policy.
+  Without `activityProcesses` it can do so only between two local activities or at a heartbeat.
 - **A map in the details of a heartbeat comes back as a map** (#884). An `AvroMapValue` arrived in the next attempt as
   `['pairs' => …]`. It's now an `AvroMapValue` again if it's empty or has the keys 0, 1 and so on, and an array otherwise.
 - **A cancellation after `startChildWorkflow()` arrives where the workflow waits.** It arrived in the `startChildWorkflow()` call,

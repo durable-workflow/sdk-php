@@ -48,6 +48,10 @@ Set the platform's termination grace period longer than the maximum time one syn
 
 After such an end, the activity's retry policy applies. An activity with `max_attempts: 1` has failed.
 
+**A local activity follows the same rule.** The stopping worker also finishes the other local activities of its workflow task.
+If it has to end one before that, another worker gets the workflow task and runs the local activity again, whatever its retry policy says.
+With `enablePreparedLocalActivities: true` the retry policy does apply, because the Server then knows of the attempt.
+
 Long activities should heartbeat progress and split work into idempotent chunks. A PHP signal cannot safely interrupt an arbitrary library call and then claim its side effect did not happen.
 
 ## When the Server is away during a stop

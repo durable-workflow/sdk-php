@@ -23,6 +23,11 @@ Set `DURABLE_WORKFLOW_SCOPE_WAIT_EXPORTS`, `DURABLE_WORKFLOW_SELECTION_PAIR_EXPO
 workflow worker's claims. The replay fixtures `native-cancellation-scope-wait-*`, `native-selection-pair-*` and
 `native-cancellation-scope-abandon-activity-*` were cut from them.
 
+# A worker that stops
+
+`WorkerStopTest` sends SIGTERM to a worker in the middle of a local activity, a query, an update, its validator or a side
+effect. The worker finishes it. If `shutdownTimeoutSeconds` is over or the worker is killed, another worker goes on.
+
 ## Installed control-request deadline acceptance
 
 `tests/ControlRequestTimeoutTest.php` runs real local HTTP/TLS peers and proxies,
