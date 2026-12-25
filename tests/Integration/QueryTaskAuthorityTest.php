@@ -43,7 +43,8 @@ final class QueryTaskAuthorityTest extends TestCase
         $admin->createNamespace($namespace);
         $client = new Client($url, namespace: $namespace, token: $token);
         if ($mode === 'loading-expiry') {
-            $admin->setNamespaceExternalStorage($namespace, 'local', thresholdBytes: 1024);
+            $admin->setNamespaceExternalStorage($namespace, 'local', thresholdBytes: 1024,
+                config: ['uri' => 'file://'.getenv('DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT')]);
             self::assertSame('available', $client->clusterInfo()->raw['namespace']['external_payload_storage']['status']);
         }
         $directory = sys_get_temp_dir().'/'.$namespace;

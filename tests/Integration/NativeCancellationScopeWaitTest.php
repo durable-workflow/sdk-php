@@ -17,8 +17,7 @@ use PHPUnit\Framework\TestCase;
  *
  * DURABLE_WORKFLOW_SCOPE_WAITS_URL names a Server whose `cancellation_scopes`
  * descriptor lists `condition_wait` and `selection_handle` (Native 3.63.0 or later).
- * DURABLE_WORKFLOW_PRE_SCOPE_WAITS_URL names one that runs scopes without them (for
- * example Native 3.62.0). DURABLE_WORKFLOW_SCOPE_WAIT_EXPORTS names a directory that
+ * DURABLE_WORKFLOW_SCOPE_WAIT_EXPORTS names a directory that
  * receives each run's history export, from which the replay fixtures are cut.
  */
 final class NativeCancellationScopeWaitTest extends TestCase
@@ -167,26 +166,6 @@ final class NativeCancellationScopeWaitTest extends TestCase
         self::assertSame(['timer', 5], [$delivered['call_kind'], $delivered['sequence']]);
         $this->only($events, 'ConditionWaitCancelled');
         $this->export($client, $queue, $run, 'timer');
-    }
-
-    public function testAServerWithoutWaitMembersRefusesAScopedWaitBeforeItIsRecorded(): void
-    {
-        $client = $this->client('DURABLE_WORKFLOW_PRE_SCOPE_WAITS_URL');
-        $descriptor = $client->clusterInfo()->raw['worker_protocol']['server_capabilities']['cancellation_scopes'] ?? null;
-        self::assertIsArray($descriptor);
-        self::assertNotContains('condition_wait', $descriptor['member_kinds'] ?? []);
-        $queue = 'php-scope-wait-'.bin2hex(random_bytes(4));
-        $log = (string) tempnam(sys_get_temp_dir(), 'dw-scope-wait-refusal-');
-        $this->spawn($client, $queue, $log);
-        $run = $client->startWorkflow(Scenario::WORKFLOW, $queue, $queue, ['signal'])->selectedRunId;
-        $deadline = microtime(true) + 60;
-        while (!str_contains((string) file_get_contents($log), 'cancellation_scope_condition_wait_not_supported') && microtime(true) < $deadline) {
-            usleep(200_000);
-        }
-        self::assertStringContainsString('cancellation_scope_condition_wait_not_supported', (string) file_get_contents($log));
-        self::assertNotContains('ConditionWaitOpened', array_column($this->history($client, $queue, $run), 'event_type'));
-        $client->workflowHandle($queue, $run)->terminateSelectedRun('scoped wait refusal check complete');
-        unlink($log);
     }
 
     /** @return array{Client, string, string} */

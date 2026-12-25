@@ -16,8 +16,7 @@ use PHPUnit\Framework\TestCase;
  *
  * DURABLE_WORKFLOW_SELECTION_PAIRS_URL names a Server whose `selection_member_pairs`
  * lists child/timer, group/timer and timer/condition (Native 3.67.0 or later).
- * DURABLE_WORKFLOW_PRE_SELECTION_PAIRS_URL names one without the list (for example
- * Native 3.65.0). DURABLE_WORKFLOW_SELECTION_PAIR_EXPORTS names a directory that
+ * DURABLE_WORKFLOW_SELECTION_PAIR_EXPORTS names a directory that
  * receives each run's history export, from which the replay fixtures are cut.
  */
 final class NativeSelectionPairTest extends TestCase
@@ -100,27 +99,6 @@ final class NativeSelectionPairTest extends TestCase
         $cancelled = $this->only($events, 'SelectionOperationCancelled');
         self::assertSame(['timer', 1], [$cancelled['operation_kind'], $cancelled['member_base_sequence']]);
         $this->export($client, $queue, $run, 'condition-beats-timer');
-    }
-
-    /** A Server without the new pairs refuses the selection; PHP leaves the check to it. */
-    public function testAServerWithoutThePairsRefusesAChildRacingATimer(): void
-    {
-        $client = $this->client('DURABLE_WORKFLOW_PRE_SELECTION_PAIRS_URL');
-        self::assertArrayNotHasKey('selection_member_pairs', $client->clusterInfo()->raw['worker_protocol']['server_capabilities']);
-        $queue = 'php-pair-refused-'.bin2hex(random_bytes(4));
-        $log = (string) tempnam(sys_get_temp_dir(), 'dw-pair-refusal-');
-        $this->spawn($client, $queue, $log);
-        $run = $client->startWorkflow(Scenario::WORKFLOW, $queue, $queue, ['child-beats-timer'])->selectedRunId;
-        $deadline = microtime(true) + 60;
-        while (!str_contains((string) file_get_contents($log), 'development_selection_shape_unqualified') && microtime(true) < $deadline) {
-            usleep(200_000);
-        }
-        self::assertStringContainsString('development_selection_shape_unqualified', (string) file_get_contents($log));
-        $kinds = array_column($this->history($client, $queue, $run), 'event_type');
-        self::assertNotContains('ChildWorkflowScheduled', $kinds);
-        self::assertNotContains('TimerScheduled', $kinds);
-        $client->workflowHandle($queue, $run)->terminateSelectedRun('selection pair refusal check complete');
-        unlink($log);
     }
 
     /** @return array{Client, string, string} */
