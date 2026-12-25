@@ -11,6 +11,11 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A worker that runs out of memory says in which task** (#882). PHP ends the process then, and its own message names no run. The
   worker's last log line is now `worker.out_of_memory` with the workflow ID, the run ID, the task and the `memory_limit`.
 
+### Changed
+
+- **The Composer package is about half the size.** It holds the source, the resources, the short examples, the SDK reference and
+  this changelog. Tests, scripts, the website and the Laravel example application stay in the repository.
+
 ### Fixed
 
 - **A map in the details of a heartbeat comes back as a map** (#884). An `AvroMapValue` arrived in the next attempt as
