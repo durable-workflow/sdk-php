@@ -285,7 +285,7 @@ final class CommittedCancellationScopeHistory
             if ($ancestor === null) { continue; }
             if ($request !== null && ($ancestor['context']->rootContext->toArray() !== $request['context']->rootContext->toArray()
                 || array_slice($request['context']->lineage, 0, count($ancestor['context']->lineage)) !== $ancestor['context']->lineage)) {
-                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: pending scope selection requires its accepted original ancestor lineage.');
+                return $request; // This scope's own cancellation reached it first, and is delivered first.
             }
             $request = $ancestor;
         }

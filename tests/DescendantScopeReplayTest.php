@@ -185,7 +185,7 @@ final class DescendantScopeReplayTest extends TestCase
         }
     }
 
-    public function test_pending_ancestor_cannot_bypass_a_competing_intermediate_request(): void
+    public function test_pending_ancestor_waits_for_a_competing_intermediate_request(): void
     {
         $fixture = json_decode(file_get_contents(__DIR__.'/fixtures/committed-scope-operation-projections.json'), true, flags: JSON_THROW_ON_ERROR)['competing'];
         $fixture['history'] = array_values(array_filter($fixture['history'], static fn (array $event): bool =>
@@ -193,9 +193,18 @@ final class DescendantScopeReplayTest extends TestCase
             && ($event['event_type'] !== 'CancellationScopeRequested' || $event['payload']['scope_id'] !== 'desc-grandchild')));
         $scopes = new CancellationScopeHistory($fixture['history'], $fixture['task']['run_id']);
         $committed = new CommittedCancellationScopeHistory($fixture['history'], $fixture['task']['run_id'], $fixture['task']['workflow_id'], $scopes, requireCommittedDelivery: false);
-        $this->expectException(WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('original ancestor lineage');
-        $committed->pendingRequestForScope('desc-grandchild', $scopes);
+        // The scope between them had its own cancellation first. It comes first, and each has the identity of its own request.
+        $inner = $committed->pendingRequestForScope('desc-grandchild', $scopes)['context'];
+        $around = array_column($scopes->openings, 'parent_scope_id', 'scope_id')['desc-child'];
+        $outer = $committed->pendingRequestForScope($around, $scopes)['context'];
+        self::assertSame(['desc-child', $around], [$inner->scopeId, $outer->scopeId]);
+        foreach ([$inner, $outer] as $context) {
+            $requested = array_values(array_filter($fixture['history'], static fn (array $event): bool =>
+                $event['event_type'] === 'CancellationScopeRequested' && $event['payload']['scope_id'] === $context->scopeId));
+            self::assertSame($requested[0]['payload']['cancellation']['root_context']['root_request_id'], $context->rootRequestId);
+            self::assertSame($requested[0]['payload']['request_id'], $context->requestId);
+        }
+        self::assertNotSame($outer->rootRequestId, $inner->rootRequestId);
     }
 
     public function test_partial_descendant_group_remains_refused(): void

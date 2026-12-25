@@ -13,7 +13,6 @@ use DurableWorkflow\Worker\CommittedCancellationScopeHistory;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ScopedCancellationContext;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -201,9 +200,19 @@ final class PendingCancellationScopeBoundaryTest extends TestCase
         }
         unset($event);
         $cleaned = false;
-        $this->expectException(WorkflowClaimAborted::class);
-        try { $this->replay(self::descendantWorkflow($cleaned), $fixture); }
-        finally { self::assertFalse($cleaned); }
+        $intent = $this->replay(self::descendantWorkflow($cleaned), $fixture)->cancellationScopeDelivery;
+        self::assertFalse($cleaned);
+        $requests = array_column(array_column(array_filter($fixture['history'], static fn (array $event): bool =>
+            $event['event_type'] === 'CancellationScopeRequested'), 'payload'), 'request_id', 'scope_id');
+        // The descendant's own cancellation comes first, as its own.
+        self::assertSame('grandchild-scope', $intent?->context->scopeId);
+        self::assertSame($requests['grandchild-scope'], $intent->context->requestId);
+        self::assertSame($requests['grandchild-scope'], $intent->context->rootRequestId);
+        // The ancestor's still waits, with its own identity.
+        $scopes = new CancellationScopeHistory($fixture['history'], $fixture['task']['run_id']);
+        $ancestor = (new CommittedCancellationScopeHistory($fixture['history'], $fixture['task']['run_id'], $fixture['task']['workflow_id'], $scopes,
+            requireCommittedDelivery: false, inspectOperationProjections: true))->pendingRequestForScope('parent-scope', $scopes);
+        self::assertSame($requests['parent-scope'], $ancestor['context']->requestId);
     }
 
     private function replay(callable $workflow, array $fixture): ReplayResult

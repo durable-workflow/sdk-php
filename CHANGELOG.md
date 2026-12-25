@@ -72,7 +72,9 @@ project follows [Semantic Versioning](https://semver.org/).
   while it's still in this cleanup, the run stops with `NonDeterministicWorkflow`. It goes on as soon as a new worker has it again.
 - **A run no longer stands still when a scope is cancelled after a scope inside it had its own cancellation** (#912), for example because the
   workflow cancelled the inner one and went on. Each scope now keeps the cancellation that reached it first. The outer scope's cancellation arrives
-  in the outer scope and leaves the inner one alone. Runs that already stand still go on.
+  in the outer scope and leaves the inner one alone. That also holds if the inner scope is still waiting for an activity to stop. Runs that already
+  stand still go on. During an upgrade, only workers with this release can take such a run: 3.70.0 fails its tasks, and the run goes on as soon as
+  a new worker gets one.
 - **An activity that needs more than 5 seconds to stop is no error in the worker's log** (durable-workflow/server#2054). If it was started in a
   cancelled scope with `wait_cancellation_completed`, the worker logged `worker.handler_failed`, "The Server didn't answer in time", and failed the
   workflow task. Now it leaves the task with the note `worker.cancellation_scope_delivery_waiting`. The run goes on when the activity has stopped.
