@@ -115,7 +115,7 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.$expectedToken) {
         && ($state['business_at'] === null || $now < $state['business_at'])
         && (!isset($state['heartbeat_seconds']) || $now < $state['progress_at'] + $state['heartbeat_seconds']);
     if ($live) {
-        $state['expiry'] = $now + ($state['lease_seconds'] ?? 3);
+        $state['expiry'] = ($state['lease_ceiling'] ?? false) ? $state['expiry'] : $now + ($state['lease_seconds'] ?? 3);
         if ($heartbeat) {
             $state['progress_at'] = $now;
             $state['heartbeats'] = ($state['heartbeats'] ?? 0) + 1;

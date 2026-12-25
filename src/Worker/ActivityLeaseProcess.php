@@ -17,6 +17,14 @@ final class ActivityLeaseProcess
         return PHP_SAPI === 'cli' && function_exists('proc_open');
     }
 
+    /** Longer than the helper's two requests in a row, a heartbeat and a renewal of 5 seconds each. */
+    private const ANSWER_SECONDS = 15;
+    /**
+     * A request that check() just allowed gets at least this long, because a transport needs whole seconds.
+     * The Server refuses it if the lease ends on the way.
+     */
+    public const REQUEST_SECONDS = 2;
+
     /** @var resource|null */
     private $process = null;
     /** @var array<int, resource> */
@@ -129,7 +137,7 @@ final class ActivityLeaseProcess
 
     public function budget(): RequestBudget
     {
-        return new RequestBudget(30, is_finite($this->fixedUntil) ? $this->fixedUntil : null);
+        return new RequestBudget(30, is_finite($this->fixedUntil) ? max($this->fixedUntil, hrtime(true) / 1e9 + self::REQUEST_SECONDS) : null);
     }
 
     public function publicationDeadline(): float
@@ -253,7 +261,10 @@ final class ActivityLeaseProcess
         }
         // The helper can renew a runtime grant while the inline callback is
         // blocked. Obtain current proof; immutable business/TTL bounds remain.
-        $deadline = min($this->fixedUntil, $started + 5, $operation === 'start' ? $this->until : INF);
+        // Its requests can keep it from answering for a while. As long as the proven grant
+        // lasts, a late answer is no reason to give up an activity that runs or has ended.
+        $deadline = min($this->fixedUntil, $operation === 'start'
+            ? min($started + 5, $this->until) : max($started + self::ANSWER_SECONDS, $this->until));
         $id = ++$this->sequence;
         $line = json_encode(['id' => $id, 'operation' => $operation] + $body, JSON_THROW_ON_ERROR)."\n";
         if (strlen($line) > 65536) {

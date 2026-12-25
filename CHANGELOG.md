@@ -44,6 +44,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **An activity that ends in the last second of its time keeps its result.** The time can be its own limit, such as `start_to_close`, or the
+  cleanup time of its cancelled run. The worker could give the activity up just before the end, with `activity_maintenance_unavailable` or
+  "The request time budget expired", so **a refund that was paid could be missing in the run.** The worker also no longer gives up an activity
+  because its helper process takes more than 5 seconds to answer, as long as the lease lasts.
 - **A local activity of more than 10 seconds in the cleanup of a cancelled run runs only once** (#922). Until now, it was begun again and again,
   by one worker after the other, until the cleanup time was over, so **a refund could be paid several times.** The Server leases the task of a
   cancelled run for 10 seconds, up to and including 3.78.0, and the worker renewed it too late. It now renews it every 3 seconds. The same

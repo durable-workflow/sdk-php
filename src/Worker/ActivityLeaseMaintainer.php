@@ -366,6 +366,12 @@ final class ActivityLeaseMaintainer
             return;
         }
         if ($remaining <= min(self::RESERVE_MAX_SECONDS, $this->grantSeconds / 5)) {
+            if ($this->authority->atItsCeiling()) {
+                // No renewal could add time, so none is missing. The activity has the rest of its lease.
+                $this->nextRenewal = $this->nextPresence = hrtime(true) / 1e9 + $remaining;
+
+                return;
+            }
             $this->lostReason = 'activity_maintenance_unavailable';
 
             return;

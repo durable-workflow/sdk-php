@@ -28,6 +28,7 @@ final class ActivityLeaseAuthority
     /** @var array{float, float, float}|null */
     private ?array $lastRenewal = null;
     private ?ActivityLeaseSession $session;
+    private bool $atItsCeiling = false;
     private ?string $lostReason = null;
     private readonly Closure $clock;
 
@@ -155,6 +156,12 @@ final class ActivityLeaseAuthority
         return $this->remainingAt(($this->clock)());
     }
 
+    /** Whether a renewal can't add time: the last one didn't, such as at the end of a cleanup time, or a deadline of the activity comes first. */
+    public function atItsCeiling(): bool
+    {
+        return $this->atItsCeiling || min($this->fixedBound(), $this->heartbeatUntil ?? INF) <= $this->leaseUntil;
+    }
+
     public function fixedBound(): float
     {
         return min($this->businessUntil ?? INF, $this->session?->ttlBound() ?? INF);
@@ -207,6 +214,7 @@ final class ActivityLeaseAuthority
             }
             $this->observeProgress($reply, $server, $started);
             $this->acknowledgeRequiredSession($reply, $server, $started);
+            $this->atItsCeiling = $expiry === $this->leaseExpiry;
             $this->leaseUntil = max($this->leaseUntil, $until);
             $this->serverTime = $server;
             $this->leaseExpiry = $expiry;
