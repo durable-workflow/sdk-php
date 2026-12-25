@@ -177,7 +177,7 @@ jobs:
               names={name.removeprefix('sdk/') for name in package.namelist()}
               excluded=('.github/','docker/','scripts/ci/','tests/')
               assert not any(name.startswith(excluded) or name=='.dockerignore' for name in names)
-              expected=subprocess.check_output(['git','-C',str(source),'ls-files','src','examples','resources','config','docs/quickstart-contract.json','docs/laravel-adoption-contract.json'],text=True).splitlines()
+              expected=subprocess.check_output(['git','-C',str(source),'ls-files','src','resources',':(glob)examples/*'],text=True).splitlines()
               assert expected and set(expected)<=names
           manifest=json.loads((source/'composer.json').read_text())
           assert manifest['name']=='durable-workflow/sdk' and manifest['type']=='library'

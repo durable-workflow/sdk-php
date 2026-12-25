@@ -387,7 +387,7 @@ fi
 if [ "$source_mode" = embedded_v1 ]; then
   php -r '
     $service = json_decode(
-        file_get_contents("vendor/durable-workflow/sdk/docs/laravel-adoption-contract.json"),
+        file_get_contents($argv[1]."/docs/laravel-adoption-contract.json"),
         true,
         512,
         JSON_THROW_ON_ERROR,
@@ -397,12 +397,12 @@ if [ "$source_mode" = embedded_v1 ]; then
         || $source["role"] !== "migration_source") {
         throw new RuntimeException("The service adoption contract did not retain the stable Workflow source identity.");
     }
-  '
+  ' "$sdk_path"
 else
   # The SDK must support every Laravel and PHP version that the installed
   # embedded authority names. It may support newer Laravel majors.
   php "$sdk_path/scripts/ci/check-laravel-transition-authority.php" \
-    vendor/durable-workflow/sdk/docs/laravel-adoption-contract.json \
+    "$sdk_path/docs/laravel-adoption-contract.json" \
     vendor/durable-workflow/workflow
 fi
 
