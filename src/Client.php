@@ -4826,7 +4826,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             // Check again before its final Worker POST and bound the send
             // by the latest acknowledged grant, not an old cached lease.
             $activityLease->checkRequest($body);
-            $budget?->restrictAuthorityDeadline($activityLease->publicationDeadline());
+            $budget?->restrictAuthorityDeadline(max($activityLease->publicationDeadline(),
+                hrtime(true) / 1e9 + ActivityLeaseProcess::REQUEST_SECONDS));
         }
 
         return $body;

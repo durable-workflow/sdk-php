@@ -534,6 +534,39 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         self::assertStringContainsString('activity_maintenance_unavailable', $outcomes[0]['failure']['message']);
     }
 
+    /** The lease of a refund ends with the cleanup time of its run, and an activity can have its own time limit. */
+    #[TestWith([['lease_seconds' => 6, 'lease_ceiling' => true]])]
+    #[TestWith([['lease_seconds' => 30, 'business_seconds' => 6]])]
+    public function testAnActivityMayUseTheLastSecondOfItsTime(array $configuration): void
+    {
+        $worker = $this->worker($configuration);
+        $worker->registerActivity('slow', static function (ActivityContext $context): string {
+            usleep(5_400_000);
+            return 'refunded';
+        });
+        self::assertTrue($worker->tick(0));
+        $state = $this->state();
+        self::assertCount(1, $state['outcomes'] ?? []);
+        self::assertArrayHasKey('result', $state['outcomes'][0]);
+    }
+
+    public function testASlowHelperDoesNotEndAnActivityWhoseLeaseLasts(): void
+    {
+        $worker = $this->worker(['lease_seconds' => 30]);
+        $pause = null;
+        $worker->registerActivity('slow', function (ActivityContext $context) use ($worker, &$pause): string {
+            $helper = $this->helperPid($worker);
+            posix_kill($helper, SIGSTOP);
+            $pause = proc_open(['sh', '-c', 'sleep 7; kill -CONT '.$helper], [], $pipes);
+            return 'kept';
+        });
+        self::assertTrue($worker->tick(0));
+        proc_close($pause);
+        $state = $this->state();
+        self::assertCount(1, $state['outcomes'] ?? []);
+        self::assertArrayHasKey('result', $state['outcomes'][0]);
+    }
+
     public function testACallbackThatCannotStopBeforeTheDeadlineIsNeverReleased(): void
     {
         // The callback returns after the grant ends: the Server's lease expiry
