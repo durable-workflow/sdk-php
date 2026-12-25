@@ -1,8 +1,8 @@
 ---
 layout: layout.njk
 title: Upgrading
-description: Upgrade the Server and the PHP workers together, and keep running workflows replayable.
-lead: Upgrade the Server and all workers of a task queue together. Running workflows continue where they were.
+description: Upgrade the Server first and the PHP workers after it, and keep running workflows replayable.
+lead: Upgrade the Server first, then the workers one after the other. Running workflows continue where they were.
 previous:
   label: Deployment
   url: /operate/deployment/
@@ -15,16 +15,14 @@ for every release which Server it needs, what is gone and what to use instead.
 
 ## Upgrade the Server and the workers
 
-PHP SDK 3.70.0 needs Server 3.77.1 or later, and Server 3.77.1 gives no workflow tasks to workers with an
-earlier SDK. So upgrade both in one go:
+PHP SDK 3.71.0 works with Server 3.77.1 or later. Some of its fixes need Server 3.79.0, so upgrade the Server first:
 
-1. Upgrade the Server from the previous release. Don't skip a release.
-2. Stop all workers of the queue, including standby and autoscaling pools.
-3. Deploy the new SDK with your workflow code, and start the workers.
+1. Read "How to upgrade" in the changelog, and change your workflow code where it says so.
+2. Upgrade the Server from the previous release. Don't skip a release. The present workers go on with it.
+3. Deploy the new SDK with your workflow code, and replace the workers one after the other.
 
-Workflows that are running wait in the meantime. Timers, signals and updates that arrive are kept. The
-new workers continue every run that began with the previous release. Older runs
-may stop with an error. The changelog says which ones, and
+The new workers continue every run that began with PHP SDK 3.70.0. **If you still use an earlier SDK,** upgrade to 3.70.0 first, and
+let the runs that began before it end there. For runs that take longer,
 [Workflows that wait for months](https://durable-workflow.com/docs/deployment#long-waits) says what to do.
 
 A worker checks the Server once, when it starts. If the Server is too old, the worker ends with a message that

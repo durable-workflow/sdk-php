@@ -35,7 +35,7 @@
     "service_v2": {
       "role": "destination",
       "package": "durable-workflow/sdk",
-      "channel": "^3.70",
+      "channel": "^3.71",
       "state_owner": "server"
     }
   },

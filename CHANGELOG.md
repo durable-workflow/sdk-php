@@ -6,119 +6,133 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.71.0] - 2026-12-25
+
+**This release works with Server 3.77.1 or later. Upgrade to Server 3.79.0 first,** because some of the fixes need it.
+
+**How to upgrade from 3.70.0,** in this order:
+
+1. **Let runs that began before 3.70.0 end** with your present workers, or terminate them and start them again. This release no longer
+   supports them, see "Removed" below. Runs that began with 3.70.0 go on.
+2. **Look for these things in your code** and change them in the same deployment:
+   - **A child workflow that should keep running when its parent is cancelled** now needs `'cancellation_policy' => 'abandon'`.
+     Without a policy, it's cancelled too. The same goes for a child that was only started in a scope that is cancelled later.
+   - **A workflow that asks for a staged patch** with `patched()` needs the patch ID in the worker's `supportedPatchIds`. In Laravel
+     and Symfony, that's the new setting `worker.supported_patch_ids`. Otherwise its runs wait at that line until you list it.
+3. **Give a stopping worker enough time.** It now finishes the local activities of its workflow task first. The time that your
+   supervisor waits before it kills the process has to be longer than they take, or than `shutdownTimeoutSeconds`.
+4. **Upgrade the Server** to 3.79.0. The present workers go on with it.
+5. **Replace the workers,** one by one as always. Runs that stand still because of one of the errors below then go on, unless it says otherwise.
+   Two rare kinds of runs need care:
+   - **A run that is cleaning up after its time limit,** if its workflow catches `WorkflowTimeoutCleanupRequested` around a cancellation
+     scope and also runs steps after the time limit in a `catch (WorkflowCancelled)` or a `finally` elsewhere. Let such cleanups end
+     before you replace the worker, which takes at most the run's `timeoutCleanupSeconds`. Otherwise the run stands still with
+     `NonDeterministicWorkflow`, **the rest of its cleanup doesn't run**, and it closes with the cleanup `expired`.
+   - **A run that cancelled one of its own scopes,** or an outer scope after an inner one. If a worker with 3.70.0 gets it back in the
+     middle of the cleanup, its task can fail there. It goes on as soon as a new worker has it again.
+
 ### Added
 
+- **A local activity can run in the cleanup of a cancelled scope** (durable-workflow/server#2054), in `cancellationShield()`. Until now, the
+  run stopped there with `cancellation_scope_local_activity_not_supported`. If the worker dies before the result is recorded, the
+  activity runs again, so give a refund an idempotency key.
 - **A worker that runs out of memory says in which task** (#882). PHP ends the process then, and its own message names no run. The
   worker's last log line is now `worker.out_of_memory` with the workflow ID, the run ID, the task and the `memory_limit`.
 
-- **A local activity can run in the cleanup of a cancelled scope** (durable-workflow/server#2054), in `cancellationShield()`. Until now, the run stopped
-  there with `cancellation_scope_local_activity_not_supported`. If the worker dies before the result is recorded, the activity runs again, so
-  give a refund an idempotency key.
-
 ### Changed
 
-- **The Composer package is about half the size.** It holds the source, the resources, the short examples, the SDK reference and
-  this changelog. Tests, scripts, the website and the Laravel example application stay in the repository.
-- **A staged patch that the worker doesn't list stops the task, and the message names it** (durable-workflow/.github#989). If a workflow asked
-  with `patched()` for a patch that is staged on the task queue, and the worker's `supportedPatchIds` listed other IDs or none, the run took
-  the old branch. The deployment looked fine, and nothing said why the patch couldn't be activated. Now the task fails, the message names the
-  patch ID and `supportedPatchIds`, and the run waits for a worker that lists it. A worker without `supportedPatchIds` gets the same message
-  instead of `staged_workflow_patch_unready`.
-
-  **Before you upgrade,** add every patch ID that your workflows ask for and that is staged on the task queue to `supportedPatchIds`.
-  Otherwise, runs that reach such a line wait until you do. A run that has already passed the line goes on as before.
-  In Laravel and Symfony, the list is the new setting `worker.supported_patch_ids`.
-- **A child workflow without a `cancellation_policy` is now cancelled like an activity** (durable-workflow/.github#1002): when
-  the parent is cancelled while it waits for the child, when `all()` cancels the remaining steps, and when the scope of the child is cancelled.
-  Before, it ran on. **Set `'cancellation_policy' => 'abandon'` where a child should keep running.** Children that are already running keep the
-  policy they started with, and a child that a running workflow starts after the update gets the new one.
-
-  This works best with Server 3.79.0. With 3.78.0, a run can stand still if three things come together: its scope is cancelled, somebody else
-  is already cancelling a child in it, and that child's cleanup takes longer than the scope's cleanup time.
-
+- **A child workflow without a `cancellation_policy` is cancelled like an activity** (durable-workflow/.github#1002): when the parent is
+  cancelled while it waits for the child, when `all()` cancels the remaining steps, and when the scope of the child is cancelled.
+  Before, it ran on. Children that are already running keep the policy they started with. A child that an open run starts after the
+  upgrade gets the new one.
 - **Cancelling a scope also stops the steps that are still open in it after its body has ended** (#920), for example a child workflow that
   was only started, or an activity that lost a race. The same happens when the whole run is cancelled. Until now, they ran on. The workflow
   gets no exception. **If a child has to outlive its scope, start it with `'cancellation_policy' => 'abandon'`.**
 - **`wait_cancellation_completed` holds the workflow wherever it stands** (#920), also when it goes on outside the scope, until the child has
   ended. If the workflow shouldn't wait, use `try_cancel`.
+- **A staged patch that the worker doesn't list stops the task, and the message names it** (durable-workflow/.github#989). Until now, the run
+  silently took the old branch, and nothing said why the patch couldn't be activated. The run now waits for a worker that lists the patch.
+  A run that has already passed the line goes on as before.
+- **The Composer package is about half the size.** It holds the source, the resources, the short examples, the SDK reference and
+  this changelog. Tests, scripts, the website and the Laravel example application stay in the repository.
 
 ### Fixed
 
-- **An activity that ends in the last second of its time keeps its result.** The time can be its own limit, such as `start_to_close`, or the
-  cleanup time of its cancelled run. The worker could give the activity up just before the end, with `activity_maintenance_unavailable` or
-  "The request time budget expired", so **a refund that was paid could be missing in the run.** The worker also no longer gives up an activity
-  because its helper process takes more than 5 seconds to answer, as long as the lease lasts.
-- **A local activity of more than 10 seconds in the cleanup of a cancelled run runs only once** (#922). Until now, it was begun again and again,
-  by one worker after the other, until the cleanup time was over, so **a refund could be paid several times.** The Server leases the task of a
-  cancelled run for 10 seconds, up to and including 3.78.0, and the worker renewed it too late. It now renews it every 3 seconds. The same
-  could happen in every run if the Server's `DW_WORKFLOW_TASK_TIMEOUT` is 10 or less. With an earlier version of this SDK, set
-  `activityProcesses: true`, or use `activity()` instead of `localActivity()` there.
-- **A worker that is stopped during a local activity no longer runs the activity twice or makes the run fail.** After SIGTERM, for example in a
-  deployment, the worker could give its task away at a heartbeat, or, with `activityProcesses: true`, end the activity in the middle. Another
-  worker then ran it again from the start, so **a card could be charged twice.** Or it recorded the local activity as cancelled, and the workflow
-  failed. A stopping worker now finishes the local activities of its workflow task, as it does with ordinary activities. If
-  `shutdownTimeoutSeconds` is over or a second signal comes, it leaves the task to another worker, which runs the local activity again, also without a retry policy.
-  Without `activityProcesses` it can do so only between two local activities or at a heartbeat.
-- **A map in the details of a heartbeat comes back as a map** (#884). An `AvroMapValue` arrived in the next attempt as
-  `['pairs' => …]`. It's now an `AvroMapValue` again if it's empty or has the keys 0, 1 and so on, and an array otherwise.
-- **A cancellation after `startChildWorkflow()` arrives where the workflow waits.** It arrived in the `startChildWorkflow()` call,
-  which had returned long before. A `catch` around the later wait never ran, a child with `try_cancel` was cancelled although the
-  workflow didn't wait for it, and a run whose cleanup ran a step stood still with `NonDeterministicWorkflow`. A run that stands
-  still like that stays so: terminate it. In a cancelled scope, a started child with `try_cancel` is still cancelled with the scope.
-- **An ordinary end of a run is no error in the worker's log.** These are `info` now: a run that is cancelled while it waits in a scope (was
-  `error`), and, with `activityProcesses: true`, an activity whose run is cancelled or terminated (was `warning`). If the time limit of a run
-  passes during an activity, the warning says so. It said "The original activity lease is unavailable".
+**Steps that ran more than once, or were lost**
+
+- **An activity that ends in the last second of its time keeps its result** (#924). The time can be its own limit, such as `start_to_close`, or
+  the cleanup time of its cancelled run. The worker could give the activity up just before the end, with `activity_maintenance_unavailable`
+  or "The request time budget expired", so **a refund that was paid could be missing in the run.** The worker also no longer gives up an
+  activity because its helper process takes more than 5 seconds to answer, as long as the lease lasts.
+- **A local activity of more than 10 seconds in the cleanup of a cancelled run was begun again and again** (#922), by one worker after the
+  other, until the cleanup time was over. So **a refund could be paid several times.** The Server leases the task of a cancelled run for
+  10 seconds, up to and including 3.78.0, and the worker renewed it too late. It now renews it every 3 seconds. The same could happen in every
+  run if the Server's `DW_WORKFLOW_TASK_TIMEOUT` is 10 or less. With an earlier version of this SDK, set `activityProcesses: true`, or
+  use `activity()` instead of `localActivity()` there.
+- **A worker that is stopped during a local activity no longer runs the activity twice or makes the run fail.** After SIGTERM, for example in
+  a deployment, the worker could give its task away at a heartbeat, or, with `activityProcesses: true`, end the activity in the middle.
+  Another worker then ran it again from the start, so **a card could be charged twice.** Or it recorded the local activity as cancelled, and
+  the workflow failed. A stopping worker now finishes the local activities of its workflow task, as it does with ordinary activities. If
+  `shutdownTimeoutSeconds` is over or a second signal comes, another worker runs the local activity again, also without a retry policy.
+  Without `activityProcesses`, the worker can end only between two local activities or at a heartbeat.
+
+**Runs that stood still**
+
+- **The cancellation of a scope arrived late** (durable-workflow/server#2054). If the workers or the Server were away for longer than the
+  scope's cleanup time, the worker never delivered the cancellation, and the run waited forever. With Server 3.79.0, the cleanup time
+  begins when the scope learns of its cancellation, and `deadline()` and `remaining()` tell its real end. With an earlier Server, such runs
+  still wait, and the worker's log says that the scope's cleanup time is over.
+- **A scope was cancelled after a scope inside it had its own cancellation** (#912), for example because the workflow cancelled the inner one
+  and went on. Each scope now keeps the cancellation that reached it first. The outer scope's cancellation arrives in the outer scope and leaves
+  the inner one alone, also while the inner one still waits for an activity to stop.
+- **An update cancelled a scope** while a scope inside it was cancelled and still waited for an activity to stop. Now the inner scope's
+  cancellation is delivered first, then the update gets its answer.
+- **A cancellation after `startChildWorkflow()`** arrived in that call, which had returned long before, and not where the workflow waits. A
+  `catch` around the later wait never ran, and a child was cancelled although the workflow didn't wait for it. If the cleanup ran a step,
+  the run stood still with `NonDeterministicWorkflow`. **Such a run stays so: terminate it.** In a cancelled scope, a started child is
+  cancelled with the scope, unless its policy is `abandon`.
+- **A worker with `supportedPatchIds` ran a workflow with cancellation scopes.** If the Server recorded the run in logical turns, which it does
+  with `DW_WORKFLOW_TURN_ENROLLMENT`, each new scope failed its workflow task once. A cancellation never arrived in a scope: the task
+  failed again and again with `workflow_task_turns_required`, and the run couldn't be cancelled either.
+- **A prepared local activity ran in the cleanup of a scope** (`enablePreparedLocalActivities`, durable-workflow/server#2054). If the scope's
+  cleanup time was shorter than the lease of the workflow task, which it is with the defaults, the worker left the activity when it renewed
+  the lease. The run then failed or stood still. With Server 3.79.0, the cleanup time doesn't limit the activity at all. With an earlier
+  Server, the activity times out at the end of the cleanup time.
+- **The `retry_policy` of a child workflow had a number as text or as `2.0`** (durable-workflow/.github#989). The Server refused the step
+  again and again. Such numbers now work, as they do for an activity since 3.70.0.
+
+**Cleanups**
+
+- **`WorkflowTimeoutCleanupRequested` also arrives in a cancellation scope** when the time limit of the run is reached. It was a plain
+  `WorkflowCancelled`, so a `catch (WorkflowTimeoutCleanupRequested)` around a scope never ran. The exception extends `WorkflowCancelled`, and
+  its context has `isTimeout()` in a scope too.
 - **A run says correctly whether its cleanup finished** (durable-workflow/.github#985):
   - If the time limit was reached while the workflow waited in a cancellation scope, a finished cleanup was recorded as `failed`. It's
     `completed` now.
   - If a cancelled run gave up on its cleanup by cancelling a scope of its own, and ended with that, the cleanup was recorded as `completed`.
     It's `failed` now, as after a time limit.
-- **`WorkflowTimeoutCleanupRequested` also arrives in a cancellation scope** when the time limit of the run is reached. It was a plain
-  `WorkflowCancelled`, so a `catch (WorkflowTimeoutCleanupRequested)` around a scope never ran. The exception extends `WorkflowCancelled`, and
-  its context has `isTimeout()` in a scope too.
 
-  This matters for an upgrade only if a workflow catches `WorkflowTimeoutCleanupRequested` around a scope **and** runs steps after the time
-  limit in another place, in a `catch (WorkflowCancelled)` or a `finally`. If the worker is replaced while such a run is in that cleanup, the
-  run stands still with `NonDeterministicWorkflow`, **the remaining steps of the cleanup don't run**, and it closes at its timeout with the
-  cleanup `expired`. So let running cleanups finish before you replace the worker. Each takes at most the `timeoutCleanupSeconds` of its run.
-- **Cancellation scopes work on a worker with `supportedPatchIds`.** If the Server recorded the run in logical turns, which it does with
-  `DW_WORKFLOW_TURN_ENROLLMENT`, each new scope failed its workflow task once. A cancellation never arrived in a scope: the task failed again
-  and again with `workflow_task_turns_required`, and the run couldn't be cancelled either. Such a run goes on after the upgrade.
-- **A run no longer stands still when the cancellation of its scope arrives late** (durable-workflow/server#2054). If the workers or the Server
-  were away for longer than the scope's cleanup time, the worker never delivered the cancellation, and the run waited forever. With
-  Server 3.79.0 or later, the cleanup time begins when the scope learns of its cancellation. `deadline()` and `remaining()` tell its real end.
-  Runs that stand still like that go on after the upgrade of Server and workers. With an earlier Server they still wait, and the worker's log
-  says that the scope's cleanup time is over.
+**Values**
 
-  You can replace workers one by one as always, with one exception. A workflow cancels one of its own scopes, and in the cleanup it makes a
-  timer or a timeout from `remaining()` or `deadline()`. If a new worker delivers that cancellation and a worker with 3.70.0 gets the run
-  while it's still in this cleanup, the run stops with `NonDeterministicWorkflow`. It goes on as soon as a new worker has it again.
-- **A run no longer stands still when a scope is cancelled after a scope inside it had its own cancellation** (#912), for example because the
-  workflow cancelled the inner one and went on. Each scope now keeps the cancellation that reached it first. The outer scope's cancellation arrives
-  in the outer scope and leaves the inner one alone. That also holds if the inner scope is still waiting for an activity to stop. Runs that already
-  stand still go on. During an upgrade, only workers with this release can take such a run: 3.70.0 fails its tasks, and the run goes on as soon as
-  a new worker gets one.
-- A run stood still if an update cancelled a scope while a scope inside it was cancelled and still waited for an activity to stop. Now the inner
-  scope's cancellation is delivered first, then the update gets its answer. Runs that already stand still go on.
-- **An activity that needs more than 5 seconds to stop is no error in the worker's log** (durable-workflow/server#2054). If it was started in a
-  cancelled scope with `wait_cancellation_completed`, the worker logged `worker.handler_failed`, "The Server didn't answer in time", and failed the
-  workflow task. Now it leaves the task with the note `worker.cancellation_scope_delivery_waiting`. The run goes on when the activity has stopped.
-- **A prepared local activity in the cleanup of a scope no longer breaks off** (`enablePreparedLocalActivities`, durable-workflow/server#2054).
-  If the scope's cleanup time was shorter than the lease of the workflow task, which it is with the defaults, the worker left the
-  activity when it renewed the lease. The run then failed or stood still. Now, the cleanup time doesn't limit the activity at all, which
-  needs Server 3.79.0 or later. With an earlier Server, the activity times out at the end of the cleanup time.
-- **Numbers as text or as `2.0` work in the `retry_policy` of a child workflow,** as they do for an activity since 3.70.0
-  (durable-workflow/.github#989). Until now, the Server refused the step again and again, and the run stood still.
+- **A map in the details of a heartbeat comes back as a map** (#884). An `AvroMapValue` arrived in the next attempt as
+  `['pairs' => …]`. It's now an `AvroMapValue` again if it's empty or has the keys 0, 1 and so on, and an array otherwise.
+
+**The worker's log**
+
+- **An ordinary end of a run is no error.** These are `info` now: a run that is cancelled while it waits in a scope (was `error`), and, with
+  `activityProcesses: true`, an activity whose run is cancelled or terminated (was `warning`). If the time limit of a run passes during an
+  activity, the warning says so. It said "The original activity lease is unavailable".
+- **An activity that needs more than 5 seconds to stop is no error either** (durable-workflow/server#2054). If it was started in a cancelled scope
+  with `wait_cancellation_completed`, the worker logged `worker.handler_failed`, "The Server didn't answer in time", and failed the workflow
+  task. Now it leaves the task with the note `worker.cancellation_scope_delivery_waiting`, and the run goes on when the activity has stopped.
 
 ### Removed
 
-- **Runs that began before Server 3.77.1 and PHP SDK 3.70.0 are no longer supported** (#879). Let them finish with 3.70.0, or
-  terminate them and start them again. Runs that began with 3.70.0 go on.
-  Many older runs go on as well, but nothing tests that any more. These don't:
-  - **A run that stops** with `NonDeterministicWorkflow`. Go back to 3.70.0, and it goes on where it was. It's a run that has
-    waited for a message of a stream, one that a signal left waiting because the condition was still false, and one that reached a condition
-    that was already true.
-  - **A run that is being cancelled during the upgrade** can get the cancellation at the wait before the step where it stands.
+- **Runs that began before Server 3.77.1 and PHP SDK 3.70.0 are no longer supported** (#879). Many go on all the same, but nothing tests that any
+  more. These don't:
+  - **A run that has waited for a message of a stream,** one that a signal left waiting because the condition was still false, and one that
+    reached a condition that was already true. It stops with `NonDeterministicWorkflow`. Go back to 3.70.0, and it goes on where it was.
+  - **A run that is being cancelled during the upgrade.** It can get the cancellation at the wait before the step where it stands.
 - A condition or a `select()` that is decided at once, added to the code of an open run, now stops the run with
   `NonDeterministicWorkflow`, as any other added step does. Until now, the replay took it for one that PHP SDK 3.69 had left out of
   the history. Use `patched()` or `getVersion()` for such a change.
