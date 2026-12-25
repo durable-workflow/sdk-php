@@ -27,7 +27,7 @@ use PHPUnit\Framework\TestCase;
  * original object completes the same run without running the activity again.
  *
  * Requires a disposable Server whose namespace local external storage root is also mounted here at
- * DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT. The repeated-fault backoff fields need Native 3.35.1.
+ * DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT.
  */
 final class ExternalPayloadDecodeRecoveryTest extends TestCase
 {
@@ -42,7 +42,6 @@ final class ExternalPayloadDecodeRecoveryTest extends TestCase
         $corpus = json_decode((string) file_get_contents(dirname(__DIR__).'/fixtures/payload-decode-recovery/payload-decode-recovery-v1.json'),
             true, flags: JSON_THROW_ON_ERROR);
         $case = array_values(array_filter($corpus['cases'], static fn (array $case): bool => $case['id'] === 'external_payload'))[0];
-        $qualifyBackoff = getenv('DURABLE_WORKFLOW_NATIVE_RETRY_QUALIFICATION') === '1';
         $token = getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client';
         $namespace = 'payload-recovery-'.bin2hex(random_bytes(4));
         $admin = new Client($url, token: $token);
@@ -111,19 +110,17 @@ final class ExternalPayloadDecodeRecoveryTest extends TestCase
                 $faultEvidence = ['workflow_task_attempt' => $trace['request']['workflow_task_attempt'],
                     'stale_failure_refusal' => $stale,
                     'failure' => array_intersect_key($failure, array_flip(['type', 'reason', 'sequence', 'codec_error']))];
-                if ($qualifyBackoff) {
-                    $retry = $description->raw['workflow_task_retry'] ?? null;
-                    self::assertIsArray($retry, 'Native did not report workflow_task_retry.');
-                    self::assertSame($retryTaskId, $retry['task_id']);
-                    self::assertSame($backoff['expected_fault_counts'][$attempt - 1], $retry['consecutive_fault_count']);
-                    self::assertIsString($retry['available_at']);
-                    $retryAvailableAt = (float) (new \DateTimeImmutable($retry['available_at']))->format('U.u');
-                    $delayMs = (int) floor(($retryAvailableAt - $trace['request_started_at']) * 1000);
-                    if ($attempt === 1) {
-                        self::assertGreaterThanOrEqual($backoff['minimum_second_attempt_delay_ms'], $delayMs);
-                    }
-                    $faultEvidence['workflow_task_retry'] = $retry + ['available_after_request_start_ms' => $delayMs];
+                $retry = $description->raw['workflow_task_retry'] ?? null;
+                self::assertIsArray($retry, 'Native did not report workflow_task_retry.');
+                self::assertSame($retryTaskId, $retry['task_id']);
+                self::assertSame($backoff['expected_fault_counts'][$attempt - 1], $retry['consecutive_fault_count']);
+                self::assertIsString($retry['available_at']);
+                $retryAvailableAt = (float) (new \DateTimeImmutable($retry['available_at']))->format('U.u');
+                $delayMs = (int) floor(($retryAvailableAt - $trace['request_started_at']) * 1000);
+                if ($attempt === 1) {
+                    self::assertGreaterThanOrEqual($backoff['minimum_second_attempt_delay_ms'], $delayMs);
                 }
+                $faultEvidence['workflow_task_retry'] = $retry + ['available_after_request_start_ms' => $delayMs];
                 $evidence['faults'][] = $faultEvidence;
             }
 
