@@ -166,16 +166,13 @@ depended on it.
 `NativeCancellationScopeWaitTest` (sdk-php#729) runs against
 `ghcr.io/durable-workflow/server@sha256:c2d9183b…` (3.63.2, whose
 `cancellation_scopes` lists `condition_wait` and `selection_handle`) with
-`DURABLE_WORKFLOW_SCOPE_WAITS_URL`, and against a Server that runs scopes
-without waits (3.61.0 or 3.62.0) with `DURABLE_WORKFLOW_PRE_SCOPE_WAITS_URL`.
-The connected job does not run it yet. On 3.63.2 a scoped untimed wait and a
-timed wait are cancelled by an update, the timed wait's timeout timer with it,
+`DURABLE_WORKFLOW_SCOPE_WAITS_URL`. The live tests run it on the current Server.
+On 3.63.2 a scoped untimed wait and a timed wait are cancelled by an update, the timed wait's timeout timer with it,
 and a later signal reaches the next wait. A wait satisfied before the
 cancellation keeps its result. A signal received while the cancelling update's
 task is open stays off the cancelled wait. A scope delivers at a selection
 handle, and a wait fenced at another boundary raises the cancellation when its
-handle is awaited. On the Server without waits, the Worker refuses the scoped
-wait before it is recorded. A case skips without its URL. Set
+handle is awaited. A case skips without its URL. Set
 `DURABLE_WORKFLOW_SCOPE_WAIT_EXPORTS` to a directory to keep each run's history
 export; the `native-cancellation-scope-wait-*` replay fixtures were cut from
 those exports.
@@ -185,11 +182,8 @@ against `ghcr.io/durable-workflow/server@sha256:84fb7f55…` (3.67.0, whose
 `selection_member_pairs` lists child/timer, group/timer and timer/condition,
 and whose `cancellation_scopes` lists `abandon` among the activity policies)
 with `DURABLE_WORKFLOW_SELECTION_PAIRS_URL` and
-`DURABLE_WORKFLOW_SCOPED_ABANDON_URL`. The refusal cases need a
-Server without the pairs and without scoped `abandon` (3.65.0), named by
-`DURABLE_WORKFLOW_PRE_SELECTION_PAIRS_URL` and
-`DURABLE_WORKFLOW_PRE_SCOPED_ABANDON_URL`. The connected job does not run them
-yet, and a case skips without its URL. The scoped abandon cases release the
+`DURABLE_WORKFLOW_SCOPED_ABANDON_URL`. The live tests run them on the current
+Server, and a case skips without its URL. The scoped abandon cases release the
 activity through a file named after the task queue, and for `before` the
 workflow worker holds its `deliver` request (`prepare` for `before-try-cancel`)
 until the activity's outcome is in history, so each outcome lands where the
@@ -351,6 +345,9 @@ and run this test file with that installation's autoloader. Select a published
 native Server image that advertises v2 and record its digest. The same command
 can exercise a disposable Server backed by SQLite, MySQL, or PostgreSQL.
 
+The live tests run all of the cases below in their part "low limits". To run them
+by hand, use `LIVE_TESTS_LOW_LIMITS=1 scripts/ci/live-tests.sh`.
+
 Set `DW_V2_LIMIT_PAYLOAD_SIZE_BYTES=524288` on the disposable Server and
 `DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_RESULT_BUDGET=1` for PHPUnit to cover
 the structural result-budget refusal. The oversized request uses a valid Avro
@@ -370,21 +367,16 @@ case leases the activity before the run deadline and sends the continuation
 after the deadline. Disabling the repair loop isolates the completion from
 automatic timeout settlement.
 
-For the native history-gap and nested deadline refusals, point PHPUnit at a
-disposable Server and set `DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_SQL_FAULTS=1`.
-Use the SQLite fixture file described below, or supply
-`DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_DSN`,
-`DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_DB_USER`, and
-`DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_DB_PASSWORD` to PHPUnit with the
-matching MySQL or PostgreSQL PDO driver. The fixture user needs permission
-to create and drop triggers on its disposable database and trigger functions
-on PostgreSQL. Each trigger is bound to the exact test run, fires inside the
-proposed transaction, and is dropped before Worker fallback. The tests check
-the Server's typed response and the complete history before and after refusal.
+For the native history-gap refusal, share the disposable Server's SQLite file as
+described below and set `DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_SQL_FAULTS=1`.
+The trigger is bound to the exact test run, fires inside the proposed transaction,
+and is dropped before Worker fallback. The test checks the Server's typed response
+and the complete history before and after the refusal.
 
-For the external result decline, enable local external payload storage in the
-disposable Server's test namespace and set
-`DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_EXTERNAL_PAYLOAD=1` for PHPUnit.
+For the external result decline, mount a directory at the same path in the Server
+and the test, and set `DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT` to it and
+`DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_EXTERNAL_PAYLOAD=1` for PHPUnit. The test
+enables local external payload storage there.
 The fixture uploads the original encoded activity result and substitutes the
 returned reference on the first continuation. The Worker resumes the run from
 the Server's carried poll and reads the same result through the payload endpoint.

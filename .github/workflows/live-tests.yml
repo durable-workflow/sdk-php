@@ -41,10 +41,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The mixed-language case needs Python and Rust workers. ci.yml runs it by hand.
           - part: cancellation
-            filter: --filter=CooperativeCancellationTest
+            filter: --filter=CooperativeCancellationTest::(?!testPolyglot)
+          - part: low limits
+            filter: --filter=ActivityContinuationV2Test|QueryTaskAuthorityTest
+            low_limits: '1'
           - part: everything else
-            filter: --exclude-filter=CooperativeCancellationTest
+            filter: --exclude-filter=CooperativeCancellationTest|ActivityContinuationV2Test|QueryTaskAuthorityTest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
@@ -72,4 +76,6 @@ jobs:
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist
       - name: Run the live tests
+        env:
+          LIVE_TESTS_LOW_LIMITS: ${{ matrix.low_limits }}
         run: scripts/ci/live-tests.sh "$SERVER_IMAGE" "${{ matrix.filter }}"

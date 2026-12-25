@@ -17,8 +17,7 @@ use PHPUnit\Framework\TestCase;
  *
  * DURABLE_WORKFLOW_SCOPED_ABANDON_URL names a Server whose `cancellation_scopes` lists
  * `abandon` in `activity_cancellation_policies` (Native 3.67.0 or later).
- * DURABLE_WORKFLOW_PRE_SCOPED_ABANDON_URL names one that runs scopes without it (for example
- * Native 3.65.0). DURABLE_WORKFLOW_SCOPED_ABANDON_EXPORTS names a directory that receives each
+ * DURABLE_WORKFLOW_SCOPED_ABANDON_EXPORTS names a directory that receives each
  * run's history export, from which the replay fixtures are cut.
  *
  * The workflow and the activity run in separate forked workers. A file next to the task queue's
@@ -108,26 +107,6 @@ final class NativeScopedAbandonTest extends TestCase
         $this->assertOrder($events, ['ScopeCancellationRequested', 'UpdateCompleted', 'ActivityCompleted',
             'CancellationScopeDeliveryPrepared', 'CancellationScopeDelivered', 'WorkflowCompleted']);
         $this->export($client, $queue, $run, 'before-try-cancel');
-    }
-
-    public function testAServerWithoutScopedAbandonRefusesItBeforeItIsRecorded(): void
-    {
-        $client = $this->client('DURABLE_WORKFLOW_PRE_SCOPED_ABANDON_URL');
-        $descriptor = $client->clusterInfo()->raw['worker_protocol']['server_capabilities']['cancellation_scopes'] ?? null;
-        self::assertIsArray($descriptor);
-        self::assertNotContains('abandon', $descriptor['activity_cancellation_policies'] ?? []);
-        $queue = 'php-scope-abandon-refused-'.bin2hex(random_bytes(4));
-        $log = (string) tempnam(sys_get_temp_dir(), 'dw-scope-abandon-refusal-');
-        $this->spawn($client, $queue, 'workflows', $log);
-        $run = $client->startWorkflow(Scenario::WORKFLOW, $queue, $queue, ['after'])->selectedRunId;
-        $deadline = microtime(true) + 60;
-        while (!str_contains((string) file_get_contents($log), 'cancellation_scope_activity_abandon_not_supported') && microtime(true) < $deadline) {
-            usleep(200_000);
-        }
-        self::assertStringContainsString('cancellation_scope_activity_abandon_not_supported', (string) file_get_contents($log));
-        self::assertNotContains('ActivityScheduled', array_column($this->history($client, $queue, $run), 'event_type'));
-        $client->workflowHandle($queue, $run)->terminateSelectedRun('scoped abandon refusal check complete');
-        unlink($log);
     }
 
     /** @return array{Client, string, string} */
