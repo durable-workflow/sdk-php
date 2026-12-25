@@ -15,6 +15,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 - **The Composer package is about half the size.** It holds the source, the resources, the short examples, the SDK reference and
   this changelog. Tests, scripts, the website and the Laravel example application stay in the repository.
+- **A staged patch that the worker doesn't list stops the task, and the message names it** (durable-workflow/.github#989). If a workflow asked
+  with `patched()` for a patch that is staged on the task queue, and the worker's `supportedPatchIds` listed other IDs or none, the run took
+  the old branch. The deployment looked fine, and nothing said why the patch couldn't be activated. Now the task fails, the message names the
+  patch ID and `supportedPatchIds`, and the run waits for a worker that lists it. A worker without `supportedPatchIds` gets the same message
+  instead of `staged_workflow_patch_unready`.
+
+  **Before you upgrade,** add every patch ID that your workflows ask for and that is staged on the task queue to `supportedPatchIds`.
+  Otherwise, runs that reach such a line wait until you do. A run that has already passed the line goes on as before.
 
 ### Fixed
 

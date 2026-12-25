@@ -465,6 +465,20 @@ final class ReplayRegressionFixture
             return self::executeStagedPatchUnnegotiatedServer($fixture, $history, $input[0]);
         }
 
+        if ($workflowType === 'golden.staged-patch-not-listed') {
+            // .github#989: the claim names the staged patch, and the worker lists the IDs in $input[1].
+            try {
+                $observed = ['command_sequence' => (new Replayer(new AvroPayloadCodec()))->replay(
+                    static fn (WorkflowContext $context): string => $context->patched($input[0]) ? 'active' : 'legacy',
+                    $history, [], 'regression-corpus', $workflow['task'], stagedPatchIds: $input[1])->commands];
+            } catch (WorkflowClaimAborted $refused) {
+                $observed = ['type' => 'claim_aborted', 'message' => $refused->getMessage()];
+            }
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.staged-patch-mixed-queue') {
             $codec = new AvroPayloadCodec();
             $replayer = new Replayer($codec);

@@ -1058,6 +1058,10 @@ final class Replayer
                     // getVersion() call that reuses the ID keeps the ordinary rule it always had there.
                     $declared = $stagedPatchIds !== null && in_array($changeId, $stagedPatchIds, true)
                         && ($patchReplay !== null || ($min === -1 && $max === 1));
+                    if ($stagedPatchIds !== null && !$declared && !isset($versionDecisions[$changeId]) && !isset($steps[$stepCursor])
+                        && !$completedHistory && $patchReplay?->decidesNow($changeId) === true) {
+                        throw new UndeclaredStagedPatch([$changeId], $min === -1 && $max === 1);
+                    }
                     $staged = $declared || $patchReplay?->staged($changeId) === true;
                     if ($staged && ($min !== -1 || $max !== 1)) {
                         throw new NonDeterministicWorkflow("Staged workflow patch {$changeId} requires range -1..1.",
