@@ -59,9 +59,8 @@ final class ChildWorkflowTest extends TestCase
         $failure = 'child b failed';
         yield 'by default, the others go on' => [null, [], $failure, 'completed'];
         yield 'settle waits for the others' => ['settle', [], ['a', $failure, 'c'], 'completed'];
-        // A child workflow has the cancellation policy "abandon" unless the parent sets another one.
-        yield 'cancel_remaining alone lets the others go on' => ['cancel_remaining', [], $failure, 'completed'];
-        yield 'cancel_remaining with try_cancel cancels the others' => ['cancel_remaining', ['cancellation_policy' => 'try_cancel'], $failure, 'cancelled'];
+        yield 'cancel_remaining cancels the others' => ['cancel_remaining', [], $failure, 'cancelled'];
+        yield 'cancel_remaining lets a child with abandon go on' => ['cancel_remaining', ['cancellation_policy' => 'abandon'], $failure, 'completed'];
     }
 
     /** @param array<string, string> $options */

@@ -51,19 +51,20 @@ final class StartedChildCancellationTest extends TestCase
         }
     }
 
-    /** @return iterable<string, array{string, string, string}> the form, the policy of the child, and how the child stands afterwards */
+    /** @return iterable<string, array{string, ?string, string}> the form, the policy of the child, and how the child stands afterwards */
     public static function waits(): iterable
     {
-        yield 'a timer: the child runs on' => ['timer', 'try_cancel', 'open'];
-        yield 'the child itself' => ['await', 'try_cancel', 'cancelled'];
+        yield 'a timer: the child runs on' => ['timer', null, 'open'];
+        yield 'the child itself' => ['await', null, 'cancelled'];
         yield 'the child itself, with abandon' => ['await', 'abandon', 'open'];
-        yield 'a timer in the scope of the child' => ['scope', 'try_cancel', 'cancelled'];
+        yield 'a timer in the scope of the child' => ['scope', null, 'cancelled'];
+        yield 'a timer in the scope of the child, with abandon' => ['scope', 'abandon', 'open'];
         yield 'the child, after its scope' => ['after its scope', 'try_cancel', 'cancelled'];
         yield 'the child, in another scope' => ['in another scope', 'try_cancel', 'cancelled'];
     }
 
     #[DataProvider('waits')]
-    public function testTheCancellationEndsTheWait(string $form, string $policy, string $expected): void
+    public function testTheCancellationEndsTheWait(string $form, ?string $policy, string $expected): void
     {
         $run = $this->client->startWorkflow('started.parent', $this->id, $this->id, [$form, $policy]);
         $runId = (string) $run->selectedRunId;
@@ -100,7 +101,7 @@ final class StartedChildCancellationTest extends TestCase
             static fn (array $event): bool => $event['event_type'] === $type), 'payload');
     }
 
-    private static function parent(WorkflowContext $context, string $form, string $policy): void
+    private static function parent(WorkflowContext $context, string $form, ?string $policy): void
     {
         $start = static fn (): mixed => $context->startChildWorkflow('started.child', [], ['cancellation_policy' => $policy]);
         $body = static function () use ($context, $form, $start): void {

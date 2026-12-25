@@ -191,8 +191,7 @@ step out on purpose, call its `cancel()`.
 
 **If a step in `all()` fails,** the failure is thrown at once, and the other steps run on. Choose something else with `failurePolicy`:
 
-- `'cancel_remaining'` also cancels the other steps, except those with the cancellation policy `abandon`. Child workflows have it unless you set
-  `'cancellation_policy' => 'try_cancel'`.
+- `'cancel_remaining'` also cancels the other steps, except those with the cancellation policy `abandon`.
 - `'settle'` waits for every step and throws nothing. You get a `ParallelOutcome` for each step, with `succeeded()` and `result()`.
 
 **What fits together:**
@@ -234,6 +233,10 @@ $summary = $child->await();
 - **`signal()`** sends the child a [signal](/build/messages/#signal-another-workflow-from-workflow-code).
 - **`parent_close_policy`** says what happens to the child when the parent ends first: `Abandon` lets it run on, `RequestCancellation` cancels it, so that it can clean
   up, and `Terminate` closes it at once.
+- **`cancellation_policy`** says what happens to the child when the parent is cancelled while it waits for the child, or when `all()` cancels the remaining steps:
+  with `try_cancel`, the default, the child is cancelled too. With `wait_cancellation_completed`, the parent also waits until the child has ended.
+- **To keep a child running,** set `'cancellation_policy' => 'abandon'`. A child that the parent isn't waiting for runs on anyway, unless it was
+  started in a [scope](#cancel-part-of-a-workflow-with-a-scope) that is cancelled.
 - **In `all()` and `select()`**, use `deferChildWorkflow()` instead.
 
 A complete example that you can run is in the repository:
@@ -344,7 +347,7 @@ use DurableWorkflow\Worker\CancellationScope;
 
 try {
     $context->cancellationScope(static function (CancellationScope $scope) use ($context, $orderId): void {
-        $hold = $context->startChildWorkflow('inventory.hold', [$orderId], ['cancellation_policy' => 'try_cancel']);
+        $hold = $context->startChildWorkflow('inventory.hold', [$orderId]);
         $first = $context->select([
             'quote' => $context->deferActivity('shipping.quote', [$orderId]),
             'too late' => $context->deferTimer(30),
@@ -366,11 +369,10 @@ receives the run's own cancellation and never starts. A saga needs no shield, be
 
 - **Everything started in the scope belongs to it:** activities, timers, child workflows and conditions. Steps that ended before the cancellation keep their result.
 - **`cancel()` doesn't throw.** The next step in the scope that waits throws `WorkflowCancelled`. Catch it outside the scope.
-- **A child workflow is cancelled only with** the `cancellation_policy` `try_cancel` or `wait_cancellation_completed`. The default is `abandon`.
 - **Cleanup inside the scope** goes into `$context->cancellationShield()`. The scope has 30 seconds for it. Allow more, up to an hour, with
   `$scope->cancel($reason, cleanupTimeoutSeconds: 600)`.
 - **Scopes can contain scopes.** Cancelling the outer one, or the whole run, cancels the inner ones too. With `shieldParent: true`, a scope is left out.
-- **An activity with the policy `abandon`** runs on. It needs a `schedule_to_close_timeout`.
+- **An activity or a child workflow with the policy `abandon`** runs on. The activity needs a `schedule_to_close_timeout`.
 
 **A local activity can run in the cleanup of a cancelled scope,** in `$context->cancellationShield()`. If the worker dies before the result is
 recorded, the next worker runs it again. So give a refund or a payment an idempotency key.
