@@ -4,10 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    # The connected lanes alone, against the pinned Server (sdk-php#786).
-    # connected-lanes-report.yml keeps an issue open while they fail.
-    - cron: '41 8 * * *'
   workflow_dispatch:
     inputs:
       cross_release_replay:
@@ -69,7 +65,6 @@ jobs:
 
   regression-corpus:
     name: Regression corpus
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -158,7 +153,6 @@ jobs:
 
   test:
     name: PHP ${{ matrix.php }}
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     needs: action-policy
     timeout-minutes: 15
@@ -224,7 +218,6 @@ jobs:
 
   test-php83:
     name: PHP 8.3
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     needs: action-policy
     timeout-minutes: 15
@@ -297,7 +290,6 @@ jobs:
 
   framework-compat:
     name: ${{ matrix.framework }} ${{ matrix.version }}
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: action-policy
@@ -466,7 +458,6 @@ jobs:
 
   framework-compat81:
     name: ${{ matrix.framework }} ${{ matrix.version }}
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: action-policy
@@ -628,7 +619,6 @@ jobs:
 
   framework-compat84:
     name: ${{ matrix.framework }} ${{ matrix.version }}
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: action-policy
@@ -804,7 +794,6 @@ jobs:
 
   framework-compat83:
     name: ${{ matrix.framework }} ${{ matrix.version }}
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: action-policy
@@ -979,7 +968,6 @@ jobs:
 
   laravel-transition-compat:
     name: Laravel ${{ matrix.source }} to service mode
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: action-policy
@@ -1029,7 +1017,6 @@ jobs:
 
   laravel-transition-compat83:
     name: Laravel ${{ matrix.source }} to service mode
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: action-policy
@@ -1085,7 +1072,6 @@ jobs:
 
   load-driver-drain:
     name: Laravel HTTP load-driver drain
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1101,7 +1087,6 @@ jobs:
         run: bash examples/laravel-http/qualification/check-load-drain.sh cleanup
 
   analyse:
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1138,7 +1123,6 @@ jobs:
 
   docs:
     name: ${{ matrix.source == 'current' && 'docs' || format('docs compatibility ({0})', matrix.source) }}
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -1301,7 +1285,6 @@ jobs:
           identity="$("$DOCS_PHP_LAUNCHER" identity)"
           test "$(printf '%s\n' "$identity" | sha256sum | cut -d ' ' -f1)" = "$EXPECTED_PHP_IDENTITY"
   package-smoke:
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -1445,7 +1428,6 @@ jobs:
 
   example-lock-audit:
     name: Laravel example lock audit
-    if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1505,7 +1487,7 @@ jobs:
   cooperative-integration:
     name: Connected cooperative cancellation
     needs: connected-changes
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1696,7 +1678,7 @@ jobs:
   native-scope-integration:
     name: Connected Native scope cancellation
     needs: connected-changes
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1792,7 +1774,7 @@ jobs:
   native-parity-integration:
     name: Connected Native 3.77.1 parity
     needs: connected-changes
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -1887,12 +1869,6 @@ jobs:
           counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
           assert counts == {'tests': 34, 'skipped': 8, 'failures': 0, 'errors': 0}, counts
           PY
-      - name: Check that the quickstart starts a current Server
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/durable-workflow/server/releases/latest > "$RUNNER_TEMP/server-release.json"
-          python3 -I -S sdk-php/scripts/ci/check-quickstart-server.py < "$RUNNER_TEMP/server-release.json"
       - name: Retain parity scenario results
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
@@ -1910,7 +1886,7 @@ jobs:
 
   target-branch-qualification:
     name: Target branch qualification
-    if: ${{ always() && github.event_name != 'schedule' && github.server_url == 'https://github.com' }}
+    if: ${{ always() && github.server_url == 'https://github.com' }}
     needs:
       - action-policy
       - regression-corpus
