@@ -3,14 +3,7 @@ name: Live tests
 # Runs the tests in tests/Integration against the published Server that this SDK
 # needs. It's not the Server built into dw, because dw is released after the SDKs.
 on:
-  pull_request:
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'resources/**'
-      - 'composer.json'
-      - 'scripts/ci/live-tests.sh'
-      - '.github/workflows/live-tests.yml'
+  workflow_call:  # ci.yml runs them for a pull request that they can check
   push:
     branches: [main]
     paths:
@@ -44,9 +37,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The mixed-language case needs Python and Rust workers. ci.yml runs it by hand.
           - part: cancellation
-            filter: --filter=CooperativeCancellationTest::(?!testPolyglot)
+            filter: --filter=CooperativeCancellationTest
           - part: low limits
             filter: --filter=ActivityContinuationV2Test|QueryTaskAuthorityTest
             low_limits: '1'

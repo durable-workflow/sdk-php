@@ -10,18 +10,6 @@ on:
         description: Qualify the exact default-branch PHP SDK commit before tagging
         type: boolean
         default: false
-      cooperative_qualification:
-        description: Run connected cooperative cancellation qualification on published Native
-        type: boolean
-        default: false
-      python_commit:
-        description: Optional exact Python Source SHA for the mixed cancellation cascade
-        type: string
-        default: ''
-      rust_commit:
-        description: Optional exact Rust Source SHA for the mixed cancellation cascade
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -1452,16 +1440,8 @@ jobs:
         working-directory: examples/laravel-http
         run: composer audit --locked --no-plugins --no-scripts --no-interaction
 
-  # The cooperative cancellation scenarios and the memo restart proof on the
-  # immutable published Native image (#710). The Laravel Server this lane
-  # used to build from source is retired, and Composer refuses every Workflow
-  # release its commits can resolve. Native 3.58.0 advertises worker protocol
-  # 1.20, cooperative_cancellation and activity_cancellation_acknowledgement,
-  # so every scenario runs, including those that needed the old source
-  # overlay.
-  # The connected lanes run on a pull request only when it can change what they test.
-  connected-changes:
-    name: Select the connected lanes
+  live-changes:
+    name: Decide whether the live tests run
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1472,417 +1452,22 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Look for changes to the worker, scopes, shields or shutdown
+      - name: Look for changes that the live tests can check
         id: changes
         run: |
           set -euo pipefail
           # The checkout is the merge commit. Its first parent is the target branch.
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           affected=false
-          if grep -E '^(src/(Worker|Transport|Exception|Model)/|src/(Worker|Client|WorkflowHandle)\.php$|composer\.json$|tests/Integration/|scripts/ci/connected-|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+          if grep -E '^(src/|tests/|resources/|composer\.json$|scripts/ci/live-tests\.sh$|\.github/workflows/(ci|live-tests)\.yml$)' "$RUNNER_TEMP/changed"; then
             affected=true
           fi
           echo "affected=$affected" | tee -a "$GITHUB_OUTPUT"
 
-  cooperative-integration:
-    name: Connected cooperative cancellation
-    needs: connected-changes
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      COOPERATIVE_RUNTIME: php-native-cooperative-${{ github.run_id }}-${{ github.run_attempt }}
-      DURABLE_WORKFLOW_COOPERATIVE_QUALIFICATION: '1'
-      DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION: '1'
-      DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      NATIVE_VERSION: '3.77.1'
-      NATIVE_IMAGE: ghcr.io/durable-workflow/server@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
-        with:
-          path: sdk-php
-          persist-credentials: false
-      - name: Select Ubuntu's Python 3.12
-        run: |
-          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
-          echo /usr/bin >> "$GITHUB_PATH"
-      - name: Select authenticated dependency trust
-        id: trust
-        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
-        with:
-          clients: pip,python,composer,curl,git,cargo
-      - name: Prepare the pinned connected PHP runtime
-        run: sdk-php/scripts/ci/connected-php-runtime.sh setup
-      - name: Require the cooperative worker capabilities
-        run: |
-          php -r 'foreach (["pcntl", "posix"] as $extension) {
-            if (!extension_loaded($extension)) { throw new RuntimeException("Missing ".$extension); }
-          }
-          foreach (["pcntl_fork", "pcntl_waitpid", "pcntl_signal", "pcntl_async_signals", "posix_kill"] as $function) {
-            if (!function_exists($function)) { throw new RuntimeException("Missing ".$function); }
-          }'
-      - name: Record runtime provenance
-        env:
-          PYTHON_COMMIT: ${{ inputs.python_commit }}
-          RUST_COMMIT: ${{ inputs.rust_commit }}
-        run: |
-          jq --null-input --arg sdk "$GITHUB_SHA" --arg image "$NATIVE_IMAGE" --arg version "$NATIVE_VERSION" \
-            --arg python "$PYTHON_COMMIT" --arg rust "$RUST_COMMIT" \
-            '{qualification:"published_native",sdk_commit:$sdk,server_image:$image,server_version:$version,python_sdk_commit:($python | if length > 0 then . else null end),rust_sdk_commit:($rust | if length > 0 then . else null end)}' \
-            > sdk-php/cooperative-source-provenance.json
-      - name: Bind both exact mixed-language Source candidates
-        if: ${{ inputs.python_commit != '' || inputs.rust_commit != '' }}
-        env:
-          PYTHON_COMMIT: ${{ inputs.python_commit }}
-          RUST_COMMIT: ${{ inputs.rust_commit }}
-        run: |
-          [[ "$PYTHON_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$RUST_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          export GIT_TERMINAL_PROMPT=0
-          git -c credential.helper= clone --depth=1 --no-tags https://github.com/durable-workflow/sdk-python.git sdk-python
-          git -c credential.helper= -C sdk-python fetch --depth=1 origin "$PYTHON_COMMIT"
-          git -C sdk-python checkout --detach FETCH_HEAD
-          test "$(git -C sdk-python rev-parse HEAD)" = "$PYTHON_COMMIT"
-          git -c credential.helper= clone --depth=1 --no-tags https://github.com/durable-workflow/sdk-rust.git sdk-rust
-          git -c credential.helper= -C sdk-rust fetch --depth=1 origin "$RUST_COMMIT"
-          git -C sdk-rust checkout --detach FETCH_HEAD
-          test "$(git -C sdk-rust rev-parse HEAD)" = "$RUST_COMMIT"
-      - name: Build the actual mixed-language workers
-        if: ${{ inputs.python_commit != '' }}
-        run: |
-          set -euo pipefail
-          worker="$CONNECTED_PHP_STATE/rust-worker"
-          packages="$CONNECTED_PHP_STATE/python-packages"
-          mkdir "$worker" "$packages"
-          python -m pip install --target "$packages" ./sdk-python
-          python -m pip freeze --path "$packages" > sdk-php/polyglot-package-provenance.txt
-          cp -R sdk-php/tests/Integration/polyglot-rust/. "$worker/"
-          /usr/bin/python3 -I -S -B - "$worker/Cargo.toml" "$GITHUB_WORKSPACE/sdk-rust" <<'PYTHON'
-          import json, re, sys
-          from pathlib import Path
-          manifest = Path(sys.argv[1])
-          path = json.dumps(sys.argv[2])
-          source, count = re.subn(r'^durable-workflow = "[^"\n]+"$',
-                                  lambda _: f'durable-workflow = {{ path = {path} }}', manifest.read_text(), flags=re.M)
-          if count != 1:
-              raise ValueError("Expected one connected Source SDK dependency")
-          manifest.write_text(source)
-          PYTHON
-          connected-cargo update -p durable-workflow
-          connected-cargo fetch --locked
-          connected-cargo build --locked --offline --message-format=json > sdk-php/polyglot-build.json
-          test -x "$worker/target/debug/dw-polyglot-cancellation-activity"
-          cp "$worker/Cargo.lock" sdk-php/build/connected-rust.lock
-          printf 'DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION=1\n' >> "$GITHUB_ENV"
-      - name: Verify Composer trust before requests
-        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
-        with:
-          working-directory: sdk-php
-      - run: composer install --no-interaction --prefer-dist --no-progress
-        working-directory: sdk-php
-      - name: Start the published Native Server
-        id: native-server
-        run: |
-          set -euo pipefail
-          [[ "$COOPERATIVE_RUNTIME" =~ ^php-native-cooperative-[0-9]+-[0-9]+$ ]]
-          [[ "$NATIVE_IMAGE" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
-          echo "started=true" >> "$GITHUB_OUTPUT"
-          docker pull --quiet "$NATIVE_IMAGE" > /dev/null
-          docker run --detach --init --name "$COOPERATIVE_RUNTIME" \
-            --cpus 2 --memory 2g --pids-limit 512 --cap-drop ALL --security-opt no-new-privileges \
-            --publish 127.0.0.1::8080 \
-            --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
-            --env DW_WORKFLOW_TASK_TIMEOUT=10 \
-            "$NATIVE_IMAGE" > /dev/null
-          port="$(docker port "$COOPERATIVE_RUNTIME" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
-          [[ "$port" =~ ^[0-9]+$ ]]
-          endpoint="http://127.0.0.1:$port"
-          for attempt in {1..60}; do
-            if curl --fail --silent "$endpoint/api/ready" > /dev/null; then break; fi
-            sleep 1
-          done
-          info="$(curl --fail --silent --show-error --header "Authorization: Bearer $DURABLE_WORKFLOW_AUTH_TOKEN" "$endpoint/api/cluster/info")"
-          [[ "$(jq -r .version <<< "$info")" == "$NATIVE_VERSION" ]]
-          jq -e '.worker_protocol.version == "1.20"
-            and .worker_protocol.server_capabilities.cooperative_cancellation == true
-            and .worker_protocol.server_capabilities.activity_cancellation_acknowledgement == true' <<< "$info" > /dev/null
-          printf 'DURABLE_WORKFLOW_RUNTIME_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
-          # The judge allows a prepared-local scenario to skip only when this
-          # Server does not advertise the capability it needs.
-          jq '.worker_protocol.server_capabilities | {prepared_local_activities, prepared_local_activity_groups}' \
-            <<< "$info" > sdk-php/build/cooperative-server-capabilities.json
-      - name: Qualify cooperative worker behavior against the Server
-        working-directory: sdk-php
-        run: |
-          set -euo pipefail
-          mkdir -p build/connected/polyglot-evidence
-          # Run both suites before judging either, so one result never hides
-          # the other.
-          connected-php-test cancellation | tee build/connected/cooperative-scenarios.log || true
-          connected-php-test memo || true
-          # Every scenario must run and pass. The mixed cascade may skip when
-          # no Python and Rust candidates were selected. A prepared-local
-          # scenario may skip only when the Server's cluster info does not
-          # advertise the capability it needs.
-          /usr/bin/python3 -I -S -B - build/cooperative-server-capabilities.json \
-            build/connected/cooperative-results.xml build/connected/memo-restart-results.xml <<'PY'
-          import json, os, sys, xml.etree.ElementTree as ElementTree
-          with open(sys.argv[1], encoding='utf-8') as handle:
-              advertised = json.load(handle)
-          optional = {} if os.environ.get('DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION') == '1' else {
-              'testPolyglotCascadeRecoversPhpCleanupWithinOriginalThirtySeconds': 'no mixed-language candidates'}
-          prepared = {
-              'testRunCancellationResumesInheritedScopedCleanupBeforeRootDelivery': 'prepared_local_activities',
-              'testPreparedLocalStopReceiptAndCleanupUseBackendAttempts': 'prepared_local_activities',
-              'testPreparedCleanupResumesAfterWorkerSigkillWithinOriginalThirtySeconds': 'prepared_local_activities',
-              'testPreparedGroupStopsBothMembersAndReplaysCleanupWithinOriginalDeadline': 'prepared_local_activities',
-              'testPolyglotCascadeRecoversPhpCleanupWithinOriginalThirtySeconds': 'prepared_local_activities',
-          }
-          if advertised.get('prepared_local_activities') is True:
-              prepared['testPreparedGroupStopsBothMembersAndReplaysCleanupWithinOriginalDeadline'] = 'prepared_local_activity_groups'
-          for method, capability in prepared.items():
-              if method not in optional and advertised.get(capability) is not True:
-                  optional[method] = capability + ' not advertised'
-          print('Skips allowed:', json.dumps(optional, sort_keys=True))
-          for path in sys.argv[2:]:
-              cases = list(ElementTree.parse(path).getroot().iter('testcase'))
-              assert cases, path
-              skipped = [case.get('name') for case in cases if case.find('skipped') is not None]
-              assert all(name.split(' with data set ')[0] in optional for name in skipped), (path, skipped)
-              failed = [case.get('name') for case in cases if case.find('failure') is not None or case.find('error') is not None]
-              assert not failed, (path, failed)
-          PY
-      - name: Retain connected scenario results
-        if: ${{ always() && github.server_url == 'https://github.com' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: php-connected-cooperative-${{ github.sha }}
-          path: |
-            sdk-php/build/connected/*-results.xml
-            sdk-php/build/connected/cooperative-scenarios.log
-            sdk-php/cooperative-source-provenance.json
-            sdk-php/polyglot-build.json
-            sdk-php/polyglot-package-provenance.txt
-            sdk-php/build/connected/polyglot-evidence/
-            sdk-php/build/connected-rust.lock
-          if-no-files-found: warn
-          retention-days: 90
-      - name: Emit bounded published Native diagnostics
-        if: ${{ failure() && steps.native-server.outputs.started == 'true' }}
-        run: docker logs --tail 200 "$COOPERATIVE_RUNTIME" 2>&1 || true
-      - name: Remove the published Native Server
-        if: ${{ always() && steps.native-server.outputs.started == 'true' }}
-        run: docker rm --force --volumes "$COOPERATIVE_RUNTIME" || true
-
-  # Workflow-requested scope cancellation (#705) on the published Server.
-  native-scope-integration:
-    name: Connected Native scope cancellation
-    needs: connected-changes
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      SCOPE_RUNTIME_PREFIX: php-native-scope-${{ github.run_id }}-${{ github.run_attempt }}
-      DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      SCOPES_VERSION: '3.77.1'
-      SCOPES_IMAGE: ghcr.io/durable-workflow/server@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
-        with:
-          path: sdk-php
-          persist-credentials: false
-      - name: Select Ubuntu's Python 3.12
-        run: |
-          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
-          echo /usr/bin >> "$GITHUB_PATH"
-      - name: Select authenticated dependency trust
-        id: trust
-        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
-        with:
-          clients: python,composer,curl,git
-      - name: Prepare the pinned connected PHP runtime
-        run: sdk-php/scripts/ci/connected-php-runtime.sh setup
-      - name: Require the forking worker capabilities
-        run: |
-          php -r 'foreach (["pcntl", "posix"] as $extension) {
-            if (!extension_loaded($extension)) { throw new RuntimeException("Missing ".$extension); }
-          }
-          foreach (["pcntl_fork", "pcntl_waitpid", "posix_kill"] as $function) {
-            if (!function_exists($function)) { throw new RuntimeException("Missing ".$function); }
-          }'
-      - name: Verify Composer trust before requests
-        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
-        with:
-          working-directory: sdk-php
-      - run: composer install --no-interaction --prefer-dist --no-progress
-        working-directory: sdk-php
-      - name: Start the published Server for scopes
-        id: scope-servers
-        run: |
-          set -euo pipefail
-          [[ "$SCOPE_RUNTIME_PREFIX" =~ ^php-native-scope-[0-9]+-[0-9]+$ ]]
-          echo "started=true" >> "$GITHUB_OUTPUT"
-          [[ "$SCOPES_IMAGE" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
-          docker pull --quiet "$SCOPES_IMAGE" > /dev/null
-          docker run --detach --init --name "$SCOPE_RUNTIME_PREFIX-scopes" \
-            --cpus 1 --memory 1g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges \
-            --publish 127.0.0.1::8080 \
-            --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
-            "$SCOPES_IMAGE" > /dev/null
-          port="$(docker port "$SCOPE_RUNTIME_PREFIX-scopes" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
-          [[ "$port" =~ ^[0-9]+$ ]]
-          endpoint="http://127.0.0.1:$port"
-          for attempt in {1..60}; do
-            if curl --fail --silent "$endpoint/api/ready" > /dev/null; then break; fi
-            sleep 1
-          done
-          info="$(curl --fail --silent --show-error --header "Authorization: Bearer $DURABLE_WORKFLOW_AUTH_TOKEN" "$endpoint/api/cluster/info")"
-          [[ "$(jq -r .version <<< "$info")" == "$SCOPES_VERSION" ]]
-          printf 'DURABLE_WORKFLOW_SCOPES_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
-      - name: Qualify workflow-requested scope cancellation
-        working-directory: sdk-php
-        run: |
-          set -euo pipefail
-          mkdir -p build/connected
-          DURABLE_WORKFLOW_RUNTIME_URL="$DURABLE_WORKFLOW_SCOPES_URL" connected-php-test scope \
-            | tee build/connected/scope-scenarios.log
-          # Every case must run: three child policies, the update-requested cancellation (sdk-php#704) and three cleanups.
-          /usr/bin/python3 -I -S -B - build/connected/scope-results.xml <<'PY'
-          import sys, xml.etree.ElementTree as ElementTree
-          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
-          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
-          assert counts == {'tests': 7, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
-          PY
-      - name: Retain scope scenario results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: php-connected-native-scope-${{ github.sha }}
-          path: |
-            sdk-php/build/connected/scope-results.xml
-            sdk-php/build/connected/scope-scenarios.log
-          if-no-files-found: ignore
-          retention-days: 90
-      - name: Emit bounded published Native diagnostics
-        if: ${{ failure() && steps.scope-servers.outputs.started == 'true' }}
-        run: |
-          docker logs --tail 100 "$SCOPE_RUNTIME_PREFIX-scopes" 2>&1 || true
-      - name: Remove the published Server for scopes
-        if: ${{ always() && steps.scope-servers.outputs.started == 'true' }}
-        run: docker rm --force --volumes "$SCOPE_RUNTIME_PREFIX-scopes" || true
-
-  native-parity-integration:
-    name: Connected Native 3.77.1 parity
-    needs: connected-changes
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      PARITY_RUNTIME: php-native-parity-${{ github.run_id }}-${{ github.run_attempt }}
-      DURABLE_WORKFLOW_AUTH_TOKEN: test-token
-      PARITY_VERSION: '3.77.1'
-      PARITY_IMAGE: ghcr.io/durable-workflow/server@sha256:a0e0a16f07e90571d69612c1c95263dcded04e0beee32802dc919485889fe418
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
-        with:
-          path: sdk-php
-          persist-credentials: false
-      - name: Select Ubuntu's Python 3.12
-        run: |
-          /usr/bin/python3 -I -S -c 'import sys; assert sys.version_info[:2] == (3, 12)'
-          echo /usr/bin >> "$GITHUB_PATH"
-      - name: Select authenticated dependency trust
-        id: trust
-        uses: durable-workflow/.github/.github/actions/bootstrap-patched-pip@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
-        with:
-          clients: python,composer,curl,git
-      - name: Prepare the pinned connected PHP runtime
-        run: sdk-php/scripts/ci/connected-php-runtime.sh setup
-      - name: Verify Composer trust before requests
-        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
-        with:
-          working-directory: sdk-php
-      - run: composer install --no-interaction --prefer-dist --no-progress
-        working-directory: sdk-php
-      - name: Start the published Native Server
-        id: parity-server
-        run: |
-          set -euo pipefail
-          [[ "$PARITY_RUNTIME" =~ ^php-native-parity-[0-9]+-[0-9]+$ ]]
-          [[ "$PARITY_IMAGE" =~ ^ghcr\.io/durable-workflow/server@sha256:[0-9a-f]{64}$ ]]
-          echo "started=true" >> "$GITHUB_OUTPUT"
-          docker pull --quiet "$PARITY_IMAGE" > /dev/null
-          docker run --detach --init --name "$PARITY_RUNTIME" \
-            --cpus 1 --memory 1g --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges \
-            --publish 127.0.0.1::8080 \
-            --env DB_CONNECTION=sqlite --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN="$DURABLE_WORKFLOW_AUTH_TOKEN" \
-            --env DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=40 --env DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=20 \
-            "$PARITY_IMAGE" > /dev/null
-          port="$(docker port "$PARITY_RUNTIME" 8080/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
-          [[ "$port" =~ ^[0-9]+$ ]]
-          endpoint="http://127.0.0.1:$port"
-          for attempt in {1..60}; do
-            if curl --fail --silent "$endpoint/api/ready" > /dev/null; then break; fi
-            sleep 1
-          done
-          info="$(curl --fail --silent --show-error --header "Authorization: Bearer $DURABLE_WORKFLOW_AUTH_TOKEN" "$endpoint/api/cluster/info")"
-          [[ "$(jq -r .version <<< "$info")" == "$PARITY_VERSION" ]]
-          printf 'DURABLE_WORKFLOW_RUNTIME_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
-          printf 'DURABLE_WORKFLOW_SESSION_CAPABILITIES_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
-          printf 'DURABLE_WORKFLOW_TIMEOUT_CLEANUP_URL=%s\n' "$endpoint" >> "$GITHUB_ENV"
-      - name: Qualify worker-session requirement capabilities
-        working-directory: sdk-php
-        run: |
-          set -euo pipefail
-          mkdir -p build/connected
-          connected-php-test sessions | tee build/connected/session-capability.log
-          # sdk-php#755: every case runs against the published Server.
-          /usr/bin/python3 -I -S -B - build/connected/session-capability-results.xml <<'PY'
-          import sys, xml.etree.ElementTree as ElementTree
-          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
-          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
-          assert counts == {'tests': 3, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
-          PY
-      - name: Qualify timeout cleanup and the history budget
-        working-directory: sdk-php
-        run: |
-          set -euo pipefail
-          mkdir -p build/connected
-          connected-php-test timeout-cleanup | tee build/connected/timeout-cleanup.log
-          # sdk-php#754: the Server runs with low continue-as-new thresholds, and every case runs.
-          /usr/bin/python3 -I -S -B - build/connected/timeout-cleanup-results.xml <<'PY'
-          import sys, xml.etree.ElementTree as ElementTree
-          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
-          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
-          assert counts == {'tests': 4, 'skipped': 0, 'failures': 0, 'errors': 0}, counts
-          PY
-      - name: Qualify activity continuations
-        working-directory: sdk-php
-        run: |
-          set -euo pipefail
-          mkdir -p build/connected
-          connected-php-test continuation | tee build/connected/continuation.log
-          # Seven continuation cases need a specially configured Server and skip here. live-tests.yml runs them.
-          /usr/bin/python3 -I -S -B - build/connected/continuation-results.xml <<'PY'
-          import sys, xml.etree.ElementTree as ElementTree
-          suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
-          counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
-          assert counts == {'tests': 33, 'skipped': 7, 'failures': 0, 'errors': 0}, counts
-          PY
-      - name: Retain parity scenario results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: php-connected-native-parity-${{ github.sha }}
-          path: sdk-php/build/connected/
-          if-no-files-found: ignore
-          retention-days: 90
-      - name: Emit bounded published Native diagnostics
-        if: ${{ failure() && steps.parity-server.outputs.started == 'true' }}
-        run: docker logs --tail 100 "$PARITY_RUNTIME" 2>&1 || true
-      - name: Remove the published Native Server
-        if: ${{ always() && steps.parity-server.outputs.started == 'true' }}
-        run: docker rm --force --volumes "$PARITY_RUNTIME" || true
+  live:
+    needs: live-changes
+    if: ${{ needs.live-changes.outputs.affected == 'true' }}
+    uses: ./.github/workflows/live-tests.yml  # local
 
   target-branch-qualification:
     name: Target branch qualification
@@ -1902,10 +1487,8 @@ jobs:
       - docs
       - package-smoke
       - example-lock-audit
-      - connected-changes
-      - cooperative-integration
-      - native-scope-integration
-      - native-parity-integration
+      - live-changes
+      - live
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -1943,18 +1526,14 @@ jobs:
           test "$DOCS_RESULT" = success
           test "$PACKAGE_RESULT" = success
           test "$EXAMPLE_LOCK_AUDIT_RESULT" = success
-      - name: Require the selection of the connected lanes
+      - name: Require the live tests of a change that they can check
         if: ${{ github.event_name == 'pull_request' }}
         env:
-          CONNECTED_CHANGES_RESULT: ${{ needs.connected-changes.result }}
-        run: test "$CONNECTED_CHANGES_RESULT" = success
-      - name: Require requested connected qualification
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.cooperative_qualification) || needs.connected-changes.outputs.affected == 'true' }}
-        env:
-          CONNECTED_RESULT: ${{ needs.cooperative-integration.result }}
-          SCOPE_RESULT: ${{ needs.native-scope-integration.result }}
-          PARITY_RESULT: ${{ needs.native-parity-integration.result }}
+          CHANGES_RESULT: ${{ needs.live-changes.result }}
+          AFFECTED: ${{ needs.live-changes.outputs.affected }}
+          LIVE_RESULT: ${{ needs.live.result }}
         run: |
-          test "$CONNECTED_RESULT" = success
-          test "$SCOPE_RESULT" = success
-          test "$PARITY_RESULT" = success
+          test "$CHANGES_RESULT" = success
+          if [[ "$AFFECTED" == true ]]; then
+            test "$LIVE_RESULT" = success
+          fi

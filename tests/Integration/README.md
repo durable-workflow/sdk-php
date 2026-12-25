@@ -2,162 +2,26 @@
 
 `scripts/ci/live-tests.sh IMAGE` starts a Server and runs the tests in this directory against it.
 
-## Cooperative cancellation source qualification
+CI runs them in `live-tests.yml`: for each pull request that changes something they can check, after each merge, and
+every night. A skipped test fails the run. When a night's run fails, `live-tests-report.yml` opens an issue, and closes it
+once a night passes. To check the report itself, start it by hand with the `run_id` of a run that failed.
 
-The CI workflow accepts `cooperative_qualification=true`. The `Connected
-cooperative cancellation` job starts the published Native image
-`ghcr.io/durable-workflow/server@sha256:fed9099a…` (3.58.0) alone on loopback with
-SQLite, checks its reported version, protocol 1.20, `cooperative_cancellation`
-and `activity_cancellation_acknowledgement`, and runs `CooperativeCancellationTest`
-plus the persisted memo restart case with
-`DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION=1`. The mixed-language case may
-skip when no Python and Rust candidates are given. The prepared-local cases
-(run and scope composition, prepared stop receipts, prepared cleanup after a
-SIGKILL, prepared groups and the mixed cascade) skip when the Server's cluster
-info does not advertise `prepared_local_activities` (or
-`prepared_local_activity_groups` for the group case). The job allows those
-skips only when the cluster info it captured at startup lacks that capability.
-Native does not serve prepared local activities yet (durable-workflow/server#1824).
-Any other skip, and any failure, fails the job. It retains the JUnit
-results and raw scenario histories for 90 days and removes the container. The
-ordinary worker default is protocol 1.20.
+# Cancellation
 
-This job used to build a historical Laravel Server commit from source.
-Every such commit pins Workflow 2.15.x, which Composer refuses for security
-advisories, so the job moved to published Native (#710). On Native 3.58.0 most
-cooperative cleanup scenarios fail: Native refuses local activity commands in
-cooperative cleanup (`cancellation_cleanup_command_not_available`,
-durable-workflow/server#1821).
+| Test | What it checks |
+| --- | --- |
+| `CooperativeCancellationTest` | A run or a scope is cancelled while it waits for a timer, a local or a remote activity, a group or a child. The callback's process stops, the cleanup runs once and before the original deadline, and a new worker goes on with it when the first one is killed. |
+| `StartedChildCancellationTest` | The parent is cancelled after it started a child without waiting for it, in a scope and outside. |
+| `CleanupOutcomeTest` | What a run says about its cleanup, after a cancellation and after its time limit (durable-workflow/.github#985). |
+| `NativeCancellationScopeTest` | A workflow or an update cancels a scope, with each cancellation policy of a child. The parent goes on. |
+| `NativeCancellationScopeWaitTest` | A scope is cancelled while it waits for a condition or a selected step (sdk-php#729). |
+| `NativeScopedAbandonTest` | A scope is cancelled while an activity with the policy `abandon` runs (sdk-php#741). |
+| `NativeSelectionPairTest` | A selection between a child, a group, a condition and a timer (sdk-php#741). |
 
-The same dispatch also runs `Connected Native scope cancellation` (#705). It starts the
-published Server alone on loopback with SQLite and runs `NativeCancellationScopeTest` through
-the same pinned PHP runner with `DURABLE_WORKFLOW_SCOPES_URL`. The workflow authors the real
-`request_scope_cancellation` command for each child policy (`try_cancel`,
-`wait_cancellation_completed`, `abandon`), and the scope's timer, activity and
-child stop before delivery while the parent continues. All four cases must run: a skip
-fails the job. The JUnit results and the scenario log are retained. The earlier testing-only `native-scope-request.php`
-stand-in, which admitted a request through the Laravel overlay before Server
-had a per-scope request command, is gone, along with the boundary cases that
-depended on it.
-
-`NativeCancellationScopeWaitTest` (sdk-php#729) runs against
-`ghcr.io/durable-workflow/server@sha256:c2d9183b…` (3.63.2, whose
-`cancellation_scopes` lists `condition_wait` and `selection_handle`) with
-`DURABLE_WORKFLOW_SCOPE_WAITS_URL`. The live tests run it on the current Server.
-On 3.63.2 a scoped untimed wait and a timed wait are cancelled by an update, the timed wait's timeout timer with it,
-and a later signal reaches the next wait. A wait satisfied before the
-cancellation keeps its result. A signal received while the cancelling update's
-task is open stays off the cancelled wait. A scope delivers at a selection
-handle, and a wait fenced at another boundary raises the cancellation when its
-handle is awaited. A case skips without its URL. Set
-`DURABLE_WORKFLOW_SCOPE_WAIT_EXPORTS` to a directory to keep each run's history
-export; the `native-cancellation-scope-wait-*` replay fixtures were cut from
-those exports.
-
-`NativeSelectionPairTest` and `NativeScopedAbandonTest` (sdk-php#741) run
-against `ghcr.io/durable-workflow/server@sha256:84fb7f55…` (3.67.0, whose
-`selection_member_pairs` lists child/timer, group/timer and timer/condition,
-and whose `cancellation_scopes` lists `abandon` among the activity policies)
-with `DURABLE_WORKFLOW_SELECTION_PAIRS_URL` and
-`DURABLE_WORKFLOW_SCOPED_ABANDON_URL`. The live tests run them on the current
-Server, and a case skips without its URL. The scoped abandon cases release the
-activity through a file named after the task queue, and for `before` the
-workflow worker holds its `deliver` request (`prepare` for `before-try-cancel`)
-until the activity's outcome is in history, so each outcome lands where the
-case says. Set `DURABLE_WORKFLOW_SELECTION_PAIR_EXPORTS` or
-`DURABLE_WORKFLOW_SCOPED_ABANDON_EXPORTS` to a directory to keep each run's
-history export and the workflow worker's claims. The `native-selection-pair-*`
-and `native-cancellation-scope-abandon-activity-*` replay fixtures were cut
-from them, each replaying the history and the task fields of one recorded
-claim. The five pairs that replay on earlier releases too are in
-`tests/fixtures/selection-pairs`, outside the corpus that must prove a replay
-change; `SelectionPairReplayTest` replays them.
-
-The run/scope composition cases use the normal run cancellation API with the
-explicit scalar scope Worker opt-in. They interrupt either a timer or a running
-prepared local callback, requiring physical callback exit and its original scoped
-stop receipt before delivery. They execute inherited scoped cleanup and
-root cleanup within one original 30-second deadline, without application
-heartbeats. The interruption case kills the owning Worker during scoped cleanup,
-checks physical callback exit, and requires a replacement to replay the same
-scope delivery and resume cleanup. Duplicate cancellation preserves its original
-identity and deadline. These are connected source checks for the selected scalar
-composition, with the scope Worker default still disabled.
-
-The connected cases cover waiting timers, cold worker replacement, duplicate
-request identity/deadline, a discarded successful delivery reply, shielded local
-cleanup, local user heartbeats and cancellation during a blocked callback.
-The payload case enables local storage in a unique namespace on a task-owned
-shared volume. A cooperative worker hydrates and completes a value above the
-ordinary 2 MiB request limit, and the proof checks the runtime's stored result
-reference, byte count, digest and decoded value. Teardown removes the volume.
-The local cases use a 60-second callback, request cancellation while it is active
-and require canonical cleanup in less than ten seconds. They verify that both
-callback and relay processes stop and that no late return marker appears.
-
-The prepared group cases require explicit
-`prepared_local_activity_groups` discovery. They admit two local members before
-either callback starts, cancel both blocked callbacks without application
-heartbeats and run a two-member shielded cleanup group. The cold case sends
-SIGKILL to the owning worker during cleanup and verifies every callback and
-relay stops. A replacement must retain the original canonical delivery, recover
-both unresolved attempts and finish as Cancelled before the original 30-second
-deadline. Raw histories include the request, attempts, joined stops and recovery
-events. This source qualification does not replace the published mixed-language
-cancellation cascade gate.
-
-The optional `python_commit` and `rust_commit` inputs must both be exact public
-Source SHAs. They build an actual Python child
-worker and Rust activity consumer alongside the PHP worker. The mixed case
-starts the child and a prepared PHP local activity together, waits for both
-callbacks to enter, then requests cancellation with a 30-second budget. It
-checks root lineage, genuine child cooperation, callback stops without app
-heartbeats, stop receipts and stale Rust publication. It sends SIGKILL to the
-PHP worker during shielded cleanup and starts a fresh worker, which must retain
-the committed group boundary and finish both runs as Cancelled before the
-original deadline. Duplicate cancellation cannot change that identity or budget.
-The case also checks Server's shared cascade during cleanup and after recovery,
-from both selected runs. The view must retain the original budget, both stop
-receipts, the same delivery boundary, and the original-to-replacement cleanup
-grant with its recorded unknown callback state.
-It also records `remaining()` inside both the original and replacement PHP
-workflow Fibers. Delivery must yield the identical value after replacement.
-After prepared cleanup completes, the value must match that committed outcome's
-timestamp and the original deadline, with positive remaining time. The retained
-observations separate deterministic workflow time from runtime authority time.
-
-The Rust consumer's published dependency is replaced by the exact Source
-checkout in this qualification. Provenance retains each selected source commit, the actual
-consumer lockfile, Python package versions, histories and worker observations.
-Source results support the model's development. The final published-artifact
-cascade and the Waterline inspection view remain separate required gates.
-
-Explicit cooperative workers require Unix CLI, `pcntl`, `posix` and a transport
-that supports bounded requests, downloads and uploads. The default transport
-requires Guzzle with cURL for this opt-in mode. A worker control request shares
-one five-second monotonic budget across discovery, payload uploads, the API
-reply and downloads. Polls allow their requested wait plus five seconds, then
-give task hydration one five-second budget shared by all references. Complete
-transfers use finite temporary sinks, so a trickling body cannot restart a
-per-read timeout or grow without a byte bound. The owning
-worker alone renews the real task lease, observes its original request and
-deadline, records user heartbeats and permits result encoding. Activity callbacks
-run in a child process. Open handler-owned database or network connections in
-that process. Changes to captured memory do not update the owning worker.
-Parent connections and inherited shutdown hooks must not be used for callback
-cleanup. Normal workers keep their existing execution model.
-
-Stopping a callback does not roll back an external effect. Activities remain
-subject to at-least-once execution and must make retries safe. Remote activity
-lifetime is observed through the candidate1.20 activity status endpoint, with
-no automatic user progress or activity lease renewal. The existing five-minute
-lease requires authored heartbeats for longer attempts. Failed observations
-abandon the attempt without writing an application failure. Connected remote
-cases use separate workflow and activity workers, so workflow capacity remains
-available to record canonical cancellation while a callback blocks. They cover
-user/no-user heartbeats, cold workflow replacement, SIGTERM/SIGKILL and late
-publication fencing. Active remote-attempt reclaim and exact published-tuple
-qualification remain required before release.
+Set `DURABLE_WORKFLOW_SCOPE_WAIT_EXPORTS`, `DURABLE_WORKFLOW_SELECTION_PAIR_EXPORTS` or
+`DURABLE_WORKFLOW_SCOPED_ABANDON_EXPORTS` to a directory to keep each run's history export, and for the last two also the
+workflow worker's claims. The replay fixtures `native-cancellation-scope-wait-*`, `native-selection-pair-*` and
+`native-cancellation-scope-abandon-activity-*` were cut from them.
 
 ## Installed control-request deadline acceptance
 
@@ -326,8 +190,7 @@ unclaimed while only a worker without capabilities and a worker with one of
 them poll, then runs on a worker that lists both and one more. A worker missing
 a requirement is refused the session with `session_requirements_not_met`, a
 worker at `maxConcurrentWorkerSessions` with `worker_session_limit_exceeded`,
-and `listWorkers()` reports the registered capabilities and limit. The
-dispatch-only `Connected Native 3.70.1 parity` CI job runs the same cases.
+and `listWorkers()` reports the registered capabilities and limit.
 
 # Timeout cleanup and the history budget
 
@@ -362,7 +225,6 @@ The test covers these cases:
 Set `DURABLE_WORKFLOW_TIMEOUT_CLEANUP_EXPORTS` to a directory to keep each run's
 history export and the workflow worker's claims. The `native-history-budget-*`
 and `native-child-timeout-cleanup-durations` replay fixtures were cut from them.
-The dispatch-only `Connected Native 3.70.1 parity` CI job runs the same cases.
 
 # Payload protection
 
