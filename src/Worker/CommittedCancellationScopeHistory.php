@@ -270,6 +270,16 @@ final class CommittedCancellationScopeHistory
         $this->pendingRequests = array_diff_key($requests, $coveredRequests);
     }
 
+    public function hasPendingRequests(): bool
+    {
+        return $this->pendingRequests !== [];
+    }
+
+    public function isPending(string $scopeId): bool
+    {
+        return isset($this->pendingRequests[$scopeId]);
+    }
+
     /** Select an accepted original ancestor without crossing a shield or borrowing another root.
      * An ancestor above $outermost isn't considered.
      * @return array{context: ScopedCancellationContext, time: DateTimeImmutable, index: int}|null

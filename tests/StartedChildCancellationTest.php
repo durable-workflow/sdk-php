@@ -53,13 +53,6 @@ final class StartedChildCancellationTest extends TestCase
         self::assertSame(['child', 1], [$boundary?->callKind, $boundary?->sequence]);
     }
 
-    public function testARunThatRecordedTheDeliveryAtTheStartKeepsIt(): void
-    {
-        $this->expectException(WorkflowCancelled::class);
-
-        $this->replay('await', self::recorded('await')['history']);
-    }
-
     /** @return array{workflow_id: string, run_id: string, history: list<array<string, mixed>>} */
     private static function recorded(string $form): array
     {

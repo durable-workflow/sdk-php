@@ -10,11 +10,13 @@ namespace DurableWorkflow\Worker;
  * Activities, timers and child workflows started while the scope's body runs
  * belong to it, including deferred operations awaited after the body returns.
  * cancel() records a request for the scope's cancellation when the workflow
- * task completes. The workflow keeps running. On a later task, at the next
- * await inside the scope, the Server fences the scope's activities and timers
- * and asks its children to cancel under their cancellation_policy. That await
- * then throws {@see \DurableWorkflow\Exception\WorkflowCancelled}, which the
- * workflow can catch to continue.
+ * task completes. The workflow keeps running. On a later task, the Server
+ * fences the scope's open activities and timers and asks its children to
+ * cancel under their cancellation_policy. If the workflow waits inside the
+ * scope then, that await throws {@see \DurableWorkflow\Exception\WorkflowCancelled},
+ * which the workflow can catch to continue. If the scope's body is over, the
+ * workflow goes on without an exception. A child with the policy
+ * wait_cancellation_completed holds it until the child has ended.
  */
 final class CancellationScope
 {

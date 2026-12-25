@@ -445,6 +445,23 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.child-of-an-ended-scope') {
+            // sdk-php#920: the delivery stops the child, and the workflow gets no exception.
+            $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context): string {
+                $context->cancellationScope(static function (CancellationScope $scope) use ($context): void {
+                    $context->startChildWorkflow('kid', [], ['cancellation_policy' => 'try_cancel']);
+                    $context->sleep(1);
+                    $scope->cancel('stop');
+                });
+                $context->sleep(6);
+
+                return 'end';
+            }, $history, [], $workflow['task']);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.children-without-a-policy') {
             // .github#1002: the open children keep the abandon that was recorded, and the next one is cancelled with the workflow.
             $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): string {
