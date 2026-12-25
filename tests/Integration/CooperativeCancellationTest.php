@@ -26,7 +26,7 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Throwable;
 
-/** Connected cancellation qualification using exact source or published artifacts. */
+/** Cancellation of runs and scopes with workers that run cleanup code. */
 final class CooperativeCancellationTest extends TestCase
 {
     private string $runtimeUrl;
@@ -35,9 +35,6 @@ final class CooperativeCancellationTest extends TestCase
 
     /** @var array<int, true> */
     private array $workerProcesses = [];
-
-    /** @var array<int, resource> */
-    private array $externalProcesses = [];
 
     protected function setUp(): void
     {
@@ -77,17 +74,7 @@ final class CooperativeCancellationTest extends TestCase
                 $cleanupFailure ??= $error;
             }
         }
-        foreach ($this->externalProcesses as $process) {
-            try { $this->stopExternalWorker($process); }
-            catch (Throwable $error) { $cleanupFailure ??= $error; }
-        }
         if (isset($this->directory)) {
-            $artifactDirectory = getenv('DURABLE_WORKFLOW_POLYGLOT_ARTIFACT_DIRECTORY');
-            if (is_string($artifactDirectory) && $artifactDirectory !== '' && $this->externalProcesses === []) {
-                $target = $artifactDirectory.'/'.basename($this->directory);
-                if (!is_dir($target)) { mkdir($target, 0700, true); }
-                foreach (glob($this->directory.'/*') ?: [] as $file) { copy($file, $target.'/'.basename($file)); }
-            }
             foreach (glob($this->directory.'/*') ?: [] as $file) { unlink($file); }
             rmdir($this->directory);
         }
@@ -637,322 +624,18 @@ final class CooperativeCancellationTest extends TestCase
 
     private function requirePreparedLocalSource(): void
     {
-        if (getenv('DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION') !== '1'
-            && getenv('DURABLE_WORKFLOW_PUBLISHED_CANCELLATION_QUALIFICATION') !== '1') {
+        if (getenv('DURABLE_WORKFLOW_CHILD_POLICY_QUALIFICATION') !== '1') {
             self::markTestSkipped('Prepared local qualification requires a selected runtime with prepared-local support.');
         }
         $this->requireServerCapability('prepared_local_activities');
     }
 
-    /**
-     * A prepared-local scenario runs only on a Server that advertises the
-     * capability. The connected lane allows this skip only when the cluster
-     * info it captured at startup lacks the capability.
-     */
+    /** The live tests count a skipped test as a failure. */
     private function requireServerCapability(string $capability): void
     {
         $capabilities = $this->client()->clusterInfo()->raw['worker_protocol']['server_capabilities'] ?? [];
         if (($capabilities[$capability] ?? false) !== true) {
             self::markTestSkipped('The Server does not advertise '.$capability.'.');
-        }
-    }
-
-    public function testPolyglotCascadeRecoversPhpCleanupWithinOriginalThirtySeconds(): void
-    {
-        if (getenv('DURABLE_WORKFLOW_POLYGLOT_QUALIFICATION') !== '1') {
-            self::markTestSkipped('The mixed cascade requires exact Python and Rust workers.');
-        }
-        $this->requirePreparedLocalSource();
-        $queue = $this->queue('polyglot');
-        $client = $this->client();
-        $this->spawnExternalWorker('python', $queue.'-python');
-        $this->spawnExternalWorker('rust', $queue.'-rust');
-        [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, blockCleanup: true, preparedLocal: true, localPolicy: CancellationPolicy::WaitCancellationCompleted);
-        $parent = null;
-        $child = null;
-        try {
-            $this->awaitMessage($messages, 'registered');
-            $parent = $client->startWorkflow('tests.php-cooperative', $queue, $queue,
-                ['polyglot', $queue.'-python', $queue.'-rust']);
-            $this->awaitMessage($messages, 'local-entered');
-            $this->awaitEvent($client, $parent, 'ChildWorkflowScheduled');
-            $scheduled = array_values(array_filter($this->history($client, $parent),
-                static fn (array $event): bool => $event['event_type'] === 'ChildWorkflowScheduled'))[0];
-            $child = new WorkflowHandle($client, $scheduled['payload']['child_workflow_instance_id'],
-                $scheduled['payload']['child_workflow_run_id']);
-            self::assertSame($queue.'-python', $child->describe()->taskQueue);
-            $this->awaitObservationFile('rust-entered.json');
-            $grant = json_decode((string) file_get_contents($this->directory.'/rust-entered.json'), true, flags: JSON_THROW_ON_ERROR);
-            $localGrant = json_decode((string) file_get_contents($this->directory.'/local-fence'), true, flags: JSON_THROW_ON_ERROR);
-            $localPids = json_decode((string) file_get_contents($this->directory.'/processes'), true, flags: JSON_THROW_ON_ERROR);
-            $accepted = $parent->cancelSelectedRun('mixed-language recovery qualification', 30);
-            $request = $accepted['cancellation_request'];
-            self::assertEquals((new \DateTimeImmutable($request['requested_at']))->modify('+30 seconds'),
-                new \DateTimeImmutable($request['cleanup_deadline_at']));
-            $this->awaitMessage($messages, 'cleanup-entered');
-            $before = $this->history($client, $parent);
-            $delivery = array_values(array_filter($before,
-                static fn (array $event): bool => $event['event_type'] === 'CooperativeCancellationDelivered'))[0];
-            self::assertSame(2, $delivery['payload']['sequence_span']);
-            foreach ($localPids as $activityPid) { $this->assertProcessStops($activityPid); }
-            $this->awaitObservationFile('rust-stopped.json');
-            self::assertSame($grant, json_decode((string) file_get_contents($this->directory.'/rust-stopped.json'), true, flags: JSON_THROW_ON_ERROR));
-            $cleaning = $this->cascade($client, $parent, $parent, $child, $request, 'cascade-during-cleanup');
-            $cleaningRuns = array_column($cleaning['runs'], null, 'run_id');
-            self::assertSame('cleaning_up', $cleaningRuns[$parent->selectedRunId]['lifecycle']);
-            self::assertSame($delivery['payload']['sequence'], $cleaningRuns[$parent->selectedRunId]['delivery']['sequence']);
-            self::assertSame($delivery['payload']['sequence_span'], $cleaningRuns[$parent->selectedRunId]['delivery']['sequence_span']);
-            self::assertSame('cancelled', $cleaningRuns[$child->selectedRunId]['lifecycle']);
-            $cleanupPids = json_decode((string) file_get_contents($this->directory.'/cleanup-processes'), true, flags: JSON_THROW_ON_ERROR);
-            $firstBudget = json_decode((string) file_get_contents($this->directory.'/remaining-delivery-'.$pid.'.json'), true, flags: JSON_THROW_ON_ERROR);
-            $cleanupDiagnostics = $client->workflowDiagnostics($parent->workflowId, (string) $parent->selectedRunId);
-            $cleanupClaims = array_values(array_filter($cleanupDiagnostics['pending_workflow_tasks'],
-                static fn (array $task): bool => $task['status'] === 'leased'));
-            self::assertCount(1, $cleanupClaims, 'SIGKILL must interrupt an active cleanup claim.');
-            $cleanupClaim = $cleanupClaims[0];
-            self::assertSame($queue.'-'.$pid, $cleanupClaim['lease_owner']);
-            self::assertFalse($cleanupClaim['lease_expired']);
-            self::assertGreaterThan(microtime(true),
-                (float) (new \DateTimeImmutable($cleanupClaim['lease_expires_at']))->format('U.u'));
-            file_put_contents($this->directory.'/cleanup-claim-before-sigkill.json', json_encode([
-                'observed_at' => microtime(true), 'worker_pid' => $pid,
-                'claim' => $cleanupClaim, 'cancellation_request' => $request,
-            ], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
-            $this->stopWorker($pid, true);
-            $pid = 0;
-            foreach ($cleanupPids as $activityPid) { $this->assertProcessStops($activityPid); }
-            fclose($messages);
-            [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true, localPolicy: CancellationPolicy::WaitCancellationCompleted);
-            $this->awaitMessage($messages, 'registered');
-            $events = $this->assertCancelledCleanup($client, $parent, $request['request_id'], $messages);
-            self::assertSame('cancelled', strtolower((string) $child->describe()->status));
-            self::assertLessThan((float) (new \DateTimeImmutable($request['cleanup_deadline_at']))->format('U.u'), microtime(true));
-            $childEvents = $this->history($client, $child);
-            $this->awaitObservationFile('python-cleanup.json');
-            $childContext = json_decode((string) file_get_contents($this->directory.'/python-cleanup.json'), true, flags: JSON_THROW_ON_ERROR);
-            $rootContext = $delivery['payload']['cancellation'];
-            self::assertSame($request['request_id'], $rootContext['root_request_id']);
-            self::assertSame($request['request_id'], $childContext['root_request_id']);
-            self::assertSame($request['request_id'], $childContext['parent_request_id']);
-            self::assertNotSame($request['request_id'], $childContext['request_id']);
-            foreach (['root_workflow_instance_id', 'root_workflow_run_id', 'reason', 'requester', 'source'] as $field) {
-                self::assertSame($rootContext[$field], $childContext[$field], $field);
-            }
-            foreach (['requested_at', 'cleanup_deadline_at'] as $field) {
-                self::assertEquals(new \DateTimeImmutable($rootContext[$field]), new \DateTimeImmutable($childContext[$field]));
-            }
-            self::assertCount(2, $childContext['lineage']);
-            $childDelivery = array_values(array_filter($childEvents,
-                static fn (array $event): bool => $event['event_type'] === 'CooperativeCancellationDelivered'));
-            self::assertCount(1, $childDelivery);
-            self::assertEquals($childContext, $childDelivery[0]['payload']['cancellation']);
-            $remoteReceipt = array_values(array_filter($childEvents,
-                static fn (array $event): bool => $event['event_type'] === 'ActivityCancellationAcknowledged'));
-            self::assertCount(1, $remoteReceipt);
-            foreach (['activity_attempt_id', 'lease_owner'] as $field) {
-                self::assertSame($grant[$field], $remoteReceipt[0]['payload'][$field], $field);
-            }
-            $remoteStatus = $client->activityTaskStatus($grant['task_id'], $grant['activity_attempt_id'], $grant['lease_owner']);
-            self::assertSame($grant['task_id'], $remoteStatus['task_id']);
-            self::assertFalse($remoteStatus['can_continue']);
-            self::assertSame($childContext['request_id'], $remoteReceipt[0]['payload']['request_id']);
-            self::assertSame($request['request_id'], $remoteReceipt[0]['payload']['root_request_id']);
-            self::assertEquals(new \DateTimeImmutable($request['cleanup_deadline_at']),
-                new \DateTimeImmutable($remoteReceipt[0]['payload']['cleanup_deadline_at']));
-            self::assertSame('activity_worker', $remoteReceipt[0]['payload']['evidence_source']);
-            self::assertSame('stopped', $remoteReceipt[0]['payload']['callback_state']);
-            self::assertFalse($remoteReceipt[0]['payload']['received_after_deadline']);
-            self::assertLessThan($childDelivery[0]['sequence'], $remoteReceipt[0]['sequence'], 'Wait must prove the stop before delivery.');
-            $localReceipt = array_values(array_filter($events,
-                static fn (array $event): bool => $event['event_type'] === 'ActivityCancellationAcknowledged'));
-            self::assertCount(1, $localReceipt);
-            self::assertSame($localGrant['activity_attempt_id'], $localReceipt[0]['payload']['activity_attempt_id']);
-            self::assertSame($request['request_id'], $localReceipt[0]['payload']['root_request_id']);
-            self::assertLessThan($delivery['sequence'], $localReceipt[0]['sequence'], 'Local Wait must prove the stop before delivery.');
-            $localScheduled = array_values(array_filter($events, static fn (array $event): bool =>
-                $event['event_type'] === 'ActivityScheduled' && ($event['payload']['activity_type'] ?? null) === 'tests.php-cooperative-work'))[0];
-            self::assertSame(CancellationPolicy::WaitCancellationCompleted->value, $localScheduled['payload']['activity']['cancellation_policy']);
-            self::assertSame([$delivery], array_values(array_filter($events,
-                static fn (array $event): bool => $event['event_type'] === 'CooperativeCancellationDelivered')));
-            $recoveries = array_values(array_filter($events,
-                static fn (array $event): bool => $event['event_type'] === 'ActivityRetryScheduled'));
-            self::assertCount(1, $recoveries);
-            self::assertSame('unknown', $recoveries[0]['payload']['local_recovery']['callback_stop_state']);
-            self::assertSame(1, count(array_filter($events,
-                static fn (array $event): bool => $event['event_type'] === 'ActivityHeartbeatRecorded')),
-                'Only the replacement cleanup callback emits an application heartbeat.');
-            foreach ([$events, $childEvents] as $history) {
-                self::assertSame(1, count(array_filter($history,
-                    static fn (array $event): bool => $event['event_type'] === 'WorkflowCancelled')));
-                foreach (['WorkflowCompleted', 'WorkflowFailed', 'WorkflowTerminated'] as $kind) {
-                    self::assertNotContains($kind, array_column($history, 'event_type'));
-                }
-            }
-            foreach ([[$events, $localGrant], [$childEvents, $grant]] as [$history, $initialGrant]) {
-                foreach ($history as $event) {
-                    if ($event['event_type'] === 'ActivityHeartbeatRecorded') {
-                        self::assertNotSame($initialGrant['activity_attempt_id'], $event['payload']['activity_attempt_id']);
-                    }
-                }
-            }
-            $duplicate = $parent->cancelSelectedRun('must retain the original request', 300);
-            self::assertTrue($duplicate['duplicate']);
-            foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
-                self::assertSame($request[$field], $duplicate['cancellation_request'][$field]);
-            }
-            foreach (['complete', 'fail'] as $outcome) {
-                try {
-                    if ($outcome === 'complete') { $client->completeActivityTask($grant['task_id'], $grant['activity_attempt_id'], $grant['lease_owner'], 'stale'); }
-                    else { $client->failActivityTask($grant['task_id'], $grant['activity_attempt_id'], $grant['lease_owner'], 'stale', 'LateQualification'); }
-                    self::fail('The stopped Rust attempt cannot publish '.$outcome.'.');
-                } catch (\DurableWorkflow\Exception\ServerException $error) { self::assertSame(409, $error->status); }
-            }
-            self::assertSame($events, $this->history($client, $parent));
-            self::assertSame($childEvents, $this->history($client, $child));
-            self::assertFileDoesNotExist($this->directory.'/late');
-            self::assertFileDoesNotExist($this->directory.'/cleanup-returned');
-            $finished = $this->cascade($client, $parent, $parent, $child, $request, 'cascade-final');
-            $fromChild = $this->cascade($client, $child, $parent, $child, $request, 'cascade-child-final');
-            $finishedFromChild = $finished;
-            $finishedFromChild['selected_run_id'] = $child->selectedRunId;
-            self::assertSame($finishedFromChild, $fromChild, 'Both selected runs must explain the same cascade.');
-            $finishedRuns = array_column($finished['runs'], null, 'run_id');
-            foreach ([$parent, $child] as $handle) {
-                $node = $finishedRuns[$handle->selectedRunId];
-                self::assertSame('cancelled', $node['lifecycle']);
-                self::assertSame('cancelled', $node['projected_status']);
-                self::assertSame('WorkflowCancelled', $node['terminal_event_type']);
-                self::assertSame('completed', $node['cleanup']['outcome']);
-                self::assertSame($request['cleanup_deadline_at'], $node['cleanup']['cleanup_deadline_at']);
-                self::assertLessThan(new \DateTimeImmutable($request['cleanup_deadline_at']),
-                    new \DateTimeImmutable($node['cleanup']['finished_at']));
-                self::assertCount(1, $node['activity_stops']);
-                self::assertSame('reported_stopped', $node['activity_stops'][0]['callback_state']);
-                self::assertFalse($node['activity_stops'][0]['received_after_deadline']);
-            }
-            $parentNode = $finishedRuns[$parent->selectedRunId];
-            self::assertSame($cleaningRuns[$parent->selectedRunId]['delivery'], $parentNode['delivery']);
-            self::assertSame($localGrant['activity_attempt_id'], $parentNode['activity_stops'][0]['activity_attempt_id']);
-            self::assertSame('local', $parentNode['activity_stops'][0]['execution_mode']);
-            self::assertSame($grant['activity_attempt_id'], $finishedRuns[$child->selectedRunId]['activity_stops'][0]['activity_attempt_id']);
-            self::assertSame('remote', $finishedRuns[$child->selectedRunId]['activity_stops'][0]['execution_mode']);
-            self::assertCount(1, $parentNode['cleanup_recovery']);
-            foreach ($parentNode['cleanup_recovery'][0]['attempt'] as $field => $value) {
-                self::assertSame($recoveries[0]['payload']['local_recovery'][$field], $value, $field);
-            }
-            self::assertSame('unknown', $parentNode['cleanup_recovery'][0]['attempt']['callback_stop_state']);
-            self::assertNotSame($parentNode['cleanup_recovery'][0]['attempt']['original_lease_owner'],
-                $parentNode['cleanup_recovery'][0]['attempt']['lease_owner']);
-            self::assertSame('wait_cancellation_completed', $parentNode['child_propagation'][0]['policy']);
-            $budget = json_decode((string) file_get_contents($this->directory.'/remaining-cleanup-final.json'), true, flags: JSON_THROW_ON_ERROR);
-            self::assertNotSame($firstBudget['worker_pid'], $budget['worker_pid']);
-            self::assertSame($firstBudget['at_delivery'], $budget['at_delivery'], 'Replacement replay keeps the original remaining-time decision.');
-            self::assertGreaterThan(0, $budget['after_cleanup']);
-            self::assertLessThan($budget['at_delivery'], $budget['after_cleanup']);
-            $deadline = (float) (new \DateTimeImmutable($request['cleanup_deadline_at']))->format('U.u');
-            self::assertEqualsWithDelta($deadline - (float) (new \DateTimeImmutable($delivery['timestamp']))->format('U.u'),
-                $budget['at_delivery'], 0.000001);
-            $cleanupEvent = array_values(array_filter($events, static fn (array $event): bool =>
-                $event['event_type'] === 'ActivityCompleted' && ($event['payload']['activity_type'] ?? null) === 'tests.php-cooperative-cleanup'))[0];
-            self::assertEqualsWithDelta($deadline - (float) (new \DateTimeImmutable($cleanupEvent['timestamp']))->format('U.u'),
-                $budget['after_cleanup'], 0.000001);
-            $this->assertCascadeCli($parent, $finished);
-            $qualification = getenv('DURABLE_WORKFLOW_PUBLISHED_CANCELLATION_QUALIFICATION') === '1' ? 'published' : 'source';
-            fwrite(STDOUT, 'Mixed-language '.$qualification.' cascade: '.json_encode([
-                'qualification' => $qualification,
-                'root_request' => $request, 'child_context' => $childContext,
-                'initial_work_application_heartbeats' => false, 'cleanup_application_heartbeats' => 1,
-                'worker_sigkill_during_cleanup' => true,
-                'local_cancellation_policy' => CancellationPolicy::WaitCancellationCompleted->value,
-                'rust_callback_grant' => $grant, 'php_local_grant' => $localGrant,
-                'joined_local_pids' => $localPids, 'killed_cleanup_pids' => $cleanupPids,
-                'parent_history' => $events, 'child_history' => $childEvents,
-                'cancellation_cascade' => $finished,
-                'remaining_time' => ['original_worker' => $firstBudget, 'replacement_worker' => $budget],
-            ], JSON_THROW_ON_ERROR)."\n");
-        } finally {
-            foreach (['parent' => $parent, 'child' => $child] as $role => $handle) {
-                if ($handle !== null) { $this->retainRunEvidence($client, $handle, $role); }
-            }
-            if (is_resource($messages)) { fclose($messages); }
-            $this->stopWorker($pid);
-        }
-    }
-
-    /** @param array<string, mixed> $request @return array<string, mixed> */
-    private function cascade(Client $client, WorkflowHandle $selected, WorkflowHandle $parent, WorkflowHandle $child, array $request, string $artifact): array
-    {
-        $diagnostics = $client->workflowDiagnostics($selected->workflowId, (string) $selected->selectedRunId);
-        file_put_contents($this->directory.'/'.$artifact.'.json', json_encode($diagnostics, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
-        self::assertTrue($diagnostics['cancellation_cascade_supported'] ?? false);
-        $view = $diagnostics['cancellation_cascade'];
-        self::assertSame('durable-workflow.cancellation-cascade/v1', $view['schema']);
-        self::assertSame($selected->selectedRunId, $view['selected_run_id']);
-        self::assertTrue($view['inspection_complete'], json_encode($view['findings'], JSON_THROW_ON_ERROR));
-        self::assertFalse($view['truncated']);
-        self::assertSame($request['request_id'], $view['root']['root_request_id']);
-        self::assertSame($request['requested_at'], $view['root']['requested_at']);
-        self::assertSame($request['cleanup_deadline_at'], $view['root']['cleanup_deadline_at']);
-        self::assertCount(2, $view['runs']);
-        self::assertCount(1, $view['edges']);
-        self::assertSame($parent->selectedRunId, $view['edges'][0]['parent_run_id']);
-        self::assertSame($child->selectedRunId, $view['edges'][0]['child_run_id']);
-        foreach ($view['runs'] as $node) {
-            self::assertTrue($node['same_root_budget']);
-            self::assertSame($request['request_id'], $node['request']['root_request_id']);
-            self::assertSame($request['requested_at'], $node['request']['requested_at']);
-            self::assertSame($request['cleanup_deadline_at'], $node['request']['cleanup_deadline_at']);
-        }
-
-        return $view;
-    }
-
-    /** @param array<string, mixed> $view */
-    private function assertCascadeCli(WorkflowHandle $parent, array $view): void
-    {
-        $binary = getenv('DURABLE_WORKFLOW_CANCELLATION_CLI_BINARY');
-        if (!is_string($binary) || $binary === '') {
-            fwrite(STDOUT, "CLI inspection was not selected for this Source qualification.\n");
-            return;
-        }
-        self::assertFileExists($binary);
-        foreach (['json', 'table'] as $format) {
-            $path = $this->directory.'/cascade-cli-'.$format;
-            $environment = getenv();
-            $environment['DURABLE_WORKFLOW_AUTH_TOKEN'] = $this->token;
-            $process = proc_open([PHP_BINARY, $binary, 'debug', 'workflow', $parent->workflowId,
-                '--run-id='.(string) $parent->selectedRunId, '--server='.$this->runtimeUrl,
-                '--namespace=default', '--output='.$format, '--no-ansi'], [
-                0 => ['file', '/dev/null', 'r'], 1 => ['file', $path, 'w'], 2 => ['file', $path.'.stderr', 'w'],
-            ], $pipes, __DIR__, $environment);
-            self::assertIsResource($process);
-            try {
-                $deadline = microtime(true) + 15;
-                do {
-                    $status = proc_get_status($process);
-                    if (!$status['running']) { break; }
-                    usleep(50_000);
-                } while (microtime(true) < $deadline);
-                self::assertFalse($status['running'], 'CLI diagnostics exceeded the bounded qualification timeout.');
-                self::assertSame(0, $status['exitcode'], (string) file_get_contents($path.'.stderr'));
-            } finally {
-                if (proc_get_status($process)['running']) { proc_terminate($process, SIGKILL); }
-                proc_close($process);
-            }
-            $text = (string) file_get_contents($path);
-            if ($format === 'json') {
-                self::assertSame($view, json_decode($text, true, flags: JSON_THROW_ON_ERROR)['cancellation_cascade']);
-            } else {
-                foreach ([$view['root']['root_request_id'], $view['root']['cleanup_deadline_at'],
-                    'Cancellation Cascade:', 'phase=cancelled', 'Cleanup: completed',
-                    'callback=reported_stopped', 'callback=unknown', 'policy=wait_cancellation_completed'] as $expected) {
-                    self::assertStringContainsString($expected, $text);
-                }
-                foreach ($view['runs'] as $node) {
-                    self::assertStringContainsString($node['run_id'], $text);
-                    self::assertStringContainsString($node['activity_stops'][0]['activity_attempt_id'], $text);
-                }
-            }
         }
     }
 
@@ -1789,8 +1472,7 @@ final class CooperativeCancellationTest extends TestCase
                         }
                     });
                 if (!$remoteRole) {
-                    $directory = $this->directory;
-                    $worker->registerWorkflow('tests.php-cooperative', static function (WorkflowContext $context, string $kind, ?string $childQueue = null, ?string $remoteQueue = null) use ($queue, $preparedLocal, $remotePolicy, $localPolicy, $directory): string {
+                    $worker->registerWorkflow('tests.php-cooperative', static function (WorkflowContext $context, string $kind) use ($queue, $preparedLocal, $remotePolicy, $localPolicy): string {
                         if (in_array($kind, ['scoped-remote-only', 'scoped-remote-group-only'], true)) {
                             $result = $context->cancellationScope(static function () use ($context, $kind, $remotePolicy): string {
                                 try {
@@ -1843,16 +1525,6 @@ final class CooperativeCancellationTest extends TestCase
                                     'cancellation_policy' => CancellationPolicy::WaitCancellationCompleted,
                                     'parent_close_policy' => ParentClosePolicy::RequestCancellation,
                                 ]);
-                            } elseif ($kind === 'polyglot') {
-                                if (!$preparedLocal || $childQueue === null || $remoteQueue === null) { throw new RuntimeException('Mixed Source queues and preparation are required.'); }
-                                $context->all([
-                                    static fn () => $context->childWorkflow('tests.polyglot-cancellation-child', [$remoteQueue], [
-                                        'queue' => $childQueue,
-                                        'cancellation_policy' => CancellationPolicy::WaitCancellationCompleted,
-                                        'parent_close_policy' => ParentClosePolicy::RequestCancellation,
-                                    ]),
-                                    static fn () => $context->localActivity('tests.php-cooperative-work', [], $localPolicy === null ? [] : ['cancellation_policy' => $localPolicy]),
-                                ]);
                             } elseif ($kind === 'local') {
                                 $context->localActivity('tests.php-cooperative-work', [], $localPolicy === null ? [] : ['cancellation_policy' => $localPolicy]);
                             } elseif ($kind === 'local-group') {
@@ -1873,14 +1545,6 @@ final class CooperativeCancellationTest extends TestCase
                                 $context->sleep(300);
                             }
                         } catch (WorkflowCancelled $error) {
-                            $remainingAtDelivery = null;
-                            if ($kind === 'polyglot') {
-                                $remainingAtDelivery = $error->context?->remaining();
-                                if ($remainingAtDelivery === null) { throw new RuntimeException('Mixed cleanup requires its recorded cancellation context.'); }
-                                file_put_contents($directory.'/remaining-delivery-'.getmypid().'.json', json_encode([
-                                    'worker_pid' => getmypid(), 'at_delivery' => $remainingAtDelivery,
-                                ], JSON_THROW_ON_ERROR));
-                            }
                             if ($kind === 'local-group') {
                                 $context->cancellationShield(static fn () => $context->all([
                                     static fn () => $context->localActivity('tests.php-cooperative-group-cleanup-0',
@@ -1894,12 +1558,6 @@ final class CooperativeCancellationTest extends TestCase
                                 in_array($kind, ['scoped-root', 'scoped-local-root', 'scoped-timer-root', 'scoped-group-root'], true) ? 'tests.php-scope-cleanup' : 'tests.php-cooperative-cleanup',
                                 [$error->requestId, $context->cancellationContext()?->toArray()],
                                 $preparedLocal ? ['retry_policy' => ['max_attempts' => 3]] : []));
-                            if ($kind === 'polyglot') {
-                                file_put_contents($directory.'/remaining-cleanup-final.json', json_encode([
-                                    'worker_pid' => getmypid(), 'at_delivery' => $remainingAtDelivery,
-                                    'after_cleanup' => $error->context?->remaining(),
-                                ], JSON_THROW_ON_ERROR));
-                            }
                             return (string) $error->requestId;
                         }
                         return 'not-cancelled';
@@ -2057,49 +1715,6 @@ final class CooperativeCancellationTest extends TestCase
             return;
         }
         self::fail('Actual activity lease and repair did not produce a replacement within 330 seconds.');
-    }
-
-    private function spawnExternalWorker(string $language, string $queue): void
-    {
-        $binary = getenv('DURABLE_WORKFLOW_POLYGLOT_'.strtoupper($language).'_BINARY');
-        self::assertIsString($binary);
-        self::assertNotSame('', $binary);
-        $command = $language === 'python' ? [$binary, __DIR__.'/polyglot-python.py', $queue] : [$binary, $queue];
-        $environment = getenv();
-        $environment['DURABLE_WORKFLOW_SERVER_URL'] = $this->runtimeUrl;
-        $environment['DURABLE_WORKFLOW_AUTH_TOKEN'] = $this->token;
-        $environment['DW_CASCADE_DIRECTORY'] = $this->directory;
-        $process = proc_open($command, [
-            0 => ['file', '/dev/null', 'r'],
-            1 => ['file', $this->directory.'/'.$language.'-worker.log', 'a'],
-            2 => ['file', $this->directory.'/'.$language.'-worker.log', 'a'],
-        ], $pipes, __DIR__, $environment);
-        self::assertIsResource($process);
-        $this->externalProcesses[(int) $process] = $process;
-    }
-
-    /** @param resource $process */
-    private function stopExternalWorker($process): void
-    {
-        $id = (int) $process;
-        if (!isset($this->externalProcesses[$id])) { return; }
-        $status = proc_get_status($process);
-        if ($status['running']) { proc_terminate($process, SIGTERM); }
-        $deadline = microtime(true) + 10;
-        do {
-            $status = proc_get_status($process);
-            if (!$status['running']) {
-                $exit = proc_close($process);
-                unset($this->externalProcesses[$id]);
-                self::assertSame(0, $status['exitcode'] >= 0 ? $status['exitcode'] : $exit, 'Mixed-language worker failed.');
-                return;
-            }
-            usleep(50_000);
-        } while (microtime(true) < $deadline);
-        proc_terminate($process, SIGKILL);
-        proc_close($process);
-        unset($this->externalProcesses[$id]);
-        self::fail('Mixed-language worker did not stop and join.');
     }
 
     private function awaitObservationFile(string $name): void

@@ -59,13 +59,12 @@ final class DependencyBoundaryTest extends TestCase
         self::assertSame('^'.$series.$channel, $quickstart['package']['onboarding_requirement']);
     }
 
-    /** The quickstart names the Server that CI's connected lanes test, so moving the lanes moves it too. */
+    /** The quickstart names the Server that the live tests use, so moving one moves the other too. */
     public function testTheQuickstartStartsTheServerThatCiTests(): void
     {
-        $workflow = (string) file_get_contents(dirname(__DIR__).'/.github/workflows/ci.yml');
-        self::assertSame(3, preg_match_all("/^ +(?:NATIVE|SCOPES|PARITY)_VERSION: '([^']+)'$/m", $workflow, $lanes));
-        self::assertCount(1, array_unique($lanes[1]), 'The connected lanes test different Servers.');
+        $workflow = (string) file_get_contents(dirname(__DIR__).'/.github/workflows/live-tests.yml');
+        self::assertSame(1, preg_match('/^  SERVER_IMAGE: ghcr\.io\/durable-workflow\/server:([^@]+)@sha256:/m', $workflow, $tested));
         self::assertSame(['server'], array_keys($this->quickstartContract()['runtime_targets']));
-        self::assertSame('durableworkflow/server:'.$lanes[1][0], $this->quickstartContract()['runtime_targets']['server']['image']);
+        self::assertSame('durableworkflow/server:'.$tested[1], $this->quickstartContract()['runtime_targets']['server']['image']);
     }
 }
