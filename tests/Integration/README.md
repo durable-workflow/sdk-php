@@ -14,6 +14,7 @@ once a night passes. To check the report itself, start it by hand with the `run_
 | `StartedChildCancellationTest` | The parent is cancelled after it started a child without waiting for it, in a scope and outside. |
 | `CleanupOutcomeTest` | What a run says about its cleanup, after a cancellation and after its time limit (durable-workflow/.github#985). |
 | `LateScopeDeliveryLiveTest` | How much of its cleanup time a cancelled scope has left, after a delivery in time and after one that was interrupted for longer than that. A Server before 3.79.0 refuses the late one. |
+| `LocalActivityInCleanupTest` | A local activity in the cleanup of a cancelled scope, also for longer than the cleanup time. It runs again if the worker is killed, and is refused if the enclosing scope is still open. |
 | `NativeCancellationScopeTest` | A workflow or an update cancels a scope, with each cancellation policy of a child. The parent goes on. |
 | `NativeCancellationScopeWaitTest` | A scope is cancelled while it waits for a condition or a selected step (sdk-php#729). |
 | `NativeScopedAbandonTest` | A scope is cancelled while an activity with the policy `abandon` runs (sdk-php#741). |

@@ -600,6 +600,7 @@ final class ReplayRegressionConsumer
             'golden.forgotten-step',
             'golden.late-scope-delivery',
             'golden.limited-condition-race',
+            'golden.local-activity-in-a-scopes-cleanup',
             'golden.recorded-waits',
             'golden.search-attribute-texts',
             'golden.step-cancellation',
