@@ -204,8 +204,7 @@ final class WorkerStopTest extends TestCase
 
                 return 'done';
             });
-            $worker->registerSignal('asked', 'go', static function (QueryContext $context): void {
-            });
+            $worker->declareSignal('asked', 'go');
             $worker->registerQuery('asked', 'ask', static function (QueryContext $context) use ($stopInTheMiddle): string {
                 $stopInTheMiddle('query');
 
