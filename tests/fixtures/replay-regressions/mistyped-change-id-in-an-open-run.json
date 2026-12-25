@@ -7,7 +7,7 @@
     "php"
   ],
   "workflow": {
-    "type": "golden.refused-step-values",
+    "type": "golden.mistyped-change-id",
     "input": []
   },
   "history": [

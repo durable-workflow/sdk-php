@@ -1251,7 +1251,7 @@ final class ReplayRegressionConsumer
 
                 return ['nudges' => $context->signals('nudge'), 'released' => $context->signals('release')];
             },
-            'golden.refused-step-values' => static function (WorkflowContext $context): array {
+            'golden.mistyped-change-id' => static function (WorkflowContext $context): array {
                 // A mistyped change ID in new code. A run from before the patch goes on in the old branch.
                 $first = $context->activity('golden.first');
 
