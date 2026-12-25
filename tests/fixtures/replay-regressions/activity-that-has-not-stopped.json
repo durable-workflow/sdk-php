@@ -1,0 +1,704 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-activity-that-has-not-stopped",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.activity-that-has-not-stopped",
+    "input": [],
+    "task": {
+      "workflow_id": "pending",
+      "run_id": "01MAP31YCDSR89BKW10Z70P5WX"
+    },
+    "recorded_by": "durable-workflow/server 3.77.1 with SDK 3.70.0, while the scope's delivery waits for the activity"
+  },
+  "history": [
+    {
+      "id": "01MAP31YCERQ18TAA3MYB3RD55",
+      "sequence": 1,
+      "namespace": "default",
+      "event_type": "StartAccepted",
+      "recorded_at": "2026-12-25T07:53:40.494000Z",
+      "payload": {
+        "workflow_type": "golden.activity-that-has-not-stopped",
+        "workflow_instance_id": "pending",
+        "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX"
+      }
+    },
+    {
+      "id": "01MAP31YCERQ18TAA3MYB3RD56",
+      "sequence": 2,
+      "namespace": "default",
+      "event_type": "WorkflowStarted",
+      "recorded_at": "2026-12-25T07:53:40.494000Z",
+      "payload": {
+        "workflow_type": "golden.activity-that-has-not-stopped",
+        "workflow_instance_id": "pending",
+        "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX"
+      }
+    },
+    {
+      "id": "01MAP31ZBV6C5HNQCYN7Y5AGTV",
+      "sequence": 3,
+      "namespace": "default",
+      "event_type": "CancellationScopeOpened",
+      "recorded_at": "2026-12-25T07:53:41.499000Z",
+      "payload": {
+        "schema": "durable-workflow.cancellation-scope/v1",
+        "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+        "sequence": 1,
+        "scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+        "parent_scope_id": "root",
+        "shield_parent": false,
+        "task": {
+          "id": "01MAP31YCERQ18TAA3MYB3RD57",
+          "type": "workflow",
+          "status": "leased",
+          "attempt_count": 1,
+          "repair_count": 0,
+          "queue": "pending",
+          "available_at": "2026-12-25T07:53:40.494000Z",
+          "leased_at": "2026-12-25T07:53:41.378000Z",
+          "lease_expires_at": "2026-12-25T07:53:51.430000Z",
+          "last_dispatch_attempt_at": "2026-12-25T07:53:40.494000Z",
+          "last_dispatched_at": "2026-12-25T07:53:40.494000Z"
+        }
+      }
+    },
+    {
+      "id": "01MAP31ZGPAP7ACG4H1PE95D8N",
+      "sequence": 4,
+      "namespace": "default",
+      "event_type": "ActivityScheduled",
+      "recorded_at": "2026-12-25T07:53:41.654000Z",
+      "payload": {
+        "activity_execution_id": "01MAP31ZGNG98YK9HT5PYTE7MS",
+        "activity_type": "slow",
+        "activity_class": "slow",
+        "sequence": 2,
+        "activity": {
+          "id": "01MAP31ZGNG98YK9HT5PYTE7MS",
+          "idempotency_key": "01MAP31ZGNG98YK9HT5PYTE7MS",
+          "sequence": 2,
+          "type": "slow",
+          "class": "slow",
+          "local_activity": false,
+          "activity_type": "slow",
+          "arguments": {
+            "codec": "avro",
+            "blob": "wwHioz3/VYAiNwwA"
+          },
+          "retry_policy": {
+            "snapshot_version": 1,
+            "max_attempts": null,
+            "backoff_seconds": [
+              1,
+              2,
+              4,
+              8,
+              16,
+              32,
+              64,
+              100
+            ],
+            "non_retryable_error_types": [],
+            "start_to_close_timeout": 300,
+            "schedule_to_start_timeout": null,
+            "schedule_to_close_timeout": null,
+            "heartbeat_timeout": null
+          },
+          "status": "pending",
+          "attempt_count": 0,
+          "closed_at": null,
+          "attempt_id": null,
+          "exception": null,
+          "payload_codec": "avro",
+          "queue": "slow",
+          "cancellation_policy": "wait_cancellation_completed",
+          "cancellation_scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT"
+        },
+        "parallel_group_id": "select-calls:2:2",
+        "parallel_group_kind": "mixed",
+        "parallel_group_mode": "select",
+        "parallel_group_base_sequence": 2,
+        "parallel_group_size": 2,
+        "parallel_group_index": 0,
+        "selection_member_key": "slow",
+        "selection_member_index": 0,
+        "selection_member_base_sequence": 2,
+        "selection_member_size": 1,
+        "selection_member_kind": "activity",
+        "parallel_group_path": [
+          {
+            "parallel_group_id": "select-calls:2:2",
+            "parallel_group_kind": "mixed",
+            "parallel_group_mode": "select",
+            "parallel_group_base_sequence": 2,
+            "parallel_group_size": 2,
+            "parallel_group_index": 0,
+            "selection_member_key": "slow",
+            "selection_member_index": 0,
+            "selection_member_base_sequence": 2,
+            "selection_member_size": 1,
+            "selection_member_kind": "activity"
+          }
+        ],
+        "task": {
+          "id": "01MAP31YCERQ18TAA3MYB3RD57",
+          "type": "workflow",
+          "status": "leased",
+          "attempt_count": 1,
+          "repair_count": 0,
+          "queue": "pending",
+          "available_at": "2026-12-25T07:53:40.494000Z",
+          "leased_at": "2026-12-25T07:53:41.378000Z",
+          "lease_expires_at": "2026-12-25T07:53:51.430000Z",
+          "last_dispatch_attempt_at": "2026-12-25T07:53:40.494000Z",
+          "last_dispatched_at": "2026-12-25T07:53:40.494000Z"
+        }
+      }
+    },
+    {
+      "id": "01MAP31ZGRN8MB69M0VV2TQK2B",
+      "sequence": 5,
+      "namespace": "default",
+      "event_type": "TimerScheduled",
+      "recorded_at": "2026-12-25T07:53:41.655000Z",
+      "payload": {
+        "timer_id": "01MAP31ZGQKX75BBSKPNGK94S4",
+        "sequence": 3,
+        "delay_seconds": 2,
+        "fire_at": "2026-12-25T07:53:43.655000Z",
+        "task": {
+          "id": "01MAP31YCERQ18TAA3MYB3RD57",
+          "type": "workflow",
+          "status": "leased",
+          "attempt_count": 1,
+          "repair_count": 0,
+          "queue": "pending",
+          "available_at": "2026-12-25T07:53:40.494000Z",
+          "leased_at": "2026-12-25T07:53:41.378000Z",
+          "lease_expires_at": "2026-12-25T07:53:51.430000Z",
+          "last_dispatch_attempt_at": "2026-12-25T07:53:40.494000Z",
+          "last_dispatched_at": "2026-12-25T07:53:40.494000Z"
+        },
+        "cancellation_scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+        "parallel_group_id": "select-calls:2:2",
+        "parallel_group_kind": "mixed",
+        "parallel_group_mode": "select",
+        "parallel_group_base_sequence": 2,
+        "parallel_group_size": 2,
+        "parallel_group_index": 1,
+        "selection_member_key": "began",
+        "selection_member_index": 1,
+        "selection_member_base_sequence": 3,
+        "selection_member_size": 1,
+        "selection_member_kind": "timer",
+        "parallel_group_path": [
+          {
+            "parallel_group_id": "select-calls:2:2",
+            "parallel_group_kind": "mixed",
+            "parallel_group_mode": "select",
+            "parallel_group_base_sequence": 2,
+            "parallel_group_size": 2,
+            "parallel_group_index": 1,
+            "selection_member_key": "began",
+            "selection_member_index": 1,
+            "selection_member_base_sequence": 3,
+            "selection_member_size": 1,
+            "selection_member_kind": "timer"
+          }
+        ]
+      }
+    },
+    {
+      "id": "01MAP31ZHTK1DH6QE7XWDQTDSN",
+      "sequence": 6,
+      "namespace": "default",
+      "event_type": "ActivityStarted",
+      "recorded_at": "2026-12-25T07:53:41.688000Z",
+      "payload": {
+        "activity_execution_id": "01MAP31ZGNG98YK9HT5PYTE7MS",
+        "activity_type": "slow",
+        "activity_class": "slow",
+        "sequence": 2,
+        "activity": {
+          "id": "01MAP31ZGNG98YK9HT5PYTE7MS",
+          "idempotency_key": "01MAP31ZGNG98YK9HT5PYTE7MS",
+          "sequence": 2,
+          "type": "slow",
+          "class": "slow",
+          "local_activity": false,
+          "activity_type": "slow",
+          "arguments": {
+            "codec": "avro",
+            "blob": "wwHioz3/VYAiNwwA"
+          },
+          "retry_policy": {
+            "snapshot_version": 1,
+            "max_attempts": null,
+            "backoff_seconds": [
+              1,
+              2,
+              4,
+              8,
+              16,
+              32,
+              64,
+              100
+            ],
+            "non_retryable_error_types": [],
+            "start_to_close_timeout": 300,
+            "schedule_to_start_timeout": null,
+            "schedule_to_close_timeout": null,
+            "heartbeat_timeout": null
+          },
+          "status": "running",
+          "attempt_count": 1,
+          "closed_at": null,
+          "attempt_id": "01MAP31ZHF43EVV5QD04GYGXA7",
+          "exception": null,
+          "payload_codec": "avro",
+          "queue": "slow",
+          "cancellation_policy": "wait_cancellation_completed",
+          "cancellation_scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+          "started_at": "2026-12-25T07:53:41.688Z"
+        },
+        "parallel_group_id": "select-calls:2:2",
+        "parallel_group_kind": "mixed",
+        "parallel_group_mode": "select",
+        "parallel_group_base_sequence": 2,
+        "parallel_group_size": 2,
+        "parallel_group_index": 0,
+        "selection_member_key": "slow",
+        "selection_member_index": 0,
+        "selection_member_base_sequence": 2,
+        "selection_member_size": 1,
+        "selection_member_kind": "activity",
+        "parallel_group_path": [
+          {
+            "parallel_group_id": "select-calls:2:2",
+            "parallel_group_kind": "mixed",
+            "parallel_group_mode": "select",
+            "parallel_group_base_sequence": 2,
+            "parallel_group_size": 2,
+            "parallel_group_index": 0,
+            "selection_member_key": "slow",
+            "selection_member_index": 0,
+            "selection_member_base_sequence": 2,
+            "selection_member_size": 1,
+            "selection_member_kind": "activity"
+          }
+        ],
+        "activity_attempt_id": "01MAP31ZHF43EVV5QD04GYGXA7",
+        "attempt_number": 1,
+        "task": {
+          "id": "01MAP31ZGPAP7ACG4H1PE95D8P",
+          "type": "activity",
+          "status": "leased",
+          "repair_count": 0,
+          "available_at": "2026-12-25T07:53:41.654Z",
+          "leased_at": "2026-12-25T07:53:41.679Z",
+          "lease_expires_at": "2026-12-25T07:58:41.688Z",
+          "attempt_count": 1,
+          "queue": "slow"
+        }
+      }
+    },
+    {
+      "id": "01MAP321FWNDKSD538X6SAP895",
+      "sequence": 7,
+      "namespace": "default",
+      "event_type": "TimerFired",
+      "recorded_at": "2026-12-25T07:53:43.676000Z",
+      "payload": {
+        "timer_id": "01MAP31ZGQKX75BBSKPNGK94S4",
+        "sequence": 3,
+        "delay_seconds": 2,
+        "fire_at": "2026-12-25T07:53:43.655000Z",
+        "fired_at": "2026-12-25T07:53:43.675Z",
+        "parallel_group_id": "select-calls:2:2",
+        "parallel_group_kind": "mixed",
+        "parallel_group_mode": "select",
+        "parallel_group_base_sequence": 2,
+        "parallel_group_size": 2,
+        "parallel_group_index": 1,
+        "selection_member_key": "began",
+        "selection_member_index": 1,
+        "selection_member_base_sequence": 3,
+        "selection_member_size": 1,
+        "selection_member_kind": "timer",
+        "parallel_group_path": [
+          {
+            "parallel_group_id": "select-calls:2:2",
+            "parallel_group_kind": "mixed",
+            "parallel_group_mode": "select",
+            "parallel_group_base_sequence": 2,
+            "parallel_group_size": 2,
+            "parallel_group_index": 1,
+            "selection_member_key": "began",
+            "selection_member_index": 1,
+            "selection_member_base_sequence": 3,
+            "selection_member_size": 1,
+            "selection_member_kind": "timer"
+          }
+        ],
+        "task": {
+          "id": "01MAP31ZGRN8MB69M0VV2TQK2C",
+          "type": "timer",
+          "status": "leased",
+          "attempt_count": 1,
+          "repair_count": 0,
+          "queue": "pending",
+          "available_at": "2026-12-25T07:53:43.655000Z",
+          "leased_at": "2026-12-25T07:53:43.675000Z",
+          "lease_expires_at": "2026-12-25T07:53:53.675000Z",
+          "last_dispatch_attempt_at": "2026-12-25T07:53:41.656000Z",
+          "last_dispatched_at": "2026-12-25T07:53:41.656000Z"
+        }
+      }
+    },
+    {
+      "id": "01MAP321FXJVFSFG5JMV141TH4",
+      "sequence": 8,
+      "namespace": "default",
+      "event_type": "SelectionResolved",
+      "recorded_at": "2026-12-25T07:53:43.677000Z",
+      "payload": {
+        "selection_group_id": "select-calls:2:2",
+        "selection_group_base_sequence": 2,
+        "selection_group_size": 2,
+        "member_key": "began",
+        "member_index": 1,
+        "member_base_sequence": 3,
+        "member_size": 1,
+        "operation_kind": "timer",
+        "operation_identity": "01MAP31ZGQKX75BBSKPNGK94S4",
+        "outcome": "completed",
+        "resolution_event_id": "01MAP321FWNDKSD538X6SAP895",
+        "resolution_event_type": "TimerFired"
+      }
+    },
+    {
+      "id": "01MAP321KQVP8TVYT687SRV2PX",
+      "sequence": 9,
+      "namespace": "default",
+      "event_type": "CancellationScopeRequested",
+      "recorded_at": "2026-12-25T07:53:43.799000Z",
+      "payload": {
+        "schema": "durable-workflow.cancellation-scope-request/v1",
+        "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+        "scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+        "parent_scope_id": null,
+        "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+        "cancellation": {
+          "schema": "durable-workflow.scoped-cancellation-context/v1",
+          "root_context": {
+            "schema": "durable-workflow.cancellation-context/v1",
+            "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+            "root_request_id": "01MAP321KQVP8TVYT687SRV2PW",
+            "root_workflow_instance_id": "pending",
+            "root_workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+            "parent_request_id": null,
+            "reason": "give up",
+            "requester": {
+              "type": "workflow",
+              "id": "pending",
+              "label": "Workflow"
+            },
+            "source": "workflow",
+            "requested_at": "2026-12-25T07:53:43.799000Z",
+            "cleanup_deadline_at": "2026-12-25T07:54:13.799000Z",
+            "lineage": [
+              {
+                "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+                "workflow_instance_id": "pending",
+                "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX"
+              }
+            ]
+          },
+          "lineage": [
+            {
+              "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+              "workflow_instance_id": "pending",
+              "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+              "scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+              "cleanup_deadline_at": "2026-12-25T07:54:13.799000Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "01MAP321KQVP8TVYT687SRV2PY",
+      "sequence": 10,
+      "namespace": "default",
+      "event_type": "ScopeCancellationRequested",
+      "recorded_at": "2026-12-25T07:53:43.799000Z",
+      "payload": {
+        "schema": "durable-workflow.scope-cancellation-request/v1",
+        "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+        "sequence": 4,
+        "scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+        "request_outcome": "accepted",
+        "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+        "request_history_event_id": "01MAP321KQVP8TVYT687SRV2PX",
+        "reason": "give up",
+        "cleanup_timeout_seconds": 30,
+        "task": {
+          "id": "01MAP321FYHJY22QS5RP9AH7NV",
+          "type": "workflow",
+          "status": "leased",
+          "attempt_count": 1,
+          "repair_count": 0,
+          "queue": "pending",
+          "available_at": "2026-12-25T07:53:43.678000Z",
+          "leased_at": "2026-12-25T07:53:43.692000Z",
+          "lease_expires_at": "2026-12-25T07:53:53.744000Z",
+          "last_dispatch_attempt_at": "2026-12-25T07:53:43.678000Z",
+          "last_dispatched_at": "2026-12-25T07:53:43.678000Z"
+        }
+      }
+    },
+    {
+      "id": "01MAP321RKJ7G9R7A6RTRP1NJ3",
+      "sequence": 11,
+      "namespace": "default",
+      "event_type": "CancellationScopeDeliveryPrepared",
+      "recorded_at": "2026-12-25T07:53:43.955000Z",
+      "payload": {
+        "schema": "durable-workflow.cancellation-scope-preparation/v5",
+        "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+        "scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+        "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+        "cancellation": {
+          "schema": "durable-workflow.scoped-cancellation-context/v1",
+          "root_context": {
+            "schema": "durable-workflow.cancellation-context/v1",
+            "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+            "root_request_id": "01MAP321KQVP8TVYT687SRV2PW",
+            "root_workflow_instance_id": "pending",
+            "root_workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+            "parent_request_id": null,
+            "reason": "give up",
+            "requester": {
+              "type": "workflow",
+              "id": "pending",
+              "label": "Workflow"
+            },
+            "source": "workflow",
+            "requested_at": "2026-12-25T07:53:43.799000Z",
+            "cleanup_deadline_at": "2026-12-25T07:54:13.799000Z",
+            "lineage": [
+              {
+                "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+                "workflow_instance_id": "pending",
+                "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX"
+              }
+            ]
+          },
+          "lineage": [
+            {
+              "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+              "workflow_instance_id": "pending",
+              "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+              "scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+              "cleanup_deadline_at": "2026-12-25T07:54:13.799000Z"
+            }
+          ]
+        },
+        "sequence": 5,
+        "call_kind": "selection_handle",
+        "sequence_span": 1,
+        "operation_sequence": 2,
+        "operation_sequence_span": 1,
+        "authority_deadline_at": "2026-12-25T07:54:13.799000Z",
+        "activity_members": [
+          {
+            "sequence": 2,
+            "activity_execution_id": "01MAP31ZGNG98YK9HT5PYTE7MS",
+            "descriptor_hash": "0b6f4b4f5748869d564cc4bbceaf06b675632d8d3fa0b5c235ea38011e38832e"
+          }
+        ],
+        "timer_members": [
+          {
+            "sequence": 3,
+            "timer_id": "01MAP31ZGQKX75BBSKPNGK94S4",
+            "descriptor_hash": "9c99199411c7f74ee9dac169effaa93395f6fca597becda6682a734003a6b2d4"
+          }
+        ],
+        "wait_members": [],
+        "child_members": [],
+        "descendant_members": [],
+        "task": {
+          "id": "01MAP321KR3XG8KV1QFRJY78ZJ",
+          "type": "workflow",
+          "status": "leased",
+          "attempt_count": 1,
+          "repair_count": 0,
+          "queue": "pending",
+          "available_at": "2026-12-25T07:53:43.800000Z",
+          "leased_at": "2026-12-25T07:53:43.801000Z",
+          "lease_expires_at": "2026-12-25T07:53:53.899000Z",
+          "last_dispatch_attempt_at": "2026-12-25T07:53:43.800000Z",
+          "last_dispatched_at": "2026-12-25T07:53:43.800000Z"
+        }
+      }
+    },
+    {
+      "id": "01MAP321VVY3QQXD1NE1F9D983",
+      "sequence": 12,
+      "namespace": "default",
+      "event_type": "ActivityCancelled",
+      "recorded_at": "2026-12-25T07:53:44.059000Z",
+      "payload": {
+        "activity_execution_id": "01MAP31ZGNG98YK9HT5PYTE7MS",
+        "activity_type": "slow",
+        "activity_class": "slow",
+        "sequence": 2,
+        "activity": {
+          "id": "01MAP31ZGNG98YK9HT5PYTE7MS",
+          "idempotency_key": "01MAP31ZGNG98YK9HT5PYTE7MS",
+          "sequence": 2,
+          "type": "slow",
+          "class": "slow",
+          "local_activity": false,
+          "activity_type": "slow",
+          "arguments": {
+            "codec": "avro",
+            "blob": "wwHioz3/VYAiNwwA"
+          },
+          "retry_policy": {
+            "snapshot_version": 1,
+            "max_attempts": null,
+            "backoff_seconds": [
+              1,
+              2,
+              4,
+              8,
+              16,
+              32,
+              64,
+              100
+            ],
+            "non_retryable_error_types": [],
+            "start_to_close_timeout": 300,
+            "schedule_to_start_timeout": null,
+            "schedule_to_close_timeout": null,
+            "heartbeat_timeout": null
+          },
+          "status": "cancelled",
+          "attempt_count": 1,
+          "closed_at": "2026-12-25T07:53:44.058Z",
+          "attempt_id": "01MAP31ZHF43EVV5QD04GYGXA7",
+          "exception": null,
+          "payload_codec": "avro",
+          "queue": "slow",
+          "cancellation_policy": "wait_cancellation_completed",
+          "cancellation_scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+          "started_at": "2026-12-25T07:53:41.688Z"
+        },
+        "parallel_group_id": "select-calls:2:2",
+        "parallel_group_kind": "mixed",
+        "parallel_group_mode": "select",
+        "parallel_group_base_sequence": 2,
+        "parallel_group_size": 2,
+        "parallel_group_index": 0,
+        "selection_member_key": "slow",
+        "selection_member_index": 0,
+        "selection_member_base_sequence": 2,
+        "selection_member_size": 1,
+        "selection_member_kind": "activity",
+        "parallel_group_path": [
+          {
+            "parallel_group_id": "select-calls:2:2",
+            "parallel_group_kind": "mixed",
+            "parallel_group_mode": "select",
+            "parallel_group_base_sequence": 2,
+            "parallel_group_size": 2,
+            "parallel_group_index": 0,
+            "selection_member_key": "slow",
+            "selection_member_index": 0,
+            "selection_member_base_sequence": 2,
+            "selection_member_size": 1,
+            "selection_member_kind": "activity"
+          }
+        ],
+        "workflow_command_id": "01MAP321KQVP8TVYT687SRV2PW",
+        "activity_attempt_id": "01MAP31ZHF43EVV5QD04GYGXA7",
+        "attempt_number": 1,
+        "cancelled_at": "2026-12-25T07:53:44.058000Z",
+        "activity_attempt": {
+          "id": "01MAP31ZHF43EVV5QD04GYGXA7",
+          "activity_execution_id": "01MAP31ZGNG98YK9HT5PYTE7MS",
+          "task_id": "01MAP31ZGPAP7ACG4H1PE95D8P",
+          "attempt_number": 1,
+          "status": "cancelled",
+          "lease_owner": "php-worker-8db21ae8f9d85a23",
+          "started_at": "2026-12-25T07:53:41.688000Z",
+          "closed_at": "2026-12-25T07:53:44.058000Z"
+        },
+        "cancellation_scope": {
+          "schema": "durable-workflow.activity-scope-cancellation/v1",
+          "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+          "scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+          "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+          "request_history_event_id": "01MAP321KQVP8TVYT687SRV2PX",
+          "cancellation": {
+            "schema": "durable-workflow.scoped-cancellation-context/v1",
+            "root_context": {
+              "schema": "durable-workflow.cancellation-context/v1",
+              "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+              "root_request_id": "01MAP321KQVP8TVYT687SRV2PW",
+              "root_workflow_instance_id": "pending",
+              "root_workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+              "parent_request_id": null,
+              "reason": "give up",
+              "requester": {
+                "type": "workflow",
+                "id": "pending",
+                "label": "Workflow"
+              },
+              "source": "workflow",
+              "requested_at": "2026-12-25T07:53:43.799000Z",
+              "cleanup_deadline_at": "2026-12-25T07:54:13.799000Z",
+              "lineage": [
+                {
+                  "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+                  "workflow_instance_id": "pending",
+                  "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX"
+                }
+              ]
+            },
+            "lineage": [
+              {
+                "request_id": "01MAP321KQVP8TVYT687SRV2PW",
+                "workflow_instance_id": "pending",
+                "workflow_run_id": "01MAP31YCDSR89BKW10Z70P5WX",
+                "scope_id": "01MAP31ZBV6C5HNQCYN7Y5AGTT",
+                "cleanup_deadline_at": "2026-12-25T07:54:13.799000Z"
+              }
+            ]
+          },
+          "authority_deadline_at": "2026-12-25T07:54:13.799000Z"
+        },
+        "task": {
+          "id": "01MAP31ZGPAP7ACG4H1PE95D8P",
+          "type": "activity",
+          "status": "cancelled",
+          "attempt_count": 1,
+          "repair_count": 0,
+          "queue": "slow",
+          "available_at": "2026-12-25T07:53:41.654000Z",
+          "leased_at": "2026-12-25T07:53:41.679000Z"
+        }
+      }
+    }
+  ],
+  "expected": {
+    "command_sequence": []
+  }
+}
