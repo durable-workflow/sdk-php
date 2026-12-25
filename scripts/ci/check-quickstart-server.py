@@ -24,7 +24,7 @@ def problem(contract, release, now):
     if now - published <= GRACE:
         return None
     return (f"The quickstart starts {image}, but Server {release['tag_name']} came out on {published:%Y-%m-%d}. "
-            "Move the connected lanes in ci.yml to it, and docs/quickstart-contract.json with them.")
+            "Move live-tests.yml to it, and docs/quickstart-contract.json with them.")
 
 
 if __name__ == "__main__":
