@@ -284,6 +284,8 @@ final class Worker
     private array $activeWorkerSessions = [];
     /** @var (\Closure(string, string, int, list<array<string, mixed>>): void)|null */
     private ?\Closure $deliveredWorkflowHistoryObserver = null;
+    /** @var (\Closure(list<array<string, mixed>>): bool)|null answers updates once a prepared scope cancellation is delivered */
+    private ?\Closure $answerAfterDelivery = null;
     private bool $queryTaskAuthoritySupported = false;
     private ?QueryTaskAuthority $queryTaskAuthority = null;
     private bool $activityLeaseRenewalSupported = false;
@@ -3084,7 +3086,19 @@ final class Worker
                     // A valid-bound body throwing the same exception is still a body failure.
                     WorkflowEntryArguments::validate($handler, $input, $workflowType);
                     // A task answers every update that its history applies, and then the workflow goes on.
-                    [$answers, $scopeRequested] = $this->answerUpdates($workflowType, $history, $task);
+                    $answers = null;
+                    $this->answerAfterDelivery = null;
+                    $scopeRequested = false;
+                    if (AppliedMessages::unanswered($history) !== [] && self::scopeDeliveryIsPrepared($history)) {
+                        // The Server takes no scope request before that delivery (sdk-php#914).
+                        $this->answerAfterDelivery = function (array $history) use (&$answers, $workflowType, $task): bool {
+                            [$answers, $scopeRequested] = $this->answerUpdates($workflowType, $history, $task);
+
+                            return $scopeRequested;
+                        };
+                    } else {
+                        [$answers, $scopeRequested] = $this->answerUpdates($workflowType, $history, $task);
+                    }
                     if ($scopeRequested) {
                         // The Server creates the next task for the scope's cancellation, and the workflow goes on in that one.
                         return $answers;
@@ -3125,6 +3139,11 @@ final class Worker
                         $this->workflowEndedWithError($workflowType, $exception);
                         $commands = [$this->workflowFailureCommand($exception,
                             runId: is_string($task['run_id'] ?? null) ? $task['run_id'] : null)];
+                    }
+
+                    if ($answers === null) {
+                        // The delivery still waits, for an activity to stop for example. So does an update that cancels a scope.
+                        [$answers] = $this->answerUpdates($workflowType, $history, $task, scopeRequests: false);
                     }
 
                     return [...$answers, ...$commands];
@@ -4303,6 +4322,9 @@ final class Worker
                         $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
+                        if ($this->answeredAfterDelivery($history)) {
+                            return new ReplayResult([], $replay->messageStreamCursors, $replay->messageStreamWaits);
+                        }
                     }
                 } catch (CancellationScopeDeliveryPending $pending) {
                     // A child of the scope has not closed, or an activity has not confirmed its stop. That
@@ -6123,13 +6145,48 @@ final class Worker
     }
 
     /**
+     * Answers the updates that waited for a scope's delivery, once.
+     *
+     * @param list<array<string, mixed>> $history
+     * @return bool whether the task ends with these answers
+     */
+    private function answeredAfterDelivery(array $history): bool
+    {
+        $answer = $this->answerAfterDelivery;
+        $this->answerAfterDelivery = null;
+
+        return $answer !== null && $answer($history);
+    }
+
+    /**
+     * Whether a scope's cancellation is prepared and not delivered yet.
+     *
+     * @param list<array<string, mixed>> $history
+     */
+    private static function scopeDeliveryIsPrepared(array $history): bool
+    {
+        $prepared = [];
+        foreach ($history as $event) {
+            $type = $event['event_type'] ?? $event['type'] ?? null;
+            if ($type === 'CancellationScopeDeliveryPrepared') {
+                $prepared[$event['payload']['scope_id'] ?? ''] = true;
+            } elseif ($type === 'CancellationScopeDelivered') {
+                unset($prepared[$event['payload']['scope_id'] ?? '']);
+            }
+        }
+
+        return $prepared !== [];
+    }
+
+    /**
      * Run the handler of each update that this task's history applies and that has no answer yet.
      *
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
+     * @param bool $scopeRequests whether to answer an update that cancels a scope
      * @return array{list<array<string, mixed>>, bool} the answers, and whether a handler cancelled a scope
      */
-    private function answerUpdates(string $workflowType, array $history, array $task): array
+    private function answerUpdates(string $workflowType, array $history, array $task, bool $scopeRequests = true): array
     {
         $answers = [];
         $requested = [];
@@ -6140,19 +6197,39 @@ final class Worker
         }
         $before = count($requested);
         foreach (AppliedMessages::unanswered($history) as $position => $update) {
-            foreach ($this->answerUpdate($workflowType, $update, $position, $history, $task) as $command) {
-                if ($command['type'] === 'request_scope_cancellation') {
-                    if (isset($requested[$command['scope_id']]) || $this->claimCancellation !== null) {
-                        // That scope is being cancelled already, or the whole run is.
-                        continue;
-                    }
-                    $requested[$command['scope_id']] = true;
-                }
-                $answers[] = $command;
+            [$commands, $scopes] = $this->withoutRepeatedRequests(
+                $this->answerUpdate($workflowType, $update, $position, $history, $task), $requested);
+            if ($scopes === [] || $scopeRequests) {
+                $requested += $scopes;
+                array_push($answers, ...$commands);
             }
         }
 
         return [$answers, count($requested) > $before];
+    }
+
+    /**
+     * An update's commands without the requests for a scope that is being cancelled already, alone or with the whole run.
+     *
+     * @param list<array<string, mixed>> $commands
+     * @param array<string, true> $requested the scopes that are being cancelled
+     * @return array{list<array<string, mixed>>, array<string, true>} the commands, and the scopes that they cancel
+     */
+    private function withoutRepeatedRequests(array $commands, array $requested): array
+    {
+        $kept = $scopes = [];
+        foreach ($commands as $command) {
+            if ($command['type'] === 'request_scope_cancellation') {
+                $scope = $command['scope_id'];
+                if (isset($requested[$scope]) || isset($scopes[$scope]) || $this->claimCancellation !== null) {
+                    continue;
+                }
+                $scopes[$scope] = true;
+            }
+            $kept[] = $command;
+        }
+
+        return [$kept, $scopes];
     }
 
     /**

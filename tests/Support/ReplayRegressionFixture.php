@@ -551,7 +551,17 @@ final class ReplayRegressionFixture
         }
 
         if ($workflowType === 'golden.activity-that-has-not-stopped') {
-            return self::waitForAStoppingActivity($fixture, $history);
+            $commands = self::waitForAStoppingActivity($fixture, $history);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $workflowType.'.expected');
+
+            return $commands;
+        }
+
+        if ($workflowType === 'golden.update-before-a-prepared-delivery') {
+            $commands = self::answerAnUpdateAfterADelivery($fixture, $history);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $workflowType.'.expected');
+
+            return $commands;
         }
 
         if ($workflowType === 'golden.staged-patch-not-listed') {
@@ -1395,7 +1405,65 @@ final class ReplayRegressionFixture
      */
     private static function waitForAStoppingActivity(array $fixture, array $history): array
     {
+        return self::claimAPreparedDelivery($fixture, $history, static fn (WorkflowContext $context): string =>
+            $context->cancellationScope(static function (CancellationScope $scope) use ($context): string {
+                $slow = $context->select([
+                    'slow' => $context->deferActivity('slow', [], ['queue' => 'slow', 'cancellation_policy' => 'wait_cancellation_completed',
+                        'start_to_close_timeout' => 300]),
+                    'began' => $context->deferTimer(2),
+                ])->handles['slow'];
+                $scope->cancel('give up');
+                $slow->await();
+
+                return 'not cancelled';
+            }));
+    }
+
+    /**
+     * sdk-php#914: an update cancels a scope while a scope inside it is cancelled and waits for an activity
+     * to stop. The Server takes no scope request before the inner scope's delivery, so the worker delivers first.
+     *
+     * @param array<string, mixed> $fixture
+     * @param list<array<string, mixed>> $history
+     * @return list<array<string, mixed>>
+     */
+    public static function answerAnUpdateAfterADelivery(array $fixture, array $history): array
+    {
+        return self::claimAPreparedDelivery($fixture, $history, static function (WorkflowContext $context): void {
+            $context->cancellationScope(static function (CancellationScope $outer) use ($context): void {
+                try {
+                    $context->cancellationScope(static function (CancellationScope $inner) use ($context): void {
+                        $slow = $context->select([
+                            'slow' => $context->deferActivity('slow', [], ['queue' => 'slow', 'cancellation_policy' => 'wait_cancellation_completed',
+                                'start_to_close_timeout' => 300]),
+                            'began' => $context->deferTimer(2),
+                        ])->handles['slow'];
+                        $inner->cancel('inner');
+                        $slow->await();
+                    });
+                } catch (WorkflowCancelled) {
+                }
+                $context->sleep(600);
+            });
+        }, [
+            'stop' => static fn (QueryContext $context, string $scopeId) => $context->requestScopeCancellation($scopeId, 'enough', 30),
+            'ping' => static fn (QueryContext $context): string => 'pong',
+        ]);
+    }
+
+    /**
+     * A worker takes a run with a prepared delivery. If the history ends with the delivery, the Server
+     * records it when the worker asks. Otherwise it answers that an activity hasn't stopped yet.
+     *
+     * @param array<string, mixed> $fixture
+     * @param list<array<string, mixed>> $history
+     * @param array<string, callable> $updates
+     * @return list<array<string, mixed>> the commands; none if the worker says that the run waits
+     */
+    private static function claimAPreparedDelivery(array $fixture, array $history, callable $workflow, array $updates = []): array
+    {
         $workflowType = $fixture['workflow']['type'];
+        $delivered = $history[array_key_last($history)]['event_type'] === 'CancellationScopeDelivered' ? array_pop($history) : null;
         $claim = ['task_id' => 'pending', 'workflow_task_attempt' => 2];
         $prepared = array_values(array_filter($history, static fn (array $event): bool => $event['event_type'] === 'CancellationScopeDeliveryPrepared'))[0];
         $receipt = $claim + array_diff_key($prepared['payload'], ['schema' => true, 'task' => true, 'descendant_members' => true]) + [
@@ -1404,7 +1472,7 @@ final class ReplayRegressionFixture
         ];
         $commands = null;
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($fixture, $workflowType, $history, $claim, $receipt, &$commands): array {
+            use ($fixture, $workflowType, &$history, &$delivered, $claim, $receipt, &$commands): array {
             if (str_ends_with($uri, '/cluster/info')) {
                 return ['version' => '3.77.1', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => []]];
             }
@@ -1424,6 +1492,13 @@ final class ReplayRegressionFixture
                 return $receipt + ['reason' => null];
             }
             if (str_ends_with($uri, '/cancellation-scopes/deliver')) {
+                if ($delivered !== null) {
+                    $history[] = $delivered;
+                    $id = $delivered['id'];
+                    $delivered = null;
+
+                    return ['delivered' => true, 'history_event_id' => $id, 'reason' => null, 'wait_cancellations' => []] + $receipt;
+                }
                 unset($receipt['history_event_id']);
 
                 return $receipt + ['reason' => 'cancellation_scope_activity_stop_not_acknowledged'];
@@ -1433,6 +1508,14 @@ final class ReplayRegressionFixture
             }
             if (str_ends_with($uri, '/heartbeat')) {
                 return $claim + ['lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/pending/complete')) {
+                if ($delivered !== null) {
+                    throw new RuntimeException('Server returned HTTP 409: operation_cancellation_delivery_reserved.');
+                }
+                $commands = $body['commands'];
+
+                return ['completed' => true, 'outcome' => 'completed', 'run_status' => 'waiting', 'created_task_ids' => []];
             }
             // How a worker says that a run waits, and has no command.
             if (str_ends_with($uri, '/workflow-tasks/pending/fail') && ($body['failure']['type'] ?? null) === 'WorkflowTaskWaitingForHistory') {
@@ -1445,24 +1528,14 @@ final class ReplayRegressionFixture
         });
         $client = new Client('https://replay.invalid', transport: $transport);
         $worker = new Worker($client, 'queue', workerId: 'worker');
-        $worker->registerWorkflow($workflowType, static fn (WorkflowContext $context): string =>
-            $context->cancellationScope(static function (CancellationScope $scope) use ($context): string {
-                $slow = $context->select([
-                    'slow' => $context->deferActivity('slow', [], ['queue' => 'slow', 'cancellation_policy' => 'wait_cancellation_completed',
-                        'start_to_close_timeout' => 300]),
-                    'began' => $context->deferTimer(2),
-                ])->handles['slow'];
-                $scope->cancel('give up');
-                $slow->await();
-
-                return 'not cancelled';
-            }));
+        $worker->registerWorkflow($workflowType, $workflow);
+        foreach ($updates as $name => $handler) {
+            $worker->registerUpdate($workflowType, $name, $handler);
+        }
         $worker->tick(0);
         if ($commands === null) {
-            throw new RuntimeException('The worker did not leave the task to the activity that is stopping.');
+            throw new RuntimeException('The worker neither completed the task nor left it to the activity that is stopping.');
         }
-        self::assertMatches($fixture['expected'], ['command_sequence' => $commands], 'golden.activity-that-has-not-stopped.expected');
-
         return $commands;
     }
 

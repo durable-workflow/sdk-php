@@ -68,9 +68,7 @@ final class NestedScopeCancellationTest extends TestCase
             $this->until(fn (): bool => count(array_keys($this->events($client), $timers[0], true)) >= $timers[1]);
         }
         if ($by === 'update') {
-            $opened = array_values(array_filter($this->history($client),
-                static fn (array $event): bool => $event['event_type'] === 'CancellationScopeOpened'));
-            $client->updateWorkflow($this->id, 'stop', [$opened[0]['payload']['scope_id']], 'completed', 30);
+            $client->updateWorkflow($this->id, 'stop', [$this->outerScope($client)], 'completed', 30);
         } elseif ($by === 'run') {
             $client->cancelWorkflow($this->id);
         }
@@ -90,7 +88,7 @@ final class NestedScopeCancellationTest extends TestCase
     /** @return iterable<string, array{string, string}> */
     public static function stoppingActivities(): iterable
     {
-        foreach (['workflow', 'run'] as $by) {
+        foreach (['workflow', 'run', 'update'] as $by) {
             foreach (['slow to stop', 'never stops'] as $activity) {
                 yield "the {$by} cancels the outer one, the activity is: {$activity}" => [$by, $activity];
             }
@@ -110,6 +108,10 @@ final class NestedScopeCancellationTest extends TestCase
         if ($by === 'run') {
             $client->cancelWorkflow($this->id);
         }
+        if ($by === 'update') {
+            // sdk-php#914: its answer has to wait for the inner scope's cancellation.
+            $client->updateWorkflow($this->id, 'stop', [$this->outerScope($client)], 'accepted', 10);
+        }
         if ($activity === 'never stops' && !$this->acceptsALateDelivery()) {
             time_sleep_until(microtime(true) + 6);
             self::assertNotContains('CancellationScopeDelivered', $this->events($client), 'The run stands still.');
@@ -123,12 +125,22 @@ final class NestedScopeCancellationTest extends TestCase
         preg_match('/^report: (.*)$/m', $this->log(), $report);
         self::assertSame(['inner: inner', 'inner cleaned up', 'outer: outer', 'outer cleaned up', ...($by === 'run' ? ['run'] : []), 'went on'],
             json_decode($report[1], true), $this->log());
+        if ($by === 'update') {
+            self::assertSame(['CancellationScopeDelivered', 'UpdateCompleted', 'CancellationScopeDelivered'], array_values(array_filter($this->events($client),
+                static fn (string $type): bool => in_array($type, ['CancellationScopeDelivered', 'UpdateCompleted'], true))));
+        }
 
         $requests = array_column(array_filter($this->history($client), static fn (array $event): bool => $event['event_type'] === 'CancellationScopeRequested'), 'payload');
         $deliveries = array_column(array_filter($this->history($client), static fn (array $event): bool => $event['event_type'] === 'CancellationScopeDelivered'), 'payload');
         self::assertCount(2, $requests);
         self::assertSame(array_column($requests, 'request_id'), array_column($deliveries, 'request_id'), 'Each delivery has the identity of its own request.');
         self::assertSame(array_column($requests, 'scope_id'), array_column($deliveries, 'scope_id'));
+    }
+
+    private function outerScope(Client $client): string
+    {
+        return array_values(array_filter($this->history($client),
+            static fn (array $event): bool => $event['event_type'] === 'CancellationScopeOpened'))[0]['payload']['scope_id'];
     }
 
     private static function stopping(WorkflowContext $context, string $by, string $activity): void
@@ -282,7 +294,9 @@ final class NestedScopeCancellationTest extends TestCase
                 $queue ?? $this->id, logger: $logger);
             $worker->registerWorkflow('nested', self::workflow(...));
             $worker->registerWorkflow('stopping', self::stopping(...));
-            $worker->registerUpdate('nested', 'stop', static fn (QueryContext $context, string $scopeId) => $context->requestScopeCancellation($scopeId, 'enough', 30));
+            foreach (['nested', 'stopping'] as $workflow) {
+                $worker->registerUpdate($workflow, 'stop', static fn (QueryContext $context, string $scopeId) => $context->requestScopeCancellation($scopeId, 'enough', 30));
+            }
             if (!$dies) {
                 $worker->registerActivity('report', static function (ActivityContext $context, array $seen) use ($file): void {
                     file_put_contents($file, 'report: '.json_encode($seen)."\n", FILE_APPEND);
