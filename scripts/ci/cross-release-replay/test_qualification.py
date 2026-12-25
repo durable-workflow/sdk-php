@@ -113,22 +113,14 @@ class QualificationTest(unittest.TestCase):
                 self.assertEqual([("old", "new"), ("new", consumer)], [call.args[:2] for call in directions.call_args_list])
                 self.assertEqual(["server-2", "server-2"], [call.args[3] for call in directions.call_args_list])
 
-    def test_decisions_are_compared_without_their_place_in_history(self):
-        def record(sequence, **wait):
+    def test_decisions_are_compared_without_their_options_and_place_in_history(self):
+        def record(sequence, name="a", **chosen):
             return {"checkpoint_history_sequence": sequence, "terminal": {"status": "completed", "result": 1}, "decisions": [
-                {"index": 1, "history_sequence": sequence, "commands": [{"sequence": 1, "command_type": "open_condition_wait",
-                    "authored": {"name": "a", "predicate": "p", "options": wait}}]}]}
+                {"index": 1, "history_sequence": sequence, "commands": [{"sequence": 1, "command_type": "start_child_workflow",
+                    "authored": {"workflow_type": name, "options": chosen}}]}]}
 
-        self.assertEqual(run.authored(record(4, condition_wait_occurrence_id="0")), run.authored(record(9)))
-        self.assertNotEqual(run.authored(record(4, timeout_seconds=1)), run.authored(record(4)))
-
-    def test_only_the_servers_default_retry_policy_is_no_decision(self):
-        def record(**chosen):
-            return {"terminal": None, "decisions": [{"commands": [{"sequence": 1, "command_type": "schedule_activity",
-                "authored": {"activity_type": "a", "arguments": None, "options": {"queue": "q", **chosen}}}]}]}
-
-        self.assertEqual(run.authored(record()), run.authored(record(retry_policy=run.DEFAULT_RETRY_POLICY)))
-        self.assertNotEqual(run.authored(record()), run.authored(record(retry_policy={**run.DEFAULT_RETRY_POLICY, "max_attempts": 3})))
+        self.assertEqual(run.authored(record(4, cancellation_policy="abandon")), run.authored(record(9, cancellation_policy="try_cancel")))
+        self.assertNotEqual(run.authored(record(4)), run.authored(record(4, name="b")))
 
     def test_worker_and_offline_replay_use_neutral_container_paths(self):
         consumer = run.Consumer(Path("/home/build/package/vendor/autoload.php"), "sha256:" + "a" * 64)
