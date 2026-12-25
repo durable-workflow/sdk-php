@@ -138,6 +138,7 @@ final class CancellationHistory
         $failed = [];
         $selected = [];
         $passed = [];
+        $settles = [];
         foreach ($events as $index => $event) {
             $kind = $event['event_type'] ?? $event['type'] ?? null;
             $payload = $event['payload'] ?? null;
@@ -155,6 +156,11 @@ final class CancellationHistory
                     continue;
                 }
             }
+            $sequence = $payload['sequence'] ?? null;
+            if (is_int($sequence)
+                && ($payload['parallel_group_path'][0][ParallelGroupPolicies::FIELD] ?? null) === ParallelGroupPolicies::SETTLE) {
+                $settles[$sequence] = true;
+            }
             if ($kind === 'SelectionResolved' || $kind === 'SelectionOperationCancelled') {
                 $base = $payload[$kind === 'SelectionResolved' ? 'selection_group_base_sequence' : 'member_base_sequence'] ?? null;
                 $span = $payload[$kind === 'SelectionResolved' ? 'selection_group_size' : 'member_size'] ?? null;
@@ -169,7 +175,6 @@ final class CancellationHistory
                     }
                 }
             }
-            $sequence = $payload['sequence'] ?? null;
             if (is_int($sequence) && $sequence > 0 && in_array($kind, self::RESOLUTION_EVENTS, true)) {
                 $resolved[$sequence] = true;
                 if (in_array($kind, self::FAILURE_EVENTS, true)) {
@@ -177,7 +182,9 @@ final class CancellationHistory
                 }
             }
         }
-        return [$resolved, $failed, $selected];
+
+        // A settled group waits for all its members, whatever becomes of one of them. The groups in it settle, too.
+        return [$resolved, array_diff_key($failed, $settles), $selected];
     }
 
     /** @internal Shared ordering rules for an already validated canonical request.
