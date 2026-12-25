@@ -73,6 +73,18 @@ final class WorkflowLeaseHelperTest extends TestCase
         $helper->stop();
     }
 
+    /** A cancelled run leases its task for 10 seconds, whatever lease the task began with. */
+    public function testItRenewsEarlyEnoughForTheLeaseOfACancelledRun(): void
+    {
+        $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'));
+        $started = microtime(true);
+        $helper->hold('task', 'owner', 3);
+        $this->waitFor(fn (): bool => count($this->renewals()) >= 2);
+        $helper->stop();
+
+        self::assertLessThan(7.5, microtime(true) - $started);
+    }
+
     public function testManyShortActivitiesOfOneTaskKeepTheLeaseToo(): void
     {
         $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'), 1.0);

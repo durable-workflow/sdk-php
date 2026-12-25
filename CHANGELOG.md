@@ -38,6 +38,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A local activity of more than 10 seconds in the cleanup of a cancelled run runs only once** (#922). Until now, it was begun again and again,
+  by one worker after the other, until the cleanup time was over, so **a refund could be paid several times.** The Server leases the task of a
+  cancelled run for 10 seconds, up to and including 3.78.0, and the worker renewed it too late. It now renews it every 3 seconds. The same
+  could happen in every run if the Server's `DW_WORKFLOW_TASK_TIMEOUT` is 10 or less. With an earlier version of this SDK, set
+  `activityProcesses: true`, or use `activity()` instead of `localActivity()` there.
 - **A worker that is stopped during a local activity no longer runs the activity twice or makes the run fail.** After SIGTERM, for example in a
   deployment, the worker could give its task away at a heartbeat, or, with `activityProcesses: true`, end the activity in the middle. Another
   worker then ran it again from the start, so **a card could be charged twice.** Or it recorded the local activity as cancelled, and the workflow
