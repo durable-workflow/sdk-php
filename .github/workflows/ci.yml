@@ -1880,12 +1880,12 @@ jobs:
           set -euo pipefail
           mkdir -p build/connected
           connected-php-test continuation | tee build/connected/continuation.log
-          # sdk-php#786: eight continuation cases need a specially configured Server and skip.
+          # Seven continuation cases need a specially configured Server and skip here. live-tests.yml runs them.
           /usr/bin/python3 -I -S -B - build/connected/continuation-results.xml <<'PY'
           import sys, xml.etree.ElementTree as ElementTree
           suite = ElementTree.parse(sys.argv[1]).getroot().find('testsuite')
           counts = {name: int(suite.get(name, '0')) for name in ('tests', 'skipped', 'failures', 'errors')}
-          assert counts == {'tests': 34, 'skipped': 8, 'failures': 0, 'errors': 0}, counts
+          assert counts == {'tests': 33, 'skipped': 7, 'failures': 0, 'errors': 0}, counts
           PY
       - name: Check that the quickstart starts a current Server
         env:
