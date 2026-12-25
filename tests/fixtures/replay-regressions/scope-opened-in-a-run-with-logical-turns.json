@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-scope-opened-in-a-run-with-logical-turns",
+  "protocol_version": "1.24",
+  "bindings": ["php"],
+  "workflow": {"type": "golden.tracked-scope-opening", "input": []},
+  "history": [
+    {"id": "accepted", "sequence": 1, "event_type": "StartAccepted", "namespace": "default", "payload": {}},
+    {"id": "started", "sequence": 2, "event_type": "WorkflowStarted", "namespace": "default", "payload": {}},
+    {"id": "opened", "sequence": 3, "event_type": "CancellationScopeOpened", "namespace": "default", "payload": {
+      "schema": "durable-workflow.cancellation-scope/v1", "workflow_run_id": "run", "sequence": 1,
+      "scope_id": "scope-one", "parent_scope_id": "root", "shield_parent": false
+    }}
+  ],
+  "expected": {"command_sequence": [{"type": "complete_workflow", "result": "done in the scope"}]}
+}

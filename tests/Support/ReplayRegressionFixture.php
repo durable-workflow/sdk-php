@@ -17,6 +17,7 @@ use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
+use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
@@ -463,6 +464,10 @@ final class ReplayRegressionFixture
 
         if ($workflowType === 'golden.staged-patch-unnegotiated-server') {
             return self::executeStagedPatchUnnegotiatedServer($fixture, $history, $input[0]);
+        }
+
+        if ($workflowType === 'golden.tracked-scope-opening') {
+            return self::executeTrackedScopeOpening($fixture, $history);
         }
 
         if ($workflowType === 'golden.staged-patch-not-listed') {
@@ -1238,6 +1243,87 @@ final class ReplayRegressionFixture
         }
 
         return $commands;
+    }
+
+    /**
+     * sdk-php#907: a workflow opens a cancellation scope in a run with logical turns. The claim has the
+     * history before the opening. The Server hands out history pages of such a run only for protocol 1.24.
+     *
+     * @param array<string, mixed> $fixture
+     * @param list<array<string, mixed>> $history The last event is the opening.
+     * @return list<array<string, mixed>>
+     */
+    private static function executeTrackedScopeOpening(array $fixture, array $history): array
+    {
+        $workflowType = $fixture['workflow']['type'];
+        $opened = $history[array_key_last($history)];
+        $turn = ['turn_sequence' => 1, 'history_start_sequence' => 2, 'history_end_sequence' => null];
+        $claim = ['task_id' => 'scope', 'workflow_task_attempt' => 1];
+        $commands = null;
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
+            use ($workflowType, $history, $opened, $turn, $claim, &$commands): array {
+            $descriptor = ['supported' => true, 'minimum_protocol_version' => '1.24'];
+            $capabilities = ['workflow_task_turns' => $descriptor, 'staged_workflow_patches' => $descriptor];
+            if (str_ends_with($uri, '/cluster/info')) {
+                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+            }
+            if (str_ends_with($uri, '/worker/register')) {
+                return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
+                    'registration_token' => str_repeat('3', 32), 'protocol_version' => '1.24', 'server_capabilities' => $capabilities];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                return ['poll_status' => 'leased', 'task' => $claim + [
+                    'worker_id' => 'worker', 'lease_owner' => 'worker', 'workflow_id' => 'workflow', 'run_id' => 'run',
+                    'workflow_type' => $workflowType, 'payload_codec' => 'avro', 'last_history_sequence' => count($history) - 1,
+                    'history_events' => array_slice($history, 0, -1), 'next_history_page_token' => null,
+                    'workflow_task_turn' => $turn, 'workflow_task_turns' => [$turn], 'workflow_task_turn_inputs' => [],
+                ]];
+            }
+            if (str_ends_with($uri, '/poll')) {
+                return ['task' => null, 'poll_status' => 'empty'];
+            }
+            if (str_ends_with($uri, '/cancellation-scopes/open')) {
+                return $claim + array_diff_key($opened['payload'], ['schema' => true]) + [
+                    'opened' => true, 'duplicate' => false, 'claim_released' => false, 'lease_owner' => 'worker',
+                    'history_event_id' => $opened['id'], 'created_task_ids' => [], 'reason' => null,
+                    'history_refresh_page_token' => 'refresh',
+                ];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/scope/history')) {
+                if (($headers['X-Durable-Workflow-Protocol-Version'] ?? null) !== '1.24') {
+                    throw new ServerException('This run needs protocol 1.24.', 409, 'workflow_task_turns_required', []);
+                }
+
+                return $claim + [
+                    'last_history_sequence' => count($history), 'history_events' => $history, 'next_history_page_token' => null,
+                    'workflow_task_turns' => [$turn], 'workflow_task_turn_inputs' => [],
+                ];
+            }
+            if (str_ends_with($uri, '/heartbeat')) {
+                return $claim + ['lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
+            }
+            if (str_ends_with($uri, '/workflow-tasks/scope/complete') && is_array($body['commands'] ?? null)) {
+                $commands = $body['commands'];
+
+                return ['recorded' => true, 'outcome' => 'completed', 'run_status' => 'completed'];
+            }
+
+            throw new RuntimeException("Unexpected request: {$method} {$uri}: ".($body['failure']['message'] ?? 'no failure message'));
+        });
+        $client = new Client('https://replay.invalid', transport: $transport);
+        $client->registerWorker('worker', 'queue', [$workflowType], [], supportedPatchIds: []);
+        $worker = new Worker($client, 'queue', workerId: 'worker', supportedPatchIds: []);
+        $worker->registerWorkflow($workflowType, static fn (WorkflowContext $context): string =>
+            $context->cancellationScope(static fn (): string => 'done in the scope'));
+        $worker->tick(0);
+        if ($commands === null) {
+            throw new RuntimeException('The workflow did not complete after opening its scope.');
+        }
+        $codec = new AvroPayloadCodec();
+        $observed = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $commands);
+        self::assertMatches($fixture['expected'], ['command_sequence' => $observed], 'golden.tracked-scope-opening.expected');
+
+        return $observed;
     }
 
     /**
