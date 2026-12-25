@@ -1,24 +1,29 @@
-name: Connected lanes report
+name: Live tests report
 
-# Keeps one issue open while CI's nightly connected lanes fail (sdk-php#786).
-# It is separate from CI because a workflow that pull requests start must not
-# have write access. It only reads the job results of the night's CI run on
+# Keeps one issue open while the nightly live tests fail (sdk-php#786).
+# It is separate from live-tests.yml because a workflow that pull requests start
+# must not have write access. It only reads the job results of the night's run on
 # main, which starts two hours earlier, and runs no product code.
 on:
   schedule:
     - cron: '41 10 * * *'
   workflow_dispatch:
+    inputs:
+      run_id:
+        description: Report on this run instead of the night's, to check the report itself
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: connected-lanes-report
+  group: live-tests-report
   cancel-in-progress: false
 
 jobs:
   report:
-    name: Report the nightly connected lanes
+    name: Report the nightly live tests
     if: ${{ github.repository == 'durable-workflow/sdk-php' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -33,4 +38,5 @@ jobs:
       - name: Open, update or close the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/report-connected-lanes.sh
+          RUN_ID: ${{ inputs.run_id }}
+        run: bash scripts/ci/report-live-tests.sh
