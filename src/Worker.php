@@ -5065,7 +5065,9 @@ final class Worker
                 $this->diagnostic('worker.claim_aborted', [
                     'task_id' => $taskId, 'activity_attempt_id' => $attemptId,
                     'reason' => $exception instanceof WorkflowClaimRevoked ? $exception->reason : null,
-                    'task_kind' => 'activity', 'message' => $exception->getMessage(), 'activity_type' => $activityType,
+                    'task_kind' => 'activity', 'message' => $exception instanceof WorkflowClaimRevoked && $exception->reason === 'run_timeout'
+                        ? 'The time limit of the run passed while this activity was running. Its result is not recorded.' : $exception->getMessage(),
+                    'activity_type' => $activityType,
                     'workflow_id' => $task['workflow_id'] ?? null, 'run_id' => $task['run_id'] ?? null, 'attempt_number' => (int) ($task['attempt_number'] ?? 1),
                 ], 'warning');
 
@@ -5152,8 +5154,9 @@ final class Worker
                 throw new WorkflowClaimAborted('Remote callback-stop observation changed its original claim identity.');
             }
             // A terminated run waits for no activity, so its status has no receipt.
-            if (($status['cancel_requested'] ?? null) !== true || ($onlyIfCancelled && $receipt === null)) {
-                if ($onlyIfCancelled) {
+            $terminated = $receipt === null && ($status['run_status'] ?? null) === 'terminated';
+            if (($status['cancel_requested'] ?? null) !== true || $terminated || ($onlyIfCancelled && $receipt === null)) {
+                if ($onlyIfCancelled || $terminated) {
                     return; // nothing waits for this activity
                 }
                 $this->diagnostic('worker.activity_cancellation_acknowledgement_skipped', [
@@ -5281,8 +5284,13 @@ final class Worker
                 (string) ($task['lease_owner'] ?? $this->workerId), $budget);
             if (($reply['task_id'] ?? null) !== $task['task_id']
                 || ($reply['activity_attempt_id'] ?? null) !== ($task['activity_attempt_id'] ?? $task['attempt_id'] ?? '')
-                || ($reply['lease_owner'] ?? null) !== ($task['lease_owner'] ?? $this->workerId)
-                || ($reply['can_continue'] ?? null) !== true
+                || ($reply['lease_owner'] ?? null) !== ($task['lease_owner'] ?? $this->workerId)) {
+                throw new WorkflowClaimAborted('Remote activity observation refused its ownership fence.');
+            }
+            if (($reply['cancel_requested'] ?? null) === true && ($reply['can_continue'] ?? null) === false) {
+                throw new WorkflowClaimRevoked(ActivityLeaseAuthority::CANCELLED, 'The activity was cancelled.', taskId: (string) $task['task_id']);
+            }
+            if (($reply['can_continue'] ?? null) !== true
                 || ($reply['cancel_requested'] ?? null) !== false
                 || ($reply['heartbeat_recorded'] ?? null) !== false
                 || ($reply['reason'] ?? null) !== null
@@ -7825,7 +7833,9 @@ final class Worker
         }
 
         // The run was cancelled and its workflow passed that on, as it should. That's no error.
-        $cancelled = $kind === 'workflow' && $exception instanceof WorkflowCancelled && $this->claimCancellationHistory?->delivery !== null;
+        $run = $this->claimCancellationHistory;
+        $cancelled = $kind === 'workflow' && $exception instanceof WorkflowCancelled
+            && ($run?->delivery !== null || ($run?->request !== null && TimeoutCleanup::wasDelivered($exception)));
         $this->diagnostic('worker.handler_failed', $context, $cancelled ? 'info' : 'error');
     }
 

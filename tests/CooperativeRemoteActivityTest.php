@@ -119,6 +119,10 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertSame([], $transport->userHeartbeats);
         self::assertSame($reason === 'cancel' ? [['activity_attempt_id' => 'attempt', 'lease_owner' => 'owner', 'request_id' => 'local-request']] : [],
             $transport->acknowledgments);
+        if ($reason === 'cancel') {
+            self::assertContains('worker.activity_cancelled', $transport->events);
+            self::assertNotContains('worker.claim_aborted', $transport->events);
+        }
         self::assertCount(2, $pids);
         foreach ($pids as $pid) { self::assertFalse(posix_kill($pid, 0)); }
         foreach ($transport->requests as $request) {
