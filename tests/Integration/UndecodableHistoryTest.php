@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Model\WorkflowExecution;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
@@ -15,9 +16,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * A run has recorded a value that its worker can't decode. The run stays open, its diagnostics name
- * the value, and it goes on once a worker that can decode the value takes over. Each worker is its own
- * process, so the second one replays the run from the start.
+ * A run has recorded a value that its worker can't decode. The run stays open and says why it
+ * stands still, and it goes on once a worker that can decode the value takes over. Each worker is its
+ * own process, so the second one replays the run from the start.
  */
 final class UndecodableHistoryTest extends TestCase
 {
@@ -53,7 +54,7 @@ final class UndecodableHistoryTest extends TestCase
     }
 
     #[DataProvider('values')]
-    public function testARunGoesOnWithAWorkerThatCanDecode(string $value, string $event): void
+    public function testARunSaysWhyItStandsStillAndGoesOnWithAWorkerThatCanDecode(string $value, string $event): void
     {
         $client = new Client($this->url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
         if ($value === 'child') {
@@ -76,7 +77,12 @@ final class UndecodableHistoryTest extends TestCase
             'The worker decoded the value');
         self::assertSame(['payload_type_mismatch', $sequence], [$failure['reason'], $failure['sequence']]);
         self::assertStringContainsString($event, $failure['message']);
-        self::assertSame('running', $client->describeWorkflow($this->id, $run->selectedRunId)->statusBucket);
+        $seen = $client->describeWorkflow($this->id, $run->selectedRunId);
+        self::assertSame('running', $seen->statusBucket);
+        self::assertSame($failure['message'], $seen->raw['task_attention']['message'] ?? null, "The description doesn't say why the run stands still");
+        self::assertNotEmpty($seen->raw['task_attention']['next_step']);
+        self::assertContains($this->id, array_map(static fn (WorkflowExecution $one): string => $one->workflowId,
+            $client->listWorkflows(taskAttention: true)->executions));
 
         $this->stop($first);
         $this->worker($value, ActivityResultKind::Map);

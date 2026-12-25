@@ -492,8 +492,9 @@ two failed attempts in a row, that the first one waits for at least 1,000 ms, an
 that no worker gets the task earlier.
 
 `UndecodableHistoryTest` runs a signal, an update, an activity and a child workflow
-with a value that the worker can't decode. The run's diagnostics name the value, and
-the run goes on once a new worker process that can decode it takes over.
+with a value that the worker can't decode. The run's description says why it stands
+still, and the run goes on once a new worker process that can decode the value takes
+over.
 
 # Declared staged patches without Server support
 
