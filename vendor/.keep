@@ -1,0 +1,2 @@
+CI mounts this directory into a container. If a download fails while it's empty, Composer tries to delete it, can't,
+and reports only that. The retry then doesn't see the download error.
