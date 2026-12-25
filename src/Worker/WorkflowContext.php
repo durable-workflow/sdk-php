@@ -391,7 +391,7 @@ final class WorkflowContext
 
     public function messageStream(string $name): MessageStream
     {
-        if (!preg_match('/\A[A-Za-z0-9._:-]{1,128}\z/', $name)) {
+        if (!preg_match('/^[A-Za-z0-9._:-]{1,128}$/', $name)) {
             throw new \InvalidArgumentException(
                 'Message stream names must contain 1-128 letters, numbers, periods, underscores, colons, or hyphens.',
             );
@@ -1763,11 +1763,23 @@ final class WorkflowContext
         int $maxSupported,
         string $resultKind,
     ): int|bool|null {
+        if (trim($changeId) === '') {
+            throw new NonDeterministicWorkflow(
+                'Version markers require a stable non-empty change ID.',
+                expected: 'non-empty change ID',
+                actual: $changeId,
+                reason: 'version_change_id_invalid',
+            );
+        }
         if ($minSupported > $maxSupported
             || $minSupported < self::MIN_VERSION
             || $maxSupported > self::MAX_VERSION) {
-            throw new \InvalidArgumentException("The change ID {$changeId} has the minimum version {$minSupported} and the maximum version {$maxSupported}. "
-                .'The minimum must not be above the maximum, and both must be 32-bit numbers.');
+            throw new NonDeterministicWorkflow(
+                "Version marker {$changeId} has an invalid supported range {$minSupported}..{$maxSupported}.",
+                expected: '32-bit minSupported <= maxSupported',
+                actual: "{$minSupported}..{$maxSupported}",
+                reason: 'version_range_invalid',
+            );
         }
 
         return $this->suspend(WorkflowCommand::versionMarker(
