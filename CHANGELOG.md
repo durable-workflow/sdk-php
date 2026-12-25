@@ -27,6 +27,19 @@ project follows [Semantic Versioning](https://semver.org/).
 - **An ordinary end of a run is no error in the worker's log.** These are `info` now: a run that is cancelled while it waits in a scope (was
   `error`), and, with `activityProcesses: true`, an activity whose run is cancelled or terminated (was `warning`). If the time limit of a run
   passes during an activity, the warning says so. It said "The original activity lease is unavailable".
+- **A run says correctly whether its cleanup finished** (durable-workflow/.github#985):
+  - If the time limit was reached while the workflow waited in a cancellation scope, a finished cleanup was recorded as `failed`. It's
+    `completed` now.
+  - If a cancelled run gave up on its cleanup by cancelling a scope of its own, and ended with that, the cleanup was recorded as `completed`.
+    It's `failed` now, as after a time limit.
+- **`WorkflowTimeoutCleanupRequested` also arrives in a cancellation scope** when the time limit of the run is reached. It was a plain
+  `WorkflowCancelled`, so a `catch (WorkflowTimeoutCleanupRequested)` around a scope never ran. The exception extends `WorkflowCancelled`, and
+  its context has `isTimeout()` in a scope too.
+
+  This matters for an upgrade only if a workflow catches `WorkflowTimeoutCleanupRequested` around a scope **and** runs steps after the time
+  limit in another place, in a `catch (WorkflowCancelled)` or a `finally`. If the worker is replaced while such a run is in that cleanup, the
+  run stands still with `NonDeterministicWorkflow`, **the remaining steps of the cleanup don't run**, and it closes at its timeout with the
+  cleanup `expired`. So let running cleanups finish before you replace the worker. Each takes at most the `timeoutCleanupSeconds` of its run.
 - **Numbers as text or as `2.0` work in the `retry_policy` of a child workflow,** as they do for an activity since 3.70.0
   (durable-workflow/.github#989). Until now, the Server refused the step again and again, and the run stood still.
 

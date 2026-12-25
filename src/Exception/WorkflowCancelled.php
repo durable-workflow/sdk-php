@@ -40,7 +40,7 @@ class WorkflowCancelled extends DurableWorkflowException
         CancellationContext|ScopedCancellationContext|null $context,
         ?string $message = null,
     ): self {
-        if ($context instanceof CancellationContext && $context->isTimeout()) {
+        if ($context?->isTimeout() === true) {
             return $message === null
                 ? new WorkflowTimeoutCleanupRequested(requestId: $requestId, context: $context)
                 : new WorkflowTimeoutCleanupRequested($message, requestId: $requestId, context: $context);
