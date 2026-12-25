@@ -48,6 +48,9 @@ project follows [Semantic Versioning](https://semver.org/).
   limit in another place, in a `catch (WorkflowCancelled)` or a `finally`. If the worker is replaced while such a run is in that cleanup, the
   run stands still with `NonDeterministicWorkflow`, **the remaining steps of the cleanup don't run**, and it closes at its timeout with the
   cleanup `expired`. So let running cleanups finish before you replace the worker. Each takes at most the `timeoutCleanupSeconds` of its run.
+- **Cancellation scopes work on a worker with `supportedPatchIds`.** If the Server recorded the run in logical turns, which it does with
+  `DW_WORKFLOW_TURN_ENROLLMENT`, each new scope failed its workflow task once. A cancellation never arrived in a scope: the task failed again
+  and again with `workflow_task_turns_required`, and the run couldn't be cancelled either. Such a run goes on after the upgrade.
 - **Numbers as text or as `2.0` work in the `retry_policy` of a child workflow,** as they do for an activity since 3.70.0
   (durable-workflow/.github#989). Until now, the Server refused the step again and again, and the run stood still.
 

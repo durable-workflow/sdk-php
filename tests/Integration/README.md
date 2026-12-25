@@ -241,3 +241,4 @@ these tests run with it.
 | Test | What it checks |
 | --- | --- |
 | `StagedPatchTest` | A workflow asks for a staged patch that its worker doesn't list. The run waits for a worker that does (durable-workflow/.github#989). |
+| `TrackedScopeTest` | A cancellation scope ends or is cancelled, on a worker with `supportedPatchIds` and on one without. |

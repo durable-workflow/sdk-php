@@ -43,10 +43,10 @@ jobs:
             filter: --filter=ActivityContinuationV2Test|QueryTaskAuthorityTest
             low_limits: '1'
           - part: logical turns
-            filter: --filter=StagedPatchTest
+            filter: --filter=StagedPatchTest|TrackedScopeTest
             turn_enrollment: '1'
           - part: everything else
-            filter: --exclude-filter=CooperativeCancellationTest|ActivityContinuationV2Test|QueryTaskAuthorityTest|StagedPatchTest
+            filter: --exclude-filter=CooperativeCancellationTest|ActivityContinuationV2Test|QueryTaskAuthorityTest|StagedPatchTest|TrackedScopeTest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
