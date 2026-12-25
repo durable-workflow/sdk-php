@@ -445,6 +445,22 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.children-without-a-policy') {
+            // .github#1002: the open children keep the abandon that was recorded, and the next one is cancelled with the workflow.
+            $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): string {
+                $context->startChildWorkflow('kid', [60]);
+                try {
+                    $context->all([$context->deferChildWorkflow('kid', [60]), $context->deferChildWorkflow('kid', [0])], 'cancel_remaining');
+                } catch (ChildWorkflowFailed) {
+                }
+
+                return $context->childWorkflow('kid', [1]);
+            }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']])->commands;
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.search-attribute-texts') {
             // Recorded with Server 3.77.1, which records texts as they were sent.
             $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): string {

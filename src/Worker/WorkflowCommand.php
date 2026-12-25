@@ -301,7 +301,8 @@ final class WorkflowCommand
         if (is_array($options['retry_policy'] ?? null)) {
             $options['retry_policy'] = self::childRetryPolicyToSend($options['retry_policy']);
         }
-        $policies = self::canonicalChildWorkflowPolicies($options);
+        // The Server's own default is abandon, for SDKs that send no policy (durable-workflow/.github#1002).
+        $policies = self::canonicalChildWorkflowPolicies($options) + ['cancellation_policy' => CancellationPolicy::TryCancel->value];
         unset($options['parent_close_policy'], $options['cancellation_policy']);
         foreach (self::CHILD_WORKFLOW_TIMEOUT_FIELDS as $field) {
             if (array_key_exists($field, $options)) {

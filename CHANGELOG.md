@@ -28,12 +28,20 @@ project follows [Semantic Versioning](https://semver.org/).
   **Before you upgrade,** add every patch ID that your workflows ask for and that is staged on the task queue to `supportedPatchIds`.
   Otherwise, runs that reach such a line wait until you do. A run that has already passed the line goes on as before.
   In Laravel and Symfony, the list is the new setting `worker.supported_patch_ids`.
+- **A child workflow without a `cancellation_policy` is now cancelled like an activity** (durable-workflow/.github#1002): when
+  the parent is cancelled while it waits for the child, when `all()` cancels the remaining steps, and when the scope of the child is cancelled.
+  Before, it ran on. **Set `'cancellation_policy' => 'abandon'` where a child should keep running.** Children that are already running keep the
+  policy they started with, and a child that a running workflow starts after the update gets the new one.
+
+  This works best with Server 3.79.0. With 3.78.0, a run can stand still if three things come together: its scope is cancelled, somebody else
+  is already cancelling a child in it, and that child's cleanup takes longer than the scope's cleanup time.
 
 ### Fixed
 
-- **A worker that is stopped during a local activity no longer makes the run fail.** After SIGTERM, for example in a deployment, the worker recorded
-  the local activity as cancelled, and the workflow failed. With `activityProcesses: true` it ended the activity in the middle, and another
-  worker ran it again. A stopping worker now finishes the local activities of its workflow task, as it does with ordinary activities. If
+- **A worker that is stopped during a local activity no longer runs the activity twice or makes the run fail.** After SIGTERM, for example in a
+  deployment, the worker could give its task away at a heartbeat, or, with `activityProcesses: true`, end the activity in the middle. Another
+  worker then ran it again from the start, so **a card could be charged twice.** Or it recorded the local activity as cancelled, and the workflow
+  failed. A stopping worker now finishes the local activities of its workflow task, as it does with ordinary activities. If
   `shutdownTimeoutSeconds` is over or a second signal comes, it leaves the task to another worker, which runs the local activity again, also without a retry policy.
   Without `activityProcesses` it can do so only between two local activities or at a heartbeat.
 - **A map in the details of a heartbeat comes back as a map** (#884). An `AvroMapValue` arrived in the next attempt as

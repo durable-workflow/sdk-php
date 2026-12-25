@@ -247,6 +247,8 @@ Inside the shield you can use every step, also `all()`, `select()`, a child work
 
 A step with the cancellation policy `wait_cancellation_completed` has to end first. Until then, the workflow waits.
 
+If the workflow waits for a child workflow, the child is cancelled too. [To keep it running](/build/workflows-activities/#start-a-child-and-keep-its-identity), give it the policy `abandon`.
+
 An activity that is already running learns of the cancellation when it sends its next [heartbeat](/build/failures-retries/): `heartbeat()` then throws `ActivityCancelled`. An activity without heartbeats runs to its end.
 
 **Run at least two worker processes per task queue.** A PHP worker does one task at a time. If your only worker is busy with an activity when its run is cancelled, nobody can tell the workflow about it. The cleanup starts only when that activity ends. If the cleanup time is over first, the run closes without its cleanup. With more long activities than workers, the same happens, so keep one process free for workflow tasks.

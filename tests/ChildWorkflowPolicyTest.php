@@ -75,19 +75,17 @@ final class ChildWorkflowPolicyTest extends TestCase
         yield ['cancellation_policy', ParentClosePolicy::Abandon];
     }
 
-    public function testOmittedAndNullOptionsKeepTheHistoricalWireAndReplayDefaults(): void
+    public function testWithoutPoliciesAChildIsCancelledWithTheWorkflowAndOldHistoriesReplay(): void
     {
         $codec = new AvroPayloadCodec();
         $wire = WorkflowCommand::childWorkflow('child', ['argument'], [
             'parent_close_policy' => null, 'cancellation_policy' => null,
         ])->toWire($codec, 'php-workers');
         self::assertArrayNotHasKey('parent_close_policy', $wire);
-        self::assertArrayNotHasKey('cancellation_policy', $wire);
-        $history = self::scheduledHistory([$wire]);
-        $replayed = (new Replayer($codec))->replay(self::workflow('sequential', [
-            'parent_close_policy' => ParentClosePolicy::Abandon,
-            'cancellation_policy' => CancellationPolicy::Abandon,
-        ]), $history, [], 'php-workers');
+        self::assertSame('try_cancel', $wire['cancellation_policy']);
+        // Until 3.70.0, the SDK sent no policy, and the Server recorded abandon.
+        $history = self::scheduledHistory([['cancellation_policy' => 'abandon'] + $wire]);
+        $replayed = (new Replayer($codec))->replay(self::workflow('sequential', []), $history, [], 'php-workers');
         self::assertSame([], $replayed->commands);
     }
 
