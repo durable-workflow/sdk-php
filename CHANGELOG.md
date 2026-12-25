@@ -37,9 +37,9 @@ project follows [Semantic Versioning](https://semver.org/).
   its context has `isTimeout()` in a scope too.
 
   This matters for an upgrade only if a workflow catches `WorkflowTimeoutCleanupRequested` around a scope **and** runs steps after the time
-  limit in another place, in a `catch (WorkflowCancelled)` or a `finally`. If such a run is in the middle of that cleanup when the worker is
-  upgraded, it stands still with `NonDeterministicWorkflow` and closes at its timeout with the cleanup `expired`. Let such cleanups finish
-  before you upgrade.
+  limit in another place, in a `catch (WorkflowCancelled)` or a `finally`. If the worker is replaced while such a run is in that cleanup, the
+  run stands still with `NonDeterministicWorkflow`, **the remaining steps of the cleanup don't run**, and it closes at its timeout with the
+  cleanup `expired`. So let running cleanups finish before you replace the worker. Each takes at most the `timeoutCleanupSeconds` of its run.
 - **Numbers as text or as `2.0` work in the `retry_policy` of a child workflow,** as they do for an activity since 3.70.0
   (durable-workflow/.github#989). Until now, the Server refused the step again and again, and the run stood still.
 
