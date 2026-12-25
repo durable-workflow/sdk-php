@@ -8,6 +8,8 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\CancellationScope;
+use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -34,6 +36,8 @@ final class StartedChildCancellationTest extends TestCase
                 $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $this->id);
                 $worker->registerWorkflow('started.child', static fn (WorkflowContext $context): mixed => $context->sleep(60));
                 $worker->registerWorkflow('started.parent', self::parent(...));
+                $worker->registerWorkflow('started.ended_scope', self::endedScope(...));
+                $worker->registerUpdate('started.ended_scope', 'stop', static fn (QueryContext $context, string $scope): mixed => $context->requestScopeCancellation($scope));
                 $worker->registerActivity('started.cleanup', static fn (ActivityContext $context): string => 'done');
                 $worker->run(1);
             } catch (\Throwable $failure) {
@@ -81,6 +85,49 @@ final class StartedChildCancellationTest extends TestCase
             usleep(1_500_000);
             self::assertNotContains($this->client->describeWorkflow($child)->status, ['cancelled', 'failed', 'completed', 'terminated']);
             $this->client->terminateWorkflow($child, 'test');
+        }
+    }
+
+    /** @return iterable<string, array{string, string, string}> who cancels the scope, the policy of the child, and how the child stands afterwards */
+    public static function endedScopes(): iterable
+    {
+        yield 'the workflow, and waits outside' => ['workflow', 'try_cancel', 'cancelled'];
+        yield 'the workflow, and returns' => ['the end', 'try_cancel', 'cancelled'];
+        yield 'an update' => ['update', 'try_cancel', 'cancelled'];
+        yield 'the workflow, with abandon' => ['workflow', 'abandon', 'open'];
+        yield 'an update, with abandon' => ['update', 'abandon', 'open'];
+    }
+
+    /** sdk-php#920: the scope's body is over, so the workflow goes on without an exception. */
+    #[DataProvider('endedScopes')]
+    public function testACancelledScopeStopsItsStartedChildAfterItsBody(string $by, string $policy, string $expected): void
+    {
+        $runId = (string) $this->client->startWorkflow('started.ended_scope', $this->id, $this->id, [$by, $policy])->selectedRunId;
+        if ($by === 'update') {
+            $this->until(fn (): bool => $this->events($runId, 'TimerScheduled') !== []);
+            $this->client->updateWorkflow($this->id, 'stop', [$this->events($runId, 'CancellationScopeOpened')[0]['scope_id']], 'completed', 20);
+        }
+        $this->until(fn (): bool => $this->events($runId, 'WorkflowCompleted') !== []);
+
+        $child = $this->events($runId, 'ChildWorkflowScheduled')[0]['child_workflow_instance_id'];
+        if ($expected === 'cancelled') {
+            $this->until(fn (): bool => $this->client->describeWorkflow($child)->status === 'cancelled');
+        } else {
+            self::assertNotContains($this->client->describeWorkflow($child)->status, ['cancelled', 'failed', 'completed', 'terminated']);
+            $this->client->terminateWorkflow($child, 'test');
+        }
+    }
+
+    private static function endedScope(WorkflowContext $context, string $by, string $policy): void
+    {
+        $context->cancellationScope(static function (CancellationScope $scope) use ($context, $by, $policy): void {
+            $context->startChildWorkflow('started.child', [], ['cancellation_policy' => $policy]);
+            if ($by !== 'update') {
+                $scope->cancel('test');
+            }
+        });
+        if ($by !== 'the end') {
+            $context->sleep(4);
         }
     }
 
