@@ -4280,12 +4280,12 @@ final class Worker
                         $scopeClaims[$key]['checkpointed'] = true;
                     } elseif ($claim['phase'] === 'selected') {
                         $receipt = $claim['claim']->prepare();
-                        $history = $receipt->history;
+                        $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
                         $receipt = $claim['claim']->deliver($intent);
-                        $history = $receipt->history;
+                        $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
                     }
@@ -4323,7 +4323,7 @@ final class Worker
                             (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1),
                             $opening->sequence, $opening->parentScopeId, $opening->shieldParent,
                         );
-                        $history = $receipt->history;
+                        $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $lastScopeOpening = $opening->sequence;
                     }
@@ -4416,6 +4416,18 @@ final class Worker
         if ($request !== null) {
             $this->claimCancellation = $request->withHistoryRefreshPageToken($historyRefreshPageToken);
         }
+    }
+
+    /**
+     * A run in logical turns replays with the turns and inputs of the same history, so they are read again with it.
+     *
+     * @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
+     * @return list<array<string, mixed>>
+     */
+    private function historyAfterScopeOperation(array $task, array $history, string $refreshPageToken): array
+    {
+        return isset($task['workflow_task_turn']) ? $this->refreshWorkflowClaimHistory($task, $refreshPageToken) : $history;
     }
 
     /**

@@ -3482,7 +3482,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $seen[$token] = true;
             $page = $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
                 'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'next_history_page_token' => $token,
-            ], budget: $budget);
+            ], budget: $budget, workerProtocolOverride: $this->workflowTaskProtocol($leaseOwner));
             if (($page['task_id'] ?? null) !== $taskId || ($page['workflow_task_attempt'] ?? null) !== $attempt
                 || !is_array($page['history_events'] ?? null) || !array_is_list($page['history_events'])
                 || !array_key_exists('next_history_page_token', $page)
