@@ -17,6 +17,7 @@ once a night passes. To check the report itself, start it by hand with the `run_
 | `LocalActivityInCleanupTest` | A local activity in the cleanup of a cancelled scope, also for longer than the cleanup time. It runs again if the worker is killed, and is refused if the enclosing scope is still open. |
 | `NativeCancellationScopeTest` | A workflow or an update cancels a scope, with each cancellation policy of a child. The parent goes on. |
 | `NativeCancellationScopeWaitTest` | A scope is cancelled while it waits for a condition or a selected step (sdk-php#729). |
+| `NestedScopeCancellationTest` | A scope is cancelled after a scope inside it had its own cancellation: by an update, by the workflow and with the whole run (sdk-php#912). |
 | `NativeScopedAbandonTest` | A scope is cancelled while an activity with the policy `abandon` runs (sdk-php#741). |
 | `NativeSelectionPairTest` | A selection between a child, a group, a condition and a timer (sdk-php#741). |
 

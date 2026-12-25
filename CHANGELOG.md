@@ -70,6 +70,9 @@ project follows [Semantic Versioning](https://semver.org/).
   You can replace workers one by one as always, with one exception. A workflow cancels one of its own scopes, and in the cleanup it makes a
   timer or a timeout from `remaining()` or `deadline()`. If a new worker delivers that cancellation and a worker with 3.70.0 gets the run
   while it's still in this cleanup, the run stops with `NonDeterministicWorkflow`. It goes on as soon as a new worker has it again.
+- **A run no longer stands still when a scope is cancelled after a scope inside it had its own cancellation** (#912), for example because the
+  workflow cancelled the inner one and went on. Each scope now keeps the cancellation that reached it first. The outer scope's cancellation arrives
+  in the outer scope and leaves the inner one alone. Runs that already stand still go on.
 - **An activity that needs more than 5 seconds to stop is no error in the worker's log** (durable-workflow/server#2054). If it was started in a
   cancelled scope with `wait_cancellation_completed`, the worker logged `worker.handler_failed`, "The Server didn't answer in time", and failed the
   workflow task. Now it leaves the task with the note `worker.cancellation_scope_delivery_waiting`. The run goes on when the activity has stopped.

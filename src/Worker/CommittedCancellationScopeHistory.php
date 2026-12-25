@@ -306,7 +306,8 @@ final class CommittedCancellationScopeHistory
             $descendant = ScopedCancellationContext::fromArray($member['cancellation']);
             if ($descendant->rootContext->toArray() !== $context->rootContext->toArray()
                 || array_slice($descendant->lineage, 0, count($context->lineage)) !== $context->lineage) {
-                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker has not qualified competing descendant roots.');
+                // Its own cancellation reached it first (sdk-php#912). This one doesn't touch it.
+                continue;
             }
             $states[$descendant->scopeId] = ['context' => $descendant, 'authority_deadline_at' => $member['authority_deadline_at']];
         }

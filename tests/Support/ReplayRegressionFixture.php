@@ -412,6 +412,39 @@ final class ReplayRegressionFixture
             return [];
         }
 
+        if ($workflowType === 'golden.scope-cancelled-after-one-inside-it') {
+            // sdk-php#912: each scope keeps the cancellation that reached it first.
+            $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context): string {
+                $names = [];
+                $seen = [];
+                $see = static function (string $where, WorkflowCancelled $cancelled) use (&$names, &$seen): void {
+                    $seen[] = $where.': '.($names[$cancelled->context?->scopeId] ?? 'unknown');
+                };
+                try {
+                    $context->cancellationScope(static function (CancellationScope $outer) use ($context, $see, &$names): void {
+                        $names[$outer->id] = 'outer';
+                        try {
+                            $context->cancellationScope(static function (CancellationScope $inner) use ($context, &$names): void {
+                                $names[$inner->id] = 'inner';
+                                $inner->cancel('inner');
+                                $context->sleep(600);
+                            });
+                        } catch (WorkflowCancelled $cancelled) {
+                            $see('inner', $cancelled);
+                        }
+                        $context->sleep(600);
+                    });
+                } catch (WorkflowCancelled $cancelled) {
+                    $see('outer', $cancelled);
+                }
+
+                return implode(', ', $seen);
+            }, $history, [], $workflow['task']);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.search-attribute-texts') {
             // Recorded with Server 3.77.1, which records texts as they were sent.
             $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): string {
