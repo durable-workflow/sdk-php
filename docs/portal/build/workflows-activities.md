@@ -234,7 +234,8 @@ $summary = $child->await();
 - **`parent_close_policy`** says what happens to the child when the parent ends first: `Abandon` lets it run on, `RequestCancellation` cancels it, so that it can clean
   up, and `Terminate` closes it at once.
 - **`cancellation_policy`** says what happens to the child when the parent is cancelled while it waits for the child, or when `all()` cancels the remaining steps:
-  with `try_cancel`, the default, the child is cancelled too. With `wait_cancellation_completed`, the parent also waits until the child has ended.
+  with `try_cancel`, the default, the child is cancelled too. With `wait_cancellation_completed`, the parent also waits until the child has ended, wherever it stands
+  in its code.
 - **To keep a child running,** set `'cancellation_policy' => 'abandon'`. A child that the parent isn't waiting for runs on anyway, unless it was
   started in a [scope](#cancel-part-of-a-workflow-with-a-scope) that is cancelled.
 - **In `all()` and `select()`**, use `deferChildWorkflow()` instead.
@@ -370,7 +371,8 @@ receives the run's own cancellation and never starts. A saga needs no shield, be
 - **Everything started in the scope belongs to it:** activities, timers, child workflows and conditions. Steps that ended before the cancellation keep their result.
 - **`cancel()` doesn't throw.** The next step in the scope that waits throws `WorkflowCancelled`. Catch it outside the scope.
 - **After the scope's body has ended**, `cancel()` still stops the steps in it that are open, such as a child workflow that you only started. The workflow gets no
-  exception then.
+  exception then. A step belongs to the scope it was started in, so cancelling the whole run stops it too. If a child has to outlive that, set
+  `'cancellation_policy' => 'abandon'`.
 - **Cleanup inside the scope** goes into `$context->cancellationShield()`. The scope has 30 seconds for it. Allow more, up to an hour, with
   `$scope->cancel($reason, cleanupTimeoutSeconds: 600)`.
 - **Scopes can contain scopes.** Cancelling the outer one, or the whole run, cancels the inner ones too. With `shieldParent: true`, a scope is left out.
