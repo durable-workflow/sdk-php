@@ -1146,8 +1146,9 @@ final class WorkflowContext
      * @param array<string, ScopedCancellationContext> $contexts
      * @param array<string, array<string, string>> $cleanupSnapshots
      * @param string $waitScopeId the scope in which the workflow waits
+     * @param string|null $cleanupEndsAt for all of these scopes
      */
-    public function deliveredScopeCascade(array $contexts, array $cleanupSnapshots, string $waitScopeId): WorkflowCancelled
+    public function deliveredScopeCascade(array $contexts, array $cleanupSnapshots, string $waitScopeId, ?string $cleanupEndsAt = null): WorkflowCancelled
     {
         $active = $contexts[$waitScopeId] ?? null;
         if (!$active instanceof ScopedCancellationContext) {
@@ -1166,7 +1167,8 @@ final class WorkflowContext
                 || !$ancestor instanceof ScopedCancellationContext || $snapshot['request_id'] !== $ancestor->requestId) {
                 throw new LogicException('Committed subtree delivery requires its original cleanup snapshot.');
             }
-            $contexts[$scopeId] = $context->withReplayClock($clock, new DateTimeImmutable($snapshot['authority_deadline_at']));
+            $contexts[$scopeId] = $context->withReplayClock($clock, new DateTimeImmutable($snapshot['authority_deadline_at']),
+                $cleanupEndsAt === null ? null : new DateTimeImmutable($cleanupEndsAt));
         }
         $error = $this->deliveredCancellation($active->requestId, $contexts[$active->scopeId], $waitScopeId);
         foreach ($contexts as $scopeId => $context) {

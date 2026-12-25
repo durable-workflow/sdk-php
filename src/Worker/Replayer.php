@@ -530,7 +530,8 @@ final class Replayer
                         static fn (array $state): ScopedCancellationContext => $state['context'], $scopeDelivery['states'],
                     ), array_map(static fn (array $state): array => CancellationScopeTimerCleanup::snapshot(
                         $state['context'], $state['authority_deadline_at'], $scopeDelivery['event'],
-                    ), $scopeDelivery['states']), $waitScopeId);
+                    ), $scopeDelivery['states']), $waitScopeId,
+                        $scopeDelivery['event']['payload']['cleanup_ends_at'] ?? null);
                     if ($outcomeFirst) {
                         // Server #1808: the delivery left this Abandon activity running, and history recorded
                         // its outcome first. The await returns that outcome below; the scope's next call raises
@@ -2139,6 +2140,12 @@ final class Replayer
         $upsertSequences = [];
         $fallbackSequence = 1_000_000;
         $recordedOrders = [];
+        $cleanupEnds = []; // A delivery records the waits that it cancels before itself.
+        foreach ($history as $event) {
+            if (($event['event_type'] ?? $event['type'] ?? '') === 'CancellationScopeDelivered') {
+                $cleanupEnds[$event['payload']['preparation_history_event_id'] ?? ''] = $event['payload']['cleanup_ends_at'] ?? null;
+            }
+        }
         foreach ($history as $resolutionOrder => $event) {
             $type = (string) ($event['event_type'] ?? $event['type'] ?? '');
             if ($type === SdkBehaviorFlags::ACTIVATION_EVENT) {
@@ -2681,7 +2688,8 @@ final class Replayer
                     $cancelled = null;
                     if ($type === 'ConditionWaitCancelled') {
                         $cancelled = CancellationScopeWaitFence::isScopedCancellation($event)
-                            ? $this->scopedWaitCancellation($payload, $sequence, $scopedWaitClock)
+                            ? $this->scopedWaitCancellation($payload, $sequence, $scopedWaitClock,
+                                $cleanupEnds[$payload['cancellation_scope']['preparation_history_event_id'] ?? ''] ?? null)
                             : new WorkflowCancelled('Durable condition wait was cancelled.');
                     }
                     $steps[$conditionStepKey] = $this->resolvedStep(
@@ -2741,14 +2749,14 @@ final class Replayer
      * @param array<string, mixed> $payload
      * @param (Closure(): DateTimeImmutable)|null $clock
      */
-    private function scopedWaitCancellation(array $payload, int $sequence, ?Closure $clock): WorkflowCancelled
+    private function scopedWaitCancellation(array $payload, int $sequence, ?Closure $clock, ?string $cleanupEndsAt): WorkflowCancelled
     {
         try {
             $context = ScopedCancellationContext::fromArray($payload['cancellation_scope']['cancellation'] ?? null);
             $authority = CancellationScopeOperationProjection::timestamp($payload['cancellation_scope']['authority_deadline_at'] ?? null);
             if ($clock !== null) {
-                // The same budget the delivery gave the scope: its preparation's authority ceiling.
-                $context = $context->withReplayClock($clock, $authority);
+                // The same budget the delivery gave the scope.
+                $context = $context->withReplayClock($clock, $authority, $cleanupEndsAt === null ? null : new DateTimeImmutable($cleanupEndsAt));
             }
         } catch (\InvalidArgumentException|\TypeError $error) {
             throw new NonDeterministicWorkflow('A scoped wait cancellation lacks its scope\'s cancellation context.', $sequence,

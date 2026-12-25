@@ -118,10 +118,7 @@ final class CancellationScopeWaitFence
                 throw new InvalidArgumentException('A scoped wait cancellation changes its opening.');
             }
         }
-        $cancelledAt = CancellationScopeOperationProjection::timestamp($payload['cancelled_at'] ?? null);
-        if ($cancelledAt >= CancellationScopeOperationProjection::timestamp($reference['authority_deadline_at'])) {
-            throw new InvalidArgumentException('A scoped wait cancellation follows its authority deadline.');
-        }
+        CancellationScopeOperationProjection::timestamp($payload['cancelled_at'] ?? null);
 
         return $member;
     }

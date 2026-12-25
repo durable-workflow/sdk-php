@@ -254,7 +254,7 @@ final class PreparedLocalActivityAttemptTest extends TestCase
         PreparedLocalActivityAttempt::fromPreparation($response, 'task', 'run', 'original', 4, 'sdk-nonce', expectedCleanup: $cleanup);
     }
 
-    public function test_descendant_cleanup_retains_ancestor_receipt_and_narrower_operation_budget(): void
+    public function test_descendant_cleanup_retains_ancestor_receipt(): void
     {
         $cleanup = [...self::cleanup(), 'scope_id' => 'ancestor', 'operation_scope_id' => 'descendant',
             'preparation_history_event_id' => 'ancestor-prepared', 'authority_deadline_at' => '2026-10-02T00:00:20Z'];
@@ -279,9 +279,6 @@ final class PreparedLocalActivityAttemptTest extends TestCase
                 self::addToAssertionCount(1);
             }
         }
-        $this->expectException(InvalidArgumentException::class);
-        PreparedLocalActivityAttempt::fromPreparation([...$response, 'schedule_to_close_deadline_at' => '2026-10-02T00:00:25Z'],
-            'task', 'run', 'original', 4, 'sdk-nonce', expectedCleanup: $cleanup, cancellationScopeId: 'descendant');
     }
 
     public static function invalidCleanupProvider(): array

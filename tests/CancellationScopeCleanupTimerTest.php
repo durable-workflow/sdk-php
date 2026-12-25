@@ -61,8 +61,6 @@ final class CancellationScopeCleanupTimerTest extends TestCase
         elseif ($change === 'earlier') { $event['sequence'] = 1; }
         elseif ($change === 'position') { $event['payload']['sequence'] = 3; }
         elseif ($change === 'timeout') { $event['payload']['timer_kind'] = 'condition_timeout'; }
-        elseif ($change === 'recorded late') { $event['timestamp'] = '2026-10-04T00:00:26.123456Z'; }
-        elseif ($change === 'fire late') { $event['payload']['fire_at'] = '2026-10-04T00:00:26.123456Z'; }
         elseif ($change === 'membership') { $event['payload']['cancellation_scope_id'] = $fixture['outer_scope_id']; }
         else { $event['payload']['cancellation_cleanup'][$change] = 'changed'; }
         unset($event);
@@ -77,9 +75,23 @@ final class CancellationScopeCleanupTimerTest extends TestCase
     {
         foreach (['scope_id', 'operation_scope_id', 'request_id', 'root_request_id',
             'delivery_history_event_id', 'preparation_history_event_id', 'cleanup_deadline_at', 'authority_deadline_at',
-            'extra', 'missing', 'null', 'earlier', 'position', 'timeout', 'recorded late', 'fire late', 'membership'] as $change) {
+            'extra', 'missing', 'null', 'earlier', 'position', 'timeout', 'membership'] as $change) {
             yield $change => [$change];
         }
+    }
+
+    /** server#2054: only the run's own dates limit a step in the cleanup of a scope. */
+    public function test_a_cleanup_timer_may_begin_and_end_after_the_date_of_the_scope(): void
+    {
+        $fixture = self::fixture();
+        self::scheduleCleanup($fixture);
+        $last = array_key_last($fixture['history']);
+        $fixture['history'][$last]['timestamp'] = '2026-10-04T00:01:00.123456Z';
+        $fixture['history'][$last]['payload']['fire_at'] = '2026-10-04T00:01:40.123456Z';
+        $history = new CommittedCancellationScopeHistory($fixture['history'], $fixture['task']['run_id'],
+            $fixture['task']['workflow_id'], new CancellationScopeHistory($fixture['history'], $fixture['task']['run_id']),
+            inspectOperationProjections: true);
+        self::assertCount(1, $history->deliveries);
     }
 
     public function test_without_the_shield_the_cleanup_ends_with_the_cancellation(): void

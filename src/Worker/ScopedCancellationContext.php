@@ -19,6 +19,8 @@ final class ScopedCancellationContext
 
     private ?DateTimeImmutable $authorityDeadline = null;
 
+    private ?DateTimeImmutable $cleanupEndsAt = null;
+
     public readonly string $requestId;
     public readonly ?string $parentRequestId;
     public readonly string $workflowInstanceId;
@@ -171,9 +173,10 @@ final class ScopedCancellationContext
         return $this->rootContext->deadline();
     }
 
+    /** When the cleanup time of the scope ends. */
     public function deadline(): DateTimeImmutable
     {
-        return $this->cleanupDeadline;
+        return $this->cleanupEndsAt ?? $this->cleanupDeadline;
     }
 
     /** Remaining scoped budget at the consumed boundary, never the host clock. */
@@ -183,15 +186,20 @@ final class ScopedCancellationContext
             throw new LogicException('Cancellation remaining() requires deterministic workflow time.');
         }
         $time = ($this->replayClock)();
-        $deadline = $this->authorityDeadline ?? $this->cleanupDeadline;
+        $deadline = $this->cleanupEndsAt ?? $this->authorityDeadline ?? $this->cleanupDeadline;
         $seconds = (int) $deadline->format('U') - (int) $time->format('U');
         $microseconds = (int) $deadline->format('u') - (int) $time->format('u');
 
         return max(0.0, ($seconds * 1_000_000 + $microseconds) / 1_000_000);
     }
 
-    /** @internal @param Closure(): DateTimeImmutable $clock */
-    public function withReplayClock(Closure $clock, ?DateTimeImmutable $authorityDeadline = null): self
+    /**
+     * @internal
+     * @param Closure(): DateTimeImmutable $clock
+     * @param DateTimeImmutable|null $cleanupEndsAt From Server 3.79.0 on, the other deadlines only say how long the Server
+     *     accepts the delivery, which can be a year (server#2054).
+     */
+    public function withReplayClock(Closure $clock, ?DateTimeImmutable $authorityDeadline = null, ?DateTimeImmutable $cleanupEndsAt = null): self
     {
         if ($authorityDeadline !== null && ($authorityDeadline < $this->requestedAt()
             || $authorityDeadline > ($this->authorityDeadline ?? $this->cleanupDeadline))) {
@@ -200,6 +208,7 @@ final class ScopedCancellationContext
         $context = clone $this;
         $context->replayClock = $clock;
         if ($authorityDeadline !== null) { $context->authorityDeadline = $authorityDeadline; }
+        if ($cleanupEndsAt !== null) { $context->cleanupEndsAt = $cleanupEndsAt; }
 
         return $context;
     }

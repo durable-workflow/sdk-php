@@ -84,16 +84,15 @@ final class CancellationScopeTimerCleanup
         $expected = self::snapshot($context, $authority, $delivery);
         ksort($expected); ksort($stored);
         $sequence = $payload['sequence'] ?? null;
-        $deadline = self::timestamp($authority);
         $recorded = self::timestamp($event['timestamp'] ?? $event['recorded_at'] ?? null);
         $fireAt = self::timestamp($payload['fire_at'] ?? null);
         if ($stored !== $expected || $scopeId !== $context->scopeId
             || !is_int($sequence) || $sequence < $delivery['payload']['sequence'] + $delivery['payload']['sequence_span']
             || !is_int($event['sequence'] ?? null) || $delivery['sequence'] >= $event['sequence']
             || $recorded < self::timestamp($delivery['timestamp'] ?? $delivery['recorded_at'] ?? null)
-            || $recorded >= $deadline || $fireAt < $recorded || $fireAt >= $deadline
+            || $fireAt < $recorded
             || ($payload['timer_kind'] ?? null) !== null) {
-            throw new InvalidArgumentException('Scope cleanup timer changes its original delivery or authority ceiling.');
+            throw new InvalidArgumentException('Scope cleanup timer changes its original delivery.');
         }
 
         return $expected;

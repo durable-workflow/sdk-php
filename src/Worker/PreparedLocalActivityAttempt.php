@@ -87,9 +87,9 @@ final class PreparedLocalActivityAttempt
         $heartbeatDeadline = $deadlines['heartbeat_deadline_at'];
         unset($deadlines['heartbeat_deadline_at']);
         if (($heartbeatTimeout !== null && $heartbeatDeadline === null)
-            || ($heartbeatTimeout === null && ($cleanupDeadline === null
-                ? $heartbeatDeadline !== null
-                : self::timestamp($heartbeatDeadline) != $cleanupDeadline))) {
+            || ($heartbeatTimeout === null && $heartbeatDeadline === null && $cleanupDeadline !== null)
+            || ($heartbeatTimeout === null && $heartbeatDeadline !== null
+                && self::timestamp($heartbeatDeadline) != self::timestamp($expectedCleanup['authority_deadline_at'] ?? $expectedCleanup['cleanup_deadline_at'] ?? null))) {
             throw new InvalidArgumentException('Local admission does not match the authored application heartbeat timeout.');
         }
         if ($heartbeatTimeout !== null && self::timestamp($heartbeatDeadline) > $serverTime->modify('+'.$heartbeatTimeout.' seconds')) {
@@ -218,11 +218,10 @@ final class PreparedLocalActivityAttempt
                     throw new InvalidArgumentException('Local control returned an expired activity or workflow lease.');
                 }
             }
-            if ($cleanupDeadline !== null && self::timestamp($response['lease_expires_at']) > $cleanupDeadline) {
+            if ($cleanupDeadline !== null && (self::timestamp($response['lease_expires_at']) > $cleanupDeadline || $cleanupDeadline <= $serverTime)) {
                 throw new InvalidArgumentException('Local control exceeds its original cleanup authority ceiling.');
             }
-            foreach ([...array_values($this->deadlines), $heartbeatDeadline,
-                $this->cleanup['cleanup_deadline_at'] ?? null, $this->cleanup['authority_deadline_at'] ?? null] as $deadline) {
+            foreach ([...array_values($this->deadlines), $heartbeatDeadline] as $deadline) {
                 if ($deadline !== null && self::timestamp($deadline) <= $serverTime) {
                     throw new InvalidArgumentException('Local control returned active after an execution deadline.');
                 }
@@ -266,16 +265,14 @@ final class PreparedLocalActivityAttempt
         }
     }
 
-    /** @param array<string, string>|null $cleanup */
+    /**
+     * When the cancelled run closes. The date of a cancelled scope doesn't limit its cleanup (server#2054).
+     *
+     * @param array<string, string>|null $cleanup
+     */
     private static function cleanupDeadline(?array $cleanup): ?DateTimeImmutable
     {
-        if ($cleanup === null) {
-            return null;
-        }
-        $deadline = self::timestamp($cleanup['cleanup_deadline_at']);
-        $authority = isset($cleanup['scope_id']) ? self::timestamp($cleanup['authority_deadline_at']) : $deadline;
-
-        return $authority < $deadline ? $authority : $deadline;
+        return $cleanup === null || isset($cleanup['scope_id']) ? null : self::timestamp($cleanup['cleanup_deadline_at']);
     }
 
     /** @param array<string, mixed> $response */

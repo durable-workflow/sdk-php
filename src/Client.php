@@ -3302,7 +3302,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         if (in_array($operation, ['prepare', 'deliver'], true)) {
             if (array_diff(array_keys($body), ['scope_id', 'request_id', 'sequence', 'call_kind',
-                'sequence_span', 'operation_sequence', 'operation_sequence_span']) !== []) {
+                'sequence_span', 'operation_sequence', 'operation_sequence_span',
+                'accepts_cleanup_ends_at']) !== []) {
                 throw new InvalidArgumentException('Scope delivery accepts only its original authored boundary.');
             }
             foreach (['scope_id', 'request_id'] as $field) {
@@ -3394,7 +3395,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         string $phase,
         RequestBudget $budget,
         ?CancellationScopeDeliveryReceipt $preparation = null,
-        bool $enforceAuthorityDeadline = false,
     ): CancellationScopeDeliveryReceipt {
         foreach ([$taskId, $runId, $workflowId, $leaseOwner, $scopeId, $boundary->requestId] as $identity) {
             if (trim($identity) === '' || strlen($identity) > 255 || preg_match('//u', $identity) !== 1) {
@@ -3417,6 +3417,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'operation_sequence' => $boundary->operationSequence, 'operation_sequence_span' => $boundary->operationSequenceSpan];
         $expected = ['task_id' => $taskId, 'workflow_run_id' => $runId, 'workflow_instance_id' => $workflowId,
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'namespace' => $this->namespace, ...$body];
+        $body['accepts_cleanup_ends_at'] = true;
         try {
             do {
                 $budget->remainingSeconds();
@@ -3441,10 +3442,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 }
                 $committed = $delivering && !$pending;
                 $token = CancellationScopeDeliveryReceipt::assertAcknowledgement($receipt, $expected, $committed);
-                if ($enforceAuthorityDeadline) {
-                    $budget->restrictWallAuthorityDeadline(new \DateTimeImmutable($receipt['authority_deadline_at']));
-                    $budget->remainingSeconds();
-                }
                 $history = $this->cancellationScopeClaimHistory($taskId, $leaseOwner, $attempt, $token, $budget);
                 $proved = CancellationScopeDeliveryReceipt::fromCanonicalHistory($receipt, $history, $expected, $committed);
                 if ($preparation !== null) {
