@@ -15,8 +15,9 @@ def run(*command, cwd=None):
 
 
 def check(source):
-    required = run('git', 'ls-files', 'src', 'examples', 'resources', 'config',
-                   'docs/quickstart-contract.json', 'docs/laravel-adoption-contract.json', cwd=source).splitlines()
+    # The package holds these files and nothing else, as .gitattributes says.
+    required = run('git', 'ls-files', 'src', 'resources', ':(glob)examples/*', 'docs/sdk-reference.md',
+                   'composer.json', 'CHANGELOG.md', 'LICENSE', 'README.md', cwd=source).splitlines()
     assert required
     with tempfile.TemporaryDirectory(prefix='sdk-archive-private-marker-') as temporary:
         state = Path(temporary)
@@ -47,10 +48,9 @@ def check(source):
                 'archive', '--format=zip', '--dir=' + str(output), '--file=sdk', cwd=checkout)
             with zipfile.ZipFile(output / 'sdk.zip') as archive:
                 names = {name.removeprefix('./') for name in archive.namelist()}
-                forbidden = ('.git/', '.github/', 'docker/', 'scripts/ci/', 'tests/')
-                assert not any(name in ('.git', '.dockerignore') or name.startswith(forbidden)
-                               for name in names), 'Archive includes repository control or CI tooling'
-                assert set(required) <= names, 'Archive omits required package inputs'
+                files = {name for name in names if not name.endswith('/')}
+                assert files <= set(required), 'Not for the package: ' + ', '.join(sorted(files - set(required))[:10])
+                assert set(required) <= files, 'Missing in the package: ' + ', '.join(sorted(set(required) - files)[:10])
                 for name in required:
                     assert archive.read(name) == (source / name).read_bytes(), name
                 for name in names:

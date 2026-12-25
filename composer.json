@@ -86,9 +86,6 @@
         "process-timeout": 600,
         "sort-packages": true
     },
-    "archive": {
-        "exclude": ["/.git", "/.github", "/docker", "/scripts/ci", "/tests", "/.dockerignore"]
-    },
     "extra": {
         "laravel": {
             "providers": [

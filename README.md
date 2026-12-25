@@ -110,7 +110,7 @@ It prints `Hello, PHP!`. See the run and its history at `http://localhost:8080/w
 - [API reference](https://php.durable-workflow.com/api/) and [SDK reference](docs/sdk-reference.md)
 - [Upgrade guide](https://php.durable-workflow.com/operate/upgrading/)
 
-To change the SDK itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
+To change the SDK itself, see [CONTRIBUTING.md](https://github.com/durable-workflow/sdk-php/blob/main/CONTRIBUTING.md).
 
 ## License
 

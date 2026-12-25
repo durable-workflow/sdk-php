@@ -463,7 +463,7 @@ Both callables receive the same `WorkflowContext` and `ActivityContext` values
 shown in the class-oriented example. Do not call `register()` with un-attributed
 classes; use one complete registration style or the other.
 
-The machine-readable [quickstart contract](quickstart-contract.json) records
+The machine-readable [quickstart contract](https://github.com/durable-workflow/sdk-php/blob/main/docs/quickstart-contract.json) records
 the supported runtime URL forms, role-specific environment variables,
 package-owned source files, and expected result. Documentation builds verify
 that the visible examples still match those runnable files.
@@ -1904,7 +1904,7 @@ execution and completion.
 See [`examples/`](../examples/), the authored
 [PHP developer portal](https://php.durable-workflow.com/), the generated
 [API reference](https://php.durable-workflow.com/api/), and
-[`docs/protocol.md`](protocol.md) for the complete client, schedule,
+[`docs/protocol.md`](https://github.com/durable-workflow/sdk-php/blob/main/docs/protocol.md) for the complete client, schedule,
 namespace, visibility, search-attribute, service-operation, discovery,
 authentication, worker, query, and update surfaces.
 

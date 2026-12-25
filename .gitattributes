@@ -1,5 +1,15 @@
-/tests export-ignore
-/.github export-ignore
-/docker export-ignore
-/scripts/ci export-ignore
-/.dockerignore export-ignore
+# The Composer package: only what is listed here.
+/* export-ignore
+# Composer's * leaves out names that start with a dot.
+/.* export-ignore
+/src -export-ignore
+/resources -export-ignore
+/examples -export-ignore
+/examples/laravel-http export-ignore
+/docs -export-ignore
+/docs/* export-ignore
+/docs/sdk-reference.md -export-ignore
+/composer.json -export-ignore
+/CHANGELOG.md -export-ignore
+/LICENSE -export-ignore
+/README.md -export-ignore
