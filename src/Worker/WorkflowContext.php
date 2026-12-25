@@ -1145,10 +1145,11 @@ final class WorkflowContext
     /** @internal Only a verified committed subtree marker can supply these contexts.
      * @param array<string, ScopedCancellationContext> $contexts
      * @param array<string, array<string, string>> $cleanupSnapshots
+     * @param string $waitScopeId the scope in which the workflow waits
      */
-    public function deliveredScopeCascade(array $contexts, array $cleanupSnapshots): WorkflowCancelled
+    public function deliveredScopeCascade(array $contexts, array $cleanupSnapshots, string $waitScopeId): WorkflowCancelled
     {
-        $active = $contexts[$this->cancellationScopeId] ?? null;
+        $active = $contexts[$waitScopeId] ?? null;
         if (!$active instanceof ScopedCancellationContext) {
             throw new LogicException('Committed subtree delivery must include the active authored scope.');
         }
@@ -1167,7 +1168,7 @@ final class WorkflowContext
             }
             $contexts[$scopeId] = $context->withReplayClock($clock, new DateTimeImmutable($snapshot['authority_deadline_at']));
         }
-        $error = $this->deliveredCancellation($active->requestId, $contexts[$active->scopeId]);
+        $error = $this->deliveredCancellation($active->requestId, $contexts[$active->scopeId], $waitScopeId);
         foreach ($contexts as $scopeId => $context) {
             if ($scopeId === $active->scopeId) { continue; }
             $this->deliveredScopeCancellations[$scopeId] = $context;
@@ -1202,11 +1203,12 @@ final class WorkflowContext
     }
 
     /** @internal Only a committed delivery marker authorizes this state change. */
-    public function deliveredCancellation(string $requestId, CancellationContext|ScopedCancellationContext|null $context = null): WorkflowCancelled
+    public function deliveredCancellation(string $requestId, CancellationContext|ScopedCancellationContext|null $context = null,
+        ?string $waitScopeId = null): WorkflowCancelled
     {
         if ($context instanceof ScopedCancellationContext && ($context->requestId !== $requestId
             || $context->workflowRunId !== $this->runId || $context->workflowInstanceId !== $this->workflowId
-            || $context->scopeId !== $this->cancellationScopeId)) {
+            || $context->scopeId !== ($waitScopeId ?? $this->cancellationScopeId))) {
             throw new LogicException('Committed scope delivery must match its original request and active authored address.');
         }
         if ($context !== null) {
