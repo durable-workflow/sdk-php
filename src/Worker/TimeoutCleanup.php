@@ -61,6 +61,12 @@ final class TimeoutCleanup
         return $interruption;
     }
 
+    /** Whether the runtime raised this very object into the workflow. */
+    public static function wasDelivered(WorkflowCancelled $interruption): bool
+    {
+        return isset(self::$delivered[$interruption]);
+    }
+
     /**
      * The portable failure marker for an uncaught timeout-cleanup interruption,
      * or null for any other failure. Only the delivered interruption for the

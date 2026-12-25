@@ -430,6 +430,7 @@ final class ActivityLeaseMaintainer
         return match (true) {
             !self::serverRefusal($error) => null,
             $error instanceof ServerException && self::unknownActivity($error) => self::UNKNOWN_ACTIVITY,
+            $error instanceof ServerException && is_string($error->details['reason'] ?? null) => $error->details['reason'],
             default => 'activity_server_refused',
         };
     }

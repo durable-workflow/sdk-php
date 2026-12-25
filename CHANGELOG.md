@@ -24,6 +24,9 @@ project follows [Semantic Versioning](https://semver.org/).
   which had returned long before. A `catch` around the later wait never ran, a child with `try_cancel` was cancelled although the
   workflow didn't wait for it, and a run whose cleanup ran a step stood still with `NonDeterministicWorkflow`. A run that stands
   still like that stays so: terminate it. In a cancelled scope, a started child with `try_cancel` is still cancelled with the scope.
+- **An ordinary end of a run is no error in the worker's log.** These are `info` now: a run that is cancelled while it waits in a scope (was
+  `error`), and, with `activityProcesses: true`, an activity whose run is cancelled or terminated (was `warning`). If the time limit of a run
+  passes during an activity, the warning says so. It said "The original activity lease is unavailable".
 - **Numbers as text or as `2.0` work in the `retry_policy` of a child workflow,** as they do for an activity since 3.70.0
   (durable-workflow/.github#989). Until now, the Server refused the step again and again, and the run stood still.
 
