@@ -1,130 +1,7 @@
-# Claimed-task proxy recovery
+# Live tests
 
-`scripts/qualify-claimed-task-recovery.php` checks a normally installed SDK
-through real HAProxy routing to a killed Server node. It covers workflow lease
-renewal, workflow completion and activity completion separately. Each case
-requires one proxy 503, recovery in the original managed worker process,
-completion of later work, typed results and exactly one canonical completion per
-run. The socket-level PHPUnit matrix separately covers 502/503/504 and dropped
-connections both before and after completion commit.
+`scripts/ci/live-tests.sh IMAGE` starts a Server and runs the tests in this directory against it.
 
-Use an isolated Compose project. Select exact published image digests and a
-directory containing an ordinary Composer installation of the SDK. Do not use
-a path repository or source override for published-package acceptance.
-
-```sh
-export DW_PUBLISHED_SERVER_IMAGE=ghcr.io/durable-workflow/server@sha256:<published-digest>
-export DW_HAPROXY_IMAGE=haproxy@sha256:<published-digest>
-export DW_SDK_CONSUMER_PATH=/absolute/path/to/composer-consumer
-export COMPOSE_PROJECT_NAME=php-claimed-task-qualification
-export COMPOSE_FILE=docker-compose.claimed-task-recovery.yml
-docker compose up -d server target proxy
-docker compose kill -s SIGKILL target
-docker compose run --rm --no-deps qualify
-docker compose down -v --remove-orphans
-```
-
-Both nodes must pass readiness before the target is killed. HAProxy deliberately
-retains that node for the selected route until the first retry diagnostic, then
-switches the route to the healthy node. The SDK uses its default HTTP transport.
-The proxy admin socket stays inside the disposable network. No host ports are
-published. Record the runner commit, exact SDK reference and image digests, PHP,
-Avro and Guzzle versions, timestamps, outcome and original failures on the owning
-issue or PR. Remove the task containers, volumes and consumer after recording
-the result. Do not reuse this topology for production or point it at a shared
-runtime.
-
-# Typed service target namespace
-
-`scripts/qualify-service-namespace.php` runs a PHP caller and target in two fresh
-namespaces against a disposable published token-auth Server. It installs a
-catalog operation through the admin API, calls it with typed `targetNamespace`
-options and checks int64/Unicode/null results, original caller authority, target
-binding, one admission, one terminal service delivery and one workflow completion.
-It uses the fixture credentials from `docker-compose.claimed-task-recovery.yml`.
-
-After starting that isolated topology as described in the claimed-task recovery
-section, run this script in a PHP CLI environment connected to its network:
-
-```sh
-php scripts/qualify-service-namespace.php /consumer/vendor/autoload.php http://server:8080
-```
-
-Use an ordinary Composer-installed SDK for published-package acceptance. Record
-its exact version/reference, the runner commit, published Server digest and
-scenario result on the SDK issue. The script stops its two worker processes and
-removes their temporary files. The namespaces and catalog are disposable data in
-the isolated runtime, removed with its task volumes. Do not run it on a shared
-runtime or use production credentials.
-
-# Runtime External Payload Restart
-
-`runtime-external-payloads.php` is a manual integration test against an isolated
-published Server and MySQL. It is not a benchmark or a production operation.
-Install this checkout's Composer dependencies first.
-
-Configure the disposable Server with `DW_AUTH_TOKEN=external-payload-fixture`,
-`DW_RUNTIME_CREDENTIALS_ENABLED=true`, poll dispatch, a one-second worker poll
-timeout, and a writable `/payloads` directory owned by its PHP user. Run
-`server-bootstrap` and wait for `/api/ready` before starting this test. Preserve
-MySQL data and `/payloads` when restarting. Do not point it at a shared runtime.
-
-In a PHP environment with network access to that Server:
-
-```sh
-export RUNTIME_URL=http://localhost:8080
-export RUNTIME_PROOF_DIRECTORY="$(mktemp -d)"
-php tests/Integration/runtime-external-payloads.php prepare
-```
-
-`prepare` creates the test namespace and enables local external storage above
-64 bytes. The authored value exceeds 2 MiB, so the encoded input, activity
-arguments/result, workflow result and query result cannot pass through the
-ordinary 2 MiB JSON request path. The SDK must upload them to the runtime.
-In another terminal, with the same environment, start the worker:
-
-```sh
-php tests/Integration/runtime-external-payloads.php worker
-```
-
-Then create one completed workflow and one durably waiting workflow:
-
-```sh
-php tests/Integration/runtime-external-payloads.php start
-php -d memory_limit=512M tests/Integration/runtime-external-payloads.php maximum
-```
-
-After it confirms the completed result and waiting history, stop the worker,
-Server, and MySQL. Start MySQL and Server again, wait for readiness, and start a
-new worker process with **unchanged source**. Keep the original `runs.json` in
-`RUNTIME_PROOF_DIRECTORY`, then run:
-
-```sh
-php tests/Integration/runtime-external-payloads.php verify
-php -d memory_limit=512M tests/Integration/runtime-external-payloads.php verify-maximum
-php tests/Integration/runtime-external-payloads.php boundaries
-```
-
-`verify` checks the old completed result, queries committed activity history on
-the waiting run, verifies that a large uploaded signal still obeys Server's
-structural payload limit, then sends an above-inline-threshold digest signal
-and checks the resumed result byte for byte. Transport offload must not bypass
-operation-specific admission limits. `boundaries` verifies downloads with separate operator/worker credentials,
-rejects those credentials in another namespace, and rejects even an
-administrator's attempt to use the reference in the wrong namespace. It creates
-only disposable fixture credentials, not provider credentials.
-
-The worker uses only its fixture worker credential; the client uses only its
-fixture operator credential. Run the worker with `php -d memory_limit=512M`
-for the maximum-size case. This is SDK process memory, not a change to Server's
-HTTP memory or request limits. `maximum` and `verify-maximum` require a published
-Server with a working 64 MiB external-payload transport.
-
-Record the exact Server image digest, SDK revision or installed package, PHP,
-Avro, Guzzle and MySQL versions, outcome and any failed attempts on the owning
-PR. Remove the disposable runtime, its volumes, and the proof directory when
-finished. `RUNTIME_SDK_AUTOLOAD` can select a clean installed consumer's Composer
-autoloader for post-release validation.
 ## Cooperative cancellation source qualification
 
 The CI workflow accepts `cooperative_qualification=true`. The `Connected
@@ -395,69 +272,6 @@ result and carried workflow poll.
 
 See server#1181 for the throughput benchmark.
 
-# PHP and Rust typed activity failures
-
-Run the two fixtures in `polyglot-activity-failure` against the same disposable
-Native Server and queue. Set `DURABLE_WORKFLOW_RUNTIME_URL`,
-`DURABLE_WORKFLOW_TASK_QUEUE` and `DURABLE_WORKFLOW_WORKER_TOKEN` for both
-processes. Set `DURABLE_WORKFLOW_CLIENT_TOKEN` for the PHP driver.
-
-Build and start the Rust worker with
-`cargo run --locked --manifest-path tests/Integration/polyglot-activity-failure/Cargo.toml`.
-With that worker polling, run
-`php tests/Integration/polyglot-activity-failure/run.php /path/to/vendor/autoload.php`
-using an exact installed PHP SDK with `ActivityFailure` and PHP's `pcntl` and
-`posix` extensions. The driver starts a PHP worker, calls each language from
-the other and reads the durable failure from each workflow's history. Each
-caller must see `ledger.period_closed`, a non-retryable terminal failure, and
-one attempt.
-
-# Empty collections with Rust
-
-Run the PHP and Rust workers against the same disposable Native Server 3.35.0
-and task queue. Set `DURABLE_WORKFLOW_RUNTIME_URL`,
-`DURABLE_WORKFLOW_TASK_QUEUE` and `DURABLE_WORKFLOW_WORKER_TOKEN` for both
-processes. Set `DURABLE_WORKFLOW_CLIENT_TOKEN` for the PHP driver.
-
-From the SDK checkout, start the Rust SDK 5.5.0 fixture with
-`cargo run --locked --manifest-path tests/Integration/polyglot-empty-collections/Cargo.toml`.
-Run `php tests/Integration/polyglot-empty-collections/run.php /path/to/vendor/autoload.php`
-with the PHP SDK 3.44.0 installed and the `pcntl` and `posix` extensions
-enabled. The driver starts the PHP worker and checks both caller directions
-using the [shared golden frame](https://github.com/durable-workflow/.github/pull/551).
-
-The Rust activity binds an ordinary PHP empty list to a Rust map and returns
-the golden frame. The PHP activity binds the Rust empty map to a native PHP
-array and returns that array directly. Rust reads this result as a map. Both
-paths check null, the original numeric-looking map keys, and nested
-collection shapes.
-
-# Shared Laravel task queue with Rust
-
-Use the same disposable Native Server for the PHP and Rust Laravel workers.
-Set `SDK_VERSION` to the exact published PHP package and `PHP_APP` to a new
-directory. From this SDK checkout, prepare the PHP consumer:
-
-```sh
-composer create-project laravel/laravel:^12.0 "$PHP_APP" --no-interaction --prefer-dist
-composer --working-dir="$PHP_APP" require "durable-workflow/sdk:$SDK_VERSION" --no-interaction --prefer-dist
-php "$PHP_APP/artisan" vendor:publish --tag=durable-workflow-config
-php tests/Integration/polyglot-shared-default/configure-php-app.php "$PHP_APP"
-```
-
-Set `DURABLE_WORKFLOW_RUNTIME_URL` for every process. Leave
-`DURABLE_WORKFLOW_TASK_QUEUE` unset and set `DURABLE_WORKFLOW_WORKER_TOKEN` to run
-`php "$PHP_APP/artisan" durable-workflow:worker --poll-timeout=1`. The worker
-should announce queue `default`, workflow `shared-default.php-workflow`, and
-activity `shared-default.php-activity`.
-
-With both Laravel workers polling, set `DURABLE_WORKFLOW_CLIENT_TOKEN` and run
-`php tests/Integration/polyglot-shared-default/start-php.php "$PHP_APP"`.
-The PHP workflow calls `shared-default.rust-activity` and should receive
-`rust`. Start `shared-default.rust-workflow` through the Rust Laravel
-integration. It calls `shared-default.php-activity` and should receive
-`php`. Neither activity call supplies a queue.
-
 # Recoverable history payload faults
 
 `ActivityResultDecodeRecoveryTest` and `ExternalPayloadDecodeRecoveryTest` run
@@ -487,29 +301,14 @@ that no worker gets the task earlier.
 with a value that the worker can't decode. The run's diagnostics name the value, and
 the run goes on once a new worker process that can decode it takes over.
 
-# Declared staged patches without Server support
+# Child workflows
 
-`scripts/qualify-staged-patch-fallback.php` checks which branch a declared
-staged patch takes on a disposable Native Server (#671). Each subcommand runs in
-its own PHP process and loads the SDK from the autoload path it is given, so an
-older installation can record a run and a newer one can resume it:
+`ChildWorkflowTest` runs three child workflows in one `all()`, lets one of them fail with each `failurePolicy`, and checks
+the identity of a child that the parent starts first and awaits later.
 
-```sh
-php scripts/qualify-staged-patch-fallback.php worker  <autoload> <url> <token> <queue> '["rollout"]'
-php scripts/qualify-staged-patch-fallback.php start   <autoload> <url> <token> <queue> <workflow-id> <sleep-seconds>
-php scripts/qualify-staged-patch-fallback.php inspect <autoload> <url> <token> <workflow-id> --wait
-```
+# A signal to another workflow
 
-Pass `null` instead of the ID list for an undeclared worker. The workflow calls
-`patched('rollout')`, sleeps and calls it again; `inspect` prints the version
-markers and the result. Run it against Native 3.53.0 with
-`DW_WORKFLOW_TURN_ENROLLMENT` on and off, and against a Native release before
-3.37.0, which offers no staged patches. On every Server a fresh run on a worker
-that declares the ID records no marker and returns `false` until the patch is
-staged and activated. To check replay, start a run with a long sleep on the
-older SDK, stop that worker once `TimerScheduled` is recorded and finish the run
-with the newer one: it must keep the recorded decision. Remove the containers
-and their network afterwards.
+`ExternalSignalTest` signals one workflow from another and compares the arguments that arrive.
 
 # Worker-session requirement capabilities
 

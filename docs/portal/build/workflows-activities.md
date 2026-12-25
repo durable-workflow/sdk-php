@@ -191,7 +191,8 @@ step out on purpose, call its `cancel()`.
 
 **If a step in `all()` fails,** the failure is thrown at once, and the other steps run on. Choose something else with `failurePolicy`:
 
-- `'cancel_remaining'` also cancels the other steps, except those with the cancellation policy `abandon`.
+- `'cancel_remaining'` also cancels the other steps, except those with the cancellation policy `abandon`. Child workflows have it unless you set
+  `'cancellation_policy' => 'try_cancel'`.
 - `'settle'` waits for every step and throws nothing. You get a `ParallelOutcome` for each step, with `succeeded()` and `result()`.
 
 **What fits together:**
