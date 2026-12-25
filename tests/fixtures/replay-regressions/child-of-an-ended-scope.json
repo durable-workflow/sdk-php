@@ -13,7 +13,7 @@
       "workflow_id": "gold-golden.child-of-an-ended-scope",
       "run_id": "01MAPEADJ3XMRVZ5XFK3R8ZDNE"
     },
-    "recorded_by": "a build of durable-workflow/server 3.79.0 with the fixed SDK. SDK 3.71.0 records no delivery there"
+    "recorded_by": "a build of durable-workflow/server 3.79.0 with the fixed SDK. Before the fix, no delivery was recorded there"
   },
   "history": [
     {

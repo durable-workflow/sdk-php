@@ -36,6 +36,12 @@ project follows [Semantic Versioning](https://semver.org/).
   This works best with Server 3.79.0. With 3.78.0, a run can stand still if three things come together: its scope is cancelled, somebody else
   is already cancelling a child in it, and that child's cleanup takes longer than the scope's cleanup time.
 
+- **Cancelling a scope also stops the steps that are still open in it after its body has ended** (#920), for example a child workflow that
+  was only started, or an activity that lost a race. The same happens when the whole run is cancelled. Until now, they ran on. The workflow
+  gets no exception. **If a child has to outlive its scope, start it with `'cancellation_policy' => 'abandon'`.**
+- **`wait_cancellation_completed` holds the workflow wherever it stands** (#920), also when it goes on outside the scope, until the child has
+  ended. If the workflow shouldn't wait, use `try_cancel`.
+
 ### Fixed
 
 - **A local activity of more than 10 seconds in the cleanup of a cancelled run runs only once** (#922). Until now, it was begun again and again,

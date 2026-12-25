@@ -1440,8 +1440,6 @@ final class Replayer
      * The delivery that ends the open steps of a cancelled scope whose body is over: a started child, or a step that
      * lost a race. The workflow doesn't wait in that scope any more, so no call of it could get the cancellation.
      *
-     * Only the end of the recorded steps asks for it, so what a run recorded without it replays as recorded.
-     *
      * @param list<array<string, mixed>> $steps the recorded steps that the workflow has passed
      * @param array<int, true> $passed the boundaries of deliveries that no call gets
      * @param list<array<string, mixed>> $history
@@ -1471,9 +1469,6 @@ final class Replayer
                 continue;
             }
             $request = $pending['context'];
-            if (self::wentOnWithoutDelivery($request->scopeId, $pending['index'], $scopes, $history)) {
-                continue;
-            }
 
             return new CancellationScopeDeliveryIntent($request, CancellationDelivery::fromPayload([
                 'workflow_command_id' => $request->requestId, 'sequence' => $step['sequence'], 'call_kind' => $kind,
@@ -1536,49 +1531,6 @@ final class Replayer
                 return ($payload['local_activity'] ?? false) === true
                     || ($payload['cancellation_policy'] ?? $activity['cancellation_policy'] ?? null) === CancellationPolicy::Abandon->value;
             }
-        }
-
-        return false;
-    }
-
-    /**
-     * Whether an earlier version of this SDK carried the run on after the request. It left the open steps of the scope
-     * running, and they keep that. This version delivers before a later task records a step outside the scope, so such a
-     * step without a delivery is the mark of the earlier version. A cancelled run gets its own cancellation first, and in a
-     * shield it records steps until then.
-     *
-     * @param list<array<string, mixed>> $history
-     */
-    private static function wentOnWithoutDelivery(string $scopeId, int $requestIndex, CancellationScopeHistory $scopes, array $history): bool
-    {
-        $parents = array_column($scopes->openings, 'parent_scope_id', 'scope_id');
-        foreach ($history as $index => $event) {
-            if (($event['event_type'] ?? $event['type'] ?? null) === CancellationHistory::DELIVERY_EVENT) {
-                $requestIndex = max($requestIndex, $index);
-            }
-        }
-        $known = [];
-        $requestTask = null;
-        foreach ($history as $index => $event) {
-            $payload = is_array($event['payload'] ?? null) ? $event['payload'] : [];
-            $sequence = $payload['sequence'] ?? null;
-            $task = $payload['task']['id'] ?? null;
-            if ($index > $requestIndex && $requestTask === null) {
-                $requestTask = $task;
-            }
-            if (!is_int($sequence)) {
-                continue;
-            }
-            if ($index > $requestIndex && !isset($known[$sequence]) && $task !== null && $task !== $requestTask) {
-                $member = $scopes->memberships[$sequence] ?? 'root';
-                while ($member !== $scopeId && isset($parents[$member])) {
-                    $member = $parents[$member];
-                }
-                if ($member !== $scopeId) {
-                    return true;
-                }
-            }
-            $known[$sequence] = true;
         }
 
         return false;
