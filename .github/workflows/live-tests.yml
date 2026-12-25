@@ -11,6 +11,7 @@ on:
       - 'tests/**'
       - 'resources/**'
       - 'composer.json'
+      - 'scripts/ci/install-live-frameworks.sh'
       - 'scripts/ci/live-tests.sh'
       - '.github/workflows/live-tests.yml'
   schedule:
@@ -73,6 +74,11 @@ jobs:
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist
+      - name: Verify Composer trust before requests
+        uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
+      - name: Install Laravel and Symfony for their live tests
+        if: matrix.turn_enrollment
+        run: scripts/ci/install-live-frameworks.sh
       - name: Run the live tests
         env:
           LIVE_TESTS_LOW_LIMITS: ${{ matrix.low_limits }}

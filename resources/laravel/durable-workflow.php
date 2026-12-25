@@ -86,6 +86,9 @@ return [
         'session_capabilities' => [],
         // The most worker sessions the worker holds at once. Null uses the Server's default, 10.
         'max_concurrent_worker_sessions' => null,
+        // The staged workflow patches that the code of this worker knows, such as ['shipping-rate'].
+        // List a patch in the same deployment that brings its code. Null is for workers without any.
+        'supported_patch_ids' => null,
         // Ordered worker interceptors, resolved from the container. The first is outermost.
         'interceptors' => [
             // App\Durable\AuditInterceptor::class,

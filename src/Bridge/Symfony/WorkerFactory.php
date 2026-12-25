@@ -58,6 +58,7 @@ final class WorkerFactory
             interceptors: $this->interceptors,
             sessionCapabilities: $this->configuration->sessionCapabilities,
             maxConcurrentWorkerSessions: $this->configuration->maxConcurrentWorkerSessions,
+            supportedPatchIds: $this->configuration->supportedPatchIds,
         );
 
         $worker->onActivityProcess(function (): void {

@@ -260,6 +260,7 @@ All of them are under `durable_workflow` in the file from step 3:
 | `worker.refused_token_timeout` | 300 | How long the worker goes on [when its token is refused](/build/workers/#a-refused-token) |
 | `worker.changed_arguments` | `off` | What happens when [changed code gives a finished activity other arguments](/build/workers/#changed-arguments) |
 | `worker.session_capabilities`, `worker.max_concurrent_worker_sessions` | none, 10 | [A series of activities on one worker](/build/workers/#run-a-series-of-activities-on-one-worker) |
+| `worker.supported_patch_ids` | none | The [staged workflow patches](/build/workers/#staged-workflow-patches) that the worker's code knows, for example `['shipping-rate']` |
 | `worker.sticky_cache.capacity`, `worker.sticky_cache.ttl_seconds` | 100, 300 | How many histories the worker keeps in memory, and for how many seconds |
 
 ## Run it in production

@@ -246,4 +246,5 @@ these tests run with it.
 | Test | What it checks |
 | --- | --- |
 | `StagedPatchTest` | A workflow asks for a staged patch that its worker doesn't list. The run waits for a worker that does (durable-workflow/.github#989). |
+| `FrameworkStagedPatchTest` | The same with a worker in Laravel and one in Symfony, which list the patch in their configuration. Run `scripts/ci/install-live-frameworks.sh` first. |
 | `TrackedScopeTest` | A cancellation scope ends or is cancelled, on a worker with `supportedPatchIds` and on one without. |

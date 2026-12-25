@@ -23,6 +23,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
   **Before you upgrade,** add every patch ID that your workflows ask for and that is staged on the task queue to `supportedPatchIds`.
   Otherwise, runs that reach such a line wait until you do. A run that has already passed the line goes on as before.
+  In Laravel and Symfony, the list is the new setting `worker.supported_patch_ids`.
 
 ### Fixed
 

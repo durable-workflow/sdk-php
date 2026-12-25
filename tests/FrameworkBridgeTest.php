@@ -71,6 +71,9 @@ final class FrameworkBridgeTest extends TestCase
         $values = ['endpoint' => 'https://server.example', 'task_queue' => 'php-workers'];
         self::assertFalse(ServiceConfiguration::fromArray($values)->activityProcesses);
         self::assertTrue(ServiceConfiguration::fromArray($values + ['worker' => ['activity_processes' => true]])->activityProcesses);
+        self::assertNull(ServiceConfiguration::fromArray($values)->supportedPatchIds);
+        self::assertSame([], ServiceConfiguration::fromArray($values + ['worker' => ['supported_patch_ids' => []]])->supportedPatchIds);
+        self::assertSame(['rate'], ServiceConfiguration::fromArray($values + ['worker' => ['supported_patch_ids' => ['rate']]])->supportedPatchIds);
     }
 
     /** sdk-php#831 */
@@ -358,6 +361,11 @@ final class FrameworkBridgeTest extends TestCase
             yield "invalid shutdown timeout {$index}" => [[
                 'worker' => ['shutdown_timeout_seconds' => $value],
             ], 'worker.shutdown_timeout_seconds must be zero or more seconds, or null'];
+        }
+        foreach (['rate', ['rate' => true], [1], [null]] as $index => $value) {
+            yield "invalid supported patch IDs {$index}" => [[
+                'worker' => ['supported_patch_ids' => $value],
+            ], 'worker.supported_patch_ids must be a list of strings, or null'];
         }
         foreach ([-1, 'soon', true, []] as $index => $value) {
             yield "invalid refused token timeout {$index}" => [[

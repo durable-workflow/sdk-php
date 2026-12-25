@@ -291,6 +291,7 @@ They are in `config/durable-workflow.php` under `worker`:
 | `activity_continuation` | `DURABLE_WORKFLOW_ACTIVITY_CONTINUATION` | [two writes in one](/build/workers/#activity-continuations), on by default |
 | `sticky_cache.capacity`, `sticky_cache.ttl_seconds` | | how many [histories](/build/workers/#how-much-memory-a-worker-needs) stay in memory, and for how long: 100 and 300 seconds |
 | `session_capabilities`, `max_concurrent_worker_sessions` | | [worker sessions](/build/workers/#run-a-series-of-activities-on-one-worker) |
+| `supported_patch_ids` | | the [staged workflow patches](/build/workers/#staged-workflow-patches) that the worker's code knows, for example `['shipping-rate']` |
 
 ### Side by side, and undone if something fails
 

@@ -27,6 +27,7 @@ final class ServiceConfiguration
      * @param float|null $shutdownTimeoutSeconds the Worker's shutdownTimeoutSeconds; null lets a running activity finish
      * @param float $refusedTokenTimeout the Worker's refusedTokenTimeout: how long it goes on while its token is refused
      * @param ChangedArguments $changedArguments the Worker's changedArguments: what it does when a replayed activity gets other arguments
+     * @param list<string>|null $supportedPatchIds the Worker's supportedPatchIds: the staged patches that its workflows know
      */
     public function __construct(
         public readonly string $endpoint,
@@ -50,6 +51,7 @@ final class ServiceConfiguration
         public readonly ?float $shutdownTimeoutSeconds = null,
         public readonly float $refusedTokenTimeout = 300.0,
         public readonly ChangedArguments $changedArguments = ChangedArguments::Off,
+        public readonly ?array $supportedPatchIds = null,
     ) {
         foreach (['token' => $this->token, 'control_token' => $this->controlToken, 'worker_token' => $this->workerToken] as $setting => $value) {
             StaticCredential::assertValid($value, 'credentials.'.$setting);
@@ -134,6 +136,12 @@ final class ServiceConfiguration
             throw new InvalidArgumentException("Durable Workflow worker.changed_arguments must be 'off', 'warn' or 'block'.");
         }
 
+        $supportedPatchIds = $worker['supported_patch_ids'] ?? null;
+        if ($supportedPatchIds !== null && (!is_array($supportedPatchIds) || !array_is_list($supportedPatchIds)
+            || array_filter($supportedPatchIds, static fn (mixed $id): bool => !is_string($id)) !== [])) {
+            throw new InvalidArgumentException('Durable Workflow worker.supported_patch_ids must be a list of strings, or null.');
+        }
+
         $avroJson = $values['avro_json'] ?? false;
         if (!is_bool($avroJson)) {
             throw new InvalidArgumentException('Durable Workflow avro_json must be true or false.');
@@ -161,6 +169,7 @@ final class ServiceConfiguration
             $shutdownTimeout === null ? null : (float) $shutdownTimeout,
             (float) $refusedTokenTimeout,
             $changedArguments,
+            $supportedPatchIds,
         );
     }
 
