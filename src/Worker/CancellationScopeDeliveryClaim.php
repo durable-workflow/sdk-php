@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Worker;
 
-use DateTimeImmutable;
 use DurableWorkflow\Client;
 use DurableWorkflow\Transport\RequestBudget;
 use InvalidArgumentException;
 
-/** @internal Delivers the cancellation of one scope on the claim of its workflow task. */
+/**
+ * @internal Delivers the cancellation of one scope on the claim of its workflow task.
+ *
+ * Only the Server decides whether it's too late for that (server#2054).
+ */
 final class CancellationScopeDeliveryClaim
 {
     private readonly RequestBudget $budget;
@@ -33,7 +36,6 @@ final class CancellationScopeDeliveryClaim
             throw new InvalidArgumentException('Scope coordination requires its original positive claim attempt.');
         }
         $this->budget = $budget ?? new RequestBudget(5);
-        $this->restrict($intent->authorityDeadline ?? $intent->context->deadline());
     }
 
     public function prepare(): CancellationScopeDeliveryReceipt
@@ -50,7 +52,6 @@ final class CancellationScopeDeliveryClaim
                     || $prepared->authorityDeadline != $this->intent->authorityDeadline))) {
             throw new WorkflowClaimAborted('Scope preparation changes the selected original request or authority.');
         }
-        $this->restrict($prepared->authorityDeadline);
         $this->budget->remainingSeconds();
 
         return $this->preparation = $prepared;
@@ -80,11 +81,6 @@ final class CancellationScopeDeliveryClaim
 
         return $this->client->cancellationScopeBoundaryOnClaim($this->taskId, $context->workflowRunId,
             $context->workflowInstanceId, $this->leaseOwner, $this->attempt, $context->scopeId,
-            $this->intent->boundary, $phase, $this->budget, $prepared, enforceAuthorityDeadline: true);
-    }
-
-    private function restrict(DateTimeImmutable $deadline): void
-    {
-        $this->budget->restrictWallAuthorityDeadline($deadline);
+            $this->intent->boundary, $phase, $this->budget, $prepared);
     }
 }

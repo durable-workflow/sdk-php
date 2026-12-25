@@ -14,6 +14,9 @@ final class ScopeRefusal
 {
     public static function message(string $message, Throwable $error, ?RequestBudget $budget = null): string
     {
+        if ($error instanceof ServerException && $error->reason === 'cancellation_scope_authority_expired') {
+            return $message." The scope's cleanup time is over, so the Server no longer accepts its cancellation ({$error->reason}).";
+        }
         if ($error instanceof ServerException && $error->reason !== null) {
             return "{$message} The Server answered {$error->reason}.";
         }

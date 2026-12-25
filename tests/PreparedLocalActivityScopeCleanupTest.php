@@ -166,7 +166,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
     }
 
     #[DataProvider('deadlineMutations')]
-    public function test_immutable_request_deadline_cannot_replace_an_earlier_captured_execution_ceiling(string $operation, string $field): void
+    public function test_an_accepted_attempt_keeps_its_deadlines(string $operation, string $field): void
     {
         $fixture = self::fixture();
         $reply = $fixture[$operation === 'admission' ? 'late_duplicate_admission' : 'late_control'];
@@ -182,16 +182,27 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
 
     public static function deadlineMutations(): array
     {
-        $cases = [];
-        foreach (['admission', 'control'] as $operation) {
-            foreach (['lease_expires_at', 'start_to_close_deadline_at', 'schedule_to_close_deadline_at', 'heartbeat_deadline_at'] as $field) {
-                $cases[$operation.' '.$field] = [$operation, $field];
-            }
-        }
-        return $cases;
+        return ['admission heartbeat_deadline_at' => ['admission', 'heartbeat_deadline_at'],
+            'control start_to_close_deadline_at' => ['control', 'start_to_close_deadline_at'],
+            'control schedule_to_close_deadline_at' => ['control', 'schedule_to_close_deadline_at'],
+            'control heartbeat_deadline_at' => ['control', 'heartbeat_deadline_at']];
     }
 
-    public function test_application_heartbeat_cannot_extend_a_scoped_cleanup_ceiling(): void
+    /** server#2054: only the run's own dates limit a step in the cleanup of a scope. */
+    public function test_the_date_of_the_scope_does_not_limit_the_activity(): void
+    {
+        $fixture = self::fixture();
+        $later = ['lease_expires_at' => '2026-10-05T00:01:10.000000Z', 'workflow_lease_expires_at' => '2026-10-05T00:01:10.000000Z'];
+        // The Server renews the lease beyond the scope's date.
+        self::admit($fixture['late_duplicate_admission'])->validateControl([...$fixture['late_control'], ...$later], true);
+        // A run that stood still is delivered and cleaned up long after the date.
+        $freed = [...$later, 'server_time' => '2026-10-05T00:01:00.000000Z', 'start_to_close_deadline_at' => '2026-10-05T01:01:00.000000Z',
+            'schedule_to_close_deadline_at' => null, 'heartbeat_deadline_at' => null];
+        self::admit([...$fixture['late_duplicate_admission'], ...$freed])->validateControl([...$fixture['late_control'], ...$freed], true);
+        self::addToAssertionCount(2);
+    }
+
+    public function test_a_heartbeat_extends_the_deadline_by_its_timeout_only(): void
     {
         $fixture = self::fixture();
         $admission = $fixture['replacement_admission'];
@@ -200,9 +211,10 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         $reply = [...$fixture['late_control'], 'server_time' => '2026-10-05T00:00:10.000000Z',
             'renewed' => false, 'heartbeat_recorded' => true, 'heartbeat_history_event_id' => 'canonical-heartbeat'];
         $attempt->validateHeartbeat($reply);
-        self::addToAssertionCount(1);
-        $this->expectException(InvalidArgumentException::class);
         $attempt->validateHeartbeat([...$reply, 'heartbeat_deadline_at' => '2026-10-05T00:00:18.000000Z']);
+        self::addToAssertionCount(2);
+        $this->expectException(InvalidArgumentException::class);
+        $attempt->validateHeartbeat([...$reply, 'heartbeat_deadline_at' => '2026-10-05T00:00:18.000001Z']);
     }
 
     #[DataProvider('invalidProofAuthoring')]

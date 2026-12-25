@@ -57,6 +57,19 @@ project follows [Semantic Versioning](https://semver.org/).
 - **Cancellation scopes work on a worker with `supportedPatchIds`.** If the Server recorded the run in logical turns, which it does with
   `DW_WORKFLOW_TURN_ENROLLMENT`, each new scope failed its workflow task once. A cancellation never arrived in a scope: the task failed again
   and again with `workflow_task_turns_required`, and the run couldn't be cancelled either. Such a run goes on after the upgrade.
+- **A run no longer stands still when the cancellation of its scope arrives late** (durable-workflow/server#2054). If the workers or the Server
+  were away for longer than the scope's cleanup time, the worker never delivered the cancellation, and the run waited forever. With
+  Server 3.79.0 or later, the cleanup time begins when the scope learns of its cancellation. `deadline()` and `remaining()` tell its real end.
+  Runs that stand still like that go on after the upgrade of Server and workers. With an earlier Server they still wait, and the worker's log
+  says that the scope's cleanup time is over.
+
+  You can replace workers one by one as always, with one exception. A workflow cancels one of its own scopes, and in the cleanup it makes a
+  timer or a timeout from `remaining()` or `deadline()`. If a new worker delivers that cancellation and a worker with 3.70.0 gets the run
+  while it's still in this cleanup, the run stops with `NonDeterministicWorkflow`. It goes on as soon as a new worker has it again.
+- **A prepared local activity in the cleanup of a scope no longer breaks off** (`enablePreparedLocalActivities`, durable-workflow/server#2054).
+  If the scope's cleanup time was shorter than the lease of the workflow task, which it is with the defaults, the worker left the
+  activity when it renewed the lease. The run then failed or stood still. Now, the cleanup time doesn't limit the activity at all, which
+  needs Server 3.79.0 or later. With an earlier Server, the activity times out at the end of the cleanup time.
 - **Numbers as text or as `2.0` work in the `retry_policy` of a child workflow,** as they do for an activity since 3.70.0
   (durable-workflow/.github#989). Until now, the Server refused the step again and again, and the run stood still.
 

@@ -144,8 +144,11 @@ final class CommittedCancellationScopeHistory
                     throw new InvalidArgumentException('Scope delivery must follow its original opening.');
                 }
                 $deadline = self::timestamp($payload['authority_deadline_at'] ?? null);
-                if ($deadline < $context->requestedAt() || $deadline > $context->deadline() || $recordedAt > $deadline) {
+                if ($deadline < $context->requestedAt() || $deadline > $context->deadline()) {
                     throw new InvalidArgumentException('Scope boundary changes or exceeds its original authority ceiling.');
+                }
+                if (isset($payload['cleanup_ends_at'])) {
+                    self::timestamp($payload['cleanup_ends_at']);
                 }
                 if ($kind === 'CancellationScopeDeliveryPrepared') {
                     if (($payload['schema'] ?? null) !== 'durable-workflow.cancellation-scope-preparation/v5'

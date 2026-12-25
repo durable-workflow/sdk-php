@@ -55,7 +55,7 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         self::assertSame($proof->preparationHistoryEventId, $result->preparationHistoryEventId);
         self::assertSame($delivered['id'], $result->deliveryHistoryEventId);
         foreach ([0, 3] as $index) {
-            self::assertSame(['lease_owner' => 'original-owner', 'workflow_task_attempt' => 4, ...$body],
+            self::assertSame(['lease_owner' => 'original-owner', 'workflow_task_attempt' => 4, ...$body, 'accepts_cleanup_ends_at' => true],
                 $transport->fake->requests[$index]['body']);
         }
         self::assertCount(6, $transport->fake->requests);
@@ -91,7 +91,7 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
             self::assertSame('1.20', $request['headers']['X-Durable-Workflow-Protocol-Version']);
         }
         foreach ([0, 3] as $index) {
-            self::assertSame(['lease_owner'=>'original-owner', 'workflow_task_attempt'=>4, ...self::body()],
+            self::assertSame(['lease_owner'=>'original-owner', 'workflow_task_attempt'=>4, ...self::body(), 'accepts_cleanup_ends_at'=>true],
                 $transport->fake->requests[$index]['body']);
         }
         self::assertStringEndsWith('/task%2Fone/cancellation-scopes/prepare', $transport->fake->requests[0]['uri']);
@@ -191,7 +191,6 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
             case 'changed delivery boundary': $history[6]['payload']['call_kind']='activity'; break;
             case 'changed delivery preparation': $history[6]['payload']['preparation_history_event_id']='other'; break;
             case 'changed delivered event': $history[6]['id']='other'; break;
-            case 'late delivery': $history[6]['timestamp']='2026-10-04T00:00:31Z'; break;
             case 'missing parent scope': unset($history[2]); break;
             case 'admitted member omitted':
                 $history[]= ['id'=>'admission', 'sequence'=>8, 'namespace'=>'sdk-scope-fixture', 'event_type'=>'TimerScheduled',
@@ -213,7 +212,7 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
             'out of order', 'invalid event', 'invalid late payload', 'missing request', 'changed request context', 'missing preparation',
             'missing delivery', 'changed preparation identity', 'changed preparation schema', 'missing frozen descendants',
             'populated projection', 'populated descendant', 'changed authority', 'changed delivery boundary',
-            'changed delivery preparation', 'changed delivered event', 'late delivery', 'missing parent scope', 'admitted member omitted',
+            'changed delivery preparation', 'changed delivered event', 'missing parent scope', 'admitted member omitted',
         ]);
     }
 

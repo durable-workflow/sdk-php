@@ -26,6 +26,7 @@ use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
@@ -367,6 +368,25 @@ final class ReplayRegressionFixture
             self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
 
             return [];
+        }
+
+        if ($workflowType === 'golden.late-scope-delivery') {
+            // server#2054: the cancellation arrives after the date of the request.
+            $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context): float {
+                try {
+                    $context->cancellationScope(static function (CancellationScope $scope) use ($context): void {
+                        $scope->cancel('give up', 5);
+                        $context->waitCondition(static fn (): bool => false, 'never');
+                    });
+                } catch (WorkflowCancelled $cancelled) {
+                    return round($cancelled->context->remaining(), 6);
+                }
+
+                return -1.0;
+            }, $history, [], $workflow['task']);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
         }
 
         if ($workflowType === 'golden.search-attribute-texts') {

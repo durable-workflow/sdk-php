@@ -299,11 +299,9 @@ final class PreparedLocalActivityRunner
                 $deadline = min($deadline, $this->clockOrigin + $epoch, $started + $epoch - $server);
             }
         }
-        foreach (['cleanup_deadline_at', 'authority_deadline_at'] as $field) {
-            $cleanup = $receipt['cancellation_cleanup'][$field] ?? null;
-            if ($cleanup === null) {
-                continue;
-            }
+        // The date of a cancelled scope doesn't limit its cleanup (server#2054).
+        $cleanup = isset($receipt['cancellation_cleanup']['scope_id']) ? null : ($receipt['cancellation_cleanup']['cleanup_deadline_at'] ?? null);
+        if ($cleanup !== null) {
             $epoch = (float) (new DateTimeImmutable($cleanup))->format('U.u');
             $deadline = min($deadline, $this->clockOrigin + $epoch, $started + $epoch - $server);
         }

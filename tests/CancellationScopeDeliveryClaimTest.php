@@ -66,28 +66,6 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
         }
     }
 
-    public function test_newly_proved_narrower_ceiling_bounds_every_history_read_and_delivery(): void
-    {
-        $fixture = self::fixture(1.9);
-        $transport = self::transport(self::responses($fixture));
-        $claim = self::claim($transport, $fixture);
-        $prepared = $claim->prepare();
-        $claim->deliver(self::intent($fixture, true));
-        self::assertSame([4, 1, 1, 1], $transport->timeouts);
-        self::assertSame(self::intent($fixture)->context->toArray(), $prepared->context->toArray());
-        self::assertLessThan($prepared->context->deadline(), $prepared->authorityDeadline);
-    }
-
-    public function test_new_ceiling_in_final_fraction_refuses_history_before_any_delivery(): void
-    {
-        $fixture = self::fixture(0.9);
-        $transport = self::transport(self::responses($fixture));
-        $claim = self::claim($transport, $fixture);
-        $this->expectException(WorkflowClaimAborted::class);
-        try { $claim->prepare(); }
-        finally { self::assertCount(1, $transport->fake->requests); }
-    }
-
     public function test_delivery_refuses_the_unprepared_selection_and_requires_replay_before_io(): void
     {
         $fixture = self::fixture();
@@ -155,7 +133,7 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
 
     public static function refusals(): iterable
     {
-        yield 'any other refusal' => ['cancellation_scope_authority_expired', 'The Server answered cancellation_scope_authority_expired.'];
+        yield 'too late' => ['cancellation_scope_authority_expired', "The scope's cleanup time is over, so the Server no longer accepts its cancellation (cancellation_scope_authority_expired)."];
     }
 
     #[DataProvider('phases')]
@@ -175,14 +153,15 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
 
     public static function phases(): iterable { yield 'prepare' => [false]; yield 'deliver' => [true]; }
 
-    public function test_expired_existing_preparation_refuses_even_its_first_reconciliation_request(): void
+    /** Only the Server decides whether it's too late (server#2054). */
+    public function test_a_delivery_after_the_deadline_is_sent(): void
     {
         $fixture = self::fixture(-1);
-        $transport = self::transport([]);
+        $transport = self::transport(self::responses($fixture));
         $claim = self::claim($transport, $fixture, self::intent($fixture, true));
-        $this->expectException(TransportException::class);
-        try { $claim->prepare(); }
-        finally { self::assertCount(0, $transport->fake->requests); }
+        $claim->prepare();
+        self::assertNotNull($claim->deliver(self::intent($fixture, true))->deliveryHistoryEventId);
+        self::assertCount(4, $transport->fake->requests);
     }
 
     public function test_a_later_budget_restriction_cannot_reopen_expired_authority(): void

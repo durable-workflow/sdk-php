@@ -139,7 +139,7 @@ final class CancellationScopeWaitTest extends TestCase
             'timer' => ['timer_id', 'another-timer'],
             'sequence' => ['sequence', 'shifted'],
             'condition key' => ['condition_key', 'another-key'],
-            'cancelled after its deadline' => ['cancelled_at', '2099-01-01T00:00:00.000000Z'],
+            'time of the cancellation' => ['cancelled_at', 'not a time'],
         ];
     }
 

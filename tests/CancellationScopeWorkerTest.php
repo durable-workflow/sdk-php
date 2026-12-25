@@ -87,7 +87,7 @@ final class CancellationScopeWorkerTest extends TestCase
     #[DataProvider('invalidAuthorities')]
     public function test_invalid_authority_never_runs_cleanup_or_completes_the_workflow(string $fault, int $scopeRequests): void
     {
-        $transport = new ScopeWorkerTransport(self::fixture($fault === 'expired' ? -1 : null), $fault === 'expired' ? 6 : 5);
+        $transport = new ScopeWorkerTransport(self::fixture());
         $transport->fault = $fault;
         $seen = [];
         $worker = self::worker($transport);
@@ -102,7 +102,6 @@ final class CancellationScopeWorkerTest extends TestCase
 
     public static function invalidAuthorities(): iterable
     {
-        yield 'expired preparation' => ['expired', 0];
         yield 'preparation owner' => ['wrong owner', 1];
         yield 'prepared history missing' => ['missing preparation', 1];
         yield 'delivery history missing' => ['missing delivery', 2];
@@ -110,28 +109,21 @@ final class CancellationScopeWorkerTest extends TestCase
         yield 'pending physical stop' => ['pending stop', 2];
     }
 
-    public function test_the_same_narrowed_authority_covers_preparation_history_and_delivery(): void
+    public function test_a_preparation_from_before_the_deadline_is_delivered_after_it(): void
     {
-        $transport = new ScopeWorkerTransport(self::fixture(1.9));
+        $transport = new ScopeWorkerTransport(self::fixture(-1), 6);
         $seen = [];
         $worker = self::worker($transport);
         $worker->registerWorkflow('scoped', self::handler($seen, $transport));
         self::assertTrue($worker->tick(0));
         self::assertSame([], $transport->failures);
         self::assertCount(1, $seen);
-        $bounded = array_values(array_filter($transport->requests, static fn (array $r): bool => in_array($r['phase'], ['history', 'deliver'], true)));
-        self::assertSame([1, 1, 1], array_column($bounded, 'timeout'));
     }
 
     #[DataProvider('prefixReplies')]
-    public function test_retained_prefix_uses_the_original_scope_budget_before_preparation(bool $lostReply): void
+    public function test_retained_prefix_is_recorded_before_preparation(bool $lostReply): void
     {
-        $fixture = self::fixture(1.9);
-        $deadline = $fixture['history'][5]['payload']['authority_deadline_at'];
-        foreach ([4, 5, 6] as $index) {
-            $fixture['history'][$index]['payload']['cancellation']['root_context']['cleanup_deadline_at'] = $deadline;
-            $fixture['history'][$index]['payload']['cancellation']['lineage'][0]['cleanup_deadline_at'] = $deadline;
-        }
+        $fixture = self::fixture();
         foreach ([5, 6] as $index) { $fixture['history'][$index]['payload']['sequence'] = 4; }
         $transport = new ScopeWorkerTransport($fixture);
         if ($lostReply) { $transport->loseReply = 'checkpoint'; }
@@ -144,7 +136,6 @@ final class CancellationScopeWorkerTest extends TestCase
         self::assertSame(8, $seen[0]['history_count']);
         $bounded = array_values(array_filter($transport->requests,
             static fn (array $r): bool => in_array($r['phase'], ['checkpoint', 'prepare', 'deliver', 'history'], true)));
-        self::assertSame(array_fill(0, count($bounded), 1), array_column($bounded, 'timeout'));
         self::assertSame($lostReply ? ['checkpoint', 'checkpoint', 'history', 'prepare', 'history', 'deliver', 'history']
             : ['checkpoint', 'history', 'prepare', 'history', 'deliver', 'history'], array_column($bounded, 'phase'));
         if ($lostReply) { self::assertSame($bounded[0]['body'], $bounded[1]['body']); }
