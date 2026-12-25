@@ -490,7 +490,8 @@ final class Replayer
                         reason: 'cooperative_cancellation_boundary_mismatch');
                 }
                 $followingSequence = $nextSequence + ($suspended instanceof ParallelWorkflowCommand
-                    ? count($suspended->leafDescriptors($nextSequence)) : ($suspended instanceof WorkflowCommand ? 1 : 0));
+                    ? count($suspended->leafDescriptors($nextSequence))
+                    : ($suspended instanceof WorkflowCommand && $suspended->type !== 'await_child_workflow' ? 1 : 0));
                 foreach ($scopeDeliveries as $scopeSequence => $scopeDelivery) {
                     if (isset($consumedScopeDeliveries[$scopeSequence])) {
                         continue;
@@ -557,7 +558,7 @@ final class Replayer
                     $boundary = $this->cancellationBoundary($suspended, $nextSequence, $stepsBySequence, $request->requestId, $original);
                     // A handle is a scope boundary only over members of the scope it is awaited in.
                     if ($boundary?->callKind === 'selection_handle' && $original === null
-                        && !$this->handleBelongsToScope($suspended, $context->currentCancellationScopeId())) {
+                        && !$this->handleBelongsToScope($suspended, $context->currentCancellationScopeId(), $stepsBySequence)) {
                         $boundary = null;
                     }
                     $atOriginal = $original !== null && $original->sequence === $nextSequence;
@@ -591,6 +592,10 @@ final class Replayer
                 if ($cancellation->request !== null && !$cancellationConsumed) {
                     $boundary = $this->cancellationBoundary($suspended, $nextSequence, $stepsBySequence, $cancellation->request->requestId, $cancellation->delivery);
                     $delivery = $cancellation->delivery;
+                    if ($delivery === null && $suspended instanceof WorkflowCommand && $suspended->type === 'await_child_workflow'
+                        && !$this->handleBelongsToScope($suspended, 'root', $stepsBySequence)) {
+                        $boundary = null; // A child of a scope, awaited after it: the next open wait gets the cancellation.
+                    }
                     if ($delivery !== null && $delivery->sequence < $nextSequence) {
                         throw new NonDeterministicWorkflow(
                             'Workflow passed its committed cancellation boundary.', $delivery->sequence,
@@ -1744,6 +1749,14 @@ final class Replayer
             $kind = 'selection_handle';
             $operationSequence = $command->baseSequence;
             $operationSpan = $command->size;
+        } elseif ($command instanceof WorkflowCommand && $command->type === 'await_child_workflow') {
+            $kind = 'selection_handle';
+            $operationSequence = (int) $command->attributes['sequence'];
+        } elseif ($command instanceof WorkflowCommand && $delivery === null && isset($stepsBySequence[$sequence])
+            && $command->type === 'start_child_workflow' && ($command->attributes['await'] ?? null) === 'started') {
+            // The workflow has already gone on from this start. Up to 3.70.0, a cancellation was delivered here
+            // nevertheless, and a run that recorded that keeps it.
+            return null;
         } elseif ($command instanceof WorkflowCommand) {
             $kind = match ($command->type) {
                 'schedule_activity' => 'activity',
@@ -1776,9 +1789,16 @@ final class Replayer
         }
     }
 
-    /** Whether every operation a selection handle awaits was authored in this scope. */
-    private function handleBelongsToScope(mixed $handle, string $scopeId): bool
+    /**
+     * Whether every operation a selection handle awaits was authored in this scope.
+     *
+     * @param array<int, array<string, mixed>> $stepsBySequence
+     */
+    private function handleBelongsToScope(mixed $handle, string $scopeId, array $stepsBySequence): bool
     {
+        if ($handle instanceof WorkflowCommand && $handle->type === 'await_child_workflow') {
+            return ($stepsBySequence[$handle->attributes['sequence']]['cancellation_scope_id'] ?? 'root') === $scopeId;
+        }
         if (!$handle instanceof DurableOperationHandle || $scopeId === 'root') {
             return false;
         }
@@ -1865,6 +1885,13 @@ final class Replayer
     ): void {
         if ($command instanceof DurableOperationHandle) {
             $this->assertDurableHandleExecutionIdentity($command, $context);
+            return;
+        }
+        if ($command instanceof WorkflowCommand && $command->type === 'await_child_workflow') {
+            if (($stepsBySequence[$command->attributes['sequence']]['shape'] ?? null) !== 'child_workflow') {
+                throw new NonDeterministicWorkflow('An awaited child workflow has no recorded child call.',
+                    (int) $command->attributes['sequence'], reason: 'child_workflow_handle_mismatch');
+            }
             return;
         }
         if ($command instanceof ParallelWorkflowCommand) {

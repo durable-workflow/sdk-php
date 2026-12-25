@@ -20,6 +20,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 - **A map in the details of a heartbeat comes back as a map** (#884). An `AvroMapValue` arrived in the next attempt as
   `['pairs' => …]`. It's now an `AvroMapValue` again if it's empty or has the keys 0, 1 and so on, and an array otherwise.
+- **A cancellation after `startChildWorkflow()` arrives where the workflow waits.** It arrived in the `startChildWorkflow()` call,
+  which had returned long before. A `catch` around the later wait never ran, a child with `try_cancel` was cancelled although the
+  workflow didn't wait for it, and a run whose cleanup ran a step stood still with `NonDeterministicWorkflow`. A run that stands
+  still like that stays so: terminate it. In a cancelled scope, a started child with `try_cancel` is still cancelled with the scope.
 - **Numbers as text or as `2.0` work in the `retry_policy` of a child workflow,** as they do for an activity since 3.70.0
   (durable-workflow/.github#989). Until now, the Server refused the step again and again, and the run stood still.
 
