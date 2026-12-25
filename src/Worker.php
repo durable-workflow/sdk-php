@@ -812,13 +812,30 @@ final class Worker
      */
     private function assertActivityMayFinish(): void
     {
+        if (!$this->activityMayFinish()) {
+            throw new WorkflowClaimAborted('Worker shutdown abandoned its remote activity claim.');
+        }
+    }
+
+    private function activityMayFinish(): bool
+    {
         if (!$this->shutdownRequested) {
-            return;
+            return true;
         }
         $waited = $this->shutdownRequestedAt === null ? 0.0 : hrtime(true) / 1e9 - $this->shutdownRequestedAt;
-        if (!$this->shutdownByRequest || $this->shutdownForced
-            || ($this->shutdownTimeoutSeconds !== null && $waited >= $this->shutdownTimeoutSeconds)) {
-            throw new WorkflowClaimAborted('Worker shutdown abandoned its remote activity claim.');
+
+        return $this->shutdownByRequest && !$this->shutdownForced
+            && ($this->shutdownTimeoutSeconds === null || $waited < $this->shutdownTimeoutSeconds);
+    }
+
+    /**
+     * The same for the local activities of a workflow task. The stop isn't their outcome: a worker that may not finish
+     * them leaves the task, and another worker gets it.
+     */
+    private function assertLocalActivityMayFinish(): void
+    {
+        if (!$this->activityMayFinish()) {
+            throw new WorkflowClaimRevoked('worker_shutdown', 'Worker shutdown abandoned its local workflow claim.');
         }
     }
 
@@ -3808,10 +3825,10 @@ final class Worker
             || $this->renewWorkflowTaskLease($taskId, $owner, $attempt);
     }
 
-    private function renewWorkflowTaskLease(string $taskId, string $leaseOwner, int $taskAttempt): bool
+    private function renewWorkflowTaskLease(string $taskId, string $leaseOwner, int $taskAttempt, bool $localActivity = false): bool
     {
         $retryAttempt = 0;
-        while (!$this->shutdownRequested) {
+        while (!$this->shutdownRequested || ($localActivity && $this->activityMayFinish())) {
             $response = $this->retryStorageAdmission('workflow_heartbeat', fn (): array =>
                 $this->client->heartbeatWorkflowTask($taskId, $leaseOwner, $taskAttempt), [
                     'task_id' => $taskId,
@@ -3840,10 +3857,8 @@ final class Worker
             }
 
             ++$retryAttempt;
-            $this->waitForTransientRetry($this->transientRetryDelay(
-                $retryAttempt,
-                $response['retry_after_seconds'] ?? null,
-            ));
+            $delay = $this->transientRetryDelay($retryAttempt, $response['retry_after_seconds'] ?? null);
+            $this->shutdownRequested ? $this->waitWhileStopping($delay) : $this->waitForTransientRetry($delay);
         }
 
         return false;
@@ -4749,7 +4764,7 @@ final class Worker
         $handler = $this->activities[$activityType] ?? null;
         $arguments = $call->command->attributes['arguments_value'];
         $runner = new PreparedLocalActivityRunner($this->client, $attempt, $receipt, $started,
-            fn (): bool => $this->shutdownRequested,
+            fn (): bool => !$this->activityMayFinish(),
             function (array $observation): void { $this->observeClaimCancellation($observation); },
             function (int $relay, int $callback) use ($taskId, $attempt, $activityType): void {
                 $this->diagnostic('worker.activity_process_started', [
@@ -6554,7 +6569,8 @@ final class Worker
                     $this->assertLocalWorkflowClaimActive($task);
                 }
                 $this->assertNoCancellationToDeliver();
-                if ($this->shutdownRequested || ($this->claimCancellation === null && (bool) ($task['cancel_requested'] ?? false))) {
+                $this->assertLocalActivityMayFinish();
+                if ($this->claimCancellation === null && (bool) ($task['cancel_requested'] ?? false)) {
                     throw new ActivityCancelled('The workflow requested local activity cancellation.');
                 }
                 $localHeartbeat = function (array $details) use (
@@ -6570,9 +6586,7 @@ final class Worker
                     &$totalHeartbeatCount,
                 ): void {
                     $now = $this->now();
-                    if ($this->shutdownRequested) {
-                        throw new ActivityCancelled('Worker shutdown cancelled the local activity.');
-                    }
+                    $this->assertLocalActivityMayFinish();
                     if ($heartbeatTimeout !== null && $now - $lastHeartbeatAt > $heartbeatTimeout) {
                         throw new LocalActivityTimedOut(
                             'heartbeat',
@@ -6619,11 +6633,16 @@ final class Worker
                             previous: $exception,
                         );
                     }
-                    $this->renewWorkflowTaskLease(
-                        (string) ($task['task_id'] ?? ''),
-                        (string) ($task['lease_owner'] ?? $this->workerId),
-                        (int) ($task['workflow_task_attempt'] ?? 1),
-                    );
+                    try {
+                        $this->renewWorkflowTaskLease((string) ($task['task_id'] ?? ''), (string) ($task['lease_owner'] ?? $this->workerId),
+                            (int) ($task['workflow_task_attempt'] ?? 1), localActivity: true);
+                    } catch (ServerException $error) {
+                        if ($this->shutdownRequested && !$error->isStorageAdmissionFailure()) {
+                            // A deployment often restarts the Server too. That isn't a failure of the activity.
+                            throw new WorkflowClaimRevoked('worker_shutdown', 'The stopping worker could not keep its local workflow claim.', previous: $error);
+                        }
+                        throw $error;
+                    }
                     $this->assertLocalWorkflowClaimActive($task, renew: false);
                     $lastHeartbeatAt = $now;
                     ++$heartbeatCount;
@@ -6858,14 +6877,12 @@ final class Worker
     /** @param array<string, mixed> $task */
     private function assertLocalWorkflowClaimActive(array $task, bool $renew = true): void
     {
-        if ($this->shutdownRequested) {
-            throw new WorkflowClaimRevoked('worker_shutdown', 'Worker shutdown abandoned its local workflow claim.');
-        }
+        $this->assertLocalActivityMayFinish();
         $this->assertCancellationDeadline();
         if ($renew) {
             try {
                 if (!$this->renewWorkflowTaskLease((string) $task['task_id'],
-                    (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1))) {
+                    (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1), localActivity: true)) {
                     throw new WorkflowClaimRevoked('worker_shutdown', 'Local workflow claim was not renewed.');
                 }
             } catch (WorkflowClaimAborted $error) {

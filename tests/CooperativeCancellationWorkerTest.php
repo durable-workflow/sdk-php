@@ -798,7 +798,8 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $transport = new CooperativeWorkerTransport();
         $transport->requestVisible = false;
         $transport->history = [$transport->history[0]];
-        $worker = $this->worker($transport);
+        // A stopping worker finishes the callback, unless its time to stop is over (sdk-php#831).
+        $worker = $this->worker($transport, shutdownTimeoutSeconds: 0.5);
         $entered = $this->directory.'/entered';
         $late = $this->directory.'/late';
         $transport->onHeartbeat = static function () use ($entered, $worker): void {
@@ -1156,10 +1157,10 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertLessThan(1790812860.7, $now);
     }
 
-    private function worker(CooperativeWorkerTransport $transport, ?\Closure $clock = null, bool $activityProcesses = true): Worker
+    private function worker(CooperativeWorkerTransport $transport, ?\Closure $clock = null, bool $activityProcesses = true, ?float $shutdownTimeoutSeconds = null): Worker
     {
         return new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'worker-1', activityProcesses: $activityProcesses,
+            'queue', workerId: 'worker-1', activityProcesses: $activityProcesses, shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
             clock: $clock ?? static fn (): float => 1790812800.0);
     }
 }
