@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\UndeclaredStagedPatch;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -84,6 +85,61 @@ final class WorkflowVersioningTest extends TestCase
             }
             self::assertSame([$version === 1, $version === 1], $this->codec()->decodeEnvelope($commands[array_key_last($commands)]['result']), $state);
         }
+    }
+
+    /** .github#989: until 3.70.0, the run took the old branch, and nothing said why the patch never became ready. */
+    public function testAStagedPatchThatTheWorkerDoesNotListStopsTheTask(): void
+    {
+        $replayer = new Replayer($this->codec());
+        $history = [['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []]];
+        $turn = ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => null];
+        $claim = ['workflow_task_turn' => $turn, 'workflow_task_turns' => [$turn], 'workflow_task_turn_inputs' => [],
+            'last_history_sequence' => 1, 'staged_workflow_patch_state' => ['turn_sequence' => 1, 'states' => ['rate' => 'unready']]];
+        $reason = 'The patch "rate" is staged on the task queue, and the worker\'s supportedPatchIds doesn\'t list it. ';
+        foreach ([
+            [static fn (WorkflowContext $context): bool => $context->patched('rate'), [], $reason.'Add '],
+            [static fn (WorkflowContext $context): bool => $context->patched('rate'), ['other'], $reason.'Add '],
+            [static fn (WorkflowContext $context): int => $context->getVersion('rate', -1, 2), [], $reason.'Ask for it with patched() instead of getVersion(). '],
+        ] as [$workflow, $listed, $message]) {
+            try {
+                $replayer->replay($workflow, $history, [], 'test', $claim, stagedPatchIds: $listed);
+                self::fail('A staged patch that the worker does not list took a branch.');
+            } catch (UndeclaredStagedPatch $refused) {
+                self::assertStringStartsWith($message, $refused->getMessage());
+            }
+        }
+
+        // Another patch of the same workflow is none of its business.
+        $commands = $replayer->replay(static fn (WorkflowContext $context): bool => $context->patched('ordinary'), $history, [], 'test', $claim, stagedPatchIds: [])->commands;
+        self::assertSame(['record_version_marker', 'complete_workflow'], array_column($commands, 'type'));
+    }
+
+    /** Such a run must not stop at a line that it has passed. Up to 3.70.0, the worker went on there without a word. */
+    public function testARunThatPassedAStagedPatchOnTheOldBranchGoesOn(): void
+    {
+        $codec = $this->codec();
+        $history = [
+            ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+            ['sequence' => 2, 'event_type' => 'TimerScheduled', 'payload' => ['sequence' => 1, 'timer_id' => 'timer', 'delay_seconds' => 1]],
+            ['sequence' => 3, 'event_type' => 'TimerFired', 'payload' => ['sequence' => 1, 'timer_id' => 'timer']],
+        ];
+        $turns = [
+            ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => 2],
+            ['turn_sequence' => 2, 'history_start_sequence' => 2, 'history_end_sequence' => null],
+        ];
+        $commands = (new Replayer($codec))->replay(static function (WorkflowContext $context): array {
+            $before = $context->patched('rate');
+            $context->sleep(1);
+
+            return [$before, $context->patched('rate')];
+        }, $history, [], 'test', [
+            'workflow_task_turn' => $turns[1], 'workflow_task_turns' => $turns, 'last_history_sequence' => 3,
+            'workflow_task_turn_inputs' => [['turn_sequence' => 2, 'input_ordinal' => 1, 'history_sequence' => 3]],
+            'staged_workflow_patch_state' => ['turn_sequence' => 2, 'states' => ['rate' => 'unready']],
+        ], stagedPatchIds: [])->commands;
+
+        self::assertSame(['complete_workflow'], array_column($commands, 'type'));
+        self::assertSame([false, false], $codec->decodeEnvelope($commands[0]['result']));
     }
 
     public function testMissingStagedReadinessKeepsTheLegacyBranchWithoutAWrite(): void

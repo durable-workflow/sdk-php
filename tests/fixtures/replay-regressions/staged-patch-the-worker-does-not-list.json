@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-staged-patch-the-worker-does-not-list",
+  "protocol_version": "1.24",
+  "bindings": ["php"],
+  "workflow": {
+    "type": "golden.staged-patch-not-listed",
+    "input": ["rate", ["other"]],
+    "task": {
+      "last_history_sequence": 2,
+      "workflow_task_turn": {"turn_sequence": 1, "history_start_sequence": 2, "history_end_sequence": null},
+      "workflow_task_turns": [{"turn_sequence": 1, "history_start_sequence": 2, "history_end_sequence": null}],
+      "workflow_task_turn_inputs": [],
+      "staged_workflow_patch_state": {"turn_sequence": 1, "states": {"rate": "unready"}}
+    }
+  },
+  "history": [
+    {"sequence": 1, "event_type": "StartAccepted", "payload": {}},
+    {"sequence": 2, "event_type": "WorkflowStarted", "payload": {}}
+  ],
+  "expected": {
+    "type": "claim_aborted",
+    "message": "The patch \"rate\" is staged on the task queue, and the worker's supportedPatchIds doesn't list it. Add \"rate\" to supportedPatchIds and deploy the worker again. The run waits, and goes on then."
+  }
+}

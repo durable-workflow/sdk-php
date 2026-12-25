@@ -232,3 +232,12 @@ and `native-child-timeout-cleanup-durations` replay fixtures were cut from them.
 `DURABLE_WORKFLOW_SCOPES_URL`. They check that a step that protection doesn't cover ends the run at once, that the reason
 for cancelling a scope and a side effect before a scope don't leave the worker as plain text, and that the results of
 queries, updates and workflows are read from their encrypted envelopes.
+
+# Logical turns
+
+With `LIVE_TESTS_TURN_ENROLLMENT=1`, `live-tests.sh` starts the Server with `DW_WORKFLOW_TURN_ENROLLMENT`. It's off by default, so only
+these tests run with it.
+
+| Test | What it checks |
+| --- | --- |
+| `StagedPatchTest` | A workflow asks for a staged patch that its worker doesn't list. The run waits for a worker that does (durable-workflow/.github#989). |

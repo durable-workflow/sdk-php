@@ -203,6 +203,12 @@ final class WorkflowPatchReplay
         return isset($this->states[$id]) || isset($this->stagedMarkers[$id]);
     }
 
+    /** Whether the workflow asks now, and not in recorded work, for a patch whose state came with the claim. */
+    public function decidesNow(string $id): bool
+    {
+        return isset($this->states[$id]) && !$this->committed();
+    }
+
     public function state(string $id): ?string
     {
         return $this->states[$id] ?? (isset($this->stagedMarkers[$id]) ? 'unready' : null);

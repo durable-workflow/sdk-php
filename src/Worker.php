@@ -91,6 +91,7 @@ use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ScopeRefusal;
 use DurableWorkflow\Worker\ScopedActivityCancellationObserved;
+use DurableWorkflow\Worker\UndeclaredStagedPatch;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowClaimDeferred;
 use DurableWorkflow\Worker\WorkflowClaimRevoked;
@@ -350,6 +351,7 @@ final class Worker
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
+     *     If a workflow asks for a staged patch that isn't listed, its task fails and names the ID, and the run waits.
      * @param list<string> $sessionCapabilities Requirement names a worker session may need, such as `gpu:nvidia-l4`.
      */
     public function __construct(
@@ -510,6 +512,7 @@ final class Worker
      * @param iterable<WorkerInterceptor|class-string<WorkerInterceptor>> $interceptors
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
+     *     If a workflow asks for a staged patch that isn't listed, its task fails and names the ID, and the run waits.
      * @param bool|null $enableActivityContinuation Send the next workflow commands with an activity's completion. Only false turns it off.
      * @param list<string> $sessionCapabilities What this worker offers worker sessions; see the constructor.
      * @param int|null $maxConcurrentWorkerSessions The most worker sessions held at once; null sends Native's default, 10.
@@ -3173,7 +3176,7 @@ final class Worker
                             && ($error->details['retryable'] ?? null) === true) {
                             throw new PromotedBuildUnavailable('The promoted build is unavailable for the successor workflow.', previous: $error);
                         }
-                        throw $error;
+                        throw UndeclaredStagedPatch::behind($error, $commands, $this->supportedPatchIds) ?? $error;
                     }
                 }, ['task_id' => $taskId, 'lease_owner' => $leaseOwner, 'attempt' => $attempt]);
             try {
@@ -4554,11 +4557,15 @@ final class Worker
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
         $budget ??= new RequestBudget(5);
         // A local activity that has run is only recorded by this request.
-        $receipt = $scopePrefix
-            ? $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
-                $taskId, $owner, $epoch, 'checkpoint', $body, $budget->renewed(5)),
-                ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch])
-            : $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint', $body);
+        try {
+            $receipt = $scopePrefix
+                ? $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
+                    $taskId, $owner, $epoch, 'checkpoint', $body, $budget->renewed(5)),
+                    ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch])
+                : $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint', $body);
+        } catch (ServerException $error) {
+            throw UndeclaredStagedPatch::behind($error, $commands, $this->supportedPatchIds) ?? $error;
+        }
         if (($receipt['checkpointed'] ?? null) !== true || !is_bool($receipt['duplicate'] ?? null)
             || ($receipt['checkpoint_id'] ?? null) !== $checkpointId
             || ($receipt['task_id'] ?? null) !== $taskId || ($receipt['workflow_run_id'] ?? null) !== (string) $task['run_id']
@@ -7894,7 +7901,8 @@ final class Worker
     private static function workflowTaskFailureReason(Throwable $failure): ?string
     {
         return match (true) {
-            $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted => $failure->reason,
+            $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted,
+            $failure instanceof UndeclaredStagedPatch => $failure->reason,
             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
             $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
@@ -7905,7 +7913,8 @@ final class Worker
 
     private function workflowTaskFailureMessage(Throwable $failure): string
     {
-        if ($this->client->payloadProtection() === null) {
+        // A change ID is no protected value: each version marker names it.
+        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredStagedPatch) {
             return 'PHP workflow task execution failed: '
                 .($failure instanceof ServerException ? TaskFaults::describe($failure) : $failure->getMessage());
         }

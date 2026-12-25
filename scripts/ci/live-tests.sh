@@ -5,6 +5,8 @@
 #
 # With LIVE_TESTS_LOW_LIMITS=1, the Server has the low limits that ActivityContinuationV2Test and
 # QueryTaskAuthorityTest need, and they can change its database. The other tests need the usual limits.
+# With LIVE_TESTS_TURN_ENROLLMENT=1, the Server records runs in logical turns, which staged patches need.
+# It's off by default, so the other tests run without it.
 # A skipped test fails the run, because a test that never runs checks nothing.
 # With SDK_PHP_CI_IMAGE, which setup-php-container.sh sets, PHP runs in that image.
 set -euo pipefail
@@ -30,6 +32,9 @@ if [[ "${LIVE_TESTS_LOW_LIMITS:-}" == 1 ]]; then
   for name in RESULT_BUDGET NESTED_BUDGET SQL_FAULTS EXTERNAL_PAYLOAD RUN_DEADLINE; do
     export "DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_$name=1"
   done
+fi
+if [[ "${LIVE_TESTS_TURN_ENROLLMENT:-}" == 1 ]]; then
+  limits+=(--env DW_WORKFLOW_TURN_ENROLLMENT=true)
 fi
 server="$(docker run --detach --rm --init --memory 2g --user "$(id -u):$(id -g)" --publish "127.0.0.1:$port:8080" \
   --volume "$work/payloads:$work/payloads" "${limits[@]}" \
