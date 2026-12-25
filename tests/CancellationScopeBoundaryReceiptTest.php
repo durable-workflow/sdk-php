@@ -11,6 +11,7 @@ use DurableWorkflow\Tests\Support\ScopeWaitFences;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Transport\RequestBudget;
 use DurableWorkflow\Worker\CancellationDelivery;
+use DurableWorkflow\Worker\CancellationScopeDeliveryPending;
 use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
 use DurableWorkflow\Worker\CancellationScopeHistory;
 use DurableWorkflow\Worker\CommittedCancellationScopeHistory;
@@ -313,6 +314,14 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
             self::assertGreaterThanOrEqual(2, count($mutations));
             foreach ($mutations as $request) { self::assertSame($mutations[0]['body'], $request['body']); }
         }
+    }
+
+    public function test_an_activity_that_has_not_stopped_when_the_time_for_the_requests_ends_is_no_failure(): void
+    {
+        $transport = self::transport([], static fn (string $method, string $uri): array =>
+            str_ends_with($uri, '/deliver') ? self::pendingStop() : self::page(self::history(false)));
+        $this->expectExceptionObject(CancellationScopeDeliveryPending::activity());
+        self::boundary($transport, true, self::preparation(), new RequestBudget(1));
     }
 
     private static function pendingStop(): array

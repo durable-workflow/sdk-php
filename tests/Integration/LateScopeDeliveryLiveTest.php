@@ -8,6 +8,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\WorkflowContext;
 use GuzzleHttp\Psr7\HttpFactory;
@@ -16,7 +17,7 @@ use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Log\AbstractLogger;
 
-/** The cleanup time of a cancelled scope counts from the delivery of its cancellation (durable-workflow/server#2054). */
+/** A scope's cancellation is delivered after its cleanup time, and that time counts from the delivery (durable-workflow/server#2054). */
 final class LateScopeDeliveryLiveTest extends TestCase
 {
     private string $id;
@@ -46,7 +47,7 @@ final class LateScopeDeliveryLiveTest extends TestCase
 
     public function testADeliveryInTime(): void
     {
-        $this->startWorker(false);
+        $this->startWorker();
         $run = $this->client()->startWorkflow('cleanup', $this->id, $this->id);
 
         $this->assertTheWholeTimeIsLeft($run->result(30));
@@ -55,19 +56,53 @@ final class LateScopeDeliveryLiveTest extends TestCase
     public function testADeliveryAfterMoreThanTheCleanupTime(): void
     {
         $client = $this->client();
-        $this->startWorker(true);
+        $this->startWorker(dies: true);
         $run = $client->startWorkflow('cleanup', $this->id, $this->id);
         $this->until(fn (): bool => str_contains($this->log(), 'about to deliver'));
         time_sleep_until(microtime(true) + 31);
         self::assertContains('ScopeCancellationRequested', $this->events($client));
         self::assertNotContains('CancellationScopeDeliveryPrepared', $this->events($client));
-        $this->startWorker(false);
+        $this->startWorker();
 
         if ($this->acceptsALateDelivery()) {
             $this->assertTheWholeTimeIsLeft($run->result(60));
         } else {
             $this->until(fn (): bool => str_contains($this->log(), "The scope's cleanup time is over"), 60);
         }
+    }
+
+    /** The worker asks for the delivery for 5 seconds. Then it leaves the task, and the confirmation wakes the run. */
+    public function testAnActivityNeedsLongerToStop(): void
+    {
+        $this->startWorker();
+        $this->startWorker(queue: "{$this->id}-slow");
+        $run = $this->client()->startWorkflow('unconfirmed', $this->id, $this->id, ["{$this->id}-slow", 'slow to stop', 30]);
+
+        self::assertSame('cleaned up', $run->result(60), $this->log());
+        self::assertStringContainsString('worker.cancellation_scope_delivery_waiting', $this->log());
+        self::assertStringNotContainsString('worker.handler_failed', $this->log());
+    }
+
+    /** The Server then delivers at the end of the cleanup time. */
+    public function testAnActivityNeverConfirmsThatItStopped(): void
+    {
+        $client = $this->client();
+        $worker = $this->startWorker();
+        $this->startWorker(queue: "{$this->id}-slow");
+        $run = $client->startWorkflow('unconfirmed', $this->id, $this->id, ["{$this->id}-slow", 'never stops', 4]);
+        $this->until(fn (): bool => in_array('ScopeCancellationRequested', $this->events($client), true));
+        if (!$this->acceptsALateDelivery()) {
+            time_sleep_until(microtime(true) + 6);
+            self::assertNotContains('CancellationScopeDelivered', $this->events($client), 'The run stands still.');
+
+            return;
+        }
+        $this->until(fn (): bool => in_array('CancellationScopeDelivered', $this->events($client), true));
+        self::assertNotContains('ActivityCancellationAcknowledged', $this->events($client));
+        posix_kill($worker, SIGKILL);
+        $this->startWorker();
+
+        self::assertSame('cleaned up', $run->result(60), $this->log());
     }
 
     private function assertTheWholeTimeIsLeft(mixed $remaining): void
@@ -88,7 +123,7 @@ final class LateScopeDeliveryLiveTest extends TestCase
     }
 
     /** @param bool $dies whether it dies when it's about to deliver the cancellation */
-    private function startWorker(bool $dies): void
+    private function startWorker(bool $dies = false, ?string $queue = null): int
     {
         $known = substr_count($this->log(), 'worker.registered');
         $worker = pcntl_fork();
@@ -97,7 +132,7 @@ final class LateScopeDeliveryLiveTest extends TestCase
             $this->workers[] = $worker;
             $this->until(fn (): bool => substr_count($this->log(), 'worker.registered') > $known);
 
-            return;
+            return $worker;
         }
         $file = $this->log;
         $logger = new class ($file) extends AbstractLogger {
@@ -127,7 +162,7 @@ final class LateScopeDeliveryLiveTest extends TestCase
         };
         try {
             $worker = new Worker(new Client((string) getenv('DURABLE_WORKFLOW_RUNTIME_URL'), transport: $dies ? new Psr18Transport(requestFactory: $requests) : null, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'),
-                $this->id, logger: $logger);
+                $queue ?? $this->id, logger: $logger);
             $worker->registerWorkflow('cleanup', static fn (WorkflowContext $context): float =>
                 $context->cancellationScope(static function (CancellationScope $scope) use ($context): float {
                     $scope->cancel('give up');
@@ -139,6 +174,38 @@ final class LateScopeDeliveryLiveTest extends TestCase
 
                     return -1.0;
                 }));
+            $worker->registerWorkflow('unconfirmed', static fn (WorkflowContext $context, string $queue, string $activity, int $seconds): string =>
+                $context->cancellationScope(static function (CancellationScope $scope) use ($context, $queue, $activity, $seconds): string {
+                    $slow = $context->select([
+                        'slow' => $context->deferActivity($activity, [], ['queue' => $queue,
+                            'cancellation_policy' => 'wait_cancellation_completed', 'start_to_close_timeout' => 300]),
+                        'began' => $context->deferTimer(3),
+                    ])->handles['slow'];
+                    $scope->cancel('give up', $seconds);
+                    try {
+                        $slow->await();
+                    } catch (WorkflowCancelled) {
+                        $context->cancellationShield(static fn () => $context->sleep(5));
+
+                        return 'cleaned up';
+                    }
+
+                    return 'not cancelled';
+                }));
+            if ($queue !== null) {
+                // It never asks whether it's cancelled.
+                $worker->registerActivity('never stops', static fn (ActivityContext $context): bool => time_sleep_until(microtime(true) + 120));
+                $worker->registerActivity('slow to stop', static function (ActivityContext $context): void {
+                    try {
+                        while (true) {
+                            usleep(200_000);
+                            $context->heartbeat([]);
+                        }
+                    } finally {
+                        time_sleep_until(microtime(true) + 8);
+                    }
+                });
+            }
             $worker->run(1);
         } catch (\Throwable $failure) {
             fwrite(STDERR, "{$failure}\n");

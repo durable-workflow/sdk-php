@@ -56,8 +56,8 @@ use DurableWorkflow\Worker\ParallelGroupPolicies;
 use DurableWorkflow\Worker\CancellationHistory;
 use DurableWorkflow\Worker\CancellationDelivery;
 use DurableWorkflow\Worker\CancellationRequest;
-use DurableWorkflow\Worker\CancellationScopeChildCompletionPending;
 use DurableWorkflow\Worker\CancellationScopeDeliveryClaim;
+use DurableWorkflow\Worker\CancellationScopeDeliveryPending;
 use DurableWorkflow\Worker\TimeoutCleanup;
 use DurableWorkflow\Worker\CarriedPoll;
 use DurableWorkflow\Worker\ChangedArguments;
@@ -4304,11 +4304,11 @@ final class Worker
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
                     }
-                } catch (CancellationScopeChildCompletionPending $pending) {
-                    // The scope's waited child has not closed. Its close wakes this run, and
-                    // the next task delivers again from the retained preparation.
+                } catch (CancellationScopeDeliveryPending $pending) {
+                    // A child of the scope has not closed, or an activity has not confirmed its stop. That
+                    // wakes this run, and the next task delivers again from the retained preparation.
                     $this->diagnostic('worker.cancellation_scope_delivery_waiting', [
-                        'task_id' => $task['task_id'] ?? null, 'scope_id' => $key, 'reason' => CancellationScopeChildCompletionPending::REASON,
+                        'task_id' => $task['task_id'] ?? null, 'scope_id' => $key, 'reason' => $pending->reason,
                     ]);
 
                     return new ReplayResult([], $replay->messageStreamCursors, $replay->messageStreamWaits);

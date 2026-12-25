@@ -87,7 +87,7 @@ use DurableWorkflow\Worker\CapabilityManifest;
 use DurableWorkflow\Worker\CancellationRequest;
 use DurableWorkflow\Worker\CancellationDelivery;
 use DurableWorkflow\Worker\CancellationScopeOpenReceipt;
-use DurableWorkflow\Worker\CancellationScopeChildCompletionPending;
+use DurableWorkflow\Worker\CancellationScopeDeliveryPending;
 use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\PromotedBuildUnavailable;
@@ -3418,6 +3418,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $expected = ['task_id' => $taskId, 'workflow_run_id' => $runId, 'workflow_instance_id' => $workflowId,
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'namespace' => $this->namespace, ...$body];
         $body['accepts_cleanup_ends_at'] = true;
+        $pending = false;
         try {
             do {
                 $budget->remainingSeconds();
@@ -3430,7 +3431,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     $budget->remainingSeconds();
                     $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
                 }
-                $pending = $delivering && ($receipt['reason'] ?? null) === 'cancellation_scope_activity_stop_not_acknowledged';
+                $pending = $delivering && ($receipt['reason'] ?? null) === CancellationScopeDeliveryPending::ACTIVITY;
                 if ($pending) {
                     if (array_key_exists('history_event_id', $receipt)) {
                         throw new WorkflowClaimAborted('Pending scope stop cannot claim a committed delivery.');
@@ -3459,8 +3460,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         } catch (WorkflowClaimAborted $error) {
             throw $error;
         } catch (\Throwable $error) {
-            if ($delivering && $error instanceof ServerException && CancellationScopeChildCompletionPending::matches($error)) {
-                throw new CancellationScopeChildCompletionPending($error);
+            if ($delivering && ($child = CancellationScopeDeliveryPending::child($error)) !== null) {
+                throw $child;
+            }
+            if ($pending && $budget->endedBeforeItsAuthority()) {
+                throw CancellationScopeDeliveryPending::activity();
             }
             throw new WorkflowClaimAborted(
                 ScopeRefusal::message('Scope boundary authority could not be proved on the original claim.', $error, $budget), previous: $error);
