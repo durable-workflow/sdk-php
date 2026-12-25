@@ -138,6 +138,9 @@ that this worker's code knows, and ask for one in the workflow with `$context->p
 $worker = Worker::create($client, 'orders', supportedPatchIds: ['shipping-rate']);
 ```
 
+In Laravel, set `worker.supported_patch_ids` in `config/durable-workflow.php`. In Symfony, set `supported_patch_ids` under
+`durable_workflow.worker`. Both take the same list.
+
 The Server needs workflow turn enrollment for it. Until you activate the patch, `patched()` returns `false`. A run that has already
 decided keeps its decision. Keep the old branch in the code while such runs are open.
 

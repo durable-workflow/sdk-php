@@ -35,6 +35,8 @@ if [[ "${LIVE_TESTS_LOW_LIMITS:-}" == 1 ]]; then
 fi
 if [[ "${LIVE_TESTS_TURN_ENROLLMENT:-}" == 1 ]]; then
   limits+=(--env DW_WORKFLOW_TURN_ENROLLMENT=true)
+  # FrameworkStagedPatchTest needs scripts/ci/install-live-frameworks.sh first.
+  export DURABLE_WORKFLOW_FRAMEWORKS_AUTOLOAD="$PWD/build/frameworks/vendor/autoload.php"
 fi
 server="$(docker run --detach --rm --init --memory 2g --user "$(id -u):$(id -g)" --publish "127.0.0.1:$port:8080" \
   --volume "$work/payloads:$work/payloads" "${limits[@]}" \

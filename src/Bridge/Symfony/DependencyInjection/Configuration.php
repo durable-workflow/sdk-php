@@ -73,6 +73,14 @@ final class Configuration implements ConfigurationInterface
             ->defaultNull()
             ->min(1)
             ->info('The most worker sessions the worker holds at once. Null uses the Server\'s default, 10.');
+        $worker->children()->variableNode('supported_patch_ids')
+            ->defaultNull()
+            ->info('The staged workflow patches that the code of this worker knows, as a list. An empty list is for a worker that can take part before there is a patch.')
+            ->validate()
+            ->ifTrue(static fn (mixed $value): bool => $value !== null && (!is_array($value) || !array_is_list($value)
+                || array_filter($value, static fn (mixed $id): bool => !is_string($id)) !== []))
+            ->thenInvalid('durable_workflow.worker.supported_patch_ids must be a list of strings, or null.')
+            ->end();
         $worker->children()->arrayNode('interceptors')
             ->info('Ordered worker interceptor service IDs or classes; the first is outermost.')
             ->defaultValue([])
