@@ -369,6 +369,8 @@ receives the run's own cancellation and never starts. A saga needs no shield, be
 
 - **Everything started in the scope belongs to it:** activities, timers, child workflows and conditions. Steps that ended before the cancellation keep their result.
 - **`cancel()` doesn't throw.** The next step in the scope that waits throws `WorkflowCancelled`. Catch it outside the scope.
+- **After the scope's body has ended**, `cancel()` still stops the steps in it that are open, such as a child workflow that you only started. The workflow gets no
+  exception then.
 - **Cleanup inside the scope** goes into `$context->cancellationShield()`. The scope has 30 seconds for it. Allow more, up to an hour, with
   `$scope->cancel($reason, cleanupTimeoutSeconds: 600)`.
 - **Scopes can contain scopes.** Cancelling the outer one, or the whole run, cancels the inner ones too. With `shieldParent: true`, a scope is left out.

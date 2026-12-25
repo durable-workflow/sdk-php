@@ -376,6 +376,12 @@ final class WorkflowContext
         }
     }
 
+    /** @internal Whether the scope's body is still running. */
+    public function isInScope(string $scopeId): bool
+    {
+        return isset($this->scopeShieldDepths[$scopeId]);
+    }
+
     /** @internal Called by CancellationScope::cancel(). */
     public function requestScopeCancellation(CancellationScope $scope, ?string $reason, ?int $cleanupTimeoutSeconds): void
     {
