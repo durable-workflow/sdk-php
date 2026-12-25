@@ -372,8 +372,11 @@ receives the run's own cancellation and never starts. A saga needs no shield, be
 - **Scopes can contain scopes.** Cancelling the outer one, or the whole run, cancels the inner ones too. With `shieldParent: true`, a scope is left out.
 - **An activity with the policy `abandon`** runs on. It needs a `schedule_to_close_timeout`.
 
-**A local activity can't run in a scope.** The run stops there with `cancellation_scope_local_activity_not_supported`. Use a normal activity, or run it
-outside the scope.
+**A local activity can run in the cleanup of a cancelled scope,** in `$context->cancellationShield()`. If the worker dies before the result is
+recorded, the next worker runs it again. So give a refund or a payment an idempotency key.
+
+Anywhere else in a scope, the run stops at a local activity with `cancellation_scope_local_activity_not_supported`. That includes the cleanup of a
+scope inside another scope that isn't cancelled. Use a normal activity there, or run it outside the scope.
 
 ### Cancel a scope from an update
 

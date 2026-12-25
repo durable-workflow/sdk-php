@@ -11,6 +11,10 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A worker that runs out of memory says in which task** (#882). PHP ends the process then, and its own message names no run. The
   worker's last log line is now `worker.out_of_memory` with the workflow ID, the run ID, the task and the `memory_limit`.
 
+- **A local activity can run in the cleanup of a cancelled scope** (durable-workflow/server#2054), in `cancellationShield()`. Until now, the run stopped
+  there with `cancellation_scope_local_activity_not_supported`. If the worker dies before the result is recorded, the activity runs again, so
+  give a refund an idempotency key.
+
 ### Changed
 
 - **The Composer package is about half the size.** It holds the source, the resources, the short examples, the SDK reference and

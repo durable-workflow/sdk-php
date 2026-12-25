@@ -561,9 +561,11 @@ final class WorkflowContext
         }
         $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
             || ($this->cancellationScopeId === 'root' && $this->deliveredCancellationContext !== null);
+        // The Server records an ordinary local activity for the run, never for a scope. In the cleanup of a cancelled scope,
+        // a step belongs to the enclosing scope, which can be the run.
         if ($this->hasAuthoredCancellationScopes && ($this->prepareLocalActivities
             ? ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId) : $this->isCapturing())
-            : $this->cancellationScopeId !== 'root')) {
+            : $this->stepScope() !== 'root')) {
             WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
                 "cancellation_scope_local_activity_not_supported: a local activity can't run in a cancellation scope. Use a normal activity, or run it outside the scope.",
             ), $activityType, 'record_local_activity'));

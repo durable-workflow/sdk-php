@@ -389,6 +389,29 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.local-activity-in-a-scopes-cleanup') {
+            $observed = self::commandsOrRefusal(static fn (): array => (new Replayer(new AvroPayloadCodec()))->replay(
+                static function (WorkflowContext $context): string {
+                    return $context->cancellationScope(static function (CancellationScope $scope) use ($context): string {
+                        $scope->cancel('give up', 5);
+                        try {
+                            $context->sleep(3600);
+                        } catch (WorkflowCancelled) {
+                            return $context->cancellationShield(static fn (): string => $context->localActivity('refund'));
+                        }
+
+                        return 'not cancelled';
+                    });
+                }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, ...$workflow['task']],
+                localActivityExecutor: static fn (): array => ['outcome' => 'completed', 'result' => 'refunded', 'attempts' => []])->commands);
+            foreach ($observed['command_sequence'] ?? [] as $index => $command) {
+                $observed['command_sequence'][$index]['result'] = (new AvroPayloadCodec())->decodeEnvelope($command['result']);
+            }
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.search-attribute-texts') {
             // Recorded with Server 3.77.1, which records texts as they were sent.
             $commands = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): string {
