@@ -29,7 +29,8 @@ The gate then walks through an upgrade, with one Server database:
    Otherwise it can't, because the newer Server refuses it.
 
 The commands of every run and its end must match the retained predecessor.
-Time limits aren't compared, because an open step keeps its recorded options.
+Options aren't compared, because an open step keeps its recorded ones.
+`tests/CommandDefaultsTest.php` holds what a step without options sends.
 The run ID and the history before the restart must stay the same.
 `NATIVE_VERSION` and `PREVIOUS_NATIVE_VERSION` in `qualify.py` name the two
 Server releases. After an SDK release, set the previous one to the current one.
