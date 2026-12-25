@@ -487,14 +487,13 @@ attempts, checks that Native refuses failures from obsolete leases with HTTP
 409, restores the object and checks that the activity ran once. Both tests need
 `pcntl` and `posix`.
 
-For the Native backoff receipt, run the test on the same host as the disposable
-Server and also set `DURABLE_WORKFLOW_NATIVE_RETRY_QUALIFICATION=1`. This requires
-Native 3.35.1 or a release that includes server#1501. The test verifies that the
-retry disclosed by describe advances from one to two consecutive faults and that
-its first `available_at` is at least 1,000 ms after the initial failure request
-started. The next claimed task must match that retry and arrive no earlier than
-the disclosed availability. The JSON receipt records both faults and their retry
-diagnostics.
+The external payload test also checks that the Server's retry goes from one to
+two failed attempts in a row, that the first one waits for at least 1,000 ms, and
+that no worker gets the task earlier.
+
+`UndecodableHistoryTest` runs a signal, an update, an activity and a child workflow
+with a value that the worker can't decode. The run's diagnostics name the value, and
+the run goes on once a new worker process that can decode it takes over.
 
 # Declared staged patches without Server support
 
