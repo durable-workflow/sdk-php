@@ -5,9 +5,9 @@ declare(strict_types=1);
 // End-to-end check of WorkflowContext::startChildWorkflow() against a runtime
 // that advertises child_workflow_start_turn (Server child-start-turn contract).
 // Usage: php qualify-child-start-handle.php AUTOLOAD SERVER_URL
-// The Server must accept the operator/worker/admin tokens below (a disposable
-// token-auth runtime, as in docker-compose.claimed-task-recovery.yml). The
-// worker runs in a child process because Worker::run() owns registration.
+// The Server must accept the operator/worker/admin tokens below, so use a
+// disposable one. The worker runs in a child process because Worker::run()
+// owns registration.
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Worker;
