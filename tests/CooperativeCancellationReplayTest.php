@@ -252,6 +252,88 @@ final class CooperativeCancellationReplayTest extends TestCase
         self::assertSame('request-1', $this->codec()->decodeEnvelope($result->commands[0]['result']));
     }
 
+    /** @return iterable<string, array{string, int}> */
+    public static function membersThatDidNotComplete(): iterable
+    {
+        foreach (['ActivityFailed', 'ActivityTimedOut', 'ActivityCancelled'] as $outcome) {
+            yield $outcome.', first' => [$outcome, 1];
+            yield $outcome.', last' => [$outcome, 3];
+        }
+    }
+
+    /** `settle` waits for the others, so the workflow still waits there (durable-workflow/server#2252). */
+    #[DataProvider('membersThatDidNotComplete')]
+    public function testASettledGroupTakesTheCancellationWhileAMemberIsOpen(string $outcome, int $ended): void
+    {
+        $workflow = static function (WorkflowContext $context): string {
+            try {
+                self::settledGroup($context);
+            } catch (WorkflowCancelled $cancelled) {
+                $context->cancellationShield(static fn () => $context->activity('cleanup'));
+
+                return (string) $cancelled->requestId;
+            }
+
+            return 'not cancelled';
+        };
+        $history = [...$this->settledGroupHistory($outcome, [$ended]), self::request()];
+        $waiting = $this->replay($workflow, self::numbered($history));
+        self::assertSame([], $waiting->commands);
+        self::assertSame(['parallel', 1, 3], [$waiting->cancellationDelivery?->callKind, $waiting->cancellationDelivery?->sequence,
+            $waiting->cancellationDelivery?->sequenceSpan]);
+
+        $history[] = self::delivery(1, 'parallel', 3);
+        self::assertSame(['schedule_activity'], array_column($this->replay($workflow, self::numbered($history))->commands, 'type'));
+        $history[] = $this->completedActivity(4, 'cleanup', 'cleaned');
+        self::assertSame('request-1', $this->codec()->decodeEnvelope(
+            $this->replay($workflow, self::numbered($history))->commands[0]['result']));
+    }
+
+    public function testASettledGroupThatEndedBeforeTheRequestKeepsItsOutcomes(): void
+    {
+        $succeeded = null;
+        $workflow = static function (WorkflowContext $context) use (&$succeeded): void {
+            $outcomes = self::settledGroup($context);
+            $succeeded = [$outcomes[0]->succeeded(), $outcomes[1][0]->succeeded(), $outcomes[1][1]->succeeded()];
+            $context->sleep(10);
+        };
+        $result = $this->replay($workflow, self::numbered([...$this->settledGroupHistory('ActivityFailed', [1, 2, 3]), self::request()]));
+        self::assertSame([false, false, false], $succeeded);
+        self::assertSame(['timer', 4], [$result->cancellationDelivery?->callKind, $result->cancellationDelivery?->sequence]);
+    }
+
+    /** @return list<mixed> */
+    private static function settledGroup(WorkflowContext $context): array
+    {
+        $work = static fn (): mixed => $context->activity('work');
+
+        return $context->all([$work, static fn (): array => $context->all([$work, $work], failurePolicy: 'settle')], failurePolicy: 'settle');
+    }
+
+    /**
+     * @param list<int> $ended the members that have the outcome
+     * @return list<array<string, mixed>>
+     */
+    private function settledGroupHistory(string $outcome, array $ended): array
+    {
+        $members = [];
+        foreach ($this->replay(self::settledGroup(...), [])->commands as $index => $command) {
+            $members[$index + 1] = ['sequence' => $index + 1, ...array_diff_key($command, ['type' => true])];
+        }
+
+        return [...array_map(static fn (array $member): array => self::event('ActivityScheduled', $member), array_values($members)),
+            ...array_map(static fn (int $sequence): array => self::event($outcome, [...$members[$sequence], 'message' => 'ended']), $ended)];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $history
+     * @return list<array<string, mixed>>
+     */
+    private static function numbered(array $history): array
+    {
+        return array_map(static fn (array $event, int $index): array => [...$event, 'sequence' => $index + 1], $history, array_keys($history));
+    }
+
     /** @return iterable<string, array{\Closure(WorkflowContext): mixed, string, int, list<array<string, mixed>>}> */
     public static function outcomesRecordedBeforeTheDelivery(): iterable
     {

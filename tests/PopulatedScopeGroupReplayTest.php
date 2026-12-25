@@ -109,6 +109,34 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         self::assertNull($context);
     }
 
+    /** `settle` waits for the other members (durable-workflow/server#2252). Without it, the failure has ended the group. */
+    public function test_failed_first_member_of_a_settled_group_leaves_the_cancellation_to_the_group(): void
+    {
+        $fixture = self::fixture('flat');
+        $fixture['policy'] = 'settle';
+        $history = array_values(array_filter($fixture['history'], static fn (array $event): bool =>
+            !in_array($event['event_type'], ['CancellationScopeDelivered', 'CancellationScopeDeliveryPrepared'], true)));
+        foreach ($history as &$row) {
+            if (isset($row['payload']['parallel_group_path'])) {
+                $row['payload']['parallel_group_policy'] = 'settle';
+                $row['payload']['parallel_group_path'][0]['parallel_group_policy'] = 'settle';
+            }
+        }
+        unset($row);
+        $failed = ['id' => 'first-group-member-failed', 'event_type' => 'ActivityFailed'] + $history[6];
+        $failed['payload']['message'] = 'failed for good';
+        array_splice($history, (int) array_key_last($history), 0, [$failed]);
+        foreach ($history as $index => &$row) { $row['sequence'] = $index + 1; }
+        unset($row);
+        $context = null; $prior = null;
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(self::workflow($fixture, $context, $prior),
+            $history, [], 'php-workers', $fixture['task']);
+        self::assertSame([], $result->commands);
+        self::assertSame(['parallel', 4, 4], [$result->cancellationScopeDelivery?->boundary->callKind,
+            $result->cancellationScopeDelivery?->boundary->sequence, $result->cancellationScopeDelivery?->boundary->sequenceSpan]);
+        self::assertNull($context);
+    }
+
     public function test_a_group_completed_before_request_preserves_results_and_selects_the_next_call(): void
     {
         $fixture = self::fixture('flat');
@@ -328,7 +356,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
                     $members = $nested ? [$activity, new ParallelWorkflowCommand([$timer, $child]), $condition] : [$activity, $timer, $child, $condition];
                     if ($change === 'size') { array_pop($members); }
                     try {
-                        $call = static fn () => $workflow->all($members);
+                        $call = static fn () => $workflow->all($members, $fixture['policy'] ?? null);
                         if ($change === 'shield') { $workflow->cancellationShield($call); } else { $call(); }
                         self::fail('Original group must deliver its committed cancellation.');
                     } catch (WorkflowCancelled $error) {
