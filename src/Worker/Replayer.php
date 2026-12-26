@@ -19,7 +19,9 @@ use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\DurableOperationCancelled;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\PayloadProtectionException;
+use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\StepNeverStarted;
+use DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
@@ -1358,6 +1360,12 @@ final class Replayer
                 ? $this->beforeTheRunEnds($commands, $nextSequence, $context, $committedScopes, $scopes, array_slice($steps, 0, $stepCursor), $consumedScopeDeliveries, $history) : null;
             if ($first !== null) {
                 return $first;
+            }
+            if ($fault === null && $commands !== [] && $execution->isTerminated() && !$completedHistory && !isset($steps[$stepCursor])
+                && !$failure instanceof ActivityResultTypeMismatch && !$failure instanceof HistoryPayloadTypeMismatch
+                && !$failure instanceof ReplayClockUnavailable && !$failure instanceof StepNeverStarted
+                && !$failure instanceof UnsupportedSdkBehaviorFlag && !$failure instanceof WorkflowClaimAborted) {
+                return $this->result($commands, $context, $failure); // What the workflow did in this task comes before its error.
             }
             throw $fault ?? $failure;
         }

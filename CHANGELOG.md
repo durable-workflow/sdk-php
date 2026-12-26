@@ -24,6 +24,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** Such a worker stopped the
   run at a local activity in the cleanup without a shield, and at one in a shield that began after the run was cancelled.
 - **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.
+- **What a workflow does right before an error is no longer lost.** If nothing caught the error, a memo, a search attribute, a side effect or a
+  version from the same workflow task never reached the Server. That includes the last steps of a cleanup, before `throw $cancelled`.
 - **A worker no longer misses a stop signal.** One that arrived in the moment between two tasks could be lost, and the worker went on until it was killed.
 - **An activity runs although its poll was open for longer than its reservation lasts.** The worker counted the reservation from the start of the
   poll and dropped the activity without asking the Server.
