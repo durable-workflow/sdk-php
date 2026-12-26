@@ -597,6 +597,7 @@ final class ReplayRegressionConsumer
             'golden.awaited-lost-condition',
             'golden.cancelled-after-an-awaited-step',
             'golden.stood-still',
+            'golden.steps-before-an-error',
             'golden.cancelled-scope-step',
             'golden.child-of-an-ended-scope',
             'golden.cleanup-around-a-scope',
