@@ -258,20 +258,33 @@ final class WorkerTransientPollRetryTest extends TestCase
         self::assertEqualsWithDelta(0.1, $now, 0.000_001);
     }
 
-    public function testAWorkerThatStoodStillPollsAnewWhenTheTaskOfItsLostAnswerIsGone(): void
+    #[DataProvider('taskKinds')]
+    public function testAWorkerPollsAnewWhenTheTaskOfItsLostAnswerIsGone(string $kind): void
     {
-        $transport = FakeTransport::forWorker([
-            self::failure(409, ['reason' => 'poll_cached_task_expired']),
-            ['task' => null, 'poll_status' => 'empty'],
-            ['task' => null, 'poll_status' => 'empty'],
-            ['task' => null, 'poll_status' => 'empty'],
-        ]);
+        $ids = [];
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, &$ids): array {
+            if (str_ends_with($uri, "/api/worker/{$kind}-tasks/poll")) {
+                $ids[] = $body['poll_request_id'] ?? null;
+                if (count($ids) === 1) {
+                    throw self::failure(409, ['reason' => 'poll_cached_task_expired']);
+                }
+            }
+
+            return ['task' => null, 'poll_status' => 'empty'];
+        });
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'orders');
+        $worker->registerActivity('orders.charge', static fn (ActivityContext $context): string => 'charged');
 
         self::assertFalse($worker->tick(0));
         self::assertFalse($worker->tick(0));
-        $ids = array_column(array_column($transport->requests, 'body'), 'poll_request_id');
-        self::assertSame($ids, array_unique($ids));
+        self::assertCount(2, array_unique($ids));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function taskKinds(): iterable
+    {
+        yield 'workflow' => ['workflow'];
+        yield 'activity' => ['activity'];
     }
 
     public function testTransientRefusalThenAvailableTaskIsCompletedOnceByTheSameManagedWorker(): void

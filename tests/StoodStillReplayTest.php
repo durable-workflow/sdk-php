@@ -118,6 +118,6 @@ final class StoodStillReplayTest extends TestCase
 
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [$form], 'queue',
             ['workflow_id' => $start['workflow_instance_id'], 'workflow_type' => 'stood still', 'run_id' => $start['workflow_run_id']],
-            static fn (): never => throw new \LogicException('The history has every local activity.'), $prepared);
+            static function (): never { throw new \LogicException('The history has every local activity.'); }, $prepared);
     }
 }

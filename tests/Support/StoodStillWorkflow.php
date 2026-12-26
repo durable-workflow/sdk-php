@@ -13,7 +13,8 @@ final class StoodStillWorkflow
 {
     public const FORMS = ['step that ended in a shielded scope', 'cancelled loser', 'cancelled loser before a scope', 'decided race',
         'lost condition in a scope', 'child of an inner scope', 'child of two cancelled scopes', 'local cleanup', 'local activity in a shield',
-        'record before the end of a scope', 'condition before the end of a scope', 'step that ended after its scope'];
+        'record before the end of a scope', 'condition before the end of a scope', 'step that ended after its scope',
+        'step of a scope that runs on'];
 
     public static function run(WorkflowContext $context, string $form): string
     {
@@ -90,6 +91,9 @@ final class StoodStillWorkflow
                 $context->sleep(3),
                 $step->await(),
             ],
+            'step of a scope that runs on' => $context->cancellationScope(static fn (): mixed => $context->select([
+                'now' => $context->deferCondition(static fn (): bool => true, 'now'), 'late' => $context->deferTimer(15),
+            ])->handles['late'], shieldParent: true)->await(),
             'local cleanup' => null,
             'local activity in a shield' => $context->cancellationShield(static fn (): mixed => [$context->sleep(8), $context->localActivity('quick')]),
         };

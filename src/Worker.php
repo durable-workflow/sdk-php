@@ -7410,7 +7410,7 @@ final class Worker
             'activity_attempt_id' => $task['activity_attempt_id'] ?? null];
         $token = $this->client->activityDeliveryRegistrationToken($this->workerId);
         $deadline = $requested === null ? null
-            : ActivityDelivery::reservationDeadline($poll['server_time'] ?? null, $task['lease_expires_at'] ?? null, $requested);
+            : ActivityDelivery::reservationDeadline($poll['server_time'] ?? null, $task['lease_expires_at'] ?? null, $pollReceived);
         try {
             [$taskId, $attemptId, $owner, $attempt] = ActivityDelivery::fence($task, $this->workerId);
         } catch (ServerException $error) {

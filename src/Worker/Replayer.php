@@ -684,7 +684,9 @@ final class Replayer
                                 cancellationDelivery: $boundary,
                             );
                         }
-                        if ($context->currentCancellationScopeId() === 'root') {
+                        // No delivery can name a step of another scope that has started before. The workflow gets its outcome,
+                        // and the cancellation at the next step.
+                        if ($context->currentCancellationScopeId() === 'root' && $followingSequence !== $nextSequence) {
                             throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: root delivery cannot replace deferred scoped group or selection members.');
                         }
                     }
