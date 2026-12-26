@@ -6,6 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run no longer stands still if it's cancelled at the step after an awaited one** (durable-workflow/.github#1036). A workflow that
+  started a child with `startChildWorkflow()` or kept the handle of a step that lost a race, awaited it and went on, never got its cancellation
+  at the next step and never cleaned up. The replay took the `await()` for the cancelled call. The same goes for a `cancel()` of the step that
+  lost, for a second `getVersion()` with the same change ID, and for the cancellation of a scope.
+- **The cancellation of a scope arrives at a child that is only started after a shield.** Before, the Server refused the start with
+  `operation_scope_cancellation_prepared`, and the run stood still.
+
 ## [3.71.1] - 2026-12-26
 
 **This release works with Server 3.77.1 or later. Upgrade to Server 3.80.0 first,** because the fix needs it. Then replace the workers, one by one.
