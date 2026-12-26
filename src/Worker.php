@@ -185,6 +185,8 @@ final class Worker
     private const TRANSIENT_RETRY_SLEEP_SLICE_SECONDS = 0.1;
     /** How often a request about a claimed task is sent before the worker leaves the task to its lease. */
     private const TASK_REQUEST_TRIES = 5;
+    /** How long one confirmation of a reserved activity may take. */
+    private const ACTIVITY_DELIVERY_SECONDS = 3;
     /** How long a history read is repeated: well within a workflow task's lease. */
     private const HISTORY_RETRY_SECONDS = 15.0;
     /** The Server's cleanup time after a cancellation, unless the caller set another one. */
@@ -7488,13 +7490,13 @@ final class Worker
         [$taskId, $attemptId, $owner] = $fence;
         $bounded = $this->client->supportsBoundedWorkerRequests();
         for ($try = 0; ; ++$try) {
-            $remaining = $deadline - hrtime(true) / 1e9;
-            if ($remaining < ($bounded ? 1 : 0)) {
+            if (hrtime(true) / 1e9 >= $deadline) {
                 $this->diagnostic('worker.activity_delivery_expired', $context, 'warning');
 
                 return null;
             }
-            $budget = $bounded ? new RequestBudget(max(1, min(3, (int) floor($remaining))), $deadline) : null;
+            // In a short cleanup the reservation lasts about a second. The Server refuses what comes too late.
+            $budget = $bounded ? new RequestBudget(self::ACTIVITY_DELIVERY_SECONDS) : null;
             try {
                 return $release
                     ? $this->client->releaseActivityTask($taskId, $attemptId, $owner, $token, $budget)
