@@ -11,6 +11,16 @@ use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 
 $sum = [];
+/** How a run ends that throws this error. */
+function howItFailed(Throwable $error): array
+{
+    return match (true) {
+        $error instanceof DurableWorkflow\Exception\WorkflowCancelled => ['cancelled', null],
+        $error instanceof DurableWorkflow\Exception\NonDeterministicWorkflow => ['nondeterministic', $error->getMessage()],
+        default => ['failed', $error::class.': '.$error->getMessage()],
+    };
+}
+
 $faults = 0;
 $count = static function (string $what) use (&$sum): void {
     $sum[$what] = ($sum[$what] ?? 0) + 1;
@@ -36,18 +46,18 @@ $replay = static function (array $run, array $export, ?int $length = null) use (
         $result = isset($export['portable']) ? (new Replayer($codec))->replayPortableHistory($workflow, $export['portable'], QUEUE)
             : (new Replayer($codec))->replay($workflow, $history, [$run['program']], QUEUE,
                 ['workflow_id' => $start['workflow_instance_id'], 'workflow_type' => 'program', 'run_id' => $start['workflow_run_id']]);
-    } catch (DurableWorkflow\Exception\WorkflowCancelled $error) {
-        return ['cancelled', null];
-    } catch (DurableWorkflow\Exception\NonDeterministicWorkflow $error) {
-        return ['nondeterministic', $error->getMessage()];
     } catch (Throwable $error) {
-        return ['failed', $error::class.': '.$error->getMessage()];
+        return howItFailed($error);
     }
     if ($result->cancellationDelivery !== null || $result->cancellationScopeDelivery !== null || $result->cancellationScopeOpening !== null) {
         return ['has a delivery or a scope to send', null];
     }
     $commands = $result->commands;
-    $types = array_column($commands, 'type');
+    // The Server records no cancel() of a step that has just ended.
+    $types = array_values(array_diff(array_column($commands, 'type'), ['cancel_selection_operation']));
+    if ($types === [] && $result->terminalFailure !== null) {
+        return howItFailed($result->terminalFailure);
+    }
 
     return in_array('complete_workflow', $types, true) ? ['completed', $codec->decodeEnvelope(end($commands)['result'])] : ($types === [] ? ['waits', null] : ['has steps to send', implode(' ', $types)]);
 };
