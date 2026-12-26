@@ -2092,6 +2092,10 @@ final class Worker
                 if ($taskKind === 'activity') {
                     $this->stopActivityLease();
                 }
+                if ($exception->status === 409 && $exception->reason === 'poll_cached_task_expired') {
+                    // This worker stood still for so long that the task of its lost answer has gone to another one.
+                    return ['task' => null, 'poll_status' => 'empty'];
+                }
                 $policy = $this->pollFailurePolicy($taskKind, $requestId, $exception);
                 if (!$policy['retry']) {
                     if ($this->failUnreadableClaim($taskKind, $exception)) {
@@ -3420,7 +3424,10 @@ final class Worker
     {
         $child = $this->capturePipelineState();
         $this->installPipelineState($state);
-        $this->shutdownRequested = $this->shutdownRequested || ($this->completionPipeline?->stopping() ?? false);
+        // A signal can arrive during the call, so its result alone must not be assigned.
+        if ($this->completionPipeline?->stopping() ?? false) {
+            $this->shutdownRequested = true;
+        }
         try {
             while ($parent->isSuspended()) {
                 $parent->resume();
@@ -4275,7 +4282,7 @@ final class Worker
                 continue;
             }
             if ($replay->terminalFailure instanceof CooperativeCancellationObserved) {
-                if ($replay->commands !== []) {
+                if (self::prefix($replay) !== []) {
                     // Earlier local reports must commit before this claim is released.
                     return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits);
                 }
@@ -4302,11 +4309,11 @@ final class Worker
                     if ($claim['phase'] === 'delivered') {
                         throw new WorkflowClaimAborted('Scope replay did not consume its original canonical delivery.');
                     }
-                    if ($replay->commands !== []) {
+                    if (self::prefix($replay) !== []) {
                         if ($claim['checkpointed']) {
                             throw new WorkflowClaimAborted('Scope prefix did not advance past its original canonical checkpoint.');
                         }
-                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix($task, $replay->commands, $intent->boundary->sequence,
+                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix($task, self::prefix($replay), $replay->nextSequence ?? $intent->boundary->sequence,
                             scopePrefix: true, budget: $claim['budget']));
                         if ($history instanceof ReplayResult) {
                             return $history;
@@ -4348,9 +4355,9 @@ final class Worker
                     throw new WorkflowClaimAborted('Scope authoring did not advance past its original canonical opening.');
                 }
                 try {
-                    if ($replay->commands !== []) {
+                    if (self::prefix($replay) !== []) {
                         $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
-                            $task, $replay->commands, $opening->sequence, scopePrefix: true));
+                            $task, self::prefix($replay), $opening->sequence, scopePrefix: true));
                         if ($history instanceof ReplayResult) {
                             return $history;
                         }
@@ -4407,7 +4414,7 @@ final class Worker
                 continue;
             }
             $intent = $replay->cancellationDelivery;
-            if ($intent === null || $replay->commands !== []) {
+            if ($intent === null || self::prefix($replay) !== []) {
                 return $replay;
             }
             $this->claimCancellationObservation();
@@ -4468,6 +4475,17 @@ final class Worker
     }
 
     /**
+     * The commands that have to be recorded before the task goes on with a scope or a local activity. A `cancel()` of a step that
+     * lost its race can wait for the completion: it has no place in the order of the steps, and the Server takes it only there.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function prefix(ReplayResult $replay): array
+    {
+        return array_values(array_filter($replay->commands, static fn (array $command): bool => ($command['type'] ?? null) !== 'cancel_selection_operation'));
+    }
+
+    /**
      * Run a retained-claim operation, or complete the task with its commands so
      * far and the confirmation when Core requires completion first (.github#525).
      *
@@ -4512,8 +4530,8 @@ final class Worker
         $members = [];
         $executionStarted = false;
         try {
-            if ($replay->commands !== []) {
-                return $this->checkpointPreparedLocalPrefix($task, $replay->commands, $group->baseSequence);
+            if (self::prefix($replay) !== []) {
+                return $this->checkpointPreparedLocalPrefix($task, self::prefix($replay), $group->baseSequence);
             }
             if (!$group->committed) {
                 $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $group->baseSequence, $group->commands);
@@ -4665,8 +4683,8 @@ final class Worker
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
         try {
-            if ($replay->commands !== []) {
-                return $this->checkpointPreparedLocalPrefix($task, $replay->commands, $call->sequence);
+            if (self::prefix($replay) !== []) {
+                return $this->checkpointPreparedLocalPrefix($task, self::prefix($replay), $call->sequence);
             }
             $descriptor = $call->descriptor($this->client->payloadCodec());
             if ($call->recover) {
@@ -7392,7 +7410,7 @@ final class Worker
             'activity_attempt_id' => $task['activity_attempt_id'] ?? null];
         $token = $this->client->activityDeliveryRegistrationToken($this->workerId);
         $deadline = $requested === null ? null
-            : ActivityDelivery::reservationDeadline($poll['server_time'] ?? null, $task['lease_expires_at'] ?? null, $requested);
+            : ActivityDelivery::reservationDeadline($poll['server_time'] ?? null, $task['lease_expires_at'] ?? null, $pollReceived);
         try {
             [$taskId, $attemptId, $owner, $attempt] = ActivityDelivery::fence($task, $this->workerId);
         } catch (ServerException $error) {

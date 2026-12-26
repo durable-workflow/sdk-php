@@ -116,11 +116,11 @@ final class ActivityDelivery
     }
 
     /**
-     * Local monotonic seconds at which the provisional lease ends: the poll
-     * was sent at $requested, before the Server stamped `server_time`, so this
-     * is never later than the Server's expiry. Null when either time is invalid.
+     * Local monotonic seconds at which the provisional lease ends, counted from the arrival of the poll's answer.
+     * A poll can be open for longer than the lease, so its start says nothing. An admission that comes too late
+     * is refused by the Server. Null when either time is invalid.
      */
-    public static function reservationDeadline(mixed $serverTime, mixed $leaseExpiresAt, float $requested): ?float
+    public static function reservationDeadline(mixed $serverTime, mixed $leaseExpiresAt, float $received): ?float
     {
         try {
             $lease = ActivityLeaseAuthority::timestamp($leaseExpiresAt) - ActivityLeaseAuthority::timestamp($serverTime);
@@ -128,7 +128,7 @@ final class ActivityDelivery
             return null;
         }
 
-        return $lease > 0 && $lease <= 86400 ? $requested + $lease : null;
+        return $lease > 0 && $lease <= 86400 ? $received + $lease : null;
     }
 
     /**

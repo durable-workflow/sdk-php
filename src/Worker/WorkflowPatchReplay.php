@@ -53,7 +53,10 @@ final class WorkflowPatchReplay
         $pending = isset($task['workflow_task_pending_input']) ? WorkflowTaskTurnProjection::input($task['workflow_task_pending_input']) : null;
         $state = $task['staged_workflow_patch_state'] ?? null;
         if ($current === null) {
-            if ($tail['history_end_sequence'] !== count($history) || $pending !== null || $state !== null) {
+            $last = $history[(int) $tail['history_end_sequence'] - 1] ?? [];
+            // A message can still be refused after the run has ended.
+            $ended = in_array($last['event_type'] ?? $last['type'] ?? null, ['WorkflowCompleted', 'WorkflowFailed', 'WorkflowCancelled', 'WorkflowContinuedAsNew'], true);
+            if (($tail['history_end_sequence'] !== count($history) && !$ended) || $pending !== null || $state !== null) {
                 throw new UnexpectedValueException('Tracked workflow replay requires the final closed turn or the exact open claim.');
             }
         } elseif ($current !== $tail || $current['history_end_sequence'] !== null

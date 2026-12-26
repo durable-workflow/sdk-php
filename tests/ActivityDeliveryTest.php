@@ -46,7 +46,7 @@ final class ActivityDeliveryTest extends TestCase
     private ?array $receiptCapabilities = null;
     /** @var array<string, mixed> extra or replaced registration receipt members */
     private array $receipt = [];
-    /** @var list<array<string, mixed>> activity poll answers, then `stopped` */
+    /** @var list<array<string, mixed>|\Closure(): array<string, mixed>> activity poll answers, then `stopped` */
     private array $activityPolls = [];
     /** @var list<array<string, mixed>|\Throwable> admit answers, then a valid grant */
     private array $admits = [];
@@ -98,7 +98,12 @@ final class ActivityDeliveryTest extends TestCase
                     $this->worker?->requestShutdown();
                 }
 
-                return array_shift($this->activityPolls) ?? ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
+                $answer = array_shift($this->activityPolls);
+                if ($answer instanceof \Closure) {
+                    return $answer();
+                }
+
+                return $answer ?? ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
             }
             if (in_array($path, ['/worker/workflow-tasks/poll', '/worker/query-tasks/poll'], true)) {
                 return ['task' => null, 'poll_status' => 'empty'];
@@ -231,6 +236,20 @@ final class ActivityDeliveryTest extends TestCase
         self::assertNull($seen);
         self::assertSame([], $this->sent('/worker/activity-tasks/at-1/admit'));
         self::assertSame([], $this->sent('/worker/activity-tasks/at-1/complete'));
+    }
+
+    public function testAReservationShorterThanItsPollIsAdmittedAndRun(): void
+    {
+        $this->activityPolls = [static function (): array {
+            usleep(2_500_000);
+
+            return self::reservation(['lease_expires_at' => self::now(2)]);
+        }];
+        $seen = null;
+        $this->runWorker($this->client(), $seen);
+
+        self::assertSame(['b', 'a'], $seen);
+        self::assertCount(1, $this->sent('/worker/activity-tasks/at-1/complete'));
     }
 
     public function testADrainingWorkerReleasesTheReservationInsteadOfRunningIt(): void
@@ -450,7 +469,7 @@ final class ActivityDeliveryTest extends TestCase
             ['deadlines' => ['heartbeat' => 'soon']], $task));
     }
 
-    public function testTheReservationDeadlineIsChargedFromThePollRequest(): void
+    public function testTheReservationDeadlineCountsFromTheAnswer(): void
     {
         self::assertEqualsWithDelta(108.0, ActivityDelivery::reservationDeadline(
             '2026-12-09T02:15:42.000000Z', '2026-12-09T02:15:50.000000Z', 100.0), 1e-6);

@@ -14,6 +14,20 @@ project follows [Semantic Versioning](https://semver.org/).
   lost, for a second `getVersion()` with the same change ID, and for the cancellation of a scope.
 - **The cancellation of a scope arrives at a child that is only started after a shield.** Before, the Server refused the start with
   `operation_scope_cancellation_prepared`, and the run stood still.
+- **More cancelled runs that stood still now clean up and end.** Random programs found them. In each, the run or a scope was cancelled:
+  - after `cancel()` of the step that had lost a race. The worker repeated the same task until its memory was full.
+  - while the workflow awaited, inside a scope, a step or a condition that had lost a race outside it.
+  - after a scope inside another one was cancelled and left a child behind.
+  - after the workflow had awaited a step of a cancelled scope that ended by itself.
+  - while the workflow awaited a step of a `shieldParent` scope outside that scope. The step ends first, and the next one gets the cancellation.
+  - before a record such as `sideEffect()`, or a condition that became true, in a cancelled scope with an open step.
+- **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** Such a worker stopped the
+  run at a local activity in the cleanup without a shield, and at one in a shield that began after the run was cancelled.
+- **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.
+- **A worker no longer misses a stop signal.** One that arrived in the moment between two tasks could be lost, and the worker went on until it was killed.
+- **An activity runs although its poll was open for longer than its reservation lasts.** The worker counted the reservation from the start of the
+  poll and dropped the activity without asking the Server.
+- **A worker that stood still for long goes on.** It ended with `poll_cached_task_expired` if the Server had given its task to another worker meanwhile.
 
 ## [3.71.1] - 2026-12-26
 

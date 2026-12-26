@@ -172,21 +172,24 @@ final class PreparedLocalActivityReplayTest extends TestCase
         }
     }
 
-    public function test_observation_without_delivery_cannot_admit_shielded_local_cleanup(): void
+    public function test_a_shielded_local_activity_runs_like_an_ordinary_one_until_the_cancellation_is_delivered(): void
     {
-        $this->expectException(NonDeterministicWorkflow::class);
-        (new Replayer(new AvroPayloadCodec()))->replay(
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(
             static fn (WorkflowContext $context) => $context->cancellationShield(static fn () => $context->localActivity('golden.cleanup')),
-            [self::cleanupHistory()[0]], [], 'prepared', self::task(), static fn () => [], true,
+            [self::cleanupHistory()[0]], [], 'prepared', self::task(), static fn () => ['result' => 'done', 'attempts' => 1], true,
         );
+
+        self::assertNull($result->preparedLocalActivity);
+        self::assertSame('record_local_activity', $result->commands[0]['type']);
     }
 
-    public function test_local_call_after_delivery_requires_explicit_shielding(): void
+    public function test_a_local_activity_after_the_delivery_needs_no_shield(): void
     {
-        $this->expectException(NonDeterministicWorkflow::class);
-        (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): void {
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): void {
             try { $context->sleep(10); } catch (WorkflowCancelled) { $context->localActivity('golden.cleanup'); }
         }, self::cleanupHistory(), [], 'prepared', self::task(), static fn () => [], true);
+
+        self::assertSame('golden.cleanup', $result->preparedLocalActivity?->command->attributes['activity_type']);
     }
 
     public function test_missing_canonical_delivery_identity_cannot_authorize_cleanup(): void

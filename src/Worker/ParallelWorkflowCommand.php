@@ -114,6 +114,22 @@ class ParallelWorkflowCommand
         return new self($operations, $this->mode, $recorded);
     }
 
+    /**
+     * The same group with every step in this cancellation scope.
+     *
+     * @internal
+     */
+    public function inScope(string $scopeId): self
+    {
+        $operations = [];
+        foreach ($this->operations as $index => $operation) {
+            $operations[$this->keys[$index]] = $operation instanceof self ? $operation->inScope($scopeId)
+                : new DeferredWorkflowOperation($operation->command->inScope($scopeId));
+        }
+
+        return new self($operations, $this->mode, $this->failurePolicy);
+    }
+
     public function leafCount(): int
     {
         $count = 0;
