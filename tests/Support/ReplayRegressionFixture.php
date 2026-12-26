@@ -445,6 +445,18 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.cleanup-around-a-scope') {
+            // .github#904: the run's cancellation arrives with the scope's, so the cleanup's steps run.
+            try {
+                $commands = NativeCancellationScopeScenario::replayWith(AroundScopeWorkflow::run(...), $history, $workflow['input'], $workflow['task']);
+            } catch (WorkflowCancelled) {
+                $commands = [['type' => 'fail_workflow', 'cancelled' => true]];
+            }
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.child-of-an-ended-scope') {
             // sdk-php#920: the delivery stops the child, and the workflow gets no exception.
             $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context): string {
