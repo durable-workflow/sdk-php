@@ -38,6 +38,7 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A worker no longer stands by for 5 seconds for each cancelled scope whose activity takes its time to stop.** It does other work until the
   Server says that the activity has stopped. With many runs cancelled at once, their cleanups started late.
 - **A worker no longer misses a stop signal.** One that arrived in the moment between two tasks could be lost, and the worker went on until it was killed.
+  PHP itself can still lose one while an exception is thrown. PHP 8.4.27 and 8.5.12 fixed that.
 - **An activity runs although its reservation is short.** The worker dropped it without asking the Server if the poll had been open for longer than
   the reservation lasts, or if the reservation had less than 2 seconds left, as in a cleanup of 5 seconds.
 - **A worker that stood still for long goes on.** It ended with `poll_cached_task_expired` if the Server had given its task to another worker meanwhile.
