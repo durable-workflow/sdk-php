@@ -4327,7 +4327,7 @@ final class Worker
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
-                        $receipt = $claim['claim']->deliver($intent, AppliedMessages::unanswered($history) !== []);
+                        $receipt = $claim['claim']->deliver($intent);
                         $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';

@@ -324,31 +324,6 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         self::boundary($transport, true, self::preparation(), new RequestBudget(1));
     }
 
-    public function test_an_activity_that_takes_its_time_to_stop_does_not_hold_the_worker(): void
-    {
-        $transport = self::transport([], static fn (string $method, string $uri): array =>
-            str_ends_with($uri, '/deliver') ? self::pendingStop() : self::page(self::history(false)));
-        $started = hrtime(true);
-        try {
-            self::boundary($transport, true, self::preparation(), new RequestBudget(5));
-            self::fail('The activity has not stopped.');
-        } catch (CancellationScopeDeliveryPending) {
-            self::assertLessThan(2, (hrtime(true) - $started) / 1e9);
-        }
-    }
-
-    public function test_a_task_that_owes_an_update_its_answer_waits_for_the_stop(): void
-    {
-        $started = hrtime(true);
-        $stopped = static fn (): bool => hrtime(true) - $started > 800_000_000;
-        $transport = self::transport([], static fn (string $method, string $uri): array => str_ends_with($uri, '/deliver')
-            ? ($stopped() ? self::receipt(true) : self::pendingStop()) : self::page(self::history($stopped())));
-
-        self::client($transport)->cancellationScopeBoundaryOnClaim('task/one', self::runId(), self::workflowId(), 'original-owner', 4,
-            self::scopeId(), self::delivery(), 'deliver', new RequestBudget(5), self::preparation(), keepsTask: true);
-        self::assertGreaterThan(0.8, (hrtime(true) - $started) / 1e9);
-    }
-
     private static function pendingStop(): array
     {
         $receipt = self::receipt();

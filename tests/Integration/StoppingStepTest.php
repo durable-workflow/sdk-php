@@ -20,6 +20,7 @@ use PHPUnit\Framework\TestCase;
 final class StoppingStepTest extends TestCase
 {
     private const CLEANUP_SECONDS = 40;
+    private const WORKERS = 4;
 
     /** What the activity does when it's asked to stop, and the evidence for its end in history. */
     private const STEPS = [
@@ -57,7 +58,10 @@ final class StoppingStepTest extends TestCase
 
     public function testTheCleanupRunsWhateverTheStepDoes(): void
     {
-        $this->startWorker($this->queue);
+        // While an activity takes its time to stop, a worker asks for up to 5 seconds and does nothing else.
+        for ($worker = 0; $worker < self::WORKERS; ++$worker) {
+            $this->startWorker($this->queue, "{$this->queue} {$worker}");
+        }
         $runs = [];
         foreach (['run', 'scope'] as $place) {
             foreach (array_keys(self::STEPS) as $step) {
@@ -129,12 +133,12 @@ final class StoppingStepTest extends TestCase
         }
     }
 
-    private function startWorker(string $queue): void
+    private function startWorker(string $queue, ?string $name = null): void
     {
         $worker = pcntl_fork();
         self::assertGreaterThanOrEqual(0, $worker);
         if ($worker !== 0) {
-            $this->workers[$queue] = $worker;
+            $this->workers[$name ?? $queue] = $worker;
 
             return;
         }
