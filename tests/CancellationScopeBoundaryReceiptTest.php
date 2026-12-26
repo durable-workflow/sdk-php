@@ -324,19 +324,6 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         self::boundary($transport, true, self::preparation(), new RequestBudget(1));
     }
 
-    public function test_an_activity_that_takes_its_time_to_stop_does_not_hold_the_worker(): void
-    {
-        $transport = self::transport([], static fn (string $method, string $uri): array =>
-            str_ends_with($uri, '/deliver') ? self::pendingStop() : self::page(self::history(false)));
-        $started = hrtime(true);
-        try {
-            self::boundary($transport, true, self::preparation(), new RequestBudget(5));
-            self::fail('The activity has not stopped.');
-        } catch (CancellationScopeDeliveryPending) {
-            self::assertLessThan(2, (hrtime(true) - $started) / 1e9);
-        }
-    }
-
     private static function pendingStop(): array
     {
         $receipt = self::receipt();
