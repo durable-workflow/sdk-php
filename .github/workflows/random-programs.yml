@@ -1,0 +1,72 @@
+name: Random programs
+
+# Before every release: made-up workflows, while their workers are stopped, killed and frozen and their runs are cancelled.
+on:
+  workflow_dispatch:
+    inputs:
+      server_run:
+        description: A run of the Server's CI whose image to use, instead of the published Server
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  SERVER_IMAGE: ghcr.io/durable-workflow/server:3.80.0@sha256:8155f760d486f924efc438c82548c57f69966dcf3ae0ce2cbcb2f8450e869a37
+  SERVER_RUN: ${{ inputs.server_run }}
+
+jobs:
+  programs:
+    name: ${{ matrix.mix }}, cache ${{ matrix.cold == '1' && 'off' || 'on' }}, activity processes ${{ matrix.processes == '1' && 'on' || 'off' }}, turns ${{ matrix.turns }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Logical turns are off by default, and their known faults hold no release.
+    continue-on-error: ${{ matrix.turns == 'true' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        mix: [all, handles, scopes]
+        cold: ["0", "1"]
+        processes: ["0", "1"]
+        turns: ["false", "true"]
+    env:
+      MIX: ${{ matrix.mix }}
+      COLD: ${{ matrix.cold }}
+      PROCESSES: ${{ matrix.processes }}
+      TURNS: ${{ matrix.turns }}
+      N: "70"
+      FOR: "240"
+      REST: "240"
+      WORKERS: "8"
+      LOGDIR: chaos-out
+      DW_SERVER_URL: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          persist-credentials: false
+      - run: composer install --no-interaction --prefer-dist --no-dev --ignore-platform-req=php
+      - name: Start the Server, with short leases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="$SERVER_IMAGE"
+          if [ -n "$SERVER_RUN" ]; then
+            gh run download "$SERVER_RUN" -R durable-workflow/server --name image --dir image
+            image="$(gunzip -c image/image.tar.gz | docker load | sed -n 's/^Loaded image: //p')"
+          fi
+          docker run -d --name server -p 127.0.0.1:8080:8080 -e DW_AUTH_DRIVER=token -e DW_AUTH_TOKEN=ci-token -e DW_WORKFLOW_TASK_TIMEOUT=10 -e DW_ACTIVITY_TASK_TIMEOUT=8 -e DW_WORKFLOW_TURN_ENROLLMENT="$TURNS" "$image"
+          for _ in $(seq 60); do curl -fs http://127.0.0.1:8080/api/ready > /dev/null && break; sleep 1; done
+      - name: Run the programs while their workers are stopped, killed and frozen
+        run: |
+          export FROM="$(( (GITHUB_RUN_NUMBER * 24 + ${{ strategy.job-index }}) * 1000 ))"
+          php -d memory_limit=1G chaos/drive.php
+      - name: Check them
+        run: php -d memory_limit=3G chaos/check.php chaos-out | tee chaos-out/result.txt; grep -q '^FAULTS 0$' chaos-out/result.txt
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: programs-${{ strategy.job-index }}
+          path: chaos-out
+          retention-days: 7

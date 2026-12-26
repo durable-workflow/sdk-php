@@ -589,8 +589,7 @@ final class WorkflowContext
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isShieldedFrom($this->cancellationScopeId)) {
             $this->stepScope();
         }
-        $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
-            || ($this->cancellationScopeId === 'root' && $this->deliveredCancellationContext !== null);
+        $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId]);
         // The Server records an ordinary local activity for the run, never for a scope. In the cleanup of a cancelled scope,
         // a step belongs to the enclosing scope, which can be the run.
         if ($this->hasAuthoredCancellationScopes && ($this->prepareLocalActivities
@@ -1007,7 +1006,26 @@ final class WorkflowContext
     /** @internal Start a select() member that didn't start with the others, because one of them had already won. */
     public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation): mixed
     {
-        return $this->suspend($operation instanceof ParallelWorkflowCommand ? $operation : $operation->command);
+        // It starts here, so it belongs to the scope that is current here.
+        $this->stepScope();
+
+        return $this->suspend(($operation instanceof ParallelWorkflowCommand ? $operation : $operation->command)->inScope($this->openScopeId()));
+    }
+
+    /** @internal The current scope, or in the cleanup of a cancelled one the nearest around it that isn't cancelled. */
+    public function openScopeId(): string
+    {
+        $scope = $this->cancellationScopeId;
+        if (!isset($this->deliveredScopeCancellations[$scope])) {
+            return $scope;
+        }
+        foreach (array_reverse(array_keys($this->scopeShieldDepths)) as $enclosing) {
+            if (!isset($this->deliveredScopeCancellations[$enclosing])) {
+                return (string) $enclosing;
+            }
+        }
+
+        return 'root';
     }
 
     /** @param callable(): mixed $operation */
@@ -1640,13 +1658,8 @@ final class WorkflowContext
             }
             throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($delivered->requestId, $delivered));
         }
-        foreach (array_reverse(array_keys($this->scopeShieldDepths)) as $enclosing) {
-            if (!isset($this->deliveredScopeCancellations[$enclosing])) {
-                return (string) $enclosing;
-            }
-        }
 
-        return 'root';
+        return $this->openScopeId();
     }
 
     /** @internal The workflow got past a recorded step, so it isn't caught in a loop of steps that end at once. */
