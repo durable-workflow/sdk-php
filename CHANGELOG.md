@@ -6,12 +6,14 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+**Update it together with Server 3.81.0: stop the workers, update the Server, and start the new workers.**
+
 ### Changed
 
 - **A cleanup around a cancellation scope runs when the whole run is cancelled, also without a shield** (durable-workflow/.github#904). The run's
   cancellation now arrives where the scope's `WorkflowCancelled` leaves the outermost scope. Before, it interrupted the next step, so the first step of
   the cleanup never started. Code that catches the exception and goes on isn't interrupted any more: ask `$context->isCancellationRequested()` first.
-  This needs the Server version that accepts the new place. A run that was cancelled in a scope before the upgrade may fail its replay as non-deterministic.
+  A run that was cancelled in a scope before the upgrade may fail its replay as non-deterministic.
 
 ## [3.71.1] - 2026-12-26
 
