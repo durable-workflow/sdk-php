@@ -26,6 +26,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.
 - **What a workflow does right before an error is no longer lost.** If nothing caught the error, a memo, a search attribute, a side effect or a
   version from the same workflow task never reached the Server. That includes the last steps of a cleanup, before `throw $cancelled`.
+- **A worker no longer stands by for 5 seconds for each cancelled scope whose activity takes its time to stop.** It does other work until the
+  Server says that the activity has stopped. With many runs cancelled at once, their cleanups started late.
 - **A worker no longer misses a stop signal.** One that arrived in the moment between two tasks could be lost, and the worker went on until it was killed.
 - **An activity runs although its poll was open for longer than its reservation lasts.** The worker counted the reservation from the start of the
   poll and dropped the activity without asking the Server.

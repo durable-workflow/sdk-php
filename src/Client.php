@@ -3419,6 +3419,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'namespace' => $this->namespace, ...$body];
         $body['accepts_cleanup_ends_at'] = true;
         $pending = false;
+        $asked = hrtime(true);
         try {
             do {
                 $budget->remainingSeconds();
@@ -3453,11 +3454,14 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 if (!$pending) {
                     return $proved;
                 }
-                // Remote callbacks are supervised by separate processes. Keep the
-                // original claim and budget while their stop receipt is committed.
+                // An activity that stops at once is worth a short wait on this claim. A later stop wakes the run,
+                // and until then this worker can do other work.
+                if (hrtime(true) - $asked >= 500_000_000) {
+                    throw CancellationScopeDeliveryPending::activity();
+                }
                 usleep(100000);
             } while (true);
-        } catch (WorkflowClaimAborted $error) {
+        } catch (CancellationScopeDeliveryPending|WorkflowClaimAborted $error) {
             throw $error;
         } catch (\Throwable $error) {
             if ($delivering && ($child = CancellationScopeDeliveryPending::child($error)) !== null) {
