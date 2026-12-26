@@ -481,6 +481,17 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.steps-before-an-error') {
+            // sdk-php#933: the memo goes out before the failure.
+            $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context, string $step): void {
+                $context->upsertMemo(['last' => $step]);
+                throw new \RuntimeException('the end');
+            }, $history, $workflow['input'], $workflow['task']);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.child-of-an-ended-scope') {
             // sdk-php#920: the delivery stops the child, and the workflow gets no exception.
             $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context): string {
