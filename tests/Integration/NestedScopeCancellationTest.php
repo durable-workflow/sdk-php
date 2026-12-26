@@ -19,7 +19,10 @@ use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Log\AbstractLogger;
 
-/** A scope is cancelled after a scope inside it had its own cancellation (sdk-php#912). */
+/**
+ * A scope is cancelled after a scope inside it had its own cancellation (sdk-php#912). If the run cancels it, the run's cancellation arrives
+ * with the outer one's, so nothing interrupts the next step (durable-workflow/.github#904).
+ */
 final class NestedScopeCancellationTest extends TestCase
 {
     private string $id;
@@ -79,7 +82,6 @@ final class NestedScopeCancellationTest extends TestCase
             'inner: inner',
             ...($waits === 'inner cleanup' ? ['inner cleaned up'] : []),
             'outer: outer', 'outer cleaned up',
-            ...($by === 'run' ? ['run'] : []),
             'went on',
         ], json_decode($report[1], true), $this->log());
         self::assertStringNotContainsString('worker.handler_failed', $this->log());
@@ -123,7 +125,7 @@ final class NestedScopeCancellationTest extends TestCase
         $this->startWorker();
         $this->until(fn (): bool => str_contains($this->log(), 'report: '), 60);
         preg_match('/^report: (.*)$/m', $this->log(), $report);
-        self::assertSame(['inner: inner', 'inner cleaned up', 'outer: outer', 'outer cleaned up', ...($by === 'run' ? ['run'] : []), 'went on'],
+        self::assertSame(['inner: inner', 'inner cleaned up', 'outer: outer', 'outer cleaned up', 'went on'],
             json_decode($report[1], true), $this->log());
         if ($by === 'update') {
             self::assertSame(['CancellationScopeDelivered', 'UpdateCompleted', 'CancellationScopeDelivered'], array_values(array_filter($this->events($client),
