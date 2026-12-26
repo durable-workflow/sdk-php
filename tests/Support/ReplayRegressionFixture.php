@@ -457,6 +457,18 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.stood-still') {
+            // The shield is around the cancelled scope, so it doesn't keep the cancellation from the step in it.
+            try {
+                $commands = NativeCancellationScopeScenario::replayWith(StoodStillWorkflow::run(...), $history, $workflow['input'], $workflow['task']);
+            } catch (WorkflowCancelled) {
+                $commands = [['type' => 'fail_workflow', 'cancelled' => true]];
+            }
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.child-of-an-ended-scope') {
             // sdk-php#920: the delivery stops the child, and the workflow gets no exception.
             $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context): string {

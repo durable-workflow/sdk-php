@@ -258,6 +258,22 @@ final class WorkerTransientPollRetryTest extends TestCase
         self::assertEqualsWithDelta(0.1, $now, 0.000_001);
     }
 
+    public function testAWorkerThatStoodStillPollsAnewWhenTheTaskOfItsLostAnswerIsGone(): void
+    {
+        $transport = FakeTransport::forWorker([
+            self::failure(409, ['reason' => 'poll_cached_task_expired']),
+            ['task' => null, 'poll_status' => 'empty'],
+            ['task' => null, 'poll_status' => 'empty'],
+            ['task' => null, 'poll_status' => 'empty'],
+        ]);
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'orders');
+
+        self::assertFalse($worker->tick(0));
+        self::assertFalse($worker->tick(0));
+        $ids = array_column(array_column($transport->requests, 'body'), 'poll_request_id');
+        self::assertSame($ids, array_unique($ids));
+    }
+
     public function testTransientRefusalThenAvailableTaskIsCompletedOnceByTheSameManagedWorker(): void
     {
         $now = 0.0;
