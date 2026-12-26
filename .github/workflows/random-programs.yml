@@ -2,19 +2,15 @@ name: Random programs
 
 # Before every release: made-up workflows, while their workers are stopped, killed and frozen and their runs are cancelled.
 on:
-  workflow_dispatch:
-    inputs:
-      server_run:
-        description: A run of the Server's CI whose image to use, instead of the published Server
-        required: false
-        default: ""
+  push:
+    branches: [random-programs]
 
 permissions:
   contents: read
 
 env:
   SERVER_IMAGE: ghcr.io/durable-workflow/server:3.80.0@sha256:8155f760d486f924efc438c82548c57f69966dcf3ae0ce2cbcb2f8450e869a37
-  SERVER_RUN: ${{ inputs.server_run }}
+  SERVER_RUN: "51916686005"
 
 jobs:
   programs:
