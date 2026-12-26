@@ -30,6 +30,10 @@ $worker->declareSignal(
 );
 ```
 
+**The Server checks the arguments of signals and updates.** It accepts required parameters without a type or with `int`, `float`, `string`,
+`bool`, `array` or `mixed`. With a default value, `?int` or a union type, it refuses the signal or update. For optional arguments, declare
+`mixed ...$arguments` at the end.
+
 Workflow replay reads the committed signal arguments:
 
 ```php

@@ -1,8 +1,8 @@
 ---
 layout: layout.njk
 title: Upgrading
-description: Upgrade the Server first and the PHP workers after it, and keep running workflows replayable.
-lead: Upgrade the Server first, then the workers one after the other. Running workflows continue where they were.
+description: Update the Server and the PHP workers together, and keep running workflows replayable.
+lead: Update the Server and the workers together. Running workflows continue where they were.
 previous:
   label: Deployment
   url: /operate/deployment/
@@ -13,13 +13,10 @@ next:
 The [changelog](https://github.com/durable-workflow/sdk-php/blob/main/CHANGELOG.md) says
 for every release which Server it needs, what is gone and what to use instead.
 
-## Upgrade the Server and the workers
+## Update the Server and the workers
 
-PHP SDK 3.71.1 works with Server 3.77.1 or later. Some of its fixes need Server 3.80.0, so upgrade the Server first:
-
-1. Read "How to upgrade" in the changelog, and change your workflow code where it says so.
-2. Upgrade the Server from the previous release. Don't skip a release. The present workers go on with it.
-3. Deploy the new SDK with your workflow code, and replace the workers one after the other.
+Update PHP SDK 3.72.0 together with Server 3.81.0: stop the workers, update the Server, and start the new workers. If "How to upgrade" in the
+changelog names changes to your workflow code, deploy them with the new workers.
 
 The new workers continue every run that began with PHP SDK 3.70.0 or later. **If you still use an earlier SDK,** upgrade to 3.70.0 first, and
 let the runs that began before it end there. For runs that take longer,

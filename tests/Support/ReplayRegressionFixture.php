@@ -445,6 +445,18 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.cleanup-around-a-scope') {
+            // .github#904: the run's cancellation arrives with the scope's, so the cleanup's steps run.
+            try {
+                $commands = NativeCancellationScopeScenario::replayWith(AroundScopeWorkflow::run(...), $history, $workflow['input'], $workflow['task']);
+            } catch (WorkflowCancelled) {
+                $commands = [['type' => 'fail_workflow', 'cancelled' => true]];
+            }
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.cancelled-after-an-awaited-step') {
             // .github#1036: the await() ended before, so the cancellation belongs to the timer after it.
             try {
@@ -464,6 +476,17 @@ final class ReplayRegressionFixture
             } catch (WorkflowCancelled) {
                 $commands = [['type' => 'fail_workflow', 'cancelled' => true]];
             }
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
+        if ($workflowType === 'golden.steps-before-an-error') {
+            // sdk-php#933: the memo goes out before the failure.
+            $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context, string $step): void {
+                $context->upsertMemo(['last' => $step]);
+                throw new \RuntimeException('the end');
+            }, $history, $workflow['input'], $workflow['task']);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;

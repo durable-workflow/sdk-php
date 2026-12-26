@@ -36,6 +36,9 @@ Confirm `pcntl` is present in the production CLI image:
 php -r 'exit(extension_loaded("pcntl") ? 0 : 1);'
 ```
 
+**Use PHP 8.4.27 or 8.5.12 or later.** Earlier versions can lose a signal that arrives while an exception is thrown. The worker then goes on until
+the supervisor kills it, or until a second signal arrives.
+
 ## Match the supervisor grace period
 
 Set the platform's termination grace period longer than the maximum time one synchronous activity can run without reaching a safe boundary. On Kubernetes, combine `terminationGracePeriodSeconds` with a pre-stop drain only if the platform can address the worker instance reliably.

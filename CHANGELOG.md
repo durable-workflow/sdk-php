@@ -6,6 +6,18 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+**Update it together with Server 3.81.0: stop the workers, update the Server, and start the new workers.**
+
+### Changed
+
+- **A cleanup around a cancellation scope runs when the whole run is cancelled, also without a shield** (durable-workflow/.github#904). The run's
+  cancellation now arrives where the scope's `WorkflowCancelled` leaves the outermost scope. Before, it interrupted the next step, so the first step of
+  the cleanup never started. Code that catches the exception and goes on isn't interrupted any more: ask `$context->isCancellationRequested()` first.
+  A run that was cancelled in a scope before the upgrade may fail its replay as non-deterministic.
+
+- **A refused signal or update says what to change** if its declaration has a default value or a type like `?int`. Before, the error was only
+  `unsupported_signal_contract` or `unsupported_update_contract`. The Server refuses such a declaration (durable-workflow/server#2263).
+
 ### Fixed
 
 - **A run no longer stands still if it's cancelled at the step after an awaited one** (durable-workflow/.github#1036). A workflow that
@@ -24,9 +36,12 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** Such a worker stopped the
   run at a local activity in the cleanup without a shield, and at one in a shield that began after the run was cancelled.
 - **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.
+- **What a workflow does right before an error is no longer lost.** If nothing caught the error, a memo, a search attribute, a side effect or a
+  version from the same workflow task never reached the Server. That includes the last steps of a cleanup, before `throw $cancelled`.
 - **A worker no longer misses a stop signal.** One that arrived in the moment between two tasks could be lost, and the worker went on until it was killed.
-- **An activity runs although its poll was open for longer than its reservation lasts.** The worker counted the reservation from the start of the
-  poll and dropped the activity without asking the Server.
+  PHP itself can still lose one while an exception is thrown. PHP 8.4.27 and 8.5.12 fixed that.
+- **An activity runs although its reservation is short.** The worker dropped it without asking the Server if the poll had been open for longer than
+  the reservation lasts, or if the reservation had less than 2 seconds left, as in a cleanup of 5 seconds.
 - **A worker that stood still for long goes on.** It ended with `poll_cached_task_expired` if the Server had given its task to another worker meanwhile.
 
 ## [3.71.1] - 2026-12-26
