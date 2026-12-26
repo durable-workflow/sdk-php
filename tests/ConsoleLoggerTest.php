@@ -126,6 +126,13 @@ final class ConsoleLoggerTest extends TestCase
             new TransportException('Invalid or missing authentication token.', 401, ['reason' => 'unauthorized', 'message' => 'Invalid or missing authentication token.']),
             'The Durable Workflow Server at https://server.example/durable refused the token of this client request (HTTP 401). Check the controlToken or token argument of the Client. The Server said: Invalid or missing authentication token.', 401, 'unauthorized',
         ];
+        foreach (['signal', 'update'] as $kind) {
+            yield "{$kind} with an optional parameter" => [
+                new TransportException("unsupported_{$kind}_contract", 422, ['reason' => "unsupported_{$kind}_contract"]),
+                "The Server refused this {$kind}, because its declaration in the worker has a parameter that the Server cannot check: one with a default value, or with a type other than int, float, string, bool, array or mixed. Make the parameter required, and leave out a type like ?int. For optional arguments, declare ...\$arguments at the end. Then start a new run, because an open one keeps its declaration (HTTP 422).",
+                422, "unsupported_{$kind}_contract",
+            ];
+        }
         yield 'used workflow ID' => [
             new TransportException('Server returned HTTP 409.', 409, ['reason' => 'instance_already_started', 'message' => null]),
             'The workflow ID "order-7" is already in use in namespace "default". Choose a new ID for a new run. To join a run that\'s still open, pass duplicatePolicy: \'use-existing\' (HTTP 409).', 409, 'instance_already_started',

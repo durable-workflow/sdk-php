@@ -52,6 +52,12 @@ final class FailureMessage
             return "The workflow ID \"{$id}\" is already in use in namespace \"{$namespace}\". Choose a new ID for a new run. "
                 ."To join a run that's still open, pass duplicatePolicy: 'use-existing' (HTTP 409).";
         }
+        if ($reason === 'unsupported_signal_contract' || $reason === 'unsupported_update_contract') {
+            return 'The Server refused this '.($reason === 'unsupported_signal_contract' ? 'signal' : 'update').", because its declaration in the worker has a "
+                .'parameter that the Server cannot check: one with a default value, or with a type other than int, float, string, bool, array or mixed. '
+                .'Make the parameter required, and leave out a type like ?int. For optional arguments, declare ...$arguments at the end. '
+                ."Then start a new run, because an open one keeps its declaration (HTTP {$status}).";
+        }
         if ($reason !== null && $message === "Server returned HTTP {$status}.") {
             return "Server returned HTTP {$status}: {$reason}.";
         }

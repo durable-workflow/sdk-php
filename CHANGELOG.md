@@ -15,6 +15,9 @@ project follows [Semantic Versioning](https://semver.org/).
   the cleanup never started. Code that catches the exception and goes on isn't interrupted any more: ask `$context->isCancellationRequested()` first.
   A run that was cancelled in a scope before the upgrade may fail its replay as non-deterministic.
 
+- **A refused signal or update says what to change** if its declaration has a default value or a type like `?int`. Before, the error was only
+  `unsupported_signal_contract` or `unsupported_update_contract`. The Server refuses such a declaration (durable-workflow/server#2263).
+
 ### Fixed
 
 - **A run no longer stands still if it's cancelled at the step after an awaited one** (durable-workflow/.github#1036). A workflow that
