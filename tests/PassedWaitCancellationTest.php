@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Tests\Support\ScopeExitDelivery;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -36,7 +37,7 @@ final class PassedWaitCancellationTest extends TestCase
 
         // The rest of the run follows from there: the cleanup has run, and the workflow ends as cancelled.
         $this->expectException(WorkflowCancelled::class);
-        $this->replay($form, $run, $run['history']);
+        $this->replay($form, $run, in_array($form, ['inscope', 'lostscope'], true) ? ScopeExitDelivery::in($run['history']) : $run['history']);
     }
 
     /** @return iterable<string, array{string, array<string, mixed>}> */

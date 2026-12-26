@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\LostConditionWorkflows;
+use DurableWorkflow\Tests\Support\ScopeExitDelivery;
 use DurableWorkflow\Worker\Replayer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -36,7 +37,7 @@ final class LostConditionInAScopeTest extends TestCase
         $at = null;
         $workflow = LostConditionWorkflows::all($at)[$type];
         try {
-            (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'waits',
+            (new Replayer(new AvroPayloadCodec()))->replay($workflow, ScopeExitDelivery::in($history), [], 'waits',
                 ['workflow_id' => $start['workflow_instance_id'], 'workflow_type' => $type, 'run_id' => $start['workflow_run_id']]);
             self::fail('The workflow was not cancelled.');
         } catch (WorkflowCancelled) {

@@ -466,6 +466,27 @@ final class Replayer
                     $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke(static fn (): mixed => $execution->resume()));
                     continue;
                 }
+                if ($suspended instanceof WorkflowCommand && $suspended->type === 'receive_run_cancellation') {
+                    $request = $cancellation->request;
+                    if ($request !== null && !$cancellationConsumed && in_array($request->requestId, $suspended->attributes['request_ids'], true)) {
+                        $delivery = CancellationDelivery::fromPayload(['workflow_command_id' => $request->requestId,
+                            'sequence' => $nextSequence, 'call_kind' => CancellationDelivery::SCOPE_EXIT]);
+                        if ($cancellation->delivery === null && ($recordedStep['sequence'] ?? 0) < $nextSequence) {
+                            return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
+                                cancellationDelivery: $delivery);
+                        }
+                        if ($cancellation->delivery != $delivery) {
+                            throw new NonDeterministicWorkflow('The cancellation of the run belongs where the error left the outermost scope.', $nextSequence,
+                                reason: 'cooperative_cancellation_boundary_mismatch');
+                        }
+                        ++$nextSequence;
+                        $cancellationConsumed = true;
+                        $context->observeCancellationReplayTime($history[$cancellation->deliveryIndex] ?? null);
+                        $context->deliveredCancellation($request->requestId, $request->context);
+                    }
+                    $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, null);
+                    continue;
+                }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'request_scope_cancellation' && ($recordedStep['shape'] ?? null) !== 'scope_cancellation'
                     && self::scopeHasRequest($history, $suspended->attributes['scope_id'])) {
                     // The scope is cancelled already, for example with the run. Another request changes nothing and isn't recorded.
@@ -1991,16 +2012,25 @@ final class Replayer
     }
 
     /**
-     * The cancellation scope in which the workflow waits. When the run is cancelled, a wait for a started child
-     * counts in the scope of the child: the Server refuses a delivery that names an operation of another scope.
+     * The cancellation scope in which the workflow waits. When the run is cancelled, a wait for a step that was started
+     * before counts in the scope of that step: the Server refuses a delivery that names an operation of another scope.
      *
      * @param array<int, array<string, mixed>> $stepsBySequence
      */
     private function waitScope(mixed $command, WorkflowContext $context, array $stepsBySequence, bool $runCancelled): string
     {
-        return $runCancelled && $command instanceof WorkflowCommand && $command->type === 'await_child_workflow' && !$context->isCancellationShielded()
-            ? $stepsBySequence[$command->attributes['sequence']]['cancellation_scope_id'] ?? 'root'
-            : $context->currentCancellationScopeId();
+        if ($runCancelled && !$context->isCancellationShielded()) {
+            if ($command instanceof WorkflowCommand && $command->type === 'await_child_workflow') {
+                return $stepsBySequence[$command->attributes['sequence']]['cancellation_scope_id'] ?? 'root';
+            }
+            if ($command instanceof DurableOperationHandle && $context->currentCancellationScopeId() === 'root') {
+                $scope = $stepsBySequence[$command->baseSequence]['cancellation_scope_id'] ?? 'root';
+
+                return $this->handleBelongsToScope($command, $scope, $stepsBySequence) ? $scope : 'root';
+            }
+        }
+
+        return $context->currentCancellationScopeId();
     }
 
     /**

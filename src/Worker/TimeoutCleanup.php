@@ -109,12 +109,37 @@ final class TimeoutCleanup
             || !$failure instanceof WorkflowCancelled || !isset(self::$delivered[$failure])) {
             return null;
         }
-        // A scope names every request that led to its cancellation. The one of the run has the scope `root`.
-        $requests = $failure->context instanceof ScopedCancellationContext
-            ? array_column(array_filter($failure->context->lineage, static fn (array $entry): bool => $entry['scope_id'] === 'root'), 'request_id')
-            : [$failure->requestId];
+        $requests = $failure->context instanceof ScopedCancellationContext ? self::runRequests($failure->context) : [$failure->requestId];
 
         return in_array($request->requestId, $requests, true) ? ['interruption' => self::CANCELLATION] : null;
+    }
+
+    /**
+     * The requests of runs that led to a scope's cancellation which the runtime raised: this error's own, or that of an
+     * error it names as its cause.
+     *
+     * @return list<string>
+     */
+    public static function runRequestsBehind(Throwable $failure): array
+    {
+        // A chain of causes can't be a circle in PHP.
+        for ($error = $failure; $error !== null; $error = $error->getPrevious()) {
+            if ($error instanceof WorkflowCancelled && isset(self::$delivered[$error]) && $error->context instanceof ScopedCancellationContext) {
+                return self::runRequests($error->context);
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * A scope names every request that led to its cancellation. The one of a run has the scope `root`.
+     *
+     * @return list<string>
+     */
+    private static function runRequests(ScopedCancellationContext $context): array
+    {
+        return array_column(array_filter($context->lineage, static fn (array $entry): bool => $entry['scope_id'] === 'root'), 'request_id');
     }
 
     private function __construct()

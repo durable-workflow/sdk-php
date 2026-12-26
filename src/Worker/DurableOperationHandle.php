@@ -9,6 +9,8 @@ use LogicException;
 
 final class DurableOperationHandle
 {
+    private ?WorkflowContext $context = null;
+
     public function __construct(
         public readonly int|string $key,
         public readonly int $index,
@@ -30,7 +32,17 @@ final class DurableOperationHandle
             throw new LogicException('A durable operation handle may only be awaited by an active workflow Fiber.');
         }
 
-        return $this->unstarted === null ? WorkflowFiberSuspension::suspend($this) : $this->unstarted->await($this);
+        if ($this->unstarted !== null) {
+            return $this->unstarted->await($this);
+        }
+
+        return $this->context === null ? WorkflowFiberSuspension::suspend($this) : $this->context->awaitHandle($this);
+    }
+
+    /** @internal The workflow that waits for the operation. */
+    public function in(WorkflowContext $context): void
+    {
+        $this->context = $context;
     }
 
     public function cancel(): void
