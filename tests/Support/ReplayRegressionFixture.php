@@ -445,6 +445,18 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.cancelled-after-an-awaited-step') {
+            // .github#1036: the await() ended before, so the cancellation belongs to the timer after it.
+            try {
+                $commands = NativeCancellationScopeScenario::replayWith(WentOnWorkflow::run(...), $history, $workflow['input'], $workflow['task']);
+            } catch (WorkflowCancelled) {
+                $commands = [['type' => 'fail_workflow', 'cancelled' => true]];
+            }
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.child-of-an-ended-scope') {
             // sdk-php#920: the delivery stops the child, and the workflow gets no exception.
             $commands = NativeCancellationScopeScenario::replayWith(static function (WorkflowContext $context): string {
