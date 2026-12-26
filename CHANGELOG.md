@@ -6,11 +6,15 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.71.1] - 2026-12-26
+
+**This release works with Server 3.77.1 or later. Upgrade to Server 3.80.0 first,** because the fix needs it. Then replace the workers, one by one.
+
 ### Fixed
 
 - **A run no longer stands still if it's cancelled at a settled group of which a member has failed** (durable-workflow/server#2252). With
   `failurePolicy: 'settle'`, the workflow still waits for the other members then, but the worker took the group as ended and never asked for
-  the cancellation. The same goes for the cancellation of a scope. It also needs the next Server version.
+  the cancellation. The same goes for the cancellation of a scope.
 
 ## [3.71.0] - 2026-12-25
 

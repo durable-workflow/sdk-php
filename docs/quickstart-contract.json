@@ -3,8 +3,8 @@
   "schema_version": 3,
   "package": {
     "name": "durable-workflow/sdk",
-    "published_version": "3.71.0",
-    "composer_requirement": "3.71.0",
+    "published_version": "3.71.1",
+    "composer_requirement": "3.71.1",
     "onboarding_requirement": "^3.71"
   },
   "runtime_targets": {
@@ -13,7 +13,7 @@
       "namespace_input": "default",
       "input_kind": "server_origin",
       "example_request": "http://localhost:8080/api/workflows",
-      "image": "durableworkflow/server:3.79.0"
+      "image": "durableworkflow/server:3.80.0"
     }
   },
   "environment": {

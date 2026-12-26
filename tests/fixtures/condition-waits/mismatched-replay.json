@@ -15,7 +15,7 @@
         "sequence": 12,
         "condition_wait_id": "condition:12",
         "condition_key": "approval-mismatch",
-        "condition_definition_fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "condition_definition_fingerprint": "sha256:8155f760d486f924efc438c82548c57f69966dcf3ae0ce2cbcb2f8450e869a37",
         "timeout_seconds": 30
       }
     }
