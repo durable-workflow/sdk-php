@@ -79,6 +79,15 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         self::assertSame('unknown', $fixture['recovery']['callback_stop_state']);
     }
 
+    public function test_the_cleanup_replays_without_prepared_local_activities_too(): void
+    {
+        // As in replayPortableHistory(), or in a worker that starts without enablePreparedLocalActivities.
+        $result = self::replay(self::fixture()['history'], prepare: false);
+
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
+        self::assertSame('cleaned', (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result'])['result']);
+    }
+
     #[DataProvider('admissionStages')]
     public function test_native_original_replacement_and_duplicate_admissions_keep_one_cleanup_budget(string $stage): void
     {
@@ -295,7 +304,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
             $admission['worker_attempt_id'], $heartbeatTimeout, $call->cleanupSnapshot(), $fixture['scope_id']);
     }
 
-    private static function replay(array $history, bool $shield = true): ReplayResult
+    private static function replay(array $history, bool $shield = true, bool $prepare = true): ReplayResult
     {
         $fixture = self::fixture();
         $workflow = static function (WorkflowContext $context) use ($shield): array {
@@ -315,7 +324,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         };
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers', $fixture['task'],
             localActivityExecutor: static function (): never { throw new LogicException('Replay must never execute a cleanup callback inline.'); },
-            prepareLocalActivities: true);
+            prepareLocalActivities: $prepare);
     }
 
     private static function history(array $fixture, string $stage): array

@@ -4232,7 +4232,9 @@ final class Replayer
         if ($step['value'] instanceof ServiceOperationHistory) {
             $step['value']->assertIntent($command);
         }
-        if (($command->attributes['cancellation_scope_id'] ?? 'root') !== ($step['cancellation_scope_id'] ?? 'root')) {
+        // In a cleanup, the scope of a local activity depends on the worker's enablePreparedLocalActivities.
+        if ($command->type !== 'record_local_activity'
+            && ($command->attributes['cancellation_scope_id'] ?? 'root') !== ($step['cancellation_scope_id'] ?? 'root')) {
             throw new NonDeterministicWorkflow('Authored operation cancellation scope changed.', $step['sequence'],
                 reason: 'cancellation_scope_membership_changed');
         }
