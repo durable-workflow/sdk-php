@@ -324,6 +324,25 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         self::boundary($transport, true, self::preparation(), new RequestBudget(1));
     }
 
+    /** Otherwise the run would stand still: the Server recorded the delivery, and nothing else wakes it. */
+    public function test_a_delivery_whose_answer_comes_after_the_wait_is_seen(): void
+    {
+        $asked = 0;
+        $transport = self::transport([], static function (string $method, string $uri) use (&$asked): array {
+            if (!str_ends_with($uri, '/deliver')) {
+                return self::page(self::history($asked > 1));
+            }
+            if (++$asked === 1) {
+                return self::pendingStop();
+            }
+            usleep(2_100_000);
+
+            return self::receipt(true);
+        });
+        $delivered = self::boundary($transport, true, self::preparation(), new RequestBudget(2));
+        self::assertSame(self::history()[6]['id'], $delivered->deliveryHistoryEventId);
+    }
+
     private static function pendingStop(): array
     {
         $receipt = self::receipt();

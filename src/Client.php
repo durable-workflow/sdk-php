@@ -3418,7 +3418,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $expected = ['task_id' => $taskId, 'workflow_run_id' => $runId, 'workflow_instance_id' => $workflowId,
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'namespace' => $this->namespace, ...$body];
         $body['accepts_cleanup_ends_at'] = true;
-        $pending = false;
+        $wait = $budget;
         try {
             do {
                 $budget->remainingSeconds();
@@ -3453,18 +3453,19 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 if (!$pending) {
                     return $proved;
                 }
-                // Remote callbacks are supervised by separate processes. Keep the
-                // original claim and budget while their stop receipt is committed.
+                // Only a known answer ends the wait, so each request has its own time: the Server doesn't wake
+                // a run whose delivery it recorded, and the worker would leave it without having seen that.
                 usleep(100000);
+                if ($wait->endedBeforeItsAuthority()) {
+                    throw CancellationScopeDeliveryPending::activity();
+                }
+                $budget = $wait->renewed(5);
             } while (true);
-        } catch (WorkflowClaimAborted $error) {
+        } catch (WorkflowClaimAborted|CancellationScopeDeliveryPending $error) {
             throw $error;
         } catch (\Throwable $error) {
             if ($delivering && ($child = CancellationScopeDeliveryPending::child($error)) !== null) {
                 throw $child;
-            }
-            if ($pending && $budget->endedBeforeItsAuthority()) {
-                throw CancellationScopeDeliveryPending::activity();
             }
             throw new WorkflowClaimAborted(
                 ScopeRefusal::message('Scope boundary authority could not be proved on the original claim.', $error, $budget), previous: $error);
