@@ -201,7 +201,7 @@ step out on purpose, call its `cancel()`.
   workflow or such a group. The Server refuses other pairs with `development_selection_shape_unqualified`.
 
 **The step that loses in `select()`** runs on. `cancel()` on its handle stops an activity or a timer. To stop a child workflow or a group, call
-`select()` in a [cancellation scope](#cancel-part-of-a-workflow-with-a-scope), start the children with the `cancellation_policy` `try_cancel`, and cancel the scope. A step that is already decided when `select()` begins, such as a condition
+`select()` in a [cancellation scope](#cancel-part-of-a-workflow-with-a-scope) and cancel the scope. A step that is already decided when `select()` begins, such as a condition
 that is true, wins at once, and nothing else starts.
 
 Don't change the number, order or kind of the steps in a group while a run can still get there.
