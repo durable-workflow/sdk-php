@@ -83,7 +83,7 @@ final class LateScopeDeliveryLiveTest extends TestCase
         self::assertStringNotContainsString('worker.handler_failed', $this->log());
     }
 
-    /** The Server then delivers at the end of the cleanup time. */
+    /** The Server then ends the wait with the cleanup time, and says so in history (durable-workflow/server#2257). */
     public function testAnActivityNeverConfirmsThatItStopped(): void
     {
         $client = $this->client();
@@ -98,7 +98,9 @@ final class LateScopeDeliveryLiveTest extends TestCase
             return;
         }
         $this->until(fn (): bool => in_array('CancellationScopeDelivered', $this->events($client), true));
-        self::assertNotContains('ActivityCancellationAcknowledged', $this->events($client));
+        $history = $client->exportWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId)['history_events'];
+        self::assertSame(['wait_limit'], array_values(array_map(static fn (array $event): ?string => $event['payload']['evidence_source'] ?? null,
+            array_filter($history, static fn (array $event): bool => $event['type'] === 'ActivityCancellationAcknowledged'))));
         posix_kill($worker, SIGKILL);
         $this->startWorker();
 
