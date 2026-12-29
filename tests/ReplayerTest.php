@@ -85,6 +85,19 @@ final class ReplayerTest extends TestCase
         );
     }
 
+    public function testWhatAWorkflowDoesBeforeAnUncaughtErrorIsSent(): void
+    {
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): never {
+            $context->sideEffect(static fn (): int => 1);
+            $context->upsertMemo(['last' => 'step']);
+
+            throw new \RuntimeException('the end');
+        }, [], [], 'php-workers', []);
+
+        self::assertSame(['record_side_effect', 'upsert_memo'], array_column($result->commands, 'type'));
+        self::assertSame('the end', $result->terminalFailure?->getMessage());
+    }
+
     public function testJsonUnsafeWorkflowFailureRetainsCompletedLocalActivityCommand(): void
     {
         $calls = 0;
