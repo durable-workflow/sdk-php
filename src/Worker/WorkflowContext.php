@@ -1043,8 +1043,8 @@ final class WorkflowContext
      * value rather than the history's later size, and a loop that continues as new on
      * `continueAsNewRecommended` or `pressure` decides the same way every time. Each call records one
      * event and follows sideEffect()'s rules, including leaving replayNow() unavailable until the next
-     * boundary. Native recommends continue-as-new at 10,000 events, 5 MiB or a fan-out of 200 by
-     * default, and warns from 8,000 events, 4 MiB or 160.
+     * boundary. Native recommends continue-as-new at 5,000 events, 5 MiB or a fan-out of 200 by
+     * default, and warns from 4,000 events, 4 MiB or 160.
      */
     public function historyBudget(): HistoryBudget
     {

@@ -388,7 +388,7 @@ The worker also keeps the histories of up to 100 recent runs for 5 minutes, so t
 What to set:
 
 - **`memory_limit`:** PHP's default of 128 MB fits runs of up to about 2,500 events. Use 256 MB for longer runs, and 512 MB if they carry large payloads.
-- **Shorter histories:** let a run continue as new long before 10,000 events. A run with more than 10,000 events can't take another step: it can only complete or continue as new. The Server recommends continuing as new at the same number, which can be too late. [Continue as new when the Server recommends it](/build/workflows-activities/#continue-as-new-when-the-server-recommends-it) shows how to make the recommendation come earlier.
+- **Shorter histories:** let a run continue as new long before 10,000 events. A run with more than 10,000 events can't take another step, and it can't complete or continue as new either. The Server recommends continuing as new at 5,000 events. [Continue as new when the Server recommends it](/build/workflows-activities/#continue-as-new-when-the-server-recommends-it) shows how.
 
 If one task needs more than the limit, PHP ends the worker with `Allowed memory size of ... bytes exhausted`. The worker's last log line is `worker.out_of_memory`. It names the workflow ID, the run ID, the task and the limit. The Server gives the task to a worker again after its lease ends, and that worker ends too. Raise `memory_limit` to let the run continue.
 

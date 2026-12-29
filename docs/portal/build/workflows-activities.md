@@ -426,15 +426,7 @@ while (true) {
 }
 ```
 
-**Lower the threshold on the Server.** A run with more than 10,000 events can't take another step, and the Server recommends a new run only at that number. With this setting on the Server, it
-recommends it in time:
-
-```ini
-DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=5000
-DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=4000
-```
-
-If you can't change the Server, compare the number yourself: `$context->historyBudget()->eventCount >= 5_000`.
+The Server recommends a new run at 5,000 events. A run with more than 10,000 events can't take another step.
 
 - The Server also recommends a new run at 5 MiB, or when a run started 200 steps side by side. `pressureDimensions` names the reason, and `sizeBytes` and `fanOut` have the numbers.
 - Every call adds an event, so ask once per round.
