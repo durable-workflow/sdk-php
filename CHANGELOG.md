@@ -34,6 +34,10 @@ project follows [Semantic Versioning](https://semver.org/).
   - before a record such as `sideEffect()`, or a condition that became true, in a cancelled scope with an open step.
   - at about the time when the workflow cancelled a scope that it then left with an open step. This also goes for a scope inside
     another one, and for a workflow that awaits the step in a shield or in another scope.
+  - after `cancel()` of a timer or an activity that had lost a race and had already ended, while an activity in a shield lost its worker.
+    The worker sent the `cancel()` again with every task, and the activity's retry never started.
+- **A run no longer ends as cancelled if the workflow only awaits a step that has ended.** This happened if the workflow had left the step's scope
+  and another step of the scope was still open, such as a timer that had lost a race.
 - **The first cleanup step is no longer lost after an awaited timer.** If the run's cancellation ended a timer that the workflow awaited outside the
   timer's scope, the workflow got `WorkflowCancelled` there, and once more at the first step of its cleanup. Now it gets one, as in every other case.
 - **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** Such a worker stopped the
