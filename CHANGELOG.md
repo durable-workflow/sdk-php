@@ -32,7 +32,10 @@ project follows [Semantic Versioning](https://semver.org/).
   - after the workflow had awaited a step of a cancelled scope that ended by itself.
   - while the workflow awaited a step of a `shieldParent` scope outside that scope. The step ends first, and the next one gets the cancellation.
   - before a record such as `sideEffect()`, or a condition that became true, in a cancelled scope with an open step.
-  - while the workflow awaited a step of a scope that it had left and cancelled, if the run was cancelled just then.
+  - at about the time when the workflow cancelled a scope that it then left with an open step. This also goes for a scope inside
+    another one, and for a workflow that awaits the step in a shield or in another scope.
+- **The first cleanup step is no longer lost after an awaited timer.** If the run's cancellation ended a timer that the workflow awaited outside the
+  timer's scope, the workflow got `WorkflowCancelled` there, and once more at the first step of its cleanup. Now it gets one, as in every other case.
 - **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** Such a worker stopped the
   run at a local activity in the cleanup without a shield, and at one in a shield that began after the run was cancelled.
 - **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.

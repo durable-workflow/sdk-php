@@ -321,6 +321,11 @@ final class CommittedCancellationScopeHistory
             }
             $states[$descendant->scopeId] = ['context' => $descendant, 'authority_deadline_at' => $member['authority_deadline_at']];
         }
+        foreach ($this->deliveries as $own) {
+            if ($own['context']->scopeId !== $context->scopeId && isset($states[$own['context']->scopeId])) {
+                $states = array_diff_key($states, $this->scopeStatesForDelivery($own)); // It had its own delivery before.
+            }
+        }
 
         return $states;
     }

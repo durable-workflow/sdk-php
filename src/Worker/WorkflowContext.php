@@ -386,8 +386,8 @@ final class WorkflowContext
     }
 
     /**
-     * A cancellation of the run reaches a scope first. Its own arrives when that error comes out of the outermost scope, so
-     * the code there gets one error for both, and its next step is a cleanup step (durable-workflow/.github#904).
+     * A cancellation of the run reaches a scope first. Its own arrives when that error comes out of the outermost scope or
+     * shield, so the code there gets one error for both, and its next step is a cleanup step (durable-workflow/.github#904).
      */
     private function receiveRunCancellationWith(Throwable $error): void
     {
@@ -1170,8 +1170,14 @@ final class WorkflowContext
         ++$this->cancellationShieldDepth;
         try {
             return $cleanup();
+        } catch (Throwable $error) {
+            $left = $error;
+            throw $error;
         } finally {
             --$this->cancellationShieldDepth;
+            if (isset($left)) {
+                $this->receiveRunCancellationWith($left);
+            }
         }
     }
 

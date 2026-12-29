@@ -20,8 +20,9 @@ use PHPUnit\Framework\TestCase;
  * The run is cancelled while the cancellation of a scope is on its way to a step that the workflow left open there.
  * The Server waits for that delivery, and nothing else ends the step.
  *
- * The fixtures hold recorded runs. Their names say the open step, where the workflow waits, and whether the run was
- * cancelled before the delivery was prepared or between the preparation and the delivery.
+ * The fixtures hold recorded runs. Their names say the open step, where the workflow waits (with an `o`: all of it in an
+ * outer scope), and whether the run was cancelled before the workflow cancelled its scope (`early`), before the delivery
+ * was prepared, or between the preparation and the delivery.
  */
 final class PreparedScopeDeliveryTest extends TestCase
 {
@@ -49,6 +50,9 @@ final class PreparedScopeDeliveryTest extends TestCase
         yield 'a child, awaited in a shield' => ['child-hold-before', ['child', 2]];
         yield 'an activity, awaited in a shield' => ['activity-hold-before', ['activity', 3]];
         yield 'a timer, awaited in a shield' => ['timer-hold-before', ['timer', 3]];
+        // The Server refuses the outer scope's delivery until the inner one has had its own.
+        yield 'a child, in an outer scope that is cancelled too' => ['child-osleep-during', ['child', 3]];
+        yield 'an activity, in an outer scope that is cancelled too' => ['activity-oawait-before', ['activity', 4]];
     }
 
     /** @param array{string, int} $boundary */
@@ -71,6 +75,31 @@ final class PreparedScopeDeliveryTest extends TestCase
         yield 'a child' => ['child-hold-before', ['child', 2]];
         yield 'an activity' => ['activity-hold-before', ['activity', 3]];
         yield 'a timer' => ['timer-hold-before', ['timer', 3]];
+    }
+
+    /**
+     * The scope had the run's request already, so history has no request of the workflow's own.
+     *
+     * @param array{string, int} $boundary
+     */
+    #[DataProvider('cancelledAfterTheRun')]
+    public function testAScopeThatTheWorkflowCancelsAfterTheRunGetsItsDeliveryInAShield(string $name, array $boundary): void
+    {
+        $history = self::recorded($name)['history'];
+        $prepared = self::position($history, 'CancellationScopeDeliveryPrepared');
+        self::assertNotContains('ScopeCancellationRequested', array_column($history, 'event_type'));
+
+        $delivery = $this->replay($name, array_slice($history, 0, $prepared))->cancellationScopeDelivery;
+
+        self::assertSame($boundary, [$delivery?->boundary->callKind, $delivery?->boundary->sequence]);
+    }
+
+    /** @return iterable<string, array{string, array{string, int}}> */
+    public static function cancelledAfterTheRun(): iterable
+    {
+        yield 'a child' => ['child-hold-early', ['child', 2]];
+        yield 'a child, in an outer scope' => ['child-ohold-early', ['child', 3]];
+        yield 'a timer, in an outer scope' => ['timer-ohold-early', ['timer', 4]];
     }
 
     /** The Server may hold the delivery until the child has stopped, and the shield must not wait for that. */
@@ -128,10 +157,10 @@ final class PreparedScopeDeliveryTest extends TestCase
     private function replay(string $name, array $history): ReplayResult
     {
         $recorded = self::recorded($name);
-        [$step, $form] = explode('-', $name);
+        [$step, $form, $moment] = explode('-', $name);
 
         return (new Replayer(new AvroPayloadCodec()))->replay(
-            static fn (WorkflowContext $context): string => self::workflow($context, $step, $form),
+            static fn (WorkflowContext $context): string => self::outer($context, $step, $form, $moment === 'early'),
             $history,
             [],
             'prepared-scope-delivery',
@@ -140,24 +169,43 @@ final class PreparedScopeDeliveryTest extends TestCase
     }
 
     /** The workflow whose runs the fixtures hold. */
-    private static function workflow(WorkflowContext $context, string $step, string $form): string
+    private static function outer(WorkflowContext $context, string $step, string $form, bool $early): string
+    {
+        if (!str_starts_with($form, 'o')) {
+            return self::workflow($context, $step, $form, $early);
+        }
+        $result = '';
+        $context->cancellationScope(static function () use ($context, $step, $form, $early, &$result): void {
+            $result = self::workflow($context, $step, substr($form, 1), $early);
+        });
+
+        return $result;
+    }
+
+    private static function workflow(WorkflowContext $context, string $step, string $form, bool $early): string
     {
         $open = null;
         $seen = '';
-        $context->cancellationScope(static function (CancellationScope $scope) use ($context, $step, &$open): void {
+        $context->cancellationScope(static function (CancellationScope $scope) use ($context, $step, $early, &$open): void {
             $open = match ($step) {
                 'child' => $context->startChildWorkflow('kid'),
                 'activity' => $context->select(['now' => $context->deferTimer(1), 'late' => $context->deferActivity('slow', [], ['heartbeat_timeout' => 30])])->handles['late'],
                 default => $context->select(['now' => $context->deferActivity('undo', ['first']), 'late' => $context->deferTimer(100)])->handles['late'],
             };
+            if ($early) {
+                $context->cancellationShield(static fn (): mixed => $context->activity('stop', [$context->workflowId])); // It cancels the run.
+            }
             $scope->cancel('left');
         });
-        $await = static function () use (&$open, &$seen): void {
+        $await = static function () use ($early, &$open, &$seen): void {
             try {
                 $open?->await();
                 $seen = 'result';
-            } catch (WorkflowCancelled) {
+            } catch (WorkflowCancelled $cancelled) {
                 $seen = 'cancelled';
+                if ($early) {
+                    throw $cancelled;
+                }
             } catch (ChildWorkflowFailed|ActivityFailed|DurableOperationCancelled) {
                 $seen = 'ended';
             }
@@ -169,7 +217,11 @@ final class PreparedScopeDeliveryTest extends TestCase
                     $context->sleep(1);
                 });
             }
-            $form === 'hold' ? $context->cancellationShield($await) : $await();
+            match ($form) {
+                'hold' => $context->cancellationShield($await),
+                'sleep' => null,
+                default => $await(),
+            };
             $context->sleep(60);
         } catch (WorkflowCancelled $cancelled) {
             $context->activity('undo', [$seen]);
