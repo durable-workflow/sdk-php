@@ -252,6 +252,18 @@ final class ActivityDeliveryTest extends TestCase
         self::assertCount(1, $this->sent('/worker/activity-tasks/at-1/complete'));
     }
 
+    public function testAReservationOfASecondIsAdmittedAndRun(): void
+    {
+        // The Server reserves an activity for a third of the time that a cleanup has left.
+        $this->activityPolls = [static fn (): array => self::reservation(['lease_expires_at' => self::now(0.9)])];
+        $seen = null;
+        $this->runWorker($this->client(), $seen);
+
+        self::assertSame(['b', 'a'], $seen);
+        self::assertCount(1, $this->sent('/worker/activity-tasks/at-1/admit'));
+        self::assertCount(1, $this->sent('/worker/activity-tasks/at-1/complete'));
+    }
+
     public function testADrainingWorkerReleasesTheReservationInsteadOfRunningIt(): void
     {
         $this->activityPolls = [self::reservation()];
