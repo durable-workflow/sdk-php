@@ -56,8 +56,7 @@ final class StoppingStepTest extends TestCase
     }
 
     /**
-     * While an activity takes its time to stop, a worker asks for up to 5 seconds and does nothing else. So with a single worker the runs
-     * wait for each other: their cleanups come later, and none is lost (sdk-php#935).
+     * While an activity takes its time to stop, the worker does other work. So a single worker cleans up many cancelled runs, too (sdk-php#935).
      *
      * @return iterable<string, array{int, int}>
      */
@@ -159,11 +158,11 @@ final class StoppingStepTest extends TestCase
             $worker = new Worker(new Client((string) getenv('DURABLE_WORKFLOW_RUNTIME_URL'), workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
             if ($queue === $this->queue) {
                 $worker->registerWorkflow('stopping', self::workflow(...));
-                $worker->registerWorkflow('goes on', static function (WorkflowContext $context): void {
+                $worker->registerWorkflow('goes on', function (WorkflowContext $context): void {
                     try {
                         $context->sleep(600);
                     } catch (WorkflowCancelled $cancelled) {
-                        $context->sleep(38); // its own cleanup
+                        $context->sleep($this->cleanupSeconds - 2); // Its own cleanup takes longer than the parent waits.
                         throw $cancelled;
                     }
                 });

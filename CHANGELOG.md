@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A worker does other work while an activity of a cancelled scope stops.** Before, it asked for up to 5 seconds whether the activity had stopped, and
+  did nothing else. If many runs were cancelled at once with few workers, their cleanups waited for each other: with one worker and 60 runs, the
+  cleanup time of 10 minutes ran out for all of them.
+
 ## [3.72.0] - 2026-12-29
 
 **Update it together with Server 3.81.0: stop the workers, update the Server, and start the new workers.**
