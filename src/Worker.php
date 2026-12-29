@@ -280,6 +280,8 @@ final class Worker
     private ?\Closure $activityProcessStarted = null;
     /** @var array<string, mixed> the claimed task that errors and log lines belong to */
     private array $currentTask = [];
+    /** How much memory was in use after the worker last freed what finished tasks had left behind. */
+    private int $memoryInUse = 0;
     /** Lets the worker still write its last log line when it ran out of memory. */
     private ?string $memoryReserve = null;
     /** @var array<string, mixed>|null the task whose payloads the last poll read */
@@ -2862,9 +2864,23 @@ final class Worker
                 --$this->workflowTasksInFlight;
             }
             ++$this->finishedTasks;
+            $this->freeFinishedTasks();
             // Within the tick, so that a task that the last completion already brought along is finished too.
             $this->stopAtRunLimit();
         }
+    }
+
+    /**
+     * PHP looks for unused objects by their number, and a few objects of a finished replay can keep a whole history.
+     * With large histories, the worker ran out of memory before PHP looked.
+     */
+    private function freeFinishedTasks(): void
+    {
+        if (memory_get_usage() - $this->memoryInUse < 16 * 1048576) {
+            return;
+        }
+        gc_collect_cycles();
+        $this->memoryInUse = memory_get_usage();
     }
 
     /** Ends run() as a signal does once it has reached one of its limits. */

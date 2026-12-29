@@ -47,6 +47,8 @@ project follows [Semantic Versioning](https://semver.org/).
   cleanup time of 10 minutes ran out for all of them.
 - **An update that arrives while an activity of a cancelled scope stops no longer makes workflow tasks fail.** If the activity took longer than 5 seconds,
   the worker reported `operation_cancellation_delivery_reserved` and tried again until the activity had stopped.
+- **A worker no longer runs out of memory because of tasks that it has finished.** PHP freed their histories late: with one worker and 60 cancelled runs
+  whose activities had sent 200 heartbeats each, a limit of 1 GB was too small. The worker now frees them itself as soon as its memory grows.
 - **A signal that is declared without a signature takes any arguments,** as in `declareSignal('orders.process', 'approve')`. The worker told the
   Server that it has no parameters, and Server 3.81.0 would refuse every argument with `invalid_signal_arguments`.
 - **An activity runs although its reservation is short.** The worker dropped it without asking the Server if the poll had been open for longer than
