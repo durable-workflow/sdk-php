@@ -3395,7 +3395,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         string $phase,
         RequestBudget $budget,
         ?CancellationScopeDeliveryReceipt $preparation = null,
-        bool $keepsTask = false,
     ): CancellationScopeDeliveryReceipt {
         foreach ([$taskId, $runId, $workflowId, $leaseOwner, $scopeId, $boundary->requestId] as $identity) {
             if (trim($identity) === '' || strlen($identity) > 255 || preg_match('//u', $identity) !== 1) {
@@ -3456,11 +3455,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     return $proved;
                 }
                 // An activity that stops at once is worth a short wait. A later stop wakes the run, and until then
-                // this worker does other work. The Server takes no task back that still owes an update its answer.
+                // this worker does other work.
                 // Only a known answer ends the wait, so each request has its own time: the Server doesn't wake
                 // a run whose delivery it recorded, and the worker would leave it without having seen that.
                 usleep(100000);
-                if ($keepsTask ? $wait->endedBeforeItsAuthority() : hrtime(true) - $asked >= 500_000_000) {
+                if (hrtime(true) - $asked >= 500_000_000) {
                     throw CancellationScopeDeliveryPending::activity();
                 }
                 $budget = $wait->renewed(5);

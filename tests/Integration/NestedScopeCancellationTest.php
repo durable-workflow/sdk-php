@@ -130,6 +130,7 @@ final class NestedScopeCancellationTest extends TestCase
         if ($by === 'update') {
             self::assertSame(['CancellationScopeDelivered', 'UpdateCompleted', 'CancellationScopeDelivered'], array_values(array_filter($this->events($client),
                 static fn (string $type): bool => in_array($type, ['CancellationScopeDelivered', 'UpdateCompleted'], true))));
+            self::assertStringNotContainsString('update_not_answered', $this->log(), 'The task keeps the answer that it owes.');
         }
 
         $requests = array_column(array_filter($this->history($client), static fn (array $event): bool => $event['event_type'] === 'CancellationScopeRequested'), 'payload');

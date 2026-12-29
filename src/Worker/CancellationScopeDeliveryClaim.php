@@ -15,7 +15,7 @@ use InvalidArgumentException;
  */
 final class CancellationScopeDeliveryClaim
 {
-    private readonly RequestBudget $budget;
+    private RequestBudget $budget;
     private ?CancellationScopeDeliveryReceipt $preparation = null;
     private ?CancellationScopeDeliveryReceipt $delivery = null;
 
@@ -57,12 +57,14 @@ final class CancellationScopeDeliveryClaim
         return $this->preparation = $prepared;
     }
 
-    /**
-     * The prepared history must be replayed before dispatching its frozen operations.
-     *
-     * @param bool $keepsTask whether the task can't be given back while an activity stops, because an update in it has no answer yet
-     */
-    public function deliver(CancellationScopeDeliveryIntent $replayed, bool $keepsTask = false): CancellationScopeDeliveryReceipt
+    /** Gives the next deliver() its own time for requests, under the same authority. */
+    public function askAgain(): void
+    {
+        $this->budget = $this->budget->renewed(5);
+    }
+
+    /** The prepared history must be replayed before dispatching its frozen operations. */
+    public function deliver(CancellationScopeDeliveryIntent $replayed): CancellationScopeDeliveryReceipt
     {
         $prepared = $this->preparation;
         if ($prepared === null || $replayed->context->toArray() !== $prepared->context->toArray()
@@ -76,15 +78,15 @@ final class CancellationScopeDeliveryClaim
             return $this->delivery;
         }
 
-        return $this->delivery = $this->boundary('deliver', $prepared, $keepsTask);
+        return $this->delivery = $this->boundary('deliver', $prepared);
     }
 
-    private function boundary(string $phase, ?CancellationScopeDeliveryReceipt $prepared = null, bool $keepsTask = false): CancellationScopeDeliveryReceipt
+    private function boundary(string $phase, ?CancellationScopeDeliveryReceipt $prepared = null): CancellationScopeDeliveryReceipt
     {
         $context = $this->intent->context;
 
         return $this->client->cancellationScopeBoundaryOnClaim($this->taskId, $context->workflowRunId,
             $context->workflowInstanceId, $this->leaseOwner, $this->attempt, $context->scopeId,
-            $this->intent->boundary, $phase, $this->budget, $prepared, $keepsTask);
+            $this->intent->boundary, $phase, $this->budget, $prepared);
     }
 }
