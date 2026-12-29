@@ -14,6 +14,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -175,6 +176,7 @@ final class WorkflowFiberMemoryTest extends TestCase
 
     /** Nobody calls the garbage collector here, and the runs stay open. */
     #[DataProvider('cachedRuns')]
+    #[RunInSeparateProcess]
     public function testAWorkerKeepsWithinItsMemory(int $cachedRuns): void
     {
         $task = 0;
@@ -210,15 +212,12 @@ final class WorkflowFiberMemoryTest extends TestCase
             static fn (): bool => $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go')));
         gc_collect_cycles();
         $before = memory_get_usage();
-        $limit = ini_set('memory_limit', (string) (2 * ($before + 16 * 1048576)));
+        // Not in the suite's own process: PHP refuses a limit below what earlier tests still hold.
+        self::assertNotFalse(ini_set('memory_limit', (string) (2 * ($before + 16 * 1048576))));
         $most = 0;
-        try {
-            while ($task < 40) {
-                $worker->tick(0);
-                $most = max($most, memory_get_usage() - $before);
-            }
-        } finally {
-            ini_set('memory_limit', $limit);
+        while ($task < 40) {
+            $worker->tick(0);
+            $most = max($most, memory_get_usage() - $before);
         }
 
         self::assertContains('/complete', array_map(static fn (array $request): string => strrchr($request['uri'], '/'), $transport->requests));
