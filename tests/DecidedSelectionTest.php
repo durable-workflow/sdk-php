@@ -7,9 +7,13 @@ namespace DurableWorkflow\Tests;
 use Closure;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\DurableOperationCancelled;
+use DurableWorkflow\Worker\DurableOperationHandle;
+use DurableWorkflow\Worker\ParallelWorkflowCommand;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
+use Fiber;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -150,6 +154,31 @@ final class DecidedSelectionTest extends TestCase
 
         self::assertSame(['ActivityHeartbeatRecorded' => [], 'CooperativeCancellationRequested' => [], 'ActivityRetryScheduled' => [],
             'WorkflowCompleted' => ['complete_workflow']], $commands);
+    }
+
+    /** The Server takes only an activity or a timer, and would refuse the same task again and again. */
+    #[DataProvider('kinds')]
+    public function testOnlyAnActivityOrATimerIsCancelled(string $kind, bool $sent, bool $refused): void
+    {
+        $handle = new DurableOperationHandle('late', 0, $kind, 'id', 1, 1, 'select-calls:1:2', new ParallelWorkflowCommand([]), 'workflow', 'run');
+        $fiber = new Fiber($handle->cancel(...));
+        if ($refused) {
+            $this->expectException(LogicException::class);
+            $this->expectExceptionMessage("To stop 'late', call select() in a cancellationScope()");
+        }
+
+        $fiber->start();
+        self::assertSame($sent, $fiber->isSuspended());
+    }
+
+    /** @return iterable<string, array{string, bool, bool}> */
+    public static function kinds(): iterable
+    {
+        yield 'an activity' => ['activity', true, false];
+        yield 'a timer' => ['timer', true, false];
+        yield 'a condition, which is over' => ['condition', false, false];
+        yield 'a child workflow' => ['child', false, true];
+        yield 'a group' => ['group', false, true];
     }
 
     public function testARaceThatAConditionWinsGoesOnInTheSameTask(): void

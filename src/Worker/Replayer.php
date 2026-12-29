@@ -1072,10 +1072,8 @@ final class Replayer
 
                 if ($suspended instanceof CancelDurableOperationCommand) {
                     $this->assertDurableHandleExecutionIdentity($suspended->handle, $context);
-                    // The Server records nothing for steps that have ended, so the command would come back with every task.
-                    $open = array_filter(range($suspended->handle->baseSequence, $suspended->handle->baseSequence + $suspended->handle->size - 1),
-                        static fn (int $sequence): bool => !($stepsBySequence[$sequence]['resolved'] ?? false));
-                    if ($open !== [] && $this->selectionCancellationForHandle($suspended->handle, $selectionCancellations) === null) {
+                    // The Server records nothing for a step that has ended, so the command would come back with every task.
+                    if (!$this->durableHandleResolution($suspended->handle, $stepsBySequence, $selectionCancellations, $selectionCancellationOrders)['resolved']) {
                         $commands[] = $suspended->toWire();
                     }
                     $suspended = $this->resumeExecution($execution, $businessReplayClock, null);

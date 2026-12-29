@@ -1538,7 +1538,7 @@ final class ReplayerTest extends TestCase
         ], $observed);
     }
 
-    public function testSelectionChildCancellationUsesRunIdentityWhenBothChildIdsExist(): void
+    public function testSelectionChildHasItsRunIdentityWhenBothChildIdsExist(): void
     {
         $paths = self::selectionPaths(['child', 'deadline'], ['child', 'timer']);
         $history = [
@@ -1549,20 +1549,16 @@ final class ReplayerTest extends TestCase
         ];
         $history[0]['payload']['child_workflow_instance_id'] = 'child-instance';
         $history[0]['payload']['child_workflow_run_id'] = 'child-run';
-        $workflow = static function (WorkflowContext $context): void {
-            $selected = $context->select([
-                'child' => static fn () => $context->childWorkflow('child-workflow'),
-                'deadline' => static function () use ($context): void {
-                    $context->sleep(0);
-                },
-            ]);
-            $selected->handles['child']->cancel();
-        };
+        $workflow = static fn (WorkflowContext $context): string => $context->select([
+            'child' => static fn () => $context->childWorkflow('child-workflow'),
+            'deadline' => static function () use ($context): void {
+                $context->sleep(0);
+            },
+        ])->handles['child']->identity;
 
-        $result = (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers');
+        $result = (new Replayer($codec = new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers');
 
-        self::assertSame('cancel_selection_operation', $result->commands[0]['type']);
-        self::assertSame('child-run', $result->commands[0]['operation_identity']);
+        self::assertSame('child-run', $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
     public function testSelectionChildAwaitReportsAndConsumesTheOriginalHandle(): void
@@ -1720,7 +1716,7 @@ final class ReplayerTest extends TestCase
         );
     }
 
-    public function testNestedFailureBeforeCancellationRemainsTheAwaitedFailure(): void
+    public function testNestedFailureIsTheAwaitedFailure(): void
     {
         $codec = new AvroPayloadCodec();
         $outer = static fn (int $flatIndex): array => [
@@ -1790,8 +1786,6 @@ final class ReplayerTest extends TestCase
                     $context->sleep(0);
                 },
             ]);
-            $selected->handles['nested']->cancel();
-
             try {
                 $selected->handles['nested']->await();
             } catch (ActivityFailed $failure) {
@@ -1803,10 +1797,10 @@ final class ReplayerTest extends TestCase
 
         $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
 
-        self::assertSame(['cancel_selection_operation', 'complete_workflow'], array_column($result->commands, 'type'));
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame(
             ['winner' => 'deadline', 'failure' => ActivityFailed::class],
-            $codec->decodeEnvelope($result->commands[1]['result']),
+            $codec->decodeEnvelope($result->commands[0]['result']),
         );
     }
 
