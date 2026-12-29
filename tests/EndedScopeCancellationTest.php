@@ -8,6 +8,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
+use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -51,6 +52,8 @@ final class EndedScopeCancellationTest extends TestCase
         yield 'the whole run is cancelled while it awaits an abandoned child' => ['abandoned', ['selection_handle', 4]];
         yield 'the whole run is cancelled while it awaits the abandoned loser of a race' => ['loser', ['selection_handle', 5]];
         yield 'the whole run is cancelled while it waits in a shield' => ['shielded', ['child', 2]];
+        yield 'the workflow awaits the step in a scope inside its own one' => ['inner', ['selection_handle', 7]];
+        yield 'the whole run is cancelled while it awaits the step there' => ['inner-run', ['selection_handle', 6]];
     }
 
     /** @param list<string> $commands */
@@ -71,7 +74,7 @@ final class EndedScopeCancellationTest extends TestCase
     /** @return iterable<string, array{string, list<string>}> */
     public static function ends(): iterable
     {
-        foreach (['self', 'wait', 'race', 'update', 'return', 'abandoned', 'loser'] as $form) {
+        foreach (['self', 'wait', 'race', 'update', 'return', 'abandoned', 'loser', 'inner'] as $form) {
             yield $form => [$form, ['complete_workflow']];
         }
     }
@@ -86,6 +89,16 @@ final class EndedScopeCancellationTest extends TestCase
             self::assertNull($result->cancellationScopeDelivery);
             self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         }
+    }
+
+    /** The step belongs to the run, so the run's cancellation ends it, also if the workflow awaits it in a scope. */
+    public function testTheRunIsCancelledAtAStepFromOutsideTheScope(): void
+    {
+        $history = self::recorded('outside')['history'];
+        $result = $this->replay('outside', array_slice($history, 0, self::position($history, 'ActivityCancelled')));
+
+        self::assertNull($result->cancellationScopeDelivery);
+        self::assertSame(['selection_handle', 1], [$result->cancellationDelivery?->callKind, $result->cancellationDelivery?->operationSequence]);
     }
 
     public function testTheErrorOfTheWorkflowStays(): void
@@ -108,6 +121,8 @@ final class EndedScopeCancellationTest extends TestCase
     {
         yield 'at a wait' => ['run'];
         yield 'after a shield' => ['shielded'];
+        yield 'in a scope inside the step\'s own one' => ['inner-run'];
+        yield 'in a scope that was opened after the step' => ['outside'];
     }
 
     /** The Server delivers a request on the next task, so the request must not share its task with the end of the run. */
@@ -184,6 +199,27 @@ final class EndedScopeCancellationTest extends TestCase
                 $context->sleep(2);
             });
             $step?->await();
+
+            return 'end';
+        }
+        if (in_array($form, ['inner', 'inner-run', 'outside'], true)) {
+            $race = static fn (): DurableOperationHandle => $context->select([
+                'a' => $context->deferActivity('slow', [], ['queue' => 'nobody']), 't' => $context->deferTimer(1),
+            ])->handles['a'];
+            try {
+                $step = $form === 'outside' ? $race() : null;
+                $context->cancellationScope(static function (CancellationScope $scope) use ($context, $form, $race, $step): void {
+                    $step ??= $race();
+                    if ($form === 'inner') {
+                        $scope->cancel('stop');
+                    }
+                    $context->cancellationScope(static fn (): mixed => $context->cancellationScope(static fn (): mixed => $step->await()));
+                });
+            } catch (WorkflowCancelled $cancelled) {
+                $context->sleep(1);
+
+                return $context->isCancellationRequested() ? throw $cancelled : 'cancelled';
+            }
 
             return 'end';
         }

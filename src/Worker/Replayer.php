@@ -621,7 +621,7 @@ final class Replayer
                     // A handle is a scope boundary only over members of the scope it is awaited in.
                     if ($boundary?->callKind === 'selection_handle' && $original === null
                         && !$this->handleBelongsToScope($suspended,
-                            $this->scopeOfTheWait($suspended, $context, $stepsBySequence, $runCancelled), $stepsBySequence)) {
+                            $this->scopeOfTheWait($suspended, $context, $stepsBySequence, $runCancelled, $scopes), $stepsBySequence)) {
                         $boundary = null;
                     }
                     $atOriginal = $original !== null && $original->sequence === $nextSequence;
@@ -2203,8 +2203,10 @@ final class Replayer
     }
 
     /**
-     * The cancellation scope in which the workflow waits. When the run is cancelled, a wait for a step that was started
-     * before counts in the scope of that step: the Server refuses a delivery that names an operation of another scope.
+     * The cancellation scope in which the workflow waits. The Server refuses a delivery that names an operation of another
+     * scope. So when the run is cancelled, or the workflow is still in the scope of a step that was started before, a wait
+     * for that step counts in the scope of the step, or as one of the run itself. A `shieldParent` scope in between
+     * holds the cancellation back.
      *
      * A step of a scope that already had its cancellation counts in the nearest scope around it that didn't.
      *
@@ -2214,7 +2216,7 @@ final class Replayer
     private function waitScope(mixed $command, WorkflowContext $context, array $stepsBySequence, bool $runCancelled,
         array $delivered, CancellationScopeHistory $scopes): string
     {
-        $scope = $this->scopeOfTheWait($command, $context, $stepsBySequence, $runCancelled);
+        $scope = $this->scopeOfTheWait($command, $context, $stepsBySequence, $runCancelled, $scopes);
         if ($scope === $context->currentCancellationScopeId()) {
             return $scope;
         }
@@ -2232,20 +2234,27 @@ final class Replayer
     }
 
     /** @param array<int, array<string, mixed>> $stepsBySequence */
-    private function scopeOfTheWait(mixed $command, WorkflowContext $context, array $stepsBySequence, bool $runCancelled): string
+    private function scopeOfTheWait(mixed $command, WorkflowContext $context, array $stepsBySequence, bool $runCancelled, CancellationScopeHistory $scopes): string
     {
-        if ($runCancelled && !$context->isCancellationShielded()) {
-            if ($command instanceof WorkflowCommand && $command->type === 'await_child_workflow') {
-                return $stepsBySequence[$command->attributes['sequence']]['cancellation_scope_id'] ?? 'root';
-            }
-            if ($command instanceof DurableOperationHandle && $context->currentCancellationScopeId() === 'root') {
-                $scope = $stepsBySequence[$command->baseSequence]['cancellation_scope_id'] ?? 'root';
-
-                return $this->handleBelongsToScope($command, $scope, $stepsBySequence) ? $scope : 'root';
-            }
+        $current = $context->currentCancellationScopeId();
+        $started = match (true) {
+            $command instanceof DurableOperationHandle => $command->baseSequence,
+            $command instanceof WorkflowCommand && $command->type === 'await_child_workflow' => $command->attributes['sequence'],
+            default => null,
+        };
+        if ($started === null) {
+            return $current;
+        }
+        $scope = $stepsBySequence[$started]['cancellation_scope_id'] ?? 'root';
+        if ($command instanceof DurableOperationHandle && $scope !== 'root' && !$this->handleBelongsToScope($command, $scope, $stepsBySequence)) {
+            $scope = 'root';
+        }
+        if ($runCancelled && !$context->isCancellationShielded()
+            && ($command instanceof WorkflowCommand || $current === 'root' || ($scope === 'root' && self::reaches('root', $current, $scopes)))) {
+            return $scope;
         }
 
-        return $context->currentCancellationScopeId();
+        return $context->isInScope($scope) && self::reaches($scope, $current, $scopes) ? $scope : $current;
     }
 
     /**

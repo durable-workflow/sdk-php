@@ -27,7 +27,8 @@ project follows [Semantic Versioning](https://semver.org/).
   `operation_scope_cancellation_prepared`, and the run stood still.
 - **More cancelled runs that stood still now clean up and end.** Random programs found them. In each, the run or a scope was cancelled:
   - after `cancel()` of the step that had lost a race. The worker repeated the same task until its memory was full.
-  - while the workflow awaited, inside a scope, a step or a condition that had lost a race outside it.
+  - while the workflow awaited, inside a scope, a step or a condition from outside it, such as the loser of a race. The cancellation of the run, or of
+    the scope around, now arrives at that `await()`. Before, it waited for the step to end, or got lost.
   - after a scope inside another one was cancelled and left a child behind.
   - after the workflow had awaited a step of a cancelled scope that ended by itself.
   - while the workflow awaited a step of a `shieldParent` scope outside that scope. The step ends first, and the next one gets the cancellation.
