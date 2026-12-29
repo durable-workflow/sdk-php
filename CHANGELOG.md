@@ -35,6 +35,7 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** Such a worker stopped the
   run at a local activity in the cleanup without a shield, and at one in a shield that began after the run was cancelled.
 - **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.
+  The history also replays if the workflow only got the cancellation of a scope, at a step that it awaited outside, and then ended.
 - **What a workflow does right before an error is no longer lost.** If nothing caught the error, a memo, a search attribute, a side effect or a
   version from the same workflow task never reached the Server. That includes the last steps of a cleanup, before `throw $cancelled`.
 - **A worker no longer misses a stop signal.** One that arrived in the moment between two tasks could be lost, and the worker went on until it was killed.
@@ -55,9 +56,11 @@ project follows [Semantic Versioning](https://semver.org/).
   the reservation lasts, or if the reservation had less than 2 seconds left, as in a cleanup of 5 seconds.
 - **A worker that stood still for long goes on.** It ended with `poll_cached_task_expired` if the Server had given its task to another worker meanwhile.
 
-### Known limitation
+### Known limitations
 
-- With logical turns switched on in the Server (`DW_WORKFLOW_TURN_ENROLLMENT=true`, off by default), a cancelled workflow can stand still (#934).
+- **Leave logical turns off in the Server** (`DW_WORKFLOW_TURN_ENROLLMENT`, off by default). With them (#934):
+  - a cancelled workflow can stand still.
+  - `getVersion()` or `patched()` right after `startChildWorkflow()` can take the old path for new code, and records no marker.
 
 ## [3.71.1] - 2026-12-26
 

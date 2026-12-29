@@ -321,6 +321,8 @@ final class Replayer
         } catch (\InvalidArgumentException $error) {
             throw new NonDeterministicWorkflow($error->getMessage(), reason: 'invalid_cooperative_cancellation_history');
         }
+        // Where a scope's cancellation was delivered depends on it, also if the run ended without a delivery of its own.
+        $runCancelled = $cancellation->request !== null;
         [$completedHistory, $recordedContinueAsNew, $hasBuildTransition] = $this->terminalHistory($history);
         if ($completedHistory && $cancellation->delivery === null) {
             // The request came while the last task ran, so the workflow never got it.
@@ -524,7 +526,7 @@ final class Replayer
                 $goesOn = isset($boundariesAt[$nextSequence])
                     && $this->goesOnBefore($suspended, $boundariesAt[$nextSequence], $this->isShieldedFromDelivery($context, $boundariesAt[$nextSequence], $committedScopes), $stepsBySequence,
                         $selectionCancellations, $selectionCancellationOrders, $versionDecisions);
-                $waitScopeId = $this->waitScope($suspended, $context, $stepsBySequence, $cancellation->request !== null,
+                $waitScopeId = $this->waitScope($suspended, $context, $stepsBySequence, $runCancelled,
                     array_intersect_key($scopeDeliveries, $consumedScopeDeliveries), $scopes);
                 if (!$cancellationConsumed && !$goesOn && $cancellation->delivery?->sequence === $nextSequence
                     && !$this->isRootCancellationBoundary($suspended, $cancellation->delivery, $stepsBySequence, $waitScopeId)) {
@@ -617,7 +619,7 @@ final class Replayer
                     // A handle is a scope boundary only over members of the scope it is awaited in.
                     if ($boundary?->callKind === 'selection_handle' && $original === null
                         && !$this->handleBelongsToScope($suspended,
-                            $this->scopeOfTheWait($suspended, $context, $stepsBySequence, $cancellation->request !== null), $stepsBySequence)) {
+                            $this->scopeOfTheWait($suspended, $context, $stepsBySequence, $runCancelled), $stepsBySequence)) {
                         $boundary = null;
                     }
                     $atOriginal = $original !== null && $original->sequence === $nextSequence;

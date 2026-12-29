@@ -48,6 +48,8 @@ final class EndedScopeCancellationTest extends TestCase
         yield 'the workflow returns' => ['return', ['child', 2]];
         yield 'the workflow throws' => ['throw', ['child', 2]];
         yield 'the whole run is cancelled' => ['run', ['child', 2]];
+        yield 'the whole run is cancelled while it awaits an abandoned child' => ['abandoned', ['selection_handle', 4]];
+        yield 'the whole run is cancelled while it awaits the abandoned loser of a race' => ['loser', ['selection_handle', 5]];
         yield 'the whole run is cancelled while it waits in a shield' => ['shielded', ['child', 2]];
     }
 
@@ -57,16 +59,19 @@ final class EndedScopeCancellationTest extends TestCase
     {
         $history = self::recorded($form)['history'];
         $ends = array_search('WorkflowCompleted', array_column($history, 'event_type'), true);
-        $result = $this->replay($form, is_int($ends) ? array_slice($history, 0, $ends) : $history);
+        // Once before the run has ended, and once as a finished run.
+        foreach ([is_int($ends) ? array_slice($history, 0, $ends) : $history, $history] as $recorded) {
+            $result = $this->replay($form, $recorded);
 
-        self::assertNull($result->cancellationScopeDelivery);
-        self::assertSame($commands, array_column($result->commands, 'type'));
+            self::assertNull($result->cancellationScopeDelivery);
+            self::assertSame($commands, array_column($result->commands, 'type'));
+        }
     }
 
     /** @return iterable<string, array{string, list<string>}> */
     public static function ends(): iterable
     {
-        foreach (['self', 'wait', 'race', 'update', 'return'] as $form) {
+        foreach (['self', 'wait', 'race', 'update', 'return', 'abandoned', 'loser'] as $form) {
             yield $form => [$form, ['complete_workflow']];
         }
     }
@@ -155,22 +160,37 @@ final class EndedScopeCancellationTest extends TestCase
     private static function workflow(WorkflowContext $context, string $form): string
     {
         $opened = null;
-        $policy = $form === 'wait' ? 'wait_cancellation_completed' : 'try_cancel';
-        $context->cancellationScope(static function (CancellationScope $scope) use ($context, $form, $policy, &$opened): void {
+        $step = null;
+        $policy = ['wait' => 'wait_cancellation_completed', 'abandoned' => 'abandon'][$form] ?? 'try_cancel';
+        $context->cancellationScope(static function (CancellationScope $scope) use ($context, $form, $policy, &$opened, &$step): void {
             $opened = $scope;
             if ($form === 'race') {
                 $context->select(['a' => $context->deferActivity('slow'), 't' => $context->deferTimer(1)]);
 
                 return;
             }
-            $context->startChildWorkflow('kid', [], ['cancellation_policy' => $policy]);
-            if (!in_array($form, ['update', 'run', 'shielded'], true)) {
+            if ($form === 'loser') {
+                $slow = $context->deferActivity('slow', [], ['cancellation_policy' => 'abandon', 'schedule_to_close_timeout' => 600]);
+                $step = $context->select(['a' => $slow, 't' => $context->deferTimer(1)])->handles['a'];
+
+                return;
+            }
+            $step = $context->startChildWorkflow('kid', [], ['cancellation_policy' => $policy]);
+            if (!in_array($form, ['update', 'run', 'shielded', 'abandoned'], true)) {
                 $context->sleep(1);
                 $scope->cancel('stop');
             }
         });
         if ($form === 'race') {
             $opened?->cancel('stop');
+        }
+        if (in_array($form, ['abandoned', 'loser'], true)) {
+            $opened?->cancel('left');
+            try {
+                $step?->await();
+            } catch (WorkflowCancelled) {
+                return 'cancelled';
+            }
         }
         if ($form === 'throw') {
             throw new \RuntimeException('the end');
