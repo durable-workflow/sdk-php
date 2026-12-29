@@ -76,6 +76,18 @@ final class EndedScopeCancellationTest extends TestCase
         }
     }
 
+    /** The awaited child has ended, so the open timer of its scope doesn't keep the workflow from going on. */
+    public function testAnotherOpenStepOfTheScopeDoesNotHoldAFinishedOne(): void
+    {
+        $history = self::recorded('passed')['history'];
+        foreach ([array_slice($history, 0, self::position($history, 'TimerCancelled')), $history] as $recorded) {
+            $result = $this->replay('passed', $recorded);
+
+            self::assertNull($result->cancellationScopeDelivery);
+            self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
+        }
+    }
+
     public function testTheErrorOfTheWorkflowStays(): void
     {
         $this->expectExceptionMessage('the end');
@@ -161,6 +173,20 @@ final class EndedScopeCancellationTest extends TestCase
     {
         $opened = null;
         $step = null;
+        if ($form === 'passed') {
+            $context->cancellationScope(static function () use ($context, &$step): void {
+                $context->select(['a' => $context->deferActivity('slow'), 't' => $context->deferTimer(600)]);
+                $step = $context->startChildWorkflow('kid', [], ['cancellation_policy' => 'try_cancel']);
+            });
+            // The run is cancelled here. The child has ended by then, and only the timer that lost is open.
+            $context->cancellationShield(static function () use ($context): void {
+                $context->sleep(3);
+                $context->sleep(2);
+            });
+            $step?->await();
+
+            return 'end';
+        }
         $policy = ['wait' => 'wait_cancellation_completed', 'abandoned' => 'abandon'][$form] ?? 'try_cancel';
         $context->cancellationScope(static function (CancellationScope $scope) use ($context, $form, $policy, &$opened, &$step): void {
             $opened = $scope;

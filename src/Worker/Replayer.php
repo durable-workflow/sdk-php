@@ -725,7 +725,7 @@ final class Replayer
                 if ($committedScopes->hasPendingRequests() && !$goesOn && !$completedHistory
                     && !isset($steps[$stepCursor + $followingSequence - $nextSequence])) {
                     $open = self::openSteps(array_slice($steps, 0, $stepCursor), $commands, $history);
-                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, $open, $stepsBySequence, $committedScopes, $scopes, $cancelledAgain);
+                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, $open, $committedScopes, $scopes, $cancelledAgain);
                     $runIsCancelled = $cancellation->request !== null && !$cancellationConsumed;
                     $due = $awaited === [] && ($pending !== null || ($runIsCancelled && $context->isCancellationShielded())) ? null
                         : $this->openStepOfACancelledScope($context, $committedScopes, $scopes, $awaited !== [] || $runIsCancelled ? $awaited : $open,
@@ -1621,17 +1621,23 @@ final class Replayer
      * request from around it back, so in a shield it's only those whose scope was cancelled by itself.
      *
      * @param list<array<string, mixed>> $steps the open steps
-     * @param array<int, array<string, mixed>> $stepsBySequence
      * @param array<string, true> $cancelledAgain the scopes that the workflow cancelled when they had a request already
      * @return list<array<string, mixed>>
      */
-    private function awaitedStepsOfCancelledScopes(mixed $command, WorkflowContext $context, array $steps, array $stepsBySequence,
+    private function awaitedStepsOfCancelledScopes(mixed $command, WorkflowContext $context, array $steps,
         CommittedCancellationScopeHistory $committedScopes, CancellationScopeHistory $scopes, array $cancelledAgain): array
     {
-        return array_values(array_filter($steps, function (array $step) use ($command, $context, $stepsBySequence, $committedScopes, $scopes, $cancelledAgain): bool {
+        [$first, $count] = match (true) {
+            $command instanceof WorkflowCommand && $command->type === 'await_child_workflow' => [$command->attributes['sequence'], 1],
+            $command instanceof DurableOperationHandle => [$command->baseSequence,
+                $command->operation instanceof ParallelWorkflowCommand ? count($command->operation->leafDescriptors($command->baseSequence)) : 1],
+            default => [0, 0],
+        };
+
+        return array_values(array_filter($steps, static function (array $step) use ($first, $count, $context, $committedScopes, $scopes, $cancelledAgain): bool {
             $pending = $committedScopes->pendingRequestForScope($step['cancellation_scope_id'], $scopes);
-            if ($pending === null || $context->isInScope($step['cancellation_scope_id'])
-                || !$this->handleBelongsToScope($command, $step['cancellation_scope_id'], $stepsBySequence)) {
+            if ($step['sequence'] < $first || $step['sequence'] >= $first + $count
+                || $pending === null || $context->isInScope($step['cancellation_scope_id'])) {
                 return false;
             }
 
