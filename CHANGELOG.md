@@ -40,6 +40,9 @@ project follows [Semantic Versioning](https://semver.org/).
   version from the same workflow task never reached the Server. That includes the last steps of a cleanup, before `throw $cancelled`.
 - **A worker no longer misses a stop signal.** One that arrived in the moment between two tasks could be lost, and the worker went on until it was killed.
   PHP itself can still lose one while an exception is thrown. PHP 8.4.27 and 8.5.12 fixed that.
+- **A cleanup is no longer lost if an activity stops just as the worker gives up asking for it.** The worker asks for up to 5 seconds whether an
+  activity of a cancelled scope has stopped. If the last answer said yes but came too late, the worker left the run, and nothing woke it until the
+  cleanup time was over.
 - **An activity runs although its reservation is short.** The worker dropped it without asking the Server if the poll had been open for longer than
   the reservation lasts, or if the reservation had less than 2 seconds left, as in a cleanup of 5 seconds.
 - **A worker that stood still for long goes on.** It ended with `poll_cached_task_expired` if the Server had given its task to another worker meanwhile.
