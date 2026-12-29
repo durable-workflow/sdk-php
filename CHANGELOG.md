@@ -6,12 +6,6 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-
-- **A worker does other work while an activity of a cancelled scope stops.** Before, it asked for up to 5 seconds whether the activity had stopped, and
-  did nothing else. If many runs were cancelled at once with few workers, their cleanups waited for each other: with one worker and 60 runs, the
-  cleanup time of 10 minutes ran out for all of them.
-
 ## [3.72.0] - 2026-12-29
 
 **Update it together with Server 3.81.0: stop the workers, update the Server, and start the new workers.**
@@ -48,6 +42,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A cleanup is no longer lost if an activity stops just as the worker gives up asking for it.** The worker asks for up to 5 seconds whether an
   activity of a cancelled scope has stopped. If the last answer said yes but came too late, the worker left the run, and nothing woke it until the
   cleanup time was over.
+- **A worker does other work while an activity of a cancelled scope stops.** Before, it asked for up to 5 seconds whether the activity had stopped, and
+  did nothing else. If many runs were cancelled at once with few workers, their cleanups waited for each other: with one worker and 60 runs, the
+  cleanup time of 10 minutes ran out for all of them.
 - **A signal that is declared without a signature takes any arguments,** as in `declareSignal('orders.process', 'approve')`. The worker told the
   Server that it has no parameters, and Server 3.81.0 would refuse every argument with `invalid_signal_arguments`.
 - **An activity runs although its reservation is short.** The worker dropped it without asking the Server if the poll had been open for longer than
