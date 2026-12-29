@@ -40,6 +40,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A cleanup is no longer lost if an activity stops just as the worker gives up asking for it.** The worker asks for up to 5 seconds whether an
   activity of a cancelled scope has stopped. If the last answer said yes but came too late, the worker left the run, and nothing woke it until the
   cleanup time was over.
+- **A signal that is declared without a signature takes any arguments,** as in `declareSignal('orders.process', 'approve')`. The worker told the
+  Server that it has no parameters, and Server 3.81.0 would refuse every argument with `invalid_signal_arguments`.
 - **An activity runs although its reservation is short.** The worker dropped it without asking the Server if the poll had been open for longer than
   the reservation lasts, or if the reservation had less than 2 seconds left, as in a cleanup of 5 seconds.
 - **A worker that stood still for long goes on.** It ended with `poll_cached_task_expired` if the Server had given its task to another worker meanwhile.

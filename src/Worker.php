@@ -703,8 +703,8 @@ final class Worker
      * Declare a replay-consumed signal and its argument signature.
      *
      * The optional signature is reflected for registration metadata only and
-     * is never invoked. Workflows continue to consume signals deterministically
-     * through WorkflowContext::signals().
+     * is never invoked. Without it, the signal takes any arguments. Workflows
+     * continue to consume signals deterministically through WorkflowContext::signals().
      *
      * @param callable(mixed ...$arguments): mixed|null $signature
      */
@@ -715,7 +715,7 @@ final class Worker
         $this->assertSignalNameIsNotRuntimeReserved($signalName);
         $this->signals[$workflowType] ??= [];
         $this->assertUnique($this->signals[$workflowType], $signalName, 'signal');
-        $this->signals[$workflowType][$signalName] = $signature ?? static fn (): mixed => null;
+        $this->signals[$workflowType][$signalName] = $signature ?? static fn (mixed ...$arguments): mixed => null;
 
         return $this;
     }
