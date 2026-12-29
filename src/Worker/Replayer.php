@@ -715,6 +715,17 @@ final class Replayer
                             throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: root delivery cannot replace deferred scoped group or selection members.');
                         }
                     }
+                    // This wait doesn't get the run's cancellation. A delivery that was prepared before it is still due. A shield
+                    // goes on first, because the Server may hold the delivery until a child or an activity has stopped.
+                    if ($pending === null && !$completedHistory && !isset($steps[$stepCursor + $followingSequence - $nextSequence])) {
+                        $awaited = $this->stepsOnlyTheirScopeEnds($suspended, self::openSteps(array_slice($steps, 0, $stepCursor), $commands, $history),
+                            $stepsBySequence, $committedScopes, $scopes);
+                        if ((!$context->isCancellationShielded() || $awaited !== [])
+                            && ($open = $this->openStepOfACancelledScope($context, $committedScopes, $scopes, $awaited, $consumedScopeDeliveries)) !== null) {
+                            return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
+                                cancellationScopeDelivery: $open, nextSequence: $nextSequence);
+                        }
+                    }
                 }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'open_condition_wait' && !isset($cancelledCalls[$nextSequence])
                     && $recordedStep !== null && $recordedStep['shape'] === 'condition_wait' && !$recordedStep['resolved']
@@ -1567,6 +1578,25 @@ final class Replayer
         }
 
         return null;
+    }
+
+    /**
+     * The open steps that the workflow awaits, outside of a scope that was cancelled by itself and not with the run. While a
+     * shield holds the run's cancellation back, only the scope's can end them.
+     *
+     * @param list<array<string, mixed>> $steps the open steps
+     * @param array<int, array<string, mixed>> $stepsBySequence
+     * @return list<array<string, mixed>>
+     */
+    private function stepsOnlyTheirScopeEnds(mixed $command, array $steps, array $stepsBySequence, CommittedCancellationScopeHistory $committedScopes,
+        CancellationScopeHistory $scopes): array
+    {
+        return array_values(array_filter($steps, function (array $step) use ($command, $stepsBySequence, $committedScopes, $scopes): bool {
+            $pending = $committedScopes->pendingRequestForScope($step['cancellation_scope_id'], $scopes);
+
+            return $pending !== null && $pending['context']->rootScopeId !== 'root'
+                && $this->handleBelongsToScope($command, $step['cancellation_scope_id'], $stepsBySequence);
+        }));
     }
 
     /**
