@@ -127,6 +127,31 @@ final class DecidedSelectionTest extends TestCase
     }
 
     /** The workflow goes on in the task that finds the condition true, and sees the same later. */
+    /** The Server records nothing for it, so the command would come with every task, and in a cancelled run each one brings another task. */
+    public function testCancellingALoserThatHasEndedSendsNothing(): void
+    {
+        $run = json_decode((string) file_get_contents(__DIR__.'/fixtures/ended-loser.json'), true, flags: JSON_THROW_ON_ERROR);
+        $history = array_map(static fn (array $event): array => $event + ['event_type' => $event['type'], 'namespace' => 'default'], $run['history']);
+        $workflow = static function (WorkflowContext $context): string {
+            $selection = $context->select(['a' => $context->deferActivity('quick'), 'b' => $context->deferTimer(2)]);
+            $context->sleep(3);
+            $selection->handles['b']->cancel();
+
+            return $context->cancellationShield(static fn (): string => $context->activity('die', [],
+                ['retry_policy' => ['max_attempts' => 3, 'backoff_seconds' => [1, 2]]]));
+        };
+        $commands = [];
+        foreach (['ActivityHeartbeatRecorded', 'CooperativeCancellationRequested', 'ActivityRetryScheduled', 'WorkflowCompleted'] as $event) {
+            $place = array_search($event, array_column($history, 'event_type'), true);
+            self::assertIsInt($place);
+            $commands[$event] = array_column($this->replay($workflow, array_slice($history, 0, $place),
+                ['workflow_type' => 'y', 'workflow_id' => $run['workflow_id'], 'run_id' => $run['run_id']])->commands, 'type');
+        }
+
+        self::assertSame(['ActivityHeartbeatRecorded' => [], 'CooperativeCancellationRequested' => [], 'ActivityRetryScheduled' => [],
+            'WorkflowCompleted' => ['complete_workflow']], $commands);
+    }
+
     public function testARaceThatAConditionWinsGoesOnInTheSameTask(): void
     {
         $workflow = static function (WorkflowContext $context): array {

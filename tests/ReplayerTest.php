@@ -1713,10 +1713,10 @@ final class ReplayerTest extends TestCase
 
         $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers');
 
-        self::assertSame(['cancel_selection_operation', 'complete_workflow'], array_column($result->commands, 'type'));
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
         self::assertSame(
             ['work' => 'completed-first'],
-            $codec->decodeEnvelope($result->commands[1]['result']),
+            $codec->decodeEnvelope($result->commands[0]['result']),
         );
     }
 
