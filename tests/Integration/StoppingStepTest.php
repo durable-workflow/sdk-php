@@ -11,6 +11,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -19,9 +20,6 @@ use PHPUnit\Framework\TestCase;
  */
 final class StoppingStepTest extends TestCase
 {
-    private const CLEANUP_SECONDS = 40;
-    private const WORKERS = 4;
-
     /** What the activity does when it's asked to stop, and the evidence for its end in history. */
     private const STEPS = [
         'returns' => ['activity_worker', 'activity_result'],
@@ -35,6 +33,7 @@ final class StoppingStepTest extends TestCase
 
     private Client $client;
     private string $queue;
+    private int $cleanupSeconds = 0;
     /** @var array<string, int> */
     private array $workers = [];
 
@@ -56,10 +55,23 @@ final class StoppingStepTest extends TestCase
         }
     }
 
-    public function testTheCleanupRunsWhateverTheStepDoes(): void
+    /**
+     * While an activity takes its time to stop, a worker asks for up to 5 seconds and does nothing else. So with a single worker the runs
+     * wait for each other: their cleanups come later, and none is lost (sdk-php#935).
+     *
+     * @return iterable<string, array{int, int}>
+     */
+    public static function workers(): iterable
     {
-        // While an activity takes its time to stop, a worker asks for up to 5 seconds and does nothing else.
-        for ($worker = 0; $worker < self::WORKERS; ++$worker) {
+        yield 'four workers' => [4, 40];
+        yield 'a single worker' => [1, 120];
+    }
+
+    #[DataProvider('workers')]
+    public function testTheCleanupRunsWhateverTheStepDoes(int $workers, int $cleanupSeconds): void
+    {
+        $this->cleanupSeconds = $cleanupSeconds;
+        for ($worker = 0; $worker < $workers; ++$worker) {
             $this->startWorker($this->queue, "{$this->queue} {$worker}");
         }
         $runs = [];
@@ -80,7 +92,7 @@ final class StoppingStepTest extends TestCase
             if (in_array($step, ['worker killed', 'heartbeat missed'], true)) {
                 posix_kill($this->workers[$id], SIGKILL);
             }
-            $this->client->cancelWorkflow($id, 'test', cleanupTimeoutSeconds: self::CLEANUP_SECONDS);
+            $this->client->cancelWorkflow($id, 'test', cleanupTimeoutSeconds: $this->cleanupSeconds);
         }
 
         $wrong = [];
@@ -94,7 +106,8 @@ final class StoppingStepTest extends TestCase
                 'cleanups' => count(array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityCompleted'
                     && ($event['payload']['activity_type'] ?? $event['payload']['activity']['type'] ?? null) === 'cleanup')),
                 'outcome' => $close['cancellation_cleanup']['outcome'] ?? null,
-                'evidence' => self::STEPS[$step] === [] ? $evidence === [] : array_diff($evidence, self::STEPS[$step]) === [] && $evidence !== [],
+                // Nobody waits for an attempt that was over before a worker delivered: its retry never starts.
+                'evidence' => self::STEPS[$step] === [] || in_array('ActivityRetryScheduled', $types, true) ? $evidence === [] : array_diff($evidence, self::STEPS[$step]) === [] && $evidence !== [],
                 'child' => in_array('ChildCancellationResolved', $types, true),
                 'replay' => $this->replays($id, $place, $step),
             ];
@@ -193,7 +206,7 @@ final class StoppingStepTest extends TestCase
 
     private function until(callable $holds, string $what): void
     {
-        $deadline = microtime(true) + self::CLEANUP_SECONDS + 20;
+        $deadline = microtime(true) + $this->cleanupSeconds + 20;
         while (!$holds()) {
             self::assertLessThan($deadline, microtime(true), "It did not happen in time: {$what} ".implode(' ', array_column($this->history($what), 'event_type')));
             usleep(300_000);
