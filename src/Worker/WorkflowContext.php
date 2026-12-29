@@ -1156,8 +1156,10 @@ final class WorkflowContext
     /**
      * Hold back every cancellation from outside $cleanup until it returns: the
      * run's, and that of a scope around the shield. A scope that $cleanup opens
-     * can still be cancelled by its own cancel(). Cleanup inside a cancelled
-     * scope needs a shield too.
+     * or that the workflow has left can still be cancelled by its own cancel().
+     * Afterwards, a cancellation that waited arrives at the next wait and stops
+     * every open step that it covers, also one that was started in $cleanup.
+     * Cleanup inside a cancelled scope needs a shield too.
      * Server still owns the original cleanup deadline and task lease.
      *
      * @template TResult

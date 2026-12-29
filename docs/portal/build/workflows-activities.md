@@ -379,6 +379,10 @@ again, the next step outside the scope throws `WorkflowCancelled` for the run.
   `'cancellation_policy' => 'abandon'`.
 - **Cleanup inside the scope** goes into `$context->cancellationShield()`. The scope has 30 seconds for it. Allow more, up to an hour, with
   `$scope->cancel($reason, cleanupTimeoutSeconds: 600)`.
+- **A shield holds a cancellation back.** While the workflow is in the shield, the cancellation of the run and of the scopes around the shield waits.
+  - If the workflow has left a scope, that scope's own `cancel()` still reaches its steps, also while the workflow waits for them in a shield.
+  - After the shield, a waiting cancellation arrives at the next wait. It stops all open steps that it covers, including those that were started in the
+    shield. Start a step that must outlive it in a scope with `shieldParent: true`.
 - **Scopes can contain scopes.** Cancelling the outer one, or the whole run, cancels the inner ones too. With `shieldParent: true`, a scope is left out.
 - **An activity or a child workflow with the policy `abandon`** runs on. The activity needs a `schedule_to_close_timeout`.
 
