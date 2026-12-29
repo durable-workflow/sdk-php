@@ -383,11 +383,11 @@ A worker loads the whole history of a run to continue it, so the longest history
 
 Payloads count on top, with several times their own size: 2,500 events with 1,000 bytes each needed 64 MB instead of 49. Your application's own memory comes on top as well.
 
-The worker also keeps the histories of up to 100 recent runs for 5 minutes, so that it doesn't have to load them again. That took about 6 KB per event: 50 MB for 20 open runs with 400 events each. If you have many long runs, lower `stickyCacheCapacity`. In the Laravel and Symfony configuration it's `worker.sticky_cache.capacity`.
+The worker also keeps the histories of up to 100 recent runs for 5 minutes, so that it doesn't have to load them again. That took about 6 KB per event: 50 MB for 20 open runs with 400 events each. The oldest histories go first as soon as the process uses half of `memory_limit`. To keep fewer from the start, lower `stickyCacheCapacity`. In the Laravel and Symfony configuration it's `worker.sticky_cache.capacity`.
 
 What to set:
 
-- **`memory_limit`:** PHP's default of 128 MB fits runs of up to about 2,500 events. Use 256 MB for longer runs, and 512 MB if they carry large payloads or if one worker serves many of them.
+- **`memory_limit`:** PHP's default of 128 MB fits runs of up to about 2,500 events. Use 256 MB for longer runs, and 512 MB if they carry large payloads.
 - **Shorter histories:** let a run continue as new long before 10,000 events. A run with more than 10,000 events can't take another step: it can only complete or continue as new. The Server recommends continuing as new at the same number, which can be too late. [Continue as new when the Server recommends it](/build/workflows-activities/#continue-as-new-when-the-server-recommends-it) shows how to make the recommendation come earlier.
 
 If one task needs more than the limit, PHP ends the worker with `Allowed memory size of ... bytes exhausted`. The worker's last log line is `worker.out_of_memory`. It names the workflow ID, the run ID, the task and the limit. The Server gives the task to a worker again after its lease ends, and that worker ends too. Raise `memory_limit` to let the run continue.

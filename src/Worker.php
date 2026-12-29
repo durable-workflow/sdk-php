@@ -111,6 +111,7 @@ use DurableWorkflow\Worker\WorkerSession;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\PreparedLocalCheckpointId;
 use DurableWorkflow\Worker\WorkflowCommand;
+use DurableWorkflow\Transport\MemoryLimit;
 use DurableWorkflow\Transport\RequestBudget;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
 use DurableWorkflow\Metrics\MetricsObserver;
@@ -2872,14 +2873,18 @@ final class Worker
 
     /**
      * PHP looks for unused objects by their number, and a few objects of a finished replay can keep a whole history.
-     * With large histories, the worker ran out of memory before PHP looked.
+     * The cached histories only save time, so they never take the memory that the next task needs.
      */
     private function freeFinishedTasks(): void
     {
-        if (memory_get_usage() - $this->memoryInUse < 16 * 1048576) {
+        $limit = MemoryLimit::bytes() ?? PHP_INT_MAX;
+        if (memory_get_usage() - $this->memoryInUse < min(16 * 1048576, intdiv($limit, 8))) {
             return;
         }
         gc_collect_cycles();
+        while (memory_get_usage() > intdiv($limit, 2) && $this->stickyCache->dropOldest()) {
+            continue;
+        }
         $this->memoryInUse = memory_get_usage();
     }
 

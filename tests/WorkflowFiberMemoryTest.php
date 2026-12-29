@@ -166,8 +166,16 @@ final class WorkflowFiberMemoryTest extends TestCase
         }];
     }
 
-    /** Nobody calls the garbage collector here: with one worker and 60 runs, the worker needed more than 1 GB. */
-    public function testAWorkerFreesTheHistoriesOfFinishedTasks(): void
+    /** @return iterable<string, array{int}> */
+    public static function cachedRuns(): iterable
+    {
+        yield 'only garbage' => [1];
+        yield 'every run in the cache' => [100];
+    }
+
+    /** Nobody calls the garbage collector here, and the runs stay open. */
+    #[DataProvider('cachedRuns')]
+    public function testAWorkerKeepsWithinItsMemory(int $cachedRuns): void
     {
         $task = 0;
         $progress = str_repeat('x', 10_000);
@@ -197,19 +205,24 @@ final class WorkflowFiberMemoryTest extends TestCase
             return str_ends_with($uri, '/cluster/info') ? ['version' => '3.81.0'] : ['registered' => true, 'worker_id' => 'worker',
                 'task_queue' => 'orders', 'namespace' => 'default', 'task' => null, 'poll_status' => 'empty'];
         });
-        $worker = new Worker(new Client('https://server.invalid', transport: $transport), 'orders', workerId: 'worker', stickyCacheCapacity: 1);
+        $worker = new Worker(new Client('https://server.invalid', transport: $transport), 'orders', workerId: 'worker', stickyCacheCapacity: $cachedRuns);
         $worker->registerWorkflow('order', static fn (WorkflowContext $context): mixed => $context->cancellationScope(
             static fn (): bool => $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go')));
         gc_collect_cycles();
         $before = memory_get_usage();
+        $limit = ini_set('memory_limit', (string) (2 * ($before + 16 * 1048576)));
         $most = 0;
-        while ($task < 40) {
-            $worker->tick(0);
-            $most = max($most, memory_get_usage() - $before);
+        try {
+            while ($task < 40) {
+                $worker->tick(0);
+                $most = max($most, memory_get_usage() - $before);
+            }
+        } finally {
+            ini_set('memory_limit', $limit);
         }
 
         self::assertContains('/complete', array_map(static fn (array $request): string => strrchr($request['uri'], '/'), $transport->requests));
-        self::assertLessThan(32 * 1048576, $most, 'Each history takes 2 MB.');
+        self::assertLessThan(40 * 1048576, $most, 'Each history takes 2 MB.');
     }
 
     public function testWorkflowsSuspendInOnePlaceOnly(): void

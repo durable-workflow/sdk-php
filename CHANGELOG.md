@@ -43,12 +43,12 @@ project follows [Semantic Versioning](https://semver.org/).
   activity of a cancelled scope has stopped. If the last answer said yes but came too late, the worker left the run, and nothing woke it until the
   cleanup time was over.
 - **A worker does other work while an activity of a cancelled scope stops.** Before, it asked for up to 5 seconds whether the activity had stopped, and
-  did nothing else. If many runs were cancelled at once with few workers, their cleanups waited for each other: with one worker and 60 runs, the
-  cleanup time of 10 minutes ran out for all of them.
+  did nothing else. If many runs were cancelled at once with few workers, their cleanups waited for each other.
 - **An update that arrives while an activity of a cancelled scope stops no longer makes workflow tasks fail.** If the activity took longer than 5 seconds,
   the worker reported `operation_cancellation_delivery_reserved` and tried again until the activity had stopped.
-- **A worker no longer runs out of memory because of tasks that it has finished.** PHP freed their histories late: with one worker and 60 cancelled runs
-  whose activities had sent 200 heartbeats each, a limit of 1 GB was too small. The worker now frees them itself as soon as its memory grows.
+- **One worker can serve many open runs with PHP's default `memory_limit`.** It keeps the histories of up to 100 recent runs, whatever they need. With
+  128 MB, 60 runs whose activities send many heartbeats were too much: PHP ended the worker. Now the oldest histories go as soon as half of the limit is in
+  use. The worker also frees large histories of finished tasks at once.
 - **A signal that is declared without a signature takes any arguments,** as in `declareSignal('orders.process', 'approve')`. The worker told the
   Server that it has no parameters, and Server 3.81.0 would refuse every argument with `invalid_signal_arguments`.
 - **An activity runs although its reservation is short.** The worker dropped it without asking the Server if the poll had been open for longer than
