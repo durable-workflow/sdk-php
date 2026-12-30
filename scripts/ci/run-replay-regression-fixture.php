@@ -562,8 +562,8 @@ final class ReplayRegressionConsumer
         }
 
         if (in_array($workflowType, ['golden.protected-side-effect',
-            'golden.tracked-query-input-turns', 'golden.undeclared-signal',
-            'golden.portable-tracked-activity-causes', 'golden.activity-that-has-not-stopped', 'golden.update-before-a-prepared-delivery', 'golden.local-activities-at-a-stop'], true)) {
+            'golden.undeclared-signal', 'golden.exported-run-with-logical-turns',
+            'golden.activity-that-has-not-stopped', 'golden.update-before-a-prepared-delivery', 'golden.local-activities-at-a-stop'], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
 

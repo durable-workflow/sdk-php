@@ -99,8 +99,6 @@ use DurableWorkflow\Worker\WorkflowLeaseHelper;
 use DurableWorkflow\Worker\WorkflowPollGrant;
 use DurableWorkflow\Worker\WorkflowEntryArguments;
 use DurableWorkflow\Worker\StickyWorkflowCache;
-use DurableWorkflow\Worker\TrackedWorkflowTaskHistory;
-use DurableWorkflow\Worker\WorkflowTaskTurnProjection;
 use DurableWorkflow\Worker\WorkflowPatchReplay;
 use DurableWorkflow\Worker\WorkerSession;
 use DurableWorkflow\Worker\WorkerSessionOptions;
@@ -344,7 +342,6 @@ final class Worker
 
     /** Whether the running local activity is in a shield, which holds the run's cancellation back. */
     private bool $localActivityShielded = false;
-    private ?TrackedWorkflowTaskHistory $trackedWorkflowHistory = null;
     /** @var (\Closure(string, array<string, mixed>): void)|null */
     private readonly ?\Closure $diagnosticListener;
     /** @var (\Closure(string, array<string, mixed>, string): void)|null */
@@ -2927,7 +2924,6 @@ final class Worker
                 $this->observeClaimCancellation($task['cancellation_request']);
             }
             $history = $this->completeHistory($task, $leaseOwner, $attempt);
-            $task = $this->taskWithTrackedWorkflowHistory($task);
             if (!$this->confirmWorkflowPollGrant($task, $taskId, $leaseOwner, $attempt)) {
                 return;
             }
@@ -3194,7 +3190,6 @@ final class Worker
             $traceScope?->__invoke();
             $this->claimCancellation = null;
             $this->claimCancellationHistory = null;
-            $this->trackedWorkflowHistory = null;
         }
     }
 
@@ -3881,14 +3876,6 @@ final class Worker
         if (trim($token) === '') {
             throw new WorkflowClaimAborted('Claim history refresh needs a nonempty Server-issued cursor.');
         }
-        if (isset($task['workflow_task_turn'])) {
-            $history = $this->readTrackedWorkflowHistory($this->taskWithTrackedWorkflowHistory($task), $token, $budget);
-            if ($requireCancellation && !in_array(CancellationHistory::REQUEST_EVENT, array_column($history, 'event_type'), true)) {
-                throw new WorkflowClaimAborted('Claim refresh must contain its canonical cancellation.');
-            }
-
-            return $history;
-        }
         $seen = [];
         $history = [];
         $hasCanonicalRequest = false;
@@ -3994,7 +3981,6 @@ final class Worker
         /** @var array<string, array{claim: CancellationScopeDeliveryClaim, budget: RequestBudget, phase: string, checkpointed: bool}> $scopeClaims */
         $scopeClaims = [];
         while (true) {
-            $task = $this->taskWithTrackedWorkflowHistory($task);
             $observation = $this->claimCancellation === null ? null : $this->claimCancellationObservation();
             $state = CancellationHistory::fromEvents($history, (string) ($task['run_id'] ?? ''),
                 $observation === null ? null : CancellationRequest::fromObservation($observation));
@@ -4067,12 +4053,12 @@ final class Worker
                         $scopeClaims[$key]['checkpointed'] = true;
                     } elseif ($claim['phase'] === 'selected') {
                         $receipt = $claim['claim']->prepare();
-                        $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
+                        $history = $receipt->history;
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
                         $receipt = $this->deliverScopeCancellation($task, $history, $claim['claim'], $intent);
-                        $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
+                        $history = $receipt->history;
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
                         if ($this->answeredAfterDelivery($history)) {
@@ -4113,7 +4099,7 @@ final class Worker
                             (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1),
                             $opening->sequence, $opening->parentScopeId, $opening->shieldParent,
                         );
-                        $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
+                        $history = $receipt->history;
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $lastScopeOpening = $opening->sequence;
                     }
@@ -4199,18 +4185,6 @@ final class Worker
         if ($request !== null) {
             $this->claimCancellation = $request->withHistoryRefreshPageToken($historyRefreshPageToken);
         }
-    }
-
-    /**
-     * A run in logical turns replays with the turns and inputs of the same history, so they are read again with it.
-     *
-     * @param array<string, mixed> $task
-     * @param list<array<string, mixed>> $history
-     * @return list<array<string, mixed>>
-     */
-    private function historyAfterScopeOperation(array $task, array $history, string $refreshPageToken): array
-    {
-        return isset($task['workflow_task_turn']) ? $this->refreshWorkflowClaimHistory($task, $refreshPageToken) : $history;
     }
 
     /**
@@ -6016,9 +5990,6 @@ final class Worker
      */
     private function completeHistory(array $task, string $leaseOwner, int $attempt): array
     {
-        if (isset($task['workflow_task_turn'])) {
-            return $this->readTrackedWorkflowHistory($task);
-        }
         $history = $this->historyFromTask($task);
         $next = isset($task['next_history_page_token']) ? (string) $task['next_history_page_token'] : '';
         while ($next !== '') {
@@ -6057,62 +6028,6 @@ final class Worker
         $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history);
 
         return $history;
-    }
-
-    /**
-     * @param array<string, mixed> $task
-     * @return list<array<string, mixed>>
-     */
-    private function readTrackedWorkflowHistory(array $task, ?string $refreshToken = null, ?RequestBudget $budget = null): array
-    {
-        $workflowId = (string) ($task['workflow_id'] ?? '');
-        $runId = (string) ($task['run_id'] ?? '');
-        $build = $this->effectiveBuildId();
-        $prefix = [];
-        $after = $task['history_after_sequence'] ?? 0;
-        if ($refreshToken === null && is_int($after) && $after > 0) {
-            $cached = $this->stickyCache->cachedHistory($workflowId, $runId, $build) ?? [];
-            if (count($cached) >= $after) {
-                $prefix = array_slice($cached, 0, $after);
-            } else {
-                $refreshToken = base64_encode('0');
-            }
-        }
-        try {
-            $tracked = $this->readAgainAfterOutage((string) ($task['task_id'] ?? ''),
-                fn (): TrackedWorkflowTaskHistory => $this->client->trackedWorkflowTaskHistory($task, $prefix, $refreshToken, $budget));
-        } catch (Throwable $error) {
-            throw new WorkflowClaimAborted('The tracked history could not be loaded for this claim.', previous: $error);
-        }
-        $events = $this->historyFromTask(['history_events' => $tracked->events]);
-        if (!StickyWorkflowCache::startsWithWorkflowStart($events)) {
-            throw new WorkflowClaimAborted('Tracked workflow history must contain its original start.');
-        }
-        $this->trackedWorkflowHistory = $tracked;
-        if ($workflowId !== '' && $runId !== '') {
-            $this->stickyCache->remember($workflowId, $runId, $build, $events);
-        }
-
-        return $events;
-    }
-
-    /** @param array<string, mixed> $task
-     * @return array<string, mixed>
-     */
-    private function taskWithTrackedWorkflowHistory(array $task): array
-    {
-        $history = $this->trackedWorkflowHistory;
-        if ($history === null || ($task['task_id'] ?? null) !== $history->taskId
-            || ($task['workflow_task_attempt'] ?? null) !== $history->attempt) {
-            return $task;
-        }
-
-        return array_replace($task, [
-            'last_history_sequence' => $history->lastHistorySequence,
-            'workflow_task_turns' => $history->turns,
-            'workflow_task_turn_inputs' => $history->applications,
-            'workflow_task_pending_input' => $history->pendingInput,
-        ]);
     }
 
     /**

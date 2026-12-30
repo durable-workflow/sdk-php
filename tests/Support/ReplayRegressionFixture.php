@@ -10,7 +10,6 @@ use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityFailure;
-use DurableWorkflow\Exception\ActivityFailureCause;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
@@ -93,36 +92,6 @@ final class ReplayRegressionFixture
         }
         if ($workflowType === 'golden.entry-avro-maps') {
             $input = array_map((new AvroPayloadCodec())->decode(...), $input);
-        }
-
-        if ($workflowType === 'golden.portable-tracked-activity-causes') {
-            $codec = new AvroPayloadCodec();
-            $handler = static function (WorkflowContext $context, string $name) use ($codec): array {
-                try {
-                    $context->activity('settle', [$name]);
-                    throw new RuntimeException('Expected a recorded activity failure.');
-                } catch (ActivityFailed $failure) {
-                    return [
-                        'name' => $name,
-                        'type' => $failure->failureType,
-                        'message' => $failure->getMessage(),
-                        'retry_stopped' => $failure->nonRetryable,
-                        'detail' => $codec->decodeEnvelope($failure->failure['exception']['details']),
-                        'causes' => array_map(
-                            static fn (ActivityFailureCause $cause): array => [$cause->failureType, $cause->message],
-                            $failure->causes(),
-                        ),
-                    ];
-                }
-            };
-            $replay = (new Replayer($codec))->replayPortableHistory($handler,
-                json_encode($input[0], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
-                'regression-corpus', 'published-sdk-replay-fixture');
-            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $replay->commands);
-            self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
-            self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
-
-            return $commands;
         }
 
         $history = $fixture['history'] ?? [];
@@ -479,10 +448,6 @@ final class ReplayRegressionFixture
             return [];
         }
 
-        if ($workflowType === 'golden.tracked-query-input-turns') {
-            return self::executeTrackedQuery($fixture, $history);
-        }
-
         if ($workflowType === 'golden.local-activities-at-a-stop') {
             return self::executeLocalActivitiesAtAStop($fixture, $history, $input);
         }
@@ -497,6 +462,25 @@ final class ReplayRegressionFixture
         if ($workflowType === 'golden.update-before-a-prepared-delivery') {
             $commands = self::answerAnUpdateAfterADelivery($fixture, $history);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $workflowType.'.expected');
+
+            return $commands;
+        }
+
+        // The run asked for a staged patch that wasn't on. One update came during its last task and one after its end, and that made
+        // SDK 3.73.0 refuse the replay.
+        if ($workflowType === 'golden.exported-run-with-logical-turns') {
+            $codec = new AvroPayloadCodec();
+            $replay = (new Replayer($codec))->replayPortableHistory(
+                static function (WorkflowContext $context): array {
+                    $result = [$context->patched('rate'), $context->activity('ship', ['parcel'])];
+                    $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go');
+
+                    return $result;
+                },
+                (string) $input[0], 'regression-corpus');
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $replay->commands);
+            self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
+            self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
 
             return $commands;
         }
@@ -1046,53 +1030,6 @@ final class ReplayRegressionFixture
         self::assertMatches($expected, $observed, "{$identity}.expected");
 
         return $commands;
-    }
-
-    /**
-     * @param array<string, mixed> $fixture
-     * @param list<array<string, mixed>> $history
-     * @return list<array<string, mixed>>
-     */
-    private static function executeTrackedQuery(array $fixture, array $history): array
-    {
-        $workflowType = $fixture['workflow']['type'];
-        $task = $fixture['workflow']['input'][0] + [
-            'query_task_id' => 'query', 'lease_owner' => 'worker', 'query_task_attempt' => 1,
-            'workflow_id' => 'workflow', 'run_id' => 'run', 'workflow_type' => $workflowType,
-            'query_name' => 'inputs', 'payload_codec' => 'avro', 'history_events' => $history,
-        ];
-        $result = null;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($task, &$result): array {
-            if (str_ends_with($uri, '/query-tasks/poll')) {
-                return ['task' => $task, 'poll_status' => 'leased'];
-            }
-            if (str_ends_with($uri, '/poll')) {
-                return ['task' => null, 'poll_status' => 'empty'];
-            }
-            if (str_ends_with($uri, '/query-tasks/query/complete') && is_string($body['result_envelope']['blob'] ?? null)) {
-                $result = ['type' => 'query_result', 'result' => (new AvroPayloadCodec())->decode($body['result_envelope']['blob'])];
-
-                return ['completed' => true];
-            }
-
-            $failure = $body['failure']['message'] ?? 'no failure message';
-            throw new RuntimeException("The replay worker did not complete the projected query: {$method} {$uri}: {$failure}");
-        });
-        $worker = new Worker(new Client('https://replay.invalid', transport: $transport), 'queue', workerId: 'worker');
-        $worker->registerQuery($workflowType, 'inputs', static function (QueryContext $context): array {
-            $projection = $context->workflowTaskTurns ?? null;
-
-            return [
-                'empty_turn' => $projection?->inputsAppliedInTurn(2) ?? [],
-                'applying_turn' => array_column($projection?->inputsAppliedInTurn(3) ?? [], 'sequence'),
-            ];
-        });
-        if (!$worker->tick(0) || $result !== $fixture['expected']) {
-            throw new RuntimeException('The query did not preserve the recorded turn of the committed input.');
-        }
-
-        return [$result];
     }
 
     /**

@@ -16,7 +16,7 @@ final class PortableReplayHistoryTest extends TestCase
 {
     private const KEY = 'published-sdk-replay-fixture';
 
-    public function testSignedTrackedAndUntrackedHistoriesPreserveTheOrderedCauses(): void
+    public function testASignedHistoryPreservesTheOrderedCauses(): void
     {
         $codec = new AvroPayloadCodec();
         $replayer = new Replayer($codec);
@@ -31,13 +31,11 @@ final class PortableReplayHistoryTest extends TestCase
                 ['ledger.connection_reset', "Connection reset at worker\\pool.\nRetry later."],
             ],
         ];
-        foreach (['untracked', 'tracked'] as $mode) {
-            $result = $replayer->replayPortableHistory(self::workflow($codec), self::fixture($mode), 'php-workers', self::KEY);
-            self::assertSame(['complete_workflow'], array_column($result->commands, 'type'), $mode);
-            self::assertSame($expected, $codec->decodeEnvelope($result->commands[0]['result']), $mode);
-        }
+        $result = $replayer->replayPortableHistory(self::workflow($codec), self::fixture(), 'php-workers', self::KEY);
+        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
+        self::assertSame($expected, $codec->decodeEnvelope($result->commands[0]['result']));
 
-        $legacy = json_decode(self::fixture('untracked'), true, flags: JSON_THROW_ON_ERROR)['replay_body']['history_events'];
+        $legacy = json_decode(self::fixture(), true, flags: JSON_THROW_ON_ERROR)['replay_body']['history_events'];
         foreach ($legacy as &$event) {
             unset($event['payload']['exception']['causes']);
             if ($event['type'] === 'ActivityFailed') {
@@ -81,7 +79,7 @@ final class PortableReplayHistoryTest extends TestCase
 
     public function testChangedOrAmbiguousEnvelopeIsRefusedBeforeTheCallback(): void
     {
-        $export = self::fixture('untracked');
+        $export = self::fixture();
         $duplicate = str_replace('"schema_version": 1', '"schema_version": 1, "\\u0073chema_version": 1', $export);
         $changed = str_replace('ledger.storage_busy', 'ledger.changed', $export);
         self::assertNotSame($export, $duplicate);
@@ -104,7 +102,7 @@ final class PortableReplayHistoryTest extends TestCase
 
     public function testMalformedRetriedFailureIsRefusedDespiteValidIntegrity(): void
     {
-        $export = json_decode(self::fixture('untracked'), true, flags: JSON_THROW_ON_ERROR);
+        $export = json_decode(self::fixture(), true, flags: JSON_THROW_ON_ERROR);
         unset($export['integrity']);
         $export['replay_body']['history_events'][2]['payload']['exception']['causes'] = [];
         $canonical = json_encode(self::canonical($export),
@@ -129,17 +127,10 @@ final class PortableReplayHistoryTest extends TestCase
         );
     }
 
-    private static function fixture(string $name): string
+    private static function fixture(): string
     {
         // Signed by the Python 2.41.0 installed-reader fixture for Server #1477.
-        if ($name === 'tracked') {
-            $fixture = file_get_contents(__DIR__.'/fixtures/replay-regressions/portable-tracked-activity-causes.json');
-            self::assertIsString($fixture);
-            $document = json_decode($fixture, true, flags: JSON_THROW_ON_ERROR);
-
-            return json_encode($document['workflow']['input'][0], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
-        }
-        $json = file_get_contents(__DIR__ . '/Fixtures/PortableHistoryCauses/' . $name . '.json');
+        $json = file_get_contents(__DIR__.'/Fixtures/PortableHistoryCauses/untracked.json');
         self::assertIsString($json);
 
         return $json;

@@ -7,7 +7,6 @@ namespace DurableWorkflow\Worker;
 use DateTimeImmutable;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
 use LogicException;
-use UnexpectedValueException;
 
 /**
  * Immutable committed state supplied to query and update handlers.
@@ -34,9 +33,6 @@ final class QueryContext
     /** @var list<array<string, mixed>> A query sees everything recorded, and an update what came before it. */
     public readonly array $history;
 
-    /** Committed applications in a tracked snapshot, when supplied by the Server. */
-    public readonly ?WorkflowTaskTurnProjection $workflowTaskTurns;
-
     /** Query and update clocks require a separately validated consumed prefix. */
     public function replayNow(): DateTimeImmutable
     {
@@ -56,17 +52,6 @@ final class QueryContext
         ?int $end = null,
     ) {
         $this->history = $end === null ? $history : array_slice($history, 0, $end);
-        if (!array_key_exists('workflow_task_turns', $task) && !array_key_exists('workflow_task_turn_inputs', $task)) {
-            $this->workflowTaskTurns = null;
-
-            return;
-        }
-        if (($task['last_history_sequence'] ?? null) !== count($history)) {
-            throw new UnexpectedValueException('Tracked query or update history does not reach its snapshot boundary.');
-        }
-        $this->workflowTaskTurns = WorkflowTaskTurnProjection::read(
-            $history, $task['workflow_task_turns'] ?? null, $task['workflow_task_turn_inputs'] ?? null,
-        );
     }
 
     /** @internal The Worker lets an update handler request scope cancellation. */
