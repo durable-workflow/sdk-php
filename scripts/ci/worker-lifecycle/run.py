@@ -7,6 +7,7 @@ container, and stamps every observation with its own monotonic clock.
 """
 
 import argparse
+from datetime import datetime
 import hashlib
 import http.client
 import http.server
@@ -47,6 +48,11 @@ class Clock:
 
     def now(self):
         return (time.monotonic_ns() - self.origin) // 1_000_000
+
+    def recorded(self, *events):
+        """When the Server recorded these events. It runs on this machine, so it has the same wall clock."""
+        offset = self.now() - time.time_ns() // 1_000_000
+        return [offset + round(datetime.fromisoformat(event["timestamp"]).timestamp() * 1000) for event in events]
 
 
 CLOCK = Clock()
@@ -725,7 +731,6 @@ def terminal_report(harness):
 
 def cancellation_latency(harness):
     cell = Cell(harness, "cancellation_latency", mode="cancel", cooperative=True)
-    proxy = harness.proxy
     run = cell.start()
     started = cell.original.wait("callback_started")
     lock_path = harness.control / "callback.lock"
@@ -745,10 +750,13 @@ def cancellation_latency(harness):
     watcher.start()
     # Let the owner make at least one ordinary observation of its running claim first.
     time.sleep(1.5)
-    accepted = harness.control_process.request(dict(op="cancel", **run))
-    delivery = until(lambda: [e for e in proxy.entries(lambda e: e["actor"] == f"{cell.queue}-workflows"
-                                                       and e.get("status") == 200 and delivered_cancellation(e))],
-                     30, "canonical cancellation delivery")[0]
+    harness.control_process.request(dict(op="cancel", **run))
+    # The Server delivers it where the workflow said that it waits, or the workflow's worker asks for it.
+    # Either way the history has the time. Reading it from there keeps this loop's own delay out of the result.
+    delivery = cell.await_history(lambda e: e["event_type"] == "CooperativeCancellationDelivered",
+                                  30, "canonical cancellation delivery")
+    request = next(e for e in delivery["events"] if e["event_type"] == "CooperativeCancellationRequested")
+    accepted, delivered = CLOCK.recorded(request, delivery["hit"])
     fence = {"task_id": started["task_id"], "attempt_id": started["attempt_id"], "owner": started["owner"]}
     observation = harness.ctl(op="status", **fence)
     watcher.join(30)
@@ -763,13 +771,9 @@ def cancellation_latency(harness):
             "observation": {"cancel_requested": observation.get("cancel_requested"),
                             "can_continue": observation.get("can_continue")},
             "budget_ms": dict(CANCELLATION_BUDGET_MS),
-            "timeline_ms": {"callback_started": cell.ms(started["t"]), "request_accepted": cell.ms(accepted["t"]),
-                            "canonical_delivery": cell.ms(delivery["t_upstream"]),
+            "timeline_ms": {"callback_started": cell.ms(started["t"]), "request_accepted": cell.ms(accepted),
+                            "canonical_delivery": cell.ms(delivered),
                             "callback_stopped": cell.ms(stopped["t"])}}
-
-
-def delivered_cancellation(entry):
-    return entry["path"].endswith("/deliver-cancellation")
 
 
 def held_provisional_claim(harness, cell):
