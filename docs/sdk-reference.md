@@ -1210,8 +1210,7 @@ fenced claims, registers again and keeps polling. It does the same after
 `worker_not_registered`: the Server has no record of the worker, for example
 because it started with an empty database. It logs `worker.reregistered`
 with short fingerprints of the old and new incarnation and increments the
-`durable_workflow_worker_reregistrations` counter. Construct the worker with
-`stopOnStaleRegistration: true` to stop after these two answers instead. If
+`durable_workflow_worker_reregistrations` counter. If
 another process has registered the same worker ID, the worker always stops, with
 an error that names the ID. The Server's answer to the registration sets the worker's heartbeat cadence.
 Managed long polls are bounded by that cadence and heartbeat checks run between
@@ -1538,7 +1537,7 @@ exceptions pass through every interceptor unless one handles them. Activity
 interceptors wrap remote and local activities (`local` tells them apart). With
 `activityProcesses: true`, activities and their interceptors run in the activity's child process, so memory
 changes there do not reach the worker process. When interceptors are
-configured, `enableActivityContinuation` keeps the ordinary activity completion,
+configured, an activity's completion doesn't carry the next workflow commands,
 so every workflow task still runs through `executeWorkflowTask`. When tracing is configured, the built-in worker spans stay
 outermost, so interceptors run inside the active task span.
 
@@ -1560,35 +1559,6 @@ durable_workflow:
     interceptors:
       - App\Durable\AuditInterceptor
 ```
-
-## Completion pipelining (opt-in)
-
-`Worker::create($client, $taskQueue, enableCompletionPipelining: true)` allows
-managed `run()` to overlap a completion response with useful work on one
-already-leased workflow. The option defaults to `false` in both `create()` and
-the constructor. Public `tick()` remains synchronous.
-
-After successful local activity work, the Worker first makes an ordinary
-zero-timeout workflow poll. If it leases a task, the owned default cURL transport
-may suspend the current completion after sending its full request body. The
-Worker runs the leased task, then joins the original response before publishing
-the next task's completion or failure. It retains the original lease owner,
-attempt, grant deadline and poll transit time. A held or uncertain workflow
-slot prevents another completion-carried workflow poll.
-
-Activity-scheduling, cancellation, retained local failures, telemetry and metrics
-keep their synchronous behavior. `activityProcesses: true`, injected HTTP
-clients, streamed requests, progress callbacks and an earlier discovery or
-payload request also keep completion I/O synchronous. The transport arm belongs
-to one Fiber and is consumed by its first request; retries cannot suspend it
-again.
-
-Opting in changes when a completion refusal becomes visible: useful work on the
-next leased task may have run before the refusal arrives. Worker registration
-or authentication refusal prevents that task's publication. An identity-bound
-lost claim is released as usual; other deferred failures remain errors. Shutdown
-settles a known leased task and creates no further prefetch. No throughput
-improvement or default change is claimed.
 
 ## Provisional activity delivery
 

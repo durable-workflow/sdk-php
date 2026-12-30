@@ -90,8 +90,7 @@ final class ContinuationEmptyTailScenario
             throw new RuntimeException("Unexpected empty-tail scenario request {$method} {$uri}");
         });
         $worker = new Worker(new Client('https://replay.invalid', transport: $transport, codec: $codec), 'corpus-queue',
-            workerId: 'corpus-worker', buildId: 'corpus-build', clock: static fn (): float => 0.0,
-            enableActivityContinuation: true);
+            workerId: 'corpus-worker', buildId: 'corpus-build', clock: static fn (): float => 0.0);
         $worker->registerWorkflow('golden.continuation-empty-tail', static fn (WorkflowContext $context): mixed
             => $context->activity('golden.first'));
         // Only a worker that runs activities asks for a continuation tail.

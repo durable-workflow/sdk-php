@@ -280,32 +280,6 @@ final class CooperativeRemoteActivityTest extends TestCase
         foreach ($pids as $pid) { self::assertFalse(posix_kill($pid, 0)); }
     }
 
-    /** The registration is over, but the attempt's status and lease are what decide about the activity. */
-    public function testASupersededWorkerFinishesItsRunningActivity(): void
-    {
-        $transport = new RemoteOwnerTransport();
-        $transport->supersededHeartbeats = true;
-        $entered = $this->directory.'/entered';
-        // An hour passes once the activity runs, so a worker heartbeat is due.
-        $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'owner', activityProcesses: true, stopOnStaleRegistration: true,
-            clock: static fn (): float => microtime(true) + (is_file($entered) ? 3600 : 0));
-        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
-            file_put_contents($entered, 'entered');
-            usleep(2_500_000);
-            return 'finished';
-        });
-        try {
-            $worker->run(0);
-            self::fail('A superseded worker stops.');
-        } catch (\DurableWorkflow\Exception\ServerException $stopped) {
-            self::assertSame('worker_registration_superseded', $stopped->reason);
-        }
-        self::assertCount(1, $transport->completions);
-        self::assertSame([], $transport->failures);
-        self::assertGreaterThan(1, $transport->supersededAnswers);
-    }
-
     /** The worker finishes what it's doing first. A workflow task goes back to the queue when the worker registers again. */
     #[TestWith([true])]
     #[TestWith([false])]

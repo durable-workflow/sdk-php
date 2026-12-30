@@ -64,9 +64,6 @@ use DurableWorkflow\Worker\TimeoutCleanup;
 use DurableWorkflow\Worker\CarriedPoll;
 use DurableWorkflow\Worker\ChangedArguments;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
-use DurableWorkflow\Worker\CompletionPipeline;
-use DurableWorkflow\Worker\WorkflowPrefetch;
-use DurableWorkflow\Worker\WorkflowPollRetry;
 use DurableWorkflow\Worker\CooperativeCancellationObserved;
 use DurableWorkflow\Worker\DeferredWorkflowOperation;
 use DurableWorkflow\Worker\CooperativeActivityExecutor;
@@ -339,8 +336,6 @@ final class Worker
     /** Heartbeat-resume state captured from the poll response of the activity task about to run. */
     private ?ActivityHeartbeatResume $polledActivityHeartbeatResume = null;
     private bool $drainingCarriedLease = false;
-    private ?CompletionPipeline $completionPipeline = null;
-    private bool $pipelineManagedTick = false;
     private bool $workflowExecutedLocalActivity = false;
     /** The type that got the latest attempt ID, for the error about a result that couldn't be sent. */
     private ?string $lastLocalActivity = null;
@@ -386,21 +381,8 @@ final class Worker
          * activity. What the activity changes in memory is gone when it ends.
          */
         private readonly bool $activityProcesses = false,
-        private readonly bool $requireQueryTaskAuthority = false,
         private readonly ?ExecutionTelemetry $telemetry = null,
         ?MetricsRecorder $metrics = null,
-        /** Opt-in. Changes when completion failures become visible; never applies to public tick(). */
-        private readonly bool $enableCompletionPipelining = false,
-        /**
-         * Server #1181. After an activity succeeds, replay its run with the result and send the
-         * next workflow commands with the completion. Only false turns it off.
-         */
-        private readonly ?bool $enableActivityContinuation = null,
-        /**
-         * When the Server answers 409 stale_worker_registration, run() drops the fenced claims and
-         * re-registers as a new incarnation. Set true to keep the pre-3.13 behavior and stop instead.
-         */
-        private readonly bool $stopOnStaleRegistration = false,
         /**
          * Ordered worker interceptors; the first is the outermost wrapper. Class names
          * resolve through $container when one is given.
@@ -453,7 +435,7 @@ final class Worker
         $this->diagnosticListener = $diagnosticListener === null
             ? null
             : \Closure::fromCallable($diagnosticListener);
-        $this->canPrepareLocalActivities = !$enableCompletionPipelining && $client->supportsBoundedPayloads();
+        $this->canPrepareLocalActivities = $client->supportsBoundedPayloads();
         $workerClient = $telemetry === null ? $client : $client->withTelemetry($telemetry);
         $workerClient = $activityProcesses ? $workerClient->withBoundedWorkerRequests() : $workerClient;
         $this->client = $workerClient->withWorkerPayloadObserver($this->observeWorkerPayload(...))
@@ -519,7 +501,6 @@ final class Worker
      * @param list<string>|null $supportedPatchIds Patch IDs this worker can replay. An empty list opts in before any patch is deployed.
      *     A declared patch keeps the legacy branch, with no marker, in a run without staged patch decisions.
      *     If a workflow asks for a staged patch that isn't listed, its task fails and names the ID, and the run waits.
-     * @param bool|null $enableActivityContinuation Send the next workflow commands with an activity's completion. Only false turns it off.
      * @param list<string> $sessionCapabilities What this worker offers worker sessions; see the constructor.
      * @param int|null $maxConcurrentWorkerSessions The most worker sessions held at once; null sends Native's default, 10.
      * @param bool $activityProcesses Runs each activity in its own process; see the constructor.
@@ -535,12 +516,9 @@ final class Worker
         ?callable $diagnosticListener = null,
         int $stickyCacheCapacity = 100,
         int $stickyCacheTtlSeconds = 300,
-        bool $requireQueryTaskAuthority = false,
         ?ExecutionTelemetry $telemetry = null,
         ?MetricsRecorder $metrics = null,
-        bool $enableCompletionPipelining = false,
         iterable $interceptors = [],
-        ?bool $enableActivityContinuation = null,
         ?array $supportedPatchIds = null,
         array $sessionCapabilities = [],
         ?int $maxConcurrentWorkerSessions = null,
@@ -557,12 +535,9 @@ final class Worker
             diagnosticListener: $diagnosticListener,
             stickyCacheCapacity: $stickyCacheCapacity,
             stickyCacheTtlSeconds: $stickyCacheTtlSeconds,
-            requireQueryTaskAuthority: $requireQueryTaskAuthority,
             telemetry: $telemetry,
             metrics: $metrics,
-            enableCompletionPipelining: $enableCompletionPipelining,
             interceptors: $interceptors,
-            enableActivityContinuation: $enableActivityContinuation,
             supportedPatchIds: $supportedPatchIds,
             sessionCapabilities: $sessionCapabilities,
             maxConcurrentWorkerSessions: $maxConcurrentWorkerSessions,
@@ -805,7 +780,6 @@ final class Worker
             return;
         }
         $this->shutdownRequested = true;
-        $this->completionPipeline?->requestStop();
         if ($this->activityLeaseProcess === null) {
             $this->activityLeaseHelper?->stop();
         }
@@ -912,11 +886,7 @@ final class Worker
             $this->otherKindsSkipped = true; // The first tick looks at every kind.
             while (!$this->shutdownRequested || $this->staleRegistrationObserved) {
                 try {
-                    if ($this->completionPipeline !== null) {
-                        $this->completionPipeline->tick($pollTimeoutSeconds);
-                    } else {
-                        $this->tick($pollTimeoutSeconds);
-                    }
+                    $this->tick($pollTimeoutSeconds);
                     $this->heartbeatIfDue();
                     $transientAttempt = 0;
                     $this->clearOutage();
@@ -931,7 +901,6 @@ final class Worker
                         $this->staleRegistrationObserved = true;
                     } elseif ($tokenRefused && $expired === null) {
                         $this->waitForTransientRetry($this->goOnAfterRefusedToken($exception));
-                        $this->replaceRefusedPipeline();
                     } elseif (TransientFailure::is($exception)) {
                         // The Server or network was briefly unavailable (for
                         // example a database warming up or failing over, or a
@@ -967,8 +936,6 @@ final class Worker
             ], 'error');
             throw $exception;
         } finally {
-            $this->completionPipeline?->finish();
-            $this->completionPipeline = null;
             $this->managedRun = false;
             $this->client->observeWorkerAnswers(null);
             $this->stopActivityLease();
@@ -1076,16 +1043,6 @@ final class Worker
             'workflow_types' => array_keys($this->workflows),
             'activity_types' => array_keys($this->activities),
         ]);
-
-        $this->startCompletionPipeline();
-    }
-
-    private function startCompletionPipeline(): void
-    {
-        if ($this->completionPipeliningAvailable()) {
-            $this->completionPipeline = new CompletionPipeline($this->pipelineTick(...), $this->capturePipelineState(...),
-                $this->resetPipelineState(...), $this->resumePipelineFiber(...), $this->client->disarmWorkflowCompletion(...));
-        }
     }
 
     /**
@@ -1108,22 +1065,6 @@ final class Worker
                 $refused['kind'], $refused['status'], $this->refusedTokens->limit())], 'error');
 
         return $delay;
-    }
-
-    /** A pipeline stops for good at a refused token. Tasks that it held are delivered again when their leases end. */
-    private function replaceRefusedPipeline(): void
-    {
-        if ($this->completionPipeline?->authorityLost() !== true) {
-            return;
-        }
-        $this->completionPipeline->finish();
-        $this->completionPipeline = null;
-        $this->carriedWorkflowPoll = null;
-        $this->carriedActivityPoll = null;
-        $this->continuationActivityPoll = null;
-        $this->queryPollDeferredForCarriedWorkflow = false;
-        $this->shutdownRequested = $this->shutdownByRequest;
-        $this->startCompletionPipeline();
     }
 
     /** The one check of what the Server can do. A worker makes it once, when it starts. */
@@ -1153,9 +1094,8 @@ final class Worker
     /**
      * Only run() recovers, only from the Server's own answer about this registration, and never past a requested
      * shutdown. `worker_not_registered` means that the Server doesn't know the worker anymore: it started with an
-     * empty database, or it heard nothing from the worker for a day. No other process holds the ID then, so
-     * stopOnStaleRegistration doesn't apply. `worker_registration_superseded` means that the worker was silent
-     * for so long that the Server gave its workflow task to another worker.
+     * empty database, or it heard nothing from the worker for a day. `worker_registration_superseded` means that the
+     * worker was silent for so long that the Server gave its workflow task to another worker.
      */
     private function recoversFromLostRegistration(Throwable $exception): bool
     {
@@ -1164,7 +1104,7 @@ final class Worker
         }
         for ($error = $exception; $error !== null; $error = $error->getPrevious()) {
             if ($error instanceof ServerException && ($error->reason === 'worker_not_registered'
-                || ($error->status === 409 && !$this->stopOnStaleRegistration
+                || ($error->status === 409
                     && in_array($error->reason, ['stale_worker_registration', 'worker_registration_superseded'], true)))) {
                 $this->staleWithoutCause = $error->reason === 'stale_worker_registration';
 
@@ -1178,7 +1118,7 @@ final class Worker
     /** @param array<string, mixed> $response */
     private function staleRegistrationPoll(array $response): bool
     {
-        return !$this->stopOnStaleRegistration && !$this->shutdownByRequest && $this->registered && self::reportsStaleRegistration($response);
+        return !$this->shutdownByRequest && $this->registered && self::reportsStaleRegistration($response);
     }
 
     /** @param array<string, mixed> $response */
@@ -1198,8 +1138,6 @@ final class Worker
         $this->staleRegistrationObserved = false;
         $previousToken = $this->registrationToken;
         $this->registered = false;
-        $this->completionPipeline?->finish();
-        $this->completionPipeline = null;
         $this->carriedWorkflowPoll = null;
         $this->queryPollDeferredForCarriedWorkflow = false;
         $this->carriedActivityPoll = null;
@@ -1472,9 +1410,6 @@ final class Worker
     /** @return array<string, mixed>|null */
     private function registerWithRetry(): ?array
     {
-        if ($this->requireQueryTaskAuthority && !$this->client->supportsSupervisedQueryRequests()) {
-            throw new WorkflowClaimAborted('Query authority requires bounded Worker transport.');
-        }
         $protection = $this->client->payloadProtection();
         if ($protection !== null && !$protection->canWrite()) {
             throw new PayloadProtectionException('payload_key_unavailable');
@@ -1681,41 +1616,11 @@ final class Worker
      */
     public function tick(int $pollTimeoutSeconds = 1): bool
     {
-        $managed = $this->pipelineManagedTick;
-        $this->pipelineManagedTick = false;
-        try {
-            return $this->tickAllKinds($pollTimeoutSeconds);
-        } finally {
-            $this->pipelineManagedTick = $managed;
-        }
-    }
-
-    private function pipelineTick(int $pollTimeoutSeconds): bool
-    {
-        $stop = $this->shutdownRequested && $this->completionPipeline?->prefetched !== null;
-        $this->pipelineManagedTick = true;
-        $this->drainingCarriedLease = $stop;
-        if ($stop) {
-            $this->shutdownRequested = false;
-        }
-        try {
-            return $this->tickAllKinds($pollTimeoutSeconds);
-        } finally {
-            $this->pipelineManagedTick = false;
-            $this->drainingCarriedLease = false;
-            $this->shutdownRequested = $stop || $this->shutdownRequested;
-        }
-    }
-
-    /**
-     * The Server wakes a held poll only for work that becomes ready while it is held. Work of
-     * another kind that was ready before waits until the poll ends (server#2087). So a tick after
-     * handled work doesn't wait, and only the workflow poll of an idle tick waits: starts, signals
-     * and updates never fall between two polls. An idle run() looks at activities and queries after
-     * every second empty wait, which finds one that became ready between two workflow polls.
-     */
-    private function tickAllKinds(int $pollTimeoutSeconds): bool
-    {
+        // The Server wakes a held poll only for work that becomes ready while it is held. Work of
+        // another kind that was ready before waits until the poll ends (server#2087). So a tick after
+        // handled work doesn't wait, and only the workflow poll of an idle tick waits: starts, signals
+        // and updates never fall between two polls. An idle run() looks at activities and queries after
+        // every second empty wait, which finds one that became ready between two workflow polls.
         $handled = $this->performTick($pollTimeoutSeconds);
         if ($handled) {
             $this->pollSweepRequested = true;
@@ -1748,7 +1653,7 @@ final class Worker
         $this->crossKindPollWakeReceived($workflowPoll);
         $workflowTask = $this->taskFromPoll($workflowPoll);
         $this->otherKindsSkipped = $workflowTask === null && $pollTimeoutSeconds > 0 && $this->managedRun
-            && !$this->otherKindsSkipped && !$this->pollSweepRequested && $this->completionPipeline === null
+            && !$this->otherKindsSkipped && !$this->pollSweepRequested
             && $this->carriedActivityPoll === null && $this->carriedWorkflowPoll === null;
         if ($this->otherKindsSkipped) {
             return false;
@@ -1894,67 +1799,28 @@ final class Worker
         return $this->supportedPatchIds !== null && $this->client->stagedWorkflowPatchesNegotiated($this->workerId, $this->taskQueue);
     }
 
-    private function completionPipeliningAvailable(): bool
-    {
-        return $this->enableCompletionPipelining && !$this->activityProcesses
-            && $this->telemetry === null && !$this->metricsObserver->enabled()
-            && $this->client->supportsCompletionPipelining();
-    }
-
     /** @return array<string, mixed>|null */
     private function pollWorkflowForTick(int $pollTimeoutSeconds): ?array
     {
-        $retry = $this->pipelineManagedTick ? $this->completionPipeline?->recovery : null;
-        try {
-            $carriedWorkflow = $this->carriedWorkflowPoll;
-            $retryResponse = null;
-            $previousAttempts = 0;
-            if ($retry !== null) {
-                $this->waitForPollRetry('workflow', 1, $retry->error);
-                if ($this->shutdownRequested) {
-                    return null;
-                }
-                $previousAttempts = 1;
-                if ($this->isPollCapacityRefusal($retry->error)) {
-                    $retryResponse = $retry->error->details;
-                } else {
-                    $carriedWorkflow = $retry->carried;
-                }
-            }
-            $prefetch = $this->pipelineManagedTick ? $this->completionPipeline?->prefetched : null;
-            if ($retryResponse !== null) {
-                $workflowPoll = $retryResponse;
-            } elseif ($prefetch !== null) {
-                $this->completionPipeline->prefetched = null;
-                $this->workflowPollGrant = $prefetch->grant;
-                $this->workflowPollStartedAt = $prefetch->startedAt;
-                $workflowPoll = $prefetch->response;
-            } else {
-                $workflowPoll = $this->pollWithRetry(
-                    'workflow',
-                    fn (string $requestId, int $timeoutSeconds): array => $this->client->pollWorkflowTaskResponse(
-                        $this->workerId,
-                        $this->taskQueue,
-                        $timeoutSeconds,
-                        $requestId,
-                        self::WORKFLOW_HISTORY_PAGE_SIZE,
-                        $this->workflowPollTaskKinds($carriedWorkflow),
-                    ),
-                    $pollTimeoutSeconds,
-                    $carriedWorkflow,
-                    $previousAttempts,
-                );
-            }
-            if ($this->carriedWorkflowPoll === $carriedWorkflow) {
-                $this->carriedWorkflowPoll = null;
-            }
-            return $workflowPoll;
-        } finally {
-            // Heartbeats must keep this unresolved slot busy throughout backoff and recovery.
-            if ($retry !== null && $this->completionPipeline?->recovery === $retry) {
-                $this->completionPipeline->recovery = null;
-            }
+        $carriedWorkflow = $this->carriedWorkflowPoll;
+        $workflowPoll = $this->pollWithRetry(
+            'workflow',
+            fn (string $requestId, int $timeoutSeconds): array => $this->client->pollWorkflowTaskResponse(
+                $this->workerId,
+                $this->taskQueue,
+                $timeoutSeconds,
+                $requestId,
+                self::WORKFLOW_HISTORY_PAGE_SIZE,
+                $this->workflowPollTaskKinds($carriedWorkflow),
+            ),
+            $pollTimeoutSeconds,
+            $carriedWorkflow,
+        );
+        if ($this->carriedWorkflowPoll === $carriedWorkflow) {
+            $this->carriedWorkflowPoll = null;
         }
+
+        return $workflowPoll;
     }
 
     /** @param array<string, mixed> $response */
@@ -1981,14 +1847,14 @@ final class Worker
     }
 
     /**
-     * Server #1181: continuations are used unless the option is false.
+     * Server #1181: the next workflow commands go along with an activity's completion.
      * Worker interceptors wrap every workflow task, so they keep the ordinary path. A
      * continuation carries a plain result envelope, so payload protection keeps the ordinary path too.
      * A worker without activities never speculates, so it asks for no tail either.
      */
     private function activityContinuationV2Selected(): bool
     {
-        return !$this->negotiatedStagedPatches() && $this->enableActivityContinuation !== false
+        return !$this->negotiatedStagedPatches()
             && $this->activityContinuation !== null
             && $this->interceptors->isEmpty() && $this->client->payloadProtection() === null
             && $this->activities !== [];
@@ -2037,9 +1903,9 @@ final class Worker
      * @param \Closure(string, int): array<string, mixed> $poll
      * @return array<string, mixed>|null
      */
-    private function pollWithRetry(string $taskKind, \Closure $poll, int $requestedTimeoutSeconds, ?CarriedPoll $carried = null, int $previousAttempts = 0): ?array
+    private function pollWithRetry(string $taskKind, \Closure $poll, int $requestedTimeoutSeconds, ?CarriedPoll $carried = null): ?array
     {
-        $attempt = $previousAttempts;
+        $attempt = 0;
         $requestId = $carried === null ? 'php-'.$taskKind.'-poll-'.bin2hex(random_bytes(16))
             : $carried->request['poll_request_id'];
         $answer = $carried?->takeAnswer();
@@ -2681,18 +2547,11 @@ final class Worker
             $this->carriedWorkflowPoll = null;
             $this->carriedActivityPoll = null;
             $this->continuationActivityPoll = null;
-            $this->completionPipeline?->requestStop();
             $this->shutdownRequested = true;
 
             return true;
         }
 
-        $this->completionPipeline?->requestStop();
-        $prefetched = $this->completionPipeline?->prefetched;
-        if ($prefetched !== null) {
-            // A terminal runtime observation overrides the earlier fast-grant shortcut.
-            $this->completionPipeline->prefetched = new WorkflowPrefetch($prefetched->response, null, $prefetched->startedAt);
-        }
         $this->shutdownRequested = true;
         $this->registered = false;
         $this->diagnostic('worker.stopped_by_server', [
@@ -3178,8 +3037,6 @@ final class Worker
             );
             // The final replay's new-code log lines, written once this task is submitted (#227).
             $workflowLogs = $this->replayer->takeWorkflowLogs();
-            $this->completionPipeline?->join();
-            $this->assertPipelineAuthority();
             $commands = $this->client->sealWorkflowCommands($this->withoutScopeReasons($commands));
             $stickyClaim = $this->stickyCacheClaim($task);
             // Server #1181: seed the cache for a v2 continuation of the activity this completion schedules.
@@ -3189,8 +3046,6 @@ final class Worker
                     $this->effectiveBuildId(), ['workflow_type' => $workflowType,
                         'arguments' => $task['arguments'] ?? $task['input'] ?? null]);
             }
-            $this->prepareCompletionPipeline($task, $commands);
-            $this->assertPipelineAuthority();
             $promotedContinuation = false;
             foreach ($commands as $command) {
                 if (($command['type'] ?? null) === 'continue_as_new'
@@ -3231,9 +3086,6 @@ final class Worker
                     } catch (ServerException $error) {
                         $carried?->uncertainCompletion();
                         $workflowCarried?->uncertainCompletion();
-                        if ($this->completionPipeline?->abandoningCurrent() ?? false) {
-                            throw new WorkflowClaimDeferred('The owned completion request was abandoned during pipeline cleanup.');
-                        }
                         if ($promotedContinuation
                             && $error->status === 409 && $error->reason === PromotedBuildUnavailable::REASON
                             && ($error->details['request_admitted'] ?? null) === false
@@ -3393,128 +3245,6 @@ final class Worker
             'worker_id' => $this->workerId, 'task_queue' => $this->taskQueue,
             'poll_request_id' => 'php-activity-poll-'.bin2hex(random_bytes(16)), 'timeout_seconds' => 0,
         ], hrtime(true) / 1e9);
-    }
-
-    private function assertPipelineAuthority(): void
-    {
-        if ($this->completionPipeline?->authorityLost() ?? false) {
-            $this->haltPolling();
-            throw new WorkflowClaimRevoked('pipeline_worker_fenced', 'The completion reply invalidated Worker authority.');
-        }
-    }
-
-    /** @return array<string, mixed> */
-    private function capturePipelineState(): array
-    {
-        return ['cancellation' => $this->claimCancellation, 'delivered' => $this->claimCancellationHistory,
-            'grant' => $this->workflowPollGrant, 'started' => $this->workflowPollStartedAt,
-            'local' => $this->workflowExecutedLocalActivity, 'managed' => $this->pipelineManagedTick,
-            'tracked_history' => $this->trackedWorkflowHistory, 'task' => $this->currentTask,
-            'draining' => $this->drainingCarriedLease];
-    }
-
-    private function resetPipelineState(): void
-    {
-        $this->claimCancellation = null;
-        $this->claimCancellationHistory = null;
-        $this->workflowPollGrant = null;
-        $this->workflowPollStartedAt = null;
-        $this->trackedWorkflowHistory = null;
-        $this->currentTask = [];
-        $this->workflowExecutedLocalActivity = false;
-        $this->pipelineManagedTick = false;
-        $this->drainingCarriedLease = false;
-    }
-
-    /** @param array<string, mixed> $state */
-    private function installPipelineState(array $state): void
-    {
-        $this->claimCancellation = $state['cancellation'];
-        $this->claimCancellationHistory = $state['delivered'];
-        $this->workflowPollGrant = $state['grant'];
-        $this->workflowPollStartedAt = $state['started'];
-        $this->trackedWorkflowHistory = $state['tracked_history'];
-        $this->currentTask = $state['task'];
-        $this->workflowExecutedLocalActivity = $state['local'];
-        $this->pipelineManagedTick = $state['managed'];
-        $this->drainingCarriedLease = $state['draining'];
-    }
-
-    /**
-     * @param \Fiber<mixed, mixed, mixed, mixed> $parent
-     * @param array<string, mixed> $state
-     */
-    private function resumePipelineFiber(\Fiber $parent, array $state): void
-    {
-        $child = $this->capturePipelineState();
-        $this->installPipelineState($state);
-        // A signal can arrive during the call, so its result alone must not be assigned.
-        if ($this->completionPipeline?->stopping() ?? false) {
-            $this->shutdownRequested = true;
-        }
-        try {
-            while ($parent->isSuspended()) {
-                $parent->resume();
-            }
-        } finally {
-            $this->installPipelineState($child);
-        }
-    }
-
-    /**
-     * @param array<string, mixed> $task
-     * @param list<array<string, mixed>> $commands
-     */
-    private function prepareCompletionPipeline(array $task, array $commands): void
-    {
-        $pipeline = $this->completionPipeline;
-        if ($pipeline === null || !$pipeline->canPrefetch() || !$this->pipelineManagedTick
-            || $this->updateValidationTasksEnabled
-            || !$this->workflowExecutedLocalActivity || $this->claimCancellation !== null
-            || $this->shutdownRequested || $this->drainingCarriedLease || $this->carriedWorkflowPoll !== null
-            || ($task['lease_owner'] ?? null) !== $this->workerId
-            || !is_int($task['workflow_task_attempt'] ?? null) || $task['workflow_task_attempt'] < 1
-            || !is_string($task['task_id'] ?? null) || $task['task_id'] === '') {
-            return;
-        }
-        foreach ($commands as $command) {
-            if (in_array($command['type'] ?? null, ['schedule_activity', 'fail_workflow', 'cancel_workflow'], true)
-                || (($command['type'] ?? null) === 'record_local_activity' && (($command['outcome'] ?? null) !== 'completed'
-                    || array_filter($command['attempts'] ?? [], static fn (array $attempt): bool => ($attempt['outcome'] ?? null) !== 'completed') !== []))) {
-                return;
-            }
-        }
-        $startedAt = hrtime(true) / 1e9;
-        $requestId = 'php-workflow-poll-'.bin2hex(random_bytes(16));
-        $pipeline->prefetchPending = true;
-        try {
-            $answer = $this->observePoll('workflow', fn (): array => $this->client->pollWorkflowTaskResponse(
-                $this->workerId, $this->taskQueue, 0, $requestId, self::WORKFLOW_HISTORY_PAGE_SIZE));
-        } catch (Throwable $error) {
-            if ($error instanceof ServerException && $this->pollFailurePolicy('workflow', $requestId, $error)['retry']) {
-                $retain = $this->pollFailurePolicy('workflow', $requestId, $error)['retain'];
-                $carried = $retain ? new CarriedPoll(['worker_id' => $this->workerId, 'task_queue' => $this->taskQueue,
-                    'poll_request_id' => $requestId, 'timeout_seconds' => 0,
-                    'history_page_size' => self::WORKFLOW_HISTORY_PAGE_SIZE, 'task_kinds' => ['workflow']], $startedAt, workflow: true) : null;
-                $pipeline->recovery = new WorkflowPollRetry($error, $carried);
-                $pipeline->prefetchPending = false;
-            } elseif ($error instanceof ServerException && $this->failUnreadableClaim('workflow', $error)) {
-                $pipeline->prefetchPending = false;
-            } else {
-                $pipeline->defer($error);
-            }
-            return;
-        }
-        $pipeline->prefetchPending = false;
-        if ($this->taskFromPoll($answer) === null) {
-            $this->stopForTerminalPoll($answer);
-            return;
-        }
-        $pipeline->prefetched = new WorkflowPrefetch($answer, $this->workflowPollGrant, $startedAt);
-        $owner = \Fiber::getCurrent();
-        if ($owner !== null) {
-            $this->client->armWorkflowCompletion($owner, $task['task_id']);
-        }
     }
 
     /**
@@ -3834,8 +3564,7 @@ final class Worker
         if ($this->workflows === [] || $this->updateValidationTasksEnabled
             || $leaseOwner !== $this->workerId || $this->shutdownRequested || $this->drainingCarriedLease
             || $this->queryPollDeferredForCarriedWorkflow
-            || $this->workflowTasksInFlight !== ($workflowCompletion ? 1 : 0) || $this->carriedWorkflowPoll !== null
-            || ($this->completionPipeline?->hasAhead() ?? false)) {
+            || $this->workflowTasksInFlight !== ($workflowCompletion ? 1 : 0) || $this->carriedWorkflowPoll !== null) {
             return null;
         }
 
@@ -3980,7 +3709,7 @@ final class Worker
             $queryAuthority = null;
             if (!$activity) {
                 $this->queryTaskAuthority = $queryAuthority = $this->queryAuthorityForTask($task);
-                $queryAuthority?->confirm();
+                $queryAuthority->confirm();
             }
             $observedAt = null;
             $queryObservedAt = hrtime(true) / 1e9;
@@ -5569,7 +5298,7 @@ final class Worker
             } elseif (!$authority->matches($task)) {
                 throw new WorkflowClaimRevoked('query_claim_changed', 'Loaded query identity differs from its original claim.');
             }
-            $authority?->confirm();
+            $authority->confirm();
             $traceScope = $this->telemetry?->enterTask('query', $task, $this->client->namespace, $this->taskQueue);
             $workflowType = (string) ($task['workflow_type'] ?? '');
             $queryName = (string) ($task['query_name'] ?? '');
@@ -5600,7 +5329,7 @@ final class Worker
             if ($this->shutdownRequested) {
                 throw new WorkflowClaimRevoked('worker_stopped', 'Worker stopped before query dispatch.');
             }
-            $authority?->confirm();
+            $authority->confirm();
             $handlerRunning = true;
             $result = $this->interceptors->queryTask(
                 new QueryTaskInterceptorContext($this->workerId, $this->taskQueue, $this->client->namespace, $task, $taskId,
@@ -5608,7 +5337,7 @@ final class Worker
                 static fn (QueryTaskInterceptorContext $ctx): mixed => $handler($ctx->queryContext, ...$ctx->arguments),
             );
             $handlerRunning = false;
-            $authority?->confirm();
+            $authority->confirm();
             $preparedPayload = $this->client->payloadProtection() === null
                 ? null : $this->client->encodePayload($result, 'query_result');
             $this->retryStorageAdmission('query_complete', fn (): array =>
@@ -5962,18 +5691,8 @@ final class Worker
     }
 
     /** @param array<string, mixed> $task */
-    private function queryAuthorityForTask(array $task): ?QueryTaskAuthority
+    private function queryAuthorityForTask(array $task): QueryTaskAuthority
     {
-        if ($this->requireQueryTaskAuthority && !$this->queryTaskAuthoritySupported) {
-            throw new WorkflowClaimRevoked('query_authority_unavailable', 'This Worker requires runtime query authority.');
-        }
-        if (!$this->queryTaskAuthoritySupported && !array_key_exists('lease_expires_at', $task)
-            && !array_key_exists('query_deadline_at', $task) && !array_key_exists('query_admitted_at', $task)) {
-            // Older deliveries disclose no original timing. They retain legacy
-            // behavior and cannot provide the strong query-authority guarantee.
-            return null;
-        }
-
         return new QueryTaskAuthority($this->client, $task, $this->workerId, $this->taskQueue,
             $this->queryTaskAuthoritySupported);
     }
@@ -5992,12 +5711,6 @@ final class Worker
         ?int $workflowTaskAttempt = null,
         bool $applicationFailure = false,
     ): void {
-        $this->completionPipeline?->join();
-        if ($this->completionPipeline?->authorityLost() ?? false) {
-            $this->taskObservation?->outcome('aborted');
-            $this->haltPolling();
-            return;
-        }
         if ($taskFailure instanceof FailureReportRefused) {
             throw $taskFailure;
         }
@@ -7618,7 +7331,7 @@ final class Worker
 
         try {
             $acknowledgement = $this->client->heartbeatWorker($this->workerId, [
-                'workflow_available' => $this->carriedWorkflowPoll === null && !($this->completionPipeline?->hasAhead() ?? false) ? 1 : 0,
+                'workflow_available' => $this->carriedWorkflowPoll === null ? 1 : 0,
                 'activity_available' => $this->carriedActivityPoll === null ? 1 : 0,
             ], $budget);
         } catch (ServerException $exception) {
@@ -7714,7 +7427,6 @@ final class Worker
                 $this->shutdownByRequest = true;
                 $announced = $this->shutdownRequested;
                 $this->shutdownRequested = true;
-                $this->completionPipeline?->requestStop();
                 if (!$announced) {
                     // Another logger may be in the middle of a write here, so it hears of the stop only at its end.
                     $context = ['worker_id' => $this->workerId];

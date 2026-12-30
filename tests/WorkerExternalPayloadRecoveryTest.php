@@ -10,6 +10,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Transport\Psr18Transport;
+use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\PollResponse;
@@ -84,7 +85,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                 $polls[] = (string) $request->getBody();
                 $task = self::task($blob);
                 $task['query_task_id'] = 'task-1';
-                $task['query_task_attempt'] = 1;
+                $task += FakeTransport::queryClaim('payload-workers', 'worker-1');
                 return self::json(['task' => $task, 'poll_status' => 'leased']);
             }
             return self::json(['deregistered' => true]);
@@ -389,7 +390,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                     $worker?->requestShutdown();
                 }
 
-                return self::json(['task' => $polls > 1 ? null : ['query_task_id' => 'task-1', 'query_task_attempt' => 1] + self::task($blob)]);
+                return self::json(['task' => $polls > 1 ? null : ['query_task_id' => 'task-1'] + self::task($blob) + FakeTransport::queryClaim('payload-workers', 'worker-1')]);
             }
             if (str_ends_with($path, '/workflow-tasks/task-1/heartbeat')) {
                 return self::json(['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true]);

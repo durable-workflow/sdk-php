@@ -54,7 +54,24 @@ final class FakeTransport implements Transport
         if ($response instanceof Throwable) {
             throw $response;
         }
+        if (str_ends_with($uri, '/query-tasks/poll') && is_array($response['task'] ?? null)) {
+            $response['task'] += self::queryClaim($body['task_queue'] ?? '', $body['worker_id'] ?? '');
+        }
 
         return $response;
+    }
+
+    /**
+     * What the Server sends with each query about who has it and for how long.
+     *
+     * @return array<string, mixed>
+     */
+    public static function queryClaim(string $taskQueue, string $worker): array
+    {
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $time = static fn (string $offset): string => $now->modify($offset)->format('Y-m-d\TH:i:s.u\Z');
+
+        return ['query_task_attempt' => 1, 'task_queue' => $taskQueue, 'lease_owner' => $worker, 'server_time' => $time('now'),
+            'query_admitted_at' => $time('now'), 'query_deadline_at' => $time('+30 seconds'), 'lease_expires_at' => $time('+30 seconds')];
     }
 }

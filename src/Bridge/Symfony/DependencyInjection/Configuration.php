@@ -57,13 +57,6 @@ final class Configuration implements ConfigurationInterface
             ->info('How many seconds a running worker goes on while the Server refuses its token. Zero stops at the first refusal.');
         $worker->children()->enumNode('changed_arguments')->values(['off', 'warn', 'block'])->defaultValue('off')
             ->info('What to do when changed workflow code gives an activity that already ran other arguments.');
-        $worker->children()->scalarNode('activity_continuation')
-            ->defaultNull()
-            ->info('Null uses activity continuation v2 only when the Server negotiates it. False keeps the ordinary activity completion.')
-            ->validate()
-            ->ifTrue(static fn (mixed $value): bool => $value !== null && !is_bool($value))
-            ->thenInvalid('durable_workflow.worker.activity_continuation must be true, false or null.')
-            ->end();
         $worker->children()->arrayNode('session_capabilities')
             ->info('What this worker offers worker sessions, such as gpu:nvidia-l4. A session\'s activities go only to a worker that lists every requirement.')
             ->defaultValue([])

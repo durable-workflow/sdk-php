@@ -460,7 +460,7 @@ final class ClientContractTest extends TestCase
     {
         $workflowTask = ['task_id' => 'workflow-task'];
         $activityTask = ['task_id' => 'activity-task'];
-        $queryTask = ['query_task_id' => 'query-task'];
+        $queryTask = ['query_task_id' => 'query-task'] + FakeTransport::queryClaim('queue', 'worker-1');
         $transport = new FakeTransport([
             ['task' => $workflowTask, 'poll_status' => 'leased'],
             ['task' => $activityTask, 'poll_status' => 'leased'],

@@ -19,7 +19,6 @@ final class ServiceConfiguration
     /**
      * @param list<string> $handlers
      * @param list<string> $interceptors ordered worker interceptor service names
-     * @param bool|null $activityContinuation the Worker's enableActivityContinuation; only false turns it off
      * @param bool $avroJson both role clients' Avro JSON payload opt-in (server#1598); false keeps binary Avro
      * @param list<string> $sessionCapabilities the Worker's sessionCapabilities: what it offers worker sessions
      * @param int|null $maxConcurrentWorkerSessions the Worker's session limit; null sends Native's default, 10
@@ -43,7 +42,6 @@ final class ServiceConfiguration
         public readonly ?float $requestTimeoutSeconds = null,
         public readonly ?float $workerRequestTimeoutSeconds = null,
         public readonly array $interceptors = [],
-        public readonly ?bool $activityContinuation = null,
         public readonly bool $avroJson = false,
         public readonly array $sessionCapabilities = [],
         public readonly ?int $maxConcurrentWorkerSessions = null,
@@ -85,10 +83,6 @@ final class ServiceConfiguration
         }
         if (!is_array($stickyCache)) {
             throw new InvalidArgumentException('Durable Workflow worker.sticky_cache settings must be an array.');
-        }
-        $activityContinuation = $worker['activity_continuation'] ?? null;
-        if ($activityContinuation !== null && !is_bool($activityContinuation)) {
-            throw new InvalidArgumentException('Durable Workflow worker.activity_continuation must be true, false or null.');
         }
 
         $sessionCapabilities = $worker['session_capabilities'] ?? [];
@@ -161,7 +155,6 @@ final class ServiceConfiguration
             self::requestTimeout($values),
             self::requestTimeout($values, 'worker_request_timeout_seconds'),
             self::interceptors($interceptors),
-            $activityContinuation,
             $avroJson,
             $sessionCapabilities,
             $sessionLimit,

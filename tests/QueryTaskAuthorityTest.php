@@ -12,6 +12,7 @@ use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\QueryContext;
+use DurableWorkflow\Worker\WorkflowContext;
 use DurableWorkflow\Worker\QueryTaskAuthority;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowClaimRevoked;
@@ -43,19 +44,17 @@ final class QueryTaskAuthorityTest extends TestCase
         }
     }
 
-    public function testLegacyDeliveryWithoutDisclosedTimingRetainsItsExplicitlyWeakerBehavior(): void
+    public function testADeliveryWithoutItsTimingIsNotAnswered(): void
     {
-        $transport = new FakeTransport([[]]);
+        $transport = new FakeTransport();
         $worker = new Worker(new Client('http://runtime', transport: $transport), 'queue', workerId: 'worker-1');
-        $worker->registerQuery('query.workflow', 'value', static fn (QueryContext $context): int => 7);
+        $worker->registerQuery('query.workflow', 'value', static fn (QueryContext $context): int => self::fail('The handler ran.'));
         $task = self::task();
         foreach (['lease_expires_at', 'query_admitted_at', 'query_deadline_at', 'server_time'] as $key) {
             unset($task[$key]);
         }
         (new \ReflectionMethod($worker, 'executeQueryTask'))->invoke($worker, $task);
-        self::assertCount(1, $transport->requests);
-        self::assertStringEndsWith('/query-1/complete', $transport->requests[0]['uri']);
-        self::assertSame(7, $transport->requests[0]['body']['result']);
+        self::assertSame([], $transport->requests);
     }
 
     public function testNonrenewingObservationRequiresTheSameClaimAndOriginalTimes(): void
@@ -149,7 +148,7 @@ final class QueryTaskAuthorityTest extends TestCase
             static fn (array $request): bool => str_contains($request['uri'], '/status')));
     }
 
-    public function testRequiredAuthorityRefusesUnsupervisedPayloadTransportBeforeItRegisters(): void
+    public function testAWorkerThatCannotConfirmItsQueriesSaysSoAtItsStart(): void
     {
         $transport = new class implements \DurableWorkflow\Transport\Transport,
             \DurableWorkflow\Transport\BoundedTransport, \DurableWorkflow\Transport\BoundedPayloadTransport {
@@ -164,13 +163,19 @@ final class QueryTaskAuthorityTest extends TestCase
             public function fetchPayloadBounded(string $uri, array $headers, int $maxBytes, int $timeoutSeconds): string
             { ++$this->requests; return ''; }
         };
-        $worker = new Worker(new Client('http://runtime', transport: $transport), 'queue', requireQueryTaskAuthority: true);
-        try {
-            $worker->run(0);
-            self::fail('A payload transport without authority supervision registered.');
-        } catch (WorkflowClaimAborted) {
-            self::assertSame(1, $transport->requests, 'Only the start check.');
-        }
+        $worker = null;
+        $modes = [];
+        $worker = new Worker(new Client('http://runtime', transport: $transport), 'queue',
+            diagnosticListener: static function (string $event, array $details) use (&$worker, &$modes): void {
+                if ($event === 'worker.query_authority_unavailable') {
+                    $modes[] = $details['strong_authority'];
+                    $worker->requestShutdown();
+                }
+            });
+        $worker->registerWorkflow('query.workflow', static fn (WorkflowContext $context): int => 1);
+        $worker->registerQuery('query.workflow', 'value', static fn (QueryContext $context): int => 1);
+        $worker->run(0);
+        self::assertSame([false], $modes);
     }
 
     /** @return array<string, mixed> */

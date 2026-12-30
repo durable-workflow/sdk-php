@@ -57,8 +57,8 @@ normally installed published-package acceptance.
 
 # Activity workflow continuation v2
 
-`ActivityContinuationV2Test.php` drives a managed Worker with
-`enableActivityContinuation` against a real native Server
+`ActivityContinuationV2Test.php` drives a managed Worker
+against a real native Server
 (server#1181, sdk-php#500). It covers an accepted chain of continuations with
 no continuation history reads, exact retries after lost responses and gateway
 errors, wire refusals, and declines caused by a signal, update admission, cache
