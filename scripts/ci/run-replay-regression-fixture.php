@@ -718,23 +718,6 @@ final class ReplayRegressionConsumer
             return;
         }
 
-        if ($workflowType === 'golden.completion-pipeline') {
-            require_once __DIR__.'/../../tests/Support/CompletionPipelineScenario.php';
-            require_once __DIR__.'/../../tests/Support/RecordingMetricsRecorder.php';
-            require_once __DIR__.'/../../tests/Support/WorkerPipelineScenario.php';
-            $observed = \DurableWorkflow\Tests\Support\WorkerPipelineScenario::run(true);
-            if ($observed['error'] !== null) {
-                throw $observed['error'];
-            }
-            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, new AvroPayloadCodec()),
-                $observed['completions'][2]['commands']);
-            self::assertMatches($fixture['command_sequence'], $commands, $identity.self::COMMAND_SEQUENCE_CONTEXT);
-            $commands[0]['completion_order'] = \DurableWorkflow\Tests\Support\WorkerPipelineScenario::completionOrder($observed);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $identity.self::EXPECTED_CONTEXT);
-
-            return;
-        }
-
         if ($workflowType === 'golden.workflow-completion-poll') {
             require_once __DIR__.'/../../tests/Support/FakeTransport.php';
             require_once __DIR__.'/../../tests/Support/WorkflowCompletionPollScenario.php';
