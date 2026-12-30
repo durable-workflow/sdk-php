@@ -633,7 +633,7 @@ final class CooperativeCancellationTest extends TestCase
     }
 
     #[DataProvider('booleanProvider')]
-    public function testPreparedGroupStopsBothMembersAndReplaysCleanupWithinOriginalDeadline(bool $killDuringCleanup): void
+    public function testACancelledGroupStopsItsRunningMemberAndReplaysCleanupWithinOriginalDeadline(bool $killDuringCleanup): void
     {
         $this->requirePreparedLocalSource();
         $this->requireServerCapability('prepared_local_activity_groups');
@@ -644,20 +644,16 @@ final class CooperativeCancellationTest extends TestCase
         try {
             $this->awaitMessage($messages, 'registered');
             $handle = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['local-group']);
-            $this->awaitMessages($messages, ['group-entered-0', 'group-entered-1']);
-            $callbackPids = [];
-            foreach ([0, 1] as $index) {
-                $callbackPids = [...$callbackPids, ...json_decode((string) file_get_contents($this->directory.'/group-processes-'.$index), true, flags: JSON_THROW_ON_ERROR)];
-            }
+            // The members run one after the other, so the second one never starts.
+            $this->awaitMessage($messages, 'group-entered-0');
+            $callbackPids = json_decode((string) file_get_contents($this->directory.'/group-processes-0'), true, flags: JSON_THROW_ON_ERROR);
             $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 30);
             $request = $accepted['cancellation_request'];
             $originalDelivery = null;
             $cleanupDeliveryId = null;
             if ($killDuringCleanup) {
-                $this->awaitMessages($messages, ['group-cleanup-entered-0', 'group-cleanup-entered-1']);
-                foreach ([0, 1] as $index) {
-                    $killedPids = [...$killedPids, ...json_decode((string) file_get_contents($this->directory.'/group-cleanup-processes-'.$index), true, flags: JSON_THROW_ON_ERROR)];
-                }
+                $this->awaitMessage($messages, 'group-cleanup-entered-0');
+                $killedPids = json_decode((string) file_get_contents($this->directory.'/group-cleanup-processes-0'), true, flags: JSON_THROW_ON_ERROR);
                 $before = $this->history($client, $handle);
                 $originalDelivery = array_values(array_filter($before, static fn (array $event): bool => $event['event_type'] === 'CooperativeCancellationDelivered'))[0];
                 $cleanupStarted = array_values(array_filter($before, static fn (array $event): bool => $event['event_type'] === 'ActivityStarted' && isset($event['payload']['local_preparation']['cancellation_cleanup'])));
@@ -679,11 +675,12 @@ final class CooperativeCancellationTest extends TestCase
             $delivery = array_values(array_filter($events, static fn (array $event): bool => $event['event_type'] === 'CooperativeCancellationDelivered'));
             if ($originalDelivery !== null) { self::assertSame([$originalDelivery], $delivery, 'Replacement changed the complete group delivery boundary.'); }
             self::assertSame(2, $delivery[0]['payload']['sequence_span']);
-            self::assertCount(2, array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityCancellationAcknowledged'));
+            self::assertCount(1, array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityCancellationAcknowledged'));
+            self::assertFileDoesNotExist($this->directory.'/group-processes-1');
             $started = array_values(array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityStarted'));
-            self::assertCount($killDuringCleanup ? 6 : 4, $started);
+            self::assertCount($killDuringCleanup ? 4 : 3, $started);
             self::assertCount(count($started), array_unique(array_column(array_column($started, 'payload'), 'activity_attempt_id')));
-            foreach (array_slice($started, 2) as $event) {
+            foreach (array_slice($started, 1) as $event) {
                 $cleanup = $event['payload']['local_preparation']['cancellation_cleanup'];
                 self::assertSame($request['request_id'], $cleanup['root_request_id']);
                 self::assertIsString($cleanup['delivery_history_event_id']);
@@ -693,7 +690,7 @@ final class CooperativeCancellationTest extends TestCase
                 self::assertEquals(new \DateTimeImmutable($request['cleanup_deadline_at']), new \DateTimeImmutable($cleanup['cleanup_deadline_at']));
             }
             $recoveries = array_values(array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityRetryScheduled'));
-            self::assertCount($killDuringCleanup ? 2 : 0, $recoveries);
+            self::assertCount($killDuringCleanup ? 1 : 0, $recoveries);
             foreach ($recoveries as $event) { self::assertSame('unknown', $event['payload']['local_recovery']['callback_stop_state']); }
             $repeated = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 300);
             self::assertTrue($repeated['duplicate']);
@@ -1491,7 +1488,7 @@ final class CooperativeCancellationTest extends TestCase
                                         }
                                         $context->cancellationShield(static fn () => $context->localActivity('tests.php-scope-cleanup',
                                             [$error->requestId, $context->cancellationContext()?->toArray()],
-                                            ['retry_policy' => ['max_attempts' => 3]]));
+                                            ['retry_policy' => ['max_attempts' => 3], 'cancellation_policy' => CancellationPolicy::TryCancel]));
                                     }
                                 });
                                 $context->sleep(300);
@@ -1658,20 +1655,6 @@ final class CooperativeCancellationTest extends TestCase
     {
         stream_set_timeout($messages, $timeoutSeconds);
         self::assertSame($expected, trim((string) fgets($messages)), 'Unexpected worker observation.');
-    }
-
-    /** @param resource $messages
-     * @param list<string> $expected
-     */
-    private function awaitMessages($messages, array $expected): void
-    {
-        foreach ($expected as $_) {
-            stream_set_timeout($messages, 15);
-            $message = trim((string) fgets($messages));
-            self::assertContains($message, $expected, 'Unexpected group worker observation.');
-            $expected = array_values(array_diff($expected, [$message]));
-        }
-        self::assertSame([], $expected);
     }
 
     /** @param resource $messages */
