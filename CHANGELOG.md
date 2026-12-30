@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **You can switch `enablePreparedLocalActivities` on or off while runs are open** (durable-workflow/sdk-php#942). A run keeps the kind of its first
+  local activity, and the option decides only for runs that have none yet. Before, a run stood still after the change if a local activity ran in a
+  shield, in the cleanup of a scope, in a group or in a scope.
+
 ## [3.72.0] - 2026-12-30
 
 **Update it together with Server 3.81.0: stop the workers, update the Server, and start the new workers.**
