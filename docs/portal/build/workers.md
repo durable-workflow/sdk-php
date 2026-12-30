@@ -221,7 +221,7 @@ If the cleanup takes longer than its time limit, the Server closes the run. The 
 **`terminate()` is different:** it closes the run at once, without its cleanup.
 
 After `cancel()`, the workflow gets `WorkflowCancelled` wherever it waits, and can clean up. This is the same for a single
-step, for `select()` and for `all()`. Put the cleanup into a shield, because the run is already being cancelled:
+step, for `select()` and for `all()`:
 
 ```php
 try {
@@ -230,7 +230,7 @@ try {
         'too late' => $context->deferTimer('2 days'),
     ])->key;
 } catch (WorkflowCancelled $cancelled) {
-    $context->cancellationShield(fn () => $context->activity('release-order', [$orderId]));
+    $context->activity('release-order', [$orderId]);
     throw $cancelled;
 }
 ```
@@ -238,14 +238,14 @@ try {
 End the workflow with `throw $cancelled`, as here, or let it return. Any other error means that the cleanup failed. The
 run then closes with `cleanup_failed`, and `result()` throws a `WorkflowCancelled` that names the error.
 
-Inside the shield you can use every step, also `all()`, `select()`, a child workflow or a wait for a signal. Only two things are different:
+The cleanup can use every step, also `all()`, `select()`, a child workflow or a wait for a signal. Only two things are different:
 
 - **An update isn't handled any more.** Its caller gets an error when the run closes.
 - **`continueAsNew()` ends the cleanup.** The run closes as cancelled, and no new run starts.
 
 `$cancelled->context` tells the cleanup more: `reason` is what the caller gave, `deadline()` is when the run closes at the latest, and `remaining()` is how many seconds are left.
 
-A step with the cancellation policy `wait_cancellation_completed` has to end first. Until then, the workflow waits.
+A step with the cancellation policy `wait_cancellation_completed` has to end first. Until then, the workflow waits, usually for at most a third of the cleanup time.
 
 If the workflow waits for a child workflow, the child is cancelled too. [To keep it running](/build/workflows-activities/#start-a-child-and-keep-its-identity), give it the policy `abandon`.
 
