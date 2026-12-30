@@ -475,7 +475,7 @@ final class ReplayRegressionFixture
             // sdk-php#942: a worker without enablePreparedLocalActivities goes on with a run whose local activities are prepared.
             $codec = new AvroPayloadCodec();
             $result = (new Replayer($codec))->replay(LocalActivityFormsWorkflow::run(...), $history, $workflow['input'], 'regression-corpus', $workflow['task'],
-                localActivityExecutor: static fn (): never => throw new RuntimeException('Every local activity is recorded.'),
+                localActivityExecutor: static fn (): mixed => throw new RuntimeException('Every local activity is recorded.'),
                 prepareLocalActivities: false, argumentCheck: ArgumentCheck::test([]));
             $commands = array_map(static fn (array $command): array => ['type' => $command['type'],
                 'result' => $codec->decodeEnvelope($command['result'])], $result->commands);
