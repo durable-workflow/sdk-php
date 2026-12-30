@@ -394,6 +394,7 @@ Use a normal activity there.
 
 - **Local activities in the same group run one after the other,** in the order in which you wrote them. While one runs, this worker does nothing else.
   The other steps of the group are recorded before the first one starts, so timers run and other workers can take the normal activities.
+  An update reaches the workflow when the last one has ended.
 - **A cancellation reaches a running local activity at its next `heartbeat()`,** or at once with
   [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process), outside a group or a scope only if it also has a
   `cancellation_policy`. In a shield, the activity runs on.

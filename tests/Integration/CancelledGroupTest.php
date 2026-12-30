@@ -137,8 +137,8 @@ final class CancelledGroupTest extends TestCase
         $shielded = $place === 'in a shield' || ($place === 'in a scope in a shield' && $by === 'a client');
         foreach ([$first, $second] as $i => [$kind]) {
             if (in_array($kind, ['activity', 'local activity'], true) && ($shielded || $when !== 'before it')
-                // Local activities run one after the other, so the second one hasn't started yet.
-                && ($shielded || $when !== 'while both run' || $i === 0 || $kinds !== ['local activity', 'local activity'])) {
+                // Local activities run one after the other, so the second one hasn't started yet. An update waits for both.
+                && ($shielded || $by === 'an update' || $when !== 'while both run' || $i === 0 || $kinds !== ['local activity', 'local activity'])) {
                 $ran[] = 'member '.($i + 1);
             }
         }
