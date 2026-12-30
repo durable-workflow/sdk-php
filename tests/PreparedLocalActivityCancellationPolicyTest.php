@@ -53,28 +53,6 @@ final class PreparedLocalActivityCancellationPolicyTest extends TestCase
         self::assertSame([], $result->commands);
     }
 
-    #[DataProvider('policies')]
-    public function test_legacy_inline_mode_refuses_an_explicit_policy_before_callback_execution(CancellationPolicy $policy): void
-    {
-        $this->expectException(InvalidArgumentException::class);
-        (new Replayer(new AvroPayloadCodec()))->replay(
-            static fn (WorkflowContext $context) => $context->localActivity('effect', [], ['cancellation_policy' => $policy]),
-            [], [], 'prepared', localActivityExecutor: static function (): never { self::fail('An unsupported local policy executed application code.'); },
-        );
-    }
-
-    #[DataProvider('policies')]
-    public function test_prepared_mode_requires_the_discovered_policy_before_admission(CancellationPolicy $policy): void
-    {
-        $this->expectException(WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('prepared_local_activity_cancellation_policy_not_supported');
-        (new Replayer(new AvroPayloadCodec()))->replay(
-            static fn (WorkflowContext $context) => $context->localActivity('effect', [], ['cancellation_policy' => $policy]),
-            [], [], 'prepared', localActivityExecutor: static function (): never { self::fail('Undiscovered policy executed application code.'); },
-            prepareLocalActivities: true,
-        );
-    }
-
     public static function invalidPolicies(): array
     {
         return [[CancellationPolicy::Abandon], ['abandon'], [null], ['invalid'], [true]];
@@ -85,15 +63,15 @@ final class PreparedLocalActivityCancellationPolicyTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         WorkflowCommand::localActivity('effect', [], ['cancellation_policy' => $policy, 'schedule_to_close_timeout' => 30],
-            static function (): never { self::fail('Invalid policy executed application code.'); }, prepared: true);
+            static function (): never { self::fail('Invalid policy executed application code.'); });
     }
 
     #[DataProvider('policies')]
     public function test_enum_and_string_authoring_make_the_same_descriptor(CancellationPolicy $policy): void
     {
         $executor = static function (): never { self::fail('Authoring must not run callbacks.'); };
-        $typed = WorkflowCommand::localActivity('effect', [], ['cancellation_policy' => $policy], $executor, prepared: true);
-        $string = WorkflowCommand::localActivity('effect', [], ['cancellation_policy' => $policy->value], $executor, prepared: true);
+        $typed = WorkflowCommand::localActivity('effect', [], ['cancellation_policy' => $policy], $executor);
+        $string = WorkflowCommand::localActivity('effect', [], ['cancellation_policy' => $policy->value], $executor);
         self::assertSame($typed->attributes, $string->attributes);
         self::assertSame($policy->value, $typed->attributes['cancellation_policy']);
     }
@@ -101,8 +79,7 @@ final class PreparedLocalActivityCancellationPolicyTest extends TestCase
     private function replay(callable $handler, array $history, CancellationPolicy $policy): \DurableWorkflow\Worker\ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($handler, $history, [], 'prepared',
-            localActivityExecutor: static function (): never { self::fail('Prepared admission or replay ran an unadmitted callback.'); },
-            prepareLocalActivities: true, localActivityCancellationPolicies: ['try_cancel', 'wait_cancellation_completed']);
+            localActivityExecutor: static function (): never { self::fail('Prepared admission or replay ran an unadmitted callback.'); });
     }
 
     private function history(CancellationPolicy $policy): array

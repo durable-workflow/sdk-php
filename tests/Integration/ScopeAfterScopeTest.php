@@ -163,7 +163,7 @@ final class ScopeAfterScopeTest extends TestCase
         }
         try {
             $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue,
-                activityProcesses: true, enablePreparedLocalActivities: true);
+                activityProcesses: true);
             $worker->registerWorkflow('after', self::workflow(...));
             $worker->registerWorkflow('sleeper', static fn (WorkflowContext $context): mixed => $context->sleep(600));
             $worker->registerActivity('mark', static fn (ActivityContext $context, string $name): string => $name);

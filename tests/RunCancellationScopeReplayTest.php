@@ -26,8 +26,7 @@ final class RunCancellationScopeReplayTest extends TestCase
         $handler = self::handler($seen);
         $codec = new AvroPayloadCodec();
         $result = (new Replayer($codec))->replay($handler, $history, [], 'php-workers', $fixture['task'],
-            localActivityExecutor: static fn () => throw new \LogicException('Recorded or prepared cleanup cannot execute inline.'),
-            prepareLocalActivities: true);
+            localActivityExecutor: static fn () => throw new \LogicException('Recorded or prepared cleanup cannot execute inline.'));
         $root = array_values(array_filter($fixture['history'], static fn (array $event): bool =>
             $event['event_type'] === 'CooperativeCancellationRequested'))[0]['payload']['cancellation'];
         if (in_array($prefix, ['requested', 'prepared'], true)) {
@@ -62,8 +61,7 @@ final class RunCancellationScopeReplayTest extends TestCase
         $seen = [];
         $replacement = $fixture['task'] + ['lease_owner' => 'replacement', 'workflow_task_attempt' => 19];
         $again = (new Replayer($codec))->replay($handler, $history, [], 'php-workers', $replacement,
-            localActivityExecutor: static fn () => throw new \LogicException('Replay cannot execute inline.'),
-            prepareLocalActivities: true);
+            localActivityExecutor: static fn () => throw new \LogicException('Replay cannot execute inline.'));
         self::assertEquals($expected->commands, $again->commands);
         self::assertEquals($expected->cancellationDelivery, $again->cancellationDelivery);
         self::assertEquals($expected->cancellationScopeDelivery, $again->cancellationScopeDelivery);
@@ -93,7 +91,7 @@ final class RunCancellationScopeReplayTest extends TestCase
             $leaf = $context->cancellationScope(static function () use ($context): mixed {
                 $leaf = $context->deferTimer(10);
                 try { $context->sleep(10); } catch (WorkflowCancelled) {
-                    $context->cancellationShield(static fn () => $context->localActivity('tests.scoped-cleanup'));
+                    $context->cancellationShield(static fn () => $context->localActivity('tests.scoped-cleanup', options: ['cancellation_policy' => 'try_cancel']));
                 }
                 return $leaf;
             });
@@ -105,7 +103,7 @@ final class RunCancellationScopeReplayTest extends TestCase
         $this->expectException(NonDeterministicWorkflow::class);
         try {
             (new Replayer(new AvroPayloadCodec()))->replay($handler, $history, [], 'php-workers', $fixture['task'],
-                localActivityExecutor: static fn () => null, prepareLocalActivities: true);
+                localActivityExecutor: static fn () => null);
         } finally { self::assertFalse($cleaned); }
     }
 
@@ -128,7 +126,7 @@ final class RunCancellationScopeReplayTest extends TestCase
         $this->expectExceptionMessage('Committed root cancellation cannot replace a scoped operation.');
         try {
             (new Replayer(new AvroPayloadCodec()))->replay(self::handler($seen), $history, [], 'php-workers', $fixture['task'],
-                localActivityExecutor: static fn () => null, prepareLocalActivities: true);
+                localActivityExecutor: static fn () => null);
         } finally { self::assertSame([], $seen); }
     }
 
@@ -159,14 +157,14 @@ final class RunCancellationScopeReplayTest extends TestCase
                 try { $context->sleep(10); } catch (WorkflowCancelled $error) {
                     self::assertInstanceOf(ScopedCancellationContext::class, $error->context);
                     $seen[] = $error->context;
-                    $context->cancellationShield(static fn () => $context->localActivity('tests.scoped-cleanup'));
+                    $context->cancellationShield(static fn () => $context->localActivity('tests.scoped-cleanup', options: ['cancellation_policy' => 'try_cancel']));
                 }
             });
             try { $context->sleep(10); } catch (WorkflowCancelled $error) {
                 self::assertInstanceOf(CancellationContext::class, $error->context);
                 self::assertNotInstanceOf(ScopedCancellationContext::class, $error->context);
                 $seen[] = $error->context;
-                $context->cancellationShield(static fn () => $context->localActivity('tests.root-cleanup'));
+                $context->cancellationShield(static fn () => $context->localActivity('tests.root-cleanup', options: ['cancellation_policy' => 'try_cancel']));
             }
             return 'finished';
         };

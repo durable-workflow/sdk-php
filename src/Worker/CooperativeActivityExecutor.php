@@ -170,203 +170,6 @@ final class CooperativeActivityExecutor
         }
     }
 
-    /**
-     * All callbacks are admitted before this method. Only this owning worker
-     * handles Server I/O. Settle each result after its physical process join so
-     * completed work can become durable while other members are still running.
-     * A scoped stop joins only that member. Return its observation after all
-     * surviving members settle, preserving their hosting claim and results.
-     *
-     * @param list<array{
-     *     callback: Closure, heartbeat: Closure, check: Closure,
-     *     started: Closure, stopped: Closure
-     * }> $operations
-     * @param Closure(int, mixed, ?ActivityExecutionFailure): void $settled
-     */
-    public function executeConcurrent(array $operations, Closure $settled): void
-    {
-        if (!self::available() || $operations === [] || count($operations) > 100) {
-            throw new InvalidArgumentException('Concurrent cooperative execution requires Unix CLI and 1 to 100 admitted callbacks.');
-        }
-        /** @var array<int, CooperativeActivityProcess> $processes */
-        $processes = [];
-        $failure = null;
-        $scopedCancellation = null;
-        $stopMember = function (int $index, ScopedActivityCancellationObserved $error) use (
-            &$processes, &$scopedCancellation, $operations,
-        ): void {
-            if (isset($processes[$index])) {
-                $this->joinProcess($processes[$index]);
-                unset($processes[$index]);
-            }
-            // The stop receipt must follow the physical join, including a
-            // callback fenced at its publication boundary or before its fork.
-            $operations[$index]['stopped']();
-            $scopedCancellation ??= $error;
-        };
-        try {
-            foreach ($operations as $index => $operation) {
-                try {
-                    $operation['check'](true);
-                } catch (ScopedActivityCancellationObserved $error) {
-                    $stopMember($index, $error);
-                    continue;
-                }
-                [$owner, $relay] = $this->socketPair();
-                $relayPid = pcntl_fork();
-                if ($relayPid === -1) {
-                    fclose($owner);
-                    fclose($relay);
-                    throw new WorkflowClaimAborted('Could not start a group activity relay.');
-                }
-                if ($relayPid === 0) {
-                    // Another relay must never keep a sibling's owner socket
-                    // alive after the real owning worker receives SIGKILL.
-                    foreach ($processes as $sibling) {
-                        fclose($sibling->socket);
-                    }
-                    fclose($owner);
-                    $this->relay($relay, $operation['callback']);
-                }
-                fclose($relay);
-                stream_set_blocking($owner, false);
-                $processes[$index] = new CooperativeActivityProcess($owner, $relayPid);
-            }
-            while ($processes !== []) {
-                $read = [];
-                foreach ($processes as $index => $process) {
-                    if (hrtime(true) / 1e9 >= $process->nextCheck) {
-                        try {
-                            $operations[$index]['check'](false);
-                        } catch (ScopedActivityCancellationObserved $error) {
-                            $stopMember($index, $error);
-                            continue;
-                        }
-                        $process->nextCheck = hrtime(true) / 1e9 + self::CHECK_INTERVAL_SECONDS;
-                    }
-                    $read[] = $process->socket;
-                }
-                if ($read === []) {
-                    break;
-                }
-                $write = $except = [];
-                $ready = @stream_select($read, $write, $except, 0, 50000);
-                if ($ready === false) {
-                    continue;
-                }
-                foreach ($processes as $index => $process) {
-                    if (in_array($process->socket, $read, true)) {
-                        $chunk = fread($process->socket, 8192);
-                        if ($chunk === false || ($chunk === '' && feof($process->socket))) {
-                            throw new WorkflowClaimAborted('Group activity IPC closed before a fenced result.');
-                        }
-                        $process->buffer .= $chunk;
-                        if (strlen($process->buffer) > $this->receiveFrameBytes() + 4) {
-                            throw new WorkflowClaimAborted('Group activity IPC exceeded its finite frame bound.');
-                        }
-                    }
-                    try {
-                        while (($message = $this->takeFrame($process->buffer)) !== null) {
-                            $operation = $operations[$index];
-                            $kind = $message['kind'];
-                            if ($kind === 'report_refused') {
-                                throw new WorkflowClaimAborted('failure_report_refused: the original callback failure cannot be encoded.',
-                            previous: new FailureReportRefused(FailureReportLimits::REQUEST_BYTES));
-                            }
-                            if ($kind === 'started') {
-                                if ($process->callbackPid !== null || !is_int($message['callback_pid'] ?? null) || $message['callback_pid'] < 1) {
-                                    throw new WorkflowClaimAborted('Group activity IPC returned an invalid callback PID.');
-                                }
-                                $process->callbackPid = $message['callback_pid'];
-                                $operation['started']($process->relayPid, $process->callbackPid);
-                                $operation['check'](true);
-                                $this->writeFrame($process->socket, ['kind' => 'begin']);
-                                continue;
-                            }
-                            if ($process->callbackPid === null) {
-                                throw new WorkflowClaimAborted('Group activity IPC returned data before its start handshake.');
-                            }
-                            $operation['check'](true);
-                            if ($kind === 'heartbeat') {
-                                $details = $this->decode($message);
-                                if (!is_array($details)) {
-                                    throw new WorkflowClaimAborted('Group activity IPC heartbeat details are not an array.');
-                                }
-                                $reply = $operation['heartbeat']($details);
-                                $operation['check'](true);
-                                $this->writeFrame($process->socket, ['kind' => 'heartbeat_reply', 'value' => $this->codec->envelope($reply)]);
-                            } elseif ($kind === 'ready') {
-                                $this->writeFrame($process->socket, ['kind' => 'encode']);
-                            } elseif (in_array($kind, ['result', 'failure'], true)) {
-                                $result = null;
-                                $applicationFailure = null;
-                                if ($kind === 'result') {
-                                    $result = $this->decode($message);
-                                } else {
-                                    $applicationFailure = $this->failure($message);
-                                }
-                                $this->joinProcess($process);
-                                unset($processes[$index]);
-                                $operation['stopped']();
-                                $settled($index, $result, $applicationFailure);
-                                break;
-                            } else {
-                                throw new WorkflowClaimAborted('Group activity IPC returned an unexpected message.');
-                            }
-                        }
-                    } catch (ScopedActivityCancellationObserved $error) {
-                        $stopMember($index, $error);
-                    }
-                }
-            }
-            if ($scopedCancellation !== null) {
-                throw $scopedCancellation;
-            }
-        } catch (Throwable $error) {
-            $failure = $error;
-            throw $error;
-        } finally {
-            // Close every owner socket before waiting on any relay. Each relay
-            // then stops its own callback even when another member lost authority.
-            foreach ($processes as $process) {
-                if (is_resource($process->socket)) {
-                    fclose($process->socket);
-                }
-            }
-            $cleanupError = null;
-            foreach ($processes as $process) {
-                try { $this->joinProcess($process); } catch (Throwable $error) { $cleanupError ??= $error; }
-            }
-            if ($cleanupError !== null) {
-                throw $cleanupError;
-            }
-            foreach ($processes as $index => $process) {
-                if ($failure instanceof CooperativeCancellationObserved) {
-                    // Every joined original attempt needs its own canonical
-                    // cancellation observation before reporting physical stop.
-                    try { $operations[$index]['check'](true); }
-                    catch (CooperativeCancellationObserved) {}
-                    catch (Throwable $error) { $cleanupError ??= $error; }
-                }
-                try { $operations[$index]['stopped'](); } catch (Throwable $error) { $cleanupError ??= $error; }
-            }
-            if ($cleanupError !== null) {
-                throw $cleanupError;
-            }
-        }
-    }
-
-    private function joinProcess(CooperativeActivityProcess $process): void
-    {
-        if (is_resource($process->socket)) {
-            fclose($process->socket);
-        }
-        if (!$this->reap($process->relayPid)
-            || ($process->callbackPid !== null && posix_kill($process->callbackPid, 0))) {
-            throw new WorkflowClaimAborted('Group activity callback stop could not be confirmed.');
-        }
-    }
-
     /** @param array<string, mixed> $message */
     private function failure(array $message): ActivityExecutionFailure
     {
@@ -533,44 +336,7 @@ final class CooperativeActivityExecutor
             $this->writeFrame($socket, ['kind' => 'result', 'value' => $this->codec->envelope($result)]);
         } catch (Throwable $error) {
             try {
-                $classification = $encoding || $error instanceof InvalidLocalActivityReport
-                    || $error instanceof ActivityCancelled || $error instanceof LocalActivityTimedOut
-                    ? null : ActivityFailureClassification::fromThrowable($error);
-                $typed = $classification?->cause;
-                $message = $typed?->getMessage() ?? $error->getMessage();
-                $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $message) !== 1;
-                $details = null;
-                $localFailureDetails = null;
-                if ($this->localFailureDetailsMaxBytes !== null) {
-                    $localFailureDetails = LocalActivityFailureDetails::encode(
-                        $this->codec, $typed?->details, $this->localFailureDetailsMaxBytes,
-                    );
-                } elseif ($typed?->details !== null) {
-                    try {
-                        $details = $this->codec->envelope($typed->details);
-                    } catch (CodecException) {
-                        // The typed failure can still be reported without optional details.
-                    }
-                }
-                $body = (new FailureReportLimiter(new FailureReportLimits()))->activityEnvelope([
-                    'kind' => 'failure',
-                    'failure' => ['message' => $message, 'type' => $typed->failureType ?? $error::class,
-                        'stack_trace' => $error->getTraceAsString(), 'non_retryable' => $classification->nonRetryable ?? false,
-                        ...($details === null ? [] : ['details' => $details]),
-                        // The owning worker bounds the list again under the Server's descriptor.
-                        'causes' => $encoding || $invalid || $error instanceof ActivityCancelled
-                            || $error instanceof LocalActivityTimedOut
-                            ? [] : ActivityFailureCauses::bound(ActivityFailureCauses::chain($typed ?? $error))],
-                    'encoding' => $encoding, 'cancelled' => !$invalid && $error instanceof ActivityCancelled,
-                    'invalid_report' => $invalid,
-                    'timeout_kind' => !$invalid && $error instanceof LocalActivityTimedOut ? $error->timeoutKind : null,
-                    'storage_admission_failure' => $error instanceof ServerException && $error->isStorageAdmissionFailure(),
-                    // The local envelope has a separate negotiated limit. The IPC request budget still includes it.
-                    ...($localFailureDetails === null ? [] : ['local_failure_details' => $localFailureDetails]),
-                ]);
-                $failure = $body['failure'];
-                unset($body['failure']);
-                $this->writeFrame($socket, $failure + $body);
+                $this->writeFrame($socket, $this->failureFrame($error, $encoding));
             } catch (FailureReportRefused) {
                 try {
                     $this->writeFrame($socket, ['kind' => 'report_refused']);
@@ -584,6 +350,56 @@ final class CooperativeActivityExecutor
             fclose($socket);
         }
         $this->stopFork();
+    }
+
+    /** The failure of an activity that ran in this process, in the form of one from a process of its own. */
+    public function failureOf(Throwable $error): ActivityExecutionFailure
+    {
+        return $this->failure($this->failureFrame($error, false));
+    }
+
+    /** @return array<string, mixed> */
+    private function failureFrame(Throwable $error, bool $encoding): array
+    {
+        $classification = $encoding || $error instanceof InvalidLocalActivityReport
+            || $error instanceof ActivityCancelled || $error instanceof LocalActivityTimedOut
+            ? null : ActivityFailureClassification::fromThrowable($error);
+        $typed = $classification?->cause;
+        $message = $typed?->getMessage() ?? $error->getMessage();
+        $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $message) !== 1;
+        $details = null;
+        $localFailureDetails = null;
+        if ($this->localFailureDetailsMaxBytes !== null) {
+            $localFailureDetails = LocalActivityFailureDetails::encode(
+                $this->codec, $typed?->details, $this->localFailureDetailsMaxBytes,
+            );
+        } elseif ($typed?->details !== null) {
+            try {
+                $details = $this->codec->envelope($typed->details);
+            } catch (CodecException) {
+                // The typed failure can still be reported without optional details.
+            }
+        }
+        $body = (new FailureReportLimiter(new FailureReportLimits()))->activityEnvelope([
+            'kind' => 'failure',
+            'failure' => ['message' => $message, 'type' => $typed->failureType ?? $error::class,
+                'stack_trace' => $error->getTraceAsString(), 'non_retryable' => $classification->nonRetryable ?? false,
+                ...($details === null ? [] : ['details' => $details]),
+                // The owning worker bounds the list again under the Server's descriptor.
+                'causes' => $encoding || $invalid || $error instanceof ActivityCancelled
+                    || $error instanceof LocalActivityTimedOut
+                    ? [] : ActivityFailureCauses::bound(ActivityFailureCauses::chain($typed ?? $error))],
+            'encoding' => $encoding, 'cancelled' => !$invalid && $error instanceof ActivityCancelled,
+            'invalid_report' => $invalid,
+            'timeout_kind' => !$invalid && $error instanceof LocalActivityTimedOut ? $error->timeoutKind : null,
+            'storage_admission_failure' => $error instanceof ServerException && $error->isStorageAdmissionFailure(),
+            // The local envelope has a separate negotiated limit. The IPC request budget still includes it.
+            ...($localFailureDetails === null ? [] : ['local_failure_details' => $localFailureDetails]),
+        ]);
+        $failure = $body['failure'];
+        unset($body['failure']);
+
+        return $failure + $body;
     }
 
     private function resetSignals(): void

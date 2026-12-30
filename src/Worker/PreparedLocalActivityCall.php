@@ -105,23 +105,6 @@ final class PreparedLocalActivityCall
         ];
     }
 
-    /**
-     * Whether the run's first local activity was prepared, or null if it has none. A run keeps that form, because in a
-     * shield or a cleanup the two forms take different steps, and the workers' option can change while the run is open.
-     *
-     * @param list<array<string, mixed>> $history
-     */
-    public static function recordedIn(array $history): ?bool
-    {
-        foreach ($history as $event) {
-            if (($event['event_type'] ?? $event['type'] ?? null) === 'ActivityScheduled' && ($event['payload']['local_activity'] ?? false) === true) {
-                return isset($event['payload']['local_preparation']) || isset($event['payload']['local_group_admission']);
-            }
-        }
-
-        return null;
-    }
-
     /** @param list<array<string, mixed>> $history */
     public static function needsRecovery(array $history, int $sequence): bool
     {

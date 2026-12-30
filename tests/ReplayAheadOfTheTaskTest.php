@@ -87,22 +87,19 @@ final class ReplayAheadOfTheTaskTest extends TestCase
         }
     }
 
-    /** @return iterable<string, array{callable(WorkflowContext): mixed, string, bool}> the last value: whether local activities are prepared */
+    /** @return iterable<string, array{callable(WorkflowContext): mixed, string}> */
     public static function stepsInEveryPlace(): iterable
     {
         foreach (self::steps() as $name => $step) {
             foreach (['saga', 'catch', 'finally', 'plain'] as $place) {
-                // Only a worker that prepares local activities can run them in a group.
-                foreach ($name === 'localActivity in all' ? [true] : [false, true] as $prepared) {
-                    yield "{$name}, {$place}".($prepared ? ', prepared' : '') => [$step, $place, $prepared];
-                }
+                yield "{$name}, {$place}" => [$step, $place];
             }
         }
     }
 
     /** @param callable(WorkflowContext): mixed $step */
     #[DataProvider('stepsInEveryPlace')]
-    public function testItSendsTheStartOfWhatTheTaskSends(callable $step, string $place, bool $prepared): void
+    public function testItSendsTheStartOfWhatTheTaskSends(callable $step, string $place): void
     {
         /** @var list<string> $seen what the workflow noticed while its code ran; code that a dropped Fiber unwinds doesn't count */
         $seen = [];
@@ -153,7 +150,7 @@ final class ReplayAheadOfTheTaskTest extends TestCase
 
         $history = self::afterOneActivity();
         [$ahead, $seenAhead] = self::observe($seen, static fn (): array => self::ahead($workflow, $history, []));
-        [$task, $seenByTask] = self::observe($seen, static fn (): array => self::task($workflow, $history, [], $prepared));
+        [$task, $seenByTask] = self::observe($seen, static fn (): array => self::task($workflow, $history, []));
 
         self::assertSame([], preg_grep('/: /', $seenByTask), 'The task itself has to get through this step.');
         self::assertSame(array_slice($task, 0, count($ahead)), $ahead);
@@ -256,12 +253,11 @@ final class ReplayAheadOfTheTaskTest extends TestCase
      * @param list<mixed> $input
      * @return list<array<string, mixed>>
      */
-    private static function task(callable $workflow, array $history, array $input, bool $prepared = false): array
+    private static function task(callable $workflow, array $history, array $input): array
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, $input, 'queue',
             ['workflow_type' => 'workflow', 'workflow_id' => 'workflow', 'run_id' => 'run', 'cancel_requested' => false],
-            static fn (string $type): array => ['outcome' => 'completed', 'result' => "local {$type}", 'attempts' => []],
-            prepareLocalActivities: $prepared, prepareLocalActivityGroups: $prepared)->commands;
+            static fn (string $type): array => ['outcome' => 'completed', 'result' => "local {$type}", 'attempts' => []])->commands;
     }
 
     /** @return list<array<string, mixed>> */

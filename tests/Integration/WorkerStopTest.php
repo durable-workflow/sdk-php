@@ -39,21 +39,22 @@ final class WorkerStopTest extends TestCase
             $how = $heartbeats ? 'with heartbeats' : 'without heartbeats';
             yield "in the worker's process, {$how}" => [false, false, $heartbeats];
             yield "in its own process, {$how}" => [true, false, $heartbeats];
-            yield "prepared, {$how}" => [true, true, $heartbeats];
+            yield "recorded before its start, in the worker's process, {$how}" => [false, true, $heartbeats];
+            yield "recorded before its start, in its own process, {$how}" => [true, true, $heartbeats];
         }
     }
 
     #[DataProvider('workers')]
-    public function testAStoppingWorkerFinishesTheLocalActivitiesOfItsTask(bool $processes, bool $prepared, bool $heartbeats): void
+    public function testAStoppingWorkerFinishesTheLocalActivitiesOfItsTask(bool $processes, bool $recorded, bool $heartbeats): void
     {
         [$client, $id] = $this->begin();
-        $worker = $this->startWorker($id, $processes, $prepared);
-        $run = $client->startWorkflow('stopped', $id, $id, [1.5, $heartbeats, $prepared]);
+        $worker = $this->startWorker($id, $processes);
+        $run = $client->startWorkflow('stopped', $id, $id, [1.5, $heartbeats, $recorded]);
         $this->until(fn (): bool => str_contains($this->log(), 'first began'));
         posix_kill($worker, SIGTERM);
         $this->until(fn (): bool => $this->ended($worker));
-        if ($prepared) {
-            $this->startWorker($id, $processes, $prepared);
+        if ($recorded) {
+            $this->startWorker($id, $processes);
         }
 
         self::assertSame('first, second', $run->result(20), $this->log());
@@ -71,11 +72,11 @@ final class WorkerStopTest extends TestCase
     }
 
     #[DataProvider('workersThatCanEndIt')]
-    public function testAnotherWorkerGoesOnWhenTheTimeToStopIsOver(bool $processes, bool $prepared, bool $heartbeats): void
+    public function testAnotherWorkerGoesOnWhenTheTimeToStopIsOver(bool $processes, bool $recorded, bool $heartbeats): void
     {
         [$client, $id] = $this->begin();
-        $worker = $this->startWorker($id, $processes, $prepared, 1.0);
-        $run = $client->startWorkflow('stopped', $id, $id, [6.0, $heartbeats, $prepared]);
+        $worker = $this->startWorker($id, $processes, 1.0);
+        $run = $client->startWorkflow('stopped', $id, $id, [6.0, $heartbeats, $recorded]);
         $this->until(fn (): bool => str_contains($this->log(), 'first began'));
         $stopped = microtime(true);
         posix_kill($worker, SIGTERM);
@@ -83,19 +84,20 @@ final class WorkerStopTest extends TestCase
         self::assertLessThan(5.0, microtime(true) - $stopped, $this->log());
         self::assertNotContains('first ended', $this->steps());
 
-        $this->startWorker($id, $processes, $prepared);
+        $this->startWorker($id, $processes);
         self::assertSame('first, second', $run->result(100), $this->log());
     }
 
     /** Docker kills a container 10 seconds after SIGTERM, Kubernetes 30 seconds after. */
     #[TestWith([false, false], "in the worker's process")]
     #[TestWith([true, false], 'in its own process')]
-    #[TestWith([true, true], 'prepared')]
-    public function testAnotherWorkerGoesOnAfterAKill(bool $processes, bool $prepared): void
+    #[TestWith([false, true], "recorded before its start, in the worker's process")]
+    #[TestWith([true, true], 'recorded before its start, in its own process')]
+    public function testAnotherWorkerGoesOnAfterAKill(bool $processes, bool $recorded): void
     {
         [$client, $id] = $this->begin();
-        $worker = $this->startWorker($id, $processes, $prepared);
-        $run = $client->startWorkflow('stopped', $id, $id, [4.0, false, $prepared]);
+        $worker = $this->startWorker($id, $processes);
+        $run = $client->startWorkflow('stopped', $id, $id, [4.0, false, $recorded]);
         $this->until(fn (): bool => str_contains($this->log(), 'first began'));
         posix_kill($worker, SIGTERM);
         usleep(1_000_000);
@@ -103,7 +105,7 @@ final class WorkerStopTest extends TestCase
         $this->until(fn (): bool => $this->ended($worker));
         self::assertNotContains('first ended', $this->steps());
 
-        $this->startWorker($id, $processes, $prepared);
+        $this->startWorker($id, $processes);
         self::assertSame('first, second', $run->result(100), $this->log());
         self::assertSame(['first began', 'first began', 'first ended', 'second began', 'second ended'], $this->steps());
     }
@@ -147,7 +149,7 @@ final class WorkerStopTest extends TestCase
             'stopped-'.bin2hex(random_bytes(6))];
     }
 
-    private function startWorker(string $queue, bool $processes = false, bool $prepared = false, ?float $timeout = null): int
+    private function startWorker(string $queue, bool $processes = false, ?float $timeout = null): int
     {
         $known = substr_count($this->log(), 'worker.registered');
         $worker = pcntl_fork();
@@ -171,7 +173,7 @@ final class WorkerStopTest extends TestCase
         };
         try {
             $worker = new Worker(new Client((string) getenv('DURABLE_WORKFLOW_RUNTIME_URL'), workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'),
-                $queue, logger: $logger, activityProcesses: $processes, enablePreparedLocalActivities: $prepared, shutdownTimeoutSeconds: $timeout);
+                $queue, logger: $logger, activityProcesses: $processes, shutdownTimeoutSeconds: $timeout);
             $worker->registerActivity('step', static function (ActivityContext $context, string $name, float $seconds, bool $heartbeats) use ($file): string {
                 file_put_contents($file, "step {$name} began\n", FILE_APPEND);
                 $end = microtime(true) + $seconds;
@@ -185,9 +187,9 @@ final class WorkerStopTest extends TestCase
 
                 return $name;
             });
-            // Without a retry policy, a local activity has one attempt. Only of a prepared one the Server knows that it was cut off, and counts it.
-            $worker->registerWorkflow('stopped', static fn (WorkflowContext $context, float $seconds, bool $heartbeats, bool $prepared): string =>
-                $context->localActivity('step', ['first', $seconds, $heartbeats], $prepared ? ['retry_policy' => ['max_attempts' => 2]] : [])
+            // Without a retry policy, a local activity has one attempt. With a cancellation policy, the Server records its start, and counts an attempt that was cut off.
+            $worker->registerWorkflow('stopped', static fn (WorkflowContext $context, float $seconds, bool $heartbeats, bool $recorded): string =>
+                $context->localActivity('step', ['first', $seconds, $heartbeats], $recorded ? ['retry_policy' => ['max_attempts' => 2], 'cancellation_policy' => 'try_cancel'] : [])
                     .', '.$context->localActivity('step', ['second', 0.1, $heartbeats]));
             $process = posix_getpid();
             $stopInTheMiddle = static function (string $handler) use ($file, $process): void {

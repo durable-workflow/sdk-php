@@ -386,25 +386,23 @@ again, the next step outside the scope throws `WorkflowCancelled` for the run.
 - **Scopes can contain scopes.** Cancelling the outer one, or the whole run, cancels the inner ones too. With `shieldParent: true`, a scope is left out.
 - **An activity or a child workflow with the policy `abandon`** runs on. The activity needs a `schedule_to_close_timeout`.
 
-**A local activity can run in the cleanup of a cancelled scope,** in `$context->cancellationShield()`. If the worker dies before the result is
-recorded, the next worker runs it again. So give a refund or a payment an idempotency key.
+### Run a local activity in a group or a scope
 
-Anywhere else in a scope, the run stops at a local activity with `cancellation_scope_local_activity_not_supported`. That includes the cleanup of a
-scope inside another scope that isn't cancelled. Use a normal activity there, or run it outside the scope, or turn on the option below.
+`$context->localActivity()` runs an activity in the worker that has the workflow task. You can call it wherever you can call `activity()`, except in
+`select()`: a race with a local activity ends the workflow task with `local_activity_race_not_supported`, and the run waits for the corrected code.
+Use a normal activity there.
 
-**With `enablePreparedLocalActivities: true`,** the Server records each local activity before it starts. The option needs
-[`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process). Then:
-
-- After a crash, the activity's retry policy decides whether it runs again.
-- Local activities can run in every scope, and in a group with `all()`. In a scope that isn't cancelled, a group needs a shield around it.
-  A group can't hold a local activity together with a condition: wait for the condition by itself, then start the group.
-- Cancelling the run also stops a local activity that is running, unless it's in a shield.
-
-You can switch the option on or off at any time. A run keeps the kind of its first local activity, and the option decides only for runs that have none yet.
-
-In a shield, the SDK opens a scope with `shieldParent: true` for each local activity or group, because the Server knows a shield only from such a scope.
-
-The price is two more requests for each local activity, one before it and one after it. In a shield, it's one more request and one more history event.
+- **Local activities in the same group run one after the other,** in the order in which you wrote them. While one runs, this worker does nothing else.
+  The other steps of the group are recorded before the first one starts, so timers run and other workers can take the normal activities.
+  An update reaches the workflow when the last one has ended.
+- **A cancellation reaches a running local activity at its next `heartbeat()`,** or at once with
+  [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process), outside a group or a scope only if it also has a
+  `cancellation_policy`. In a shield, the activity runs on.
+- **After a crash,** a local activity in a group, in a scope or with a `cancellation_policy` follows its retry policy, and those that have ended don't
+  run again. The Server records each of them before it starts and when it ends, which takes two more requests. Any other local activity is recorded
+  at the latest when the workflow task ends. If the worker dies before that, the activity runs again, whatever its retry policy says. So give a refund or a payment
+  an idempotency key.
+- **`failurePolicy` isn't possible** in a group with a local activity. If you need it, use a normal activity instead.
 
 ### Cancel a scope from an update
 

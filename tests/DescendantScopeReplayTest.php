@@ -58,7 +58,7 @@ final class DescendantScopeReplayTest extends TestCase
         $fixture = self::fixture($layout);
         $observed = [];
         $workflow = self::workflow($fixture, $observed, cleanup: $target);
-        $first = $this->replay($workflow, $fixture, prepare: true);
+        $first = $this->replay($workflow, $fixture);
         self::assertSame([], $first->commands);
         self::assertNotNull($first->preparedLocalActivity);
         $snapshot = $first->preparedLocalActivity->cleanupSnapshot();
@@ -71,7 +71,7 @@ final class DescendantScopeReplayTest extends TestCase
         self::assertSame('2026-10-04T00:00:30.123456Z', $snapshot['cleanup_deadline_at']);
         self::assertSame('2026-10-04T00:00:26.123456Z', $snapshot['authority_deadline_at']);
         $fixture['task'] += ['workflow_task_attempt' => 23, 'lease_owner' => 'replacement'];
-        self::assertSame($snapshot, $this->replay($workflow, $fixture, prepare: true)->preparedLocalActivity->cleanupSnapshot());
+        self::assertSame($snapshot, $this->replay($workflow, $fixture)->preparedLocalActivity->cleanupSnapshot());
     }
 
     public static function cleanupScopes(): iterable
@@ -223,11 +223,10 @@ final class DescendantScopeReplayTest extends TestCase
         finally { self::assertFalse($entered); }
     }
 
-    private function replay(callable $workflow, array $fixture, bool $prepare = false): \DurableWorkflow\Worker\ReplayResult
+    private function replay(callable $workflow, array $fixture): \DurableWorkflow\Worker\ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            localActivityExecutor: static function (): never { self::fail('An unadmitted callback cannot execute.'); },
-            prepareLocalActivities: $prepare);
+            localActivityExecutor: static function (): never { self::fail('An unadmitted callback cannot execute.'); });
     }
 
     private static function workflow(array $fixture, array &$observed, string $change = '', string $cleanup = ''): callable

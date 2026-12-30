@@ -222,7 +222,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
     {
         $fixture = self::fixture();
         $membership = $scope === 'delivered' ? $fixture['scope_id'] : ($scope === 'ancestor' ? $fixture['outer_scope_id'] : 'root');
-        $command = WorkflowCommand::localActivity('tests.scoped-cleanup', [], [], static fn () => [], prepared: true)
+        $command = WorkflowCommand::localActivity('tests.scoped-cleanup', [], [], static fn () => [])
             ->withAttributes(['cancellation_scope_id' => $membership]);
         $this->expectException(LogicException::class);
         PreparedLocalActivityCall::fromCommittedScopeDelivery($command, $sequence, false,
@@ -314,8 +314,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
             return $result;
         };
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers', $fixture['task'],
-            localActivityExecutor: static function (): never { throw new LogicException('Replay must never execute a cleanup callback inline.'); },
-            prepareLocalActivities: true);
+            localActivityExecutor: static function (): never { throw new LogicException('Replay must never execute a cleanup callback inline.'); });
     }
 
     private static function history(array $fixture, string $stage): array

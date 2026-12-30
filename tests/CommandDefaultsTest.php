@@ -110,11 +110,11 @@ final class CommandDefaultsTest extends TestCase
     public function testAPreparedLocalActivityMayTakeAnHour(): void
     {
         $codec = new AvroPayloadCodec();
-        $prepared = self::replay(static fn (WorkflowContext $context) => $context->localActivity('work'), prepare: true)->preparedLocalActivity;
+        $prepared = self::replay(static fn (WorkflowContext $context) => $context->localActivity('work', options: ['cancellation_policy' => 'try_cancel']))->preparedLocalActivity;
 
         self::assertNotNull($prepared);
         self::assertEquals(['type' => 'record_local_activity', 'activity_type' => 'work', 'execution_mode' => 'local',
-            'arguments' => $codec->envelope([]), 'payload_codec' => 'avro', 'start_to_close_timeout' => 3600], $prepared->descriptor($codec));
+            'arguments' => $codec->envelope([]), 'payload_codec' => 'avro', 'cancellation_policy' => 'try_cancel', 'start_to_close_timeout' => 3600], $prepared->descriptor($codec));
     }
 
     public function testACancellationScopeIsNotShielded(): void
@@ -139,10 +139,9 @@ final class CommandDefaultsTest extends TestCase
     }
 
     /** @param list<array<string, mixed>> $history */
-    private static function replay(Closure $workflow, array $history = [], bool $prepare = false): ReplayResult
+    private static function replay(Closure $workflow, array $history = []): ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'orders', ['run_id' => 'run-one'],
-            localActivityExecutor: static fn (): array => ['outcome' => 'completed', 'result' => null],
-            prepareLocalActivities: $prepare);
+            localActivityExecutor: static fn (): array => ['outcome' => 'completed', 'result' => null]);
     }
 }

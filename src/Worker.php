@@ -386,8 +386,6 @@ final class Worker
          * activity. What the activity changes in memory is gone when it ends.
          */
         private readonly bool $activityProcesses = false,
-        /** The Server records each local activity before it starts: https://php.durable-workflow.com/build/workflows-activities/#cancel-part-of-a-workflow-with-a-scope */
-        private readonly bool $enablePreparedLocalActivities = false,
         private readonly bool $requireQueryTaskAuthority = false,
         private readonly ?ExecutionTelemetry $telemetry = null,
         ?MetricsRecorder $metrics = null,
@@ -448,9 +446,6 @@ final class Worker
         if ($maxConcurrentWorkerSessions !== null && $maxConcurrentWorkerSessions < 1) {
             throw new \InvalidArgumentException('The worker session limit must be at least 1.');
         }
-        if ($enablePreparedLocalActivities && !$activityProcesses) {
-            throw new \InvalidArgumentException('enablePreparedLocalActivities needs activityProcesses: true.');
-        }
         if ($activityProcesses && !CooperativeActivityExecutor::available()) {
             throw new \InvalidArgumentException('activityProcesses needs PHP on the command line of a Unix system, with the pcntl and posix extensions.');
         }
@@ -458,7 +453,7 @@ final class Worker
         $this->diagnosticListener = $diagnosticListener === null
             ? null
             : \Closure::fromCallable($diagnosticListener);
-        $this->canPrepareLocalActivities = !$enableCompletionPipelining && CooperativeActivityExecutor::available() && $client->supportsBoundedPayloads();
+        $this->canPrepareLocalActivities = !$enableCompletionPipelining && $client->supportsBoundedPayloads();
         $workerClient = $telemetry === null ? $client : $client->withTelemetry($telemetry);
         $workerClient = $activityProcesses ? $workerClient->withBoundedWorkerRequests() : $workerClient;
         $this->client = $workerClient->withWorkerPayloadObserver($this->observeWorkerPayload(...))
@@ -1524,7 +1519,6 @@ final class Worker
                         'cooperative_cancellation', 'nexus_cooperative_cancellation',
                         // The Server accepts a start with timeout cleanup as soon as one worker names it.
                         ...($this->workflows !== [] ? [TimeoutCleanup::CAPABILITY] : []),
-                        // Also without the option: a run whose local activities are prepared keeps that form (sdk-php#942).
                         ...($this->canPrepareLocalActivities ? ['prepared_local_activities', 'prepared_local_activity_groups',
                             'prepared_local_activity_cancellation_policies'] : []),
                         ...($this->updateValidationTasksEnabled ? [self::UPDATE_VALIDATION_TASKS_CAPABILITY] : []),
@@ -4320,8 +4314,7 @@ final class Worker
                         $this->localActivityShielded = $shielded;
 
                         return $this->executeLocalActivity($task, $activityType, $arguments, $options);
-                    }, $this->enablePreparedLocalActivities, $this->enablePreparedLocalActivities,
-                    $this->enablePreparedLocalActivities ? ['try_cancel', 'wait_cancellation_completed'] : [],
+                    },
                     stagedPatchIds: $this->supportedPatchIds,
                     now: new \DateTimeImmutable(),
                     argumentCheck: $this->argumentCheck($task), recordConditionEnds: true);
@@ -4344,8 +4337,8 @@ final class Worker
                 throw $replay->terminalFailure;
             }
             if ($replay->recordFirst) {
-                $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
-                    $task, self::prefix($replay), $replay->nextSequence ?? 1, scopePrefix: true));
+                $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPrefix(
+                    $task, self::prefix($replay), $replay->nextSequence ?? 1));
                 if ($history instanceof ReplayResult) {
                     return $history;
                 }
@@ -4372,8 +4365,8 @@ final class Worker
                         if ($claim['checkpointed']) {
                             throw new WorkflowClaimAborted('Scope prefix did not advance past its original canonical checkpoint.');
                         }
-                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix($task, self::prefix($replay), $replay->nextSequence ?? $intent->boundary->sequence,
-                            scopePrefix: true, budget: $claim['budget']));
+                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPrefix($task, self::prefix($replay), $replay->nextSequence ?? $intent->boundary->sequence,
+                            $claim['budget']));
                         if ($history instanceof ReplayResult) {
                             return $history;
                         }
@@ -4415,8 +4408,8 @@ final class Worker
                 }
                 try {
                     if (self::prefix($replay) !== []) {
-                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
-                            $task, self::prefix($replay), $opening->sequence, scopePrefix: true));
+                        $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPrefix(
+                            $task, self::prefix($replay), $opening->sequence));
                         if ($history instanceof ReplayResult) {
                             return $history;
                         }
@@ -4437,24 +4430,15 @@ final class Worker
                 }
                 continue;
             }
-            if ($replay->preparedLocalActivityGroup !== null) {
-                try {
-                    $history = $this->completionInsteadOf($task, $history, $replay,
-                        fn (): array => $this->executePreparedLocalActivityGroup($task, $history, $replay));
-                    if ($history instanceof ReplayResult) {
-                        return $history;
-                    }
-                } catch (CooperativeCancellationObserved $error) {
-                    $refusedLocal = self::refusedOnce($refusedLocal, $replay->preparedLocalActivityGroup->calls, $error);
-                    $history = $this->refreshCancellationHistory($task);
+            $localCalls = $replay->preparedLocalActivityGroup->calls ?? ($replay->preparedLocalActivity === null ? [] : [$replay->preparedLocalActivity]);
+            if ($localCalls !== []) {
+                if (!$this->canPrepareLocalActivities) {
+                    throw new WorkflowClaimAborted("prepared_local_activities_unavailable: a local activity in a group, in a cancellation scope or with a cancellation_policy "
+                        ."needs a client whose transport keeps time limits. This client's own transport doesn't implement BoundedTransport.");
                 }
-                $cancellationPasses = 0;
-                continue;
-            }
-            if ($replay->preparedLocalActivity !== null) {
                 try {
-                    $history = $this->completionInsteadOf($task, $history, $replay,
-                        fn (): array => $this->executePreparedLocalActivity($task, $history, $replay));
+                    $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $replay->preparedLocalActivityGroup !== null
+                        ? $this->executePreparedLocalActivityGroup($task, $history, $replay) : $this->executePreparedLocalActivity($task, $history, $replay));
                     if ($history instanceof ReplayResult) {
                         return $history;
                     }
@@ -4468,7 +4452,7 @@ final class Worker
                     $history = $this->refreshWorkflowClaimHistory($task, $error->historyRefreshPageToken);
                     $this->adoptRunCancellation($task, $history, $error->historyRefreshPageToken);
                 } catch (CooperativeCancellationObserved $error) {
-                    $refusedLocal = self::refusedOnce($refusedLocal, [$replay->preparedLocalActivity], $error);
+                    $refusedLocal = self::refusedOnce($refusedLocal, $localCalls, $error);
                     $history = $this->refreshCancellationHistory($task);
                 }
                 $cancellationPasses = 0;
@@ -4585,11 +4569,9 @@ final class Worker
         $runId = (string) $task['run_id'];
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
-        $members = [];
-        $executionStarted = false;
         try {
             if (self::prefix($replay) !== []) {
-                return $this->checkpointPreparedLocalPrefix($task, self::prefix($replay), $group->baseSequence);
+                return $this->checkpointPrefix($task, self::prefix($replay), $group->baseSequence);
             }
             if (!$group->committed) {
                 $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $group->baseSequence, $group->commands);
@@ -4621,27 +4603,13 @@ final class Worker
                 // preparing even the first application callback.
                 return $this->refreshPreparedLocalHistory($task, $receipt);
             }
-            foreach ($group->calls as $call) {
-                if ($call->recover) {
-                    return $this->executePreparedLocalActivity($task, $history, new ReplayResult([], preparedLocalActivity: $call));
-                }
-            }
-            foreach ($group->calls as $call) {
-                $members[] = $this->prepareLocalCallback($task, $call);
-            }
-            $executionStarted = true;
-            $receipts = PreparedLocalActivityRunner::executeGroup($members);
-
-            return $this->refreshPreparedLocalHistory($task, end($receipts));
+            // One after the other, also with a process for each: the failure of one ends the claim if it has a retry, and that
+            // would stop the others and lose their results.
+            return $this->executePreparedLocalActivity($task, $history, new ReplayResult([], preparedLocalActivity: $group->calls[0]));
         } catch (\DurableWorkflow\Exception\ServerException $error) {
             if ($error->reason === 'cancellation_requested') {
                 if (!$this->renewWorkflowTaskLease($taskId, $owner, $epoch) || $this->claimCancellation === null) {
                     throw new WorkflowClaimRevoked('local_admission_cancelled', 'Group admission was cancelled without a current workflow observation.');
-                }
-                if (!$executionStarted) {
-                    foreach ($members as $member) {
-                        $member['runner']->acknowledgeUnstartedCancellation();
-                    }
                 }
                 throw new CooperativeCancellationObserved('Cancellation was accepted before the whole group could start.');
             }
@@ -4659,17 +4627,16 @@ final class Worker
      * @param list<array<string, mixed>> $commands
      * @return list<array<string, mixed>>
      */
-    private function checkpointPreparedLocalPrefix(
+    private function checkpointPrefix(
         array $task,
         array $commands,
         int $nextSequence,
-        bool $scopePrefix = false,
         ?RequestBudget $budget = null,
     ): array {
         foreach ($commands as $command) {
             if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
-                'open_condition_wait', 'resolve_condition_wait', ...($scopePrefix ? ['record_local_activity'] : [])], true)) {
-                throw new WorkflowClaimAborted('Prepared local prefix contains an unsupported retained-claim command.');
+                'open_condition_wait', 'resolve_condition_wait', 'record_local_activity'], true)) {
+                throw new WorkflowClaimAborted("A step before a scope or a prepared local activity can't be recorded on its own.");
             }
         }
         $sealed = $this->client->sealWorkflowCommands($commands);
@@ -4683,11 +4650,9 @@ final class Worker
         $budget ??= new RequestBudget(5);
         // A local activity that has run is only recorded by this request.
         try {
-            $receipt = $scopePrefix
-                ? $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
-                    $taskId, $owner, $epoch, 'checkpoint', $body, $budget->renewed(5)),
-                    ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch])
-                : $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint', $body);
+            $receipt = $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
+                $taskId, $owner, $epoch, 'checkpoint', $body, $budget->renewed(5)),
+                ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch]);
         } catch (ServerException $error) {
             throw UndeclaredStagedPatch::behind($error, $commands, $this->supportedPatchIds) ?? $error;
         }
@@ -4697,12 +4662,9 @@ final class Worker
             || ($receipt['workflow_task_attempt'] ?? null) !== $epoch || ($receipt['lease_owner'] ?? null) !== $owner
             || ($receipt['start_sequence'] ?? null) !== $start || ($receipt['next_sequence'] ?? null) !== $nextSequence
             || !array_key_exists('reason', $receipt) || $receipt['reason'] !== null) {
-            throw new WorkflowClaimAborted('Prepared local prefix lacks its original retained-claim receipt.');
+            throw new WorkflowClaimAborted('Prefix lacks its original retained-claim receipt.');
         }
 
-        if (!$scopePrefix) {
-            return $this->refreshPreparedLocalHistory($task, $receipt);
-        }
         $token = $receipt['history_refresh_page_token'] ?? null;
         if (!is_string($token) || trim($token) === '') {
             throw new WorkflowClaimAborted('Scope prefix lacks its original canonical history cursor.');
@@ -4742,7 +4704,7 @@ final class Worker
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
         try {
             if (self::prefix($replay) !== []) {
-                return $this->checkpointPreparedLocalPrefix($task, self::prefix($replay), $call->sequence);
+                return $this->checkpointPrefix($task, self::prefix($replay), $call->sequence);
             }
             $descriptor = $call->descriptor($this->client->payloadCodec());
             if ($call->recover) {
@@ -4803,7 +4765,8 @@ final class Worker
                 return $refreshed;
             }
             $member = $this->prepareLocalCallback($task, $call);
-            $outcome = $member['runner']->execute($member['callback']);
+            $outcome = $member['runner']->execute($member['callback'],
+                $this->activityProcesses ? null : $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client));
             if ($outcome['claim_released']) {
                 throw new WorkflowClaimDeferred('Native scheduled the prepared local retry and released this workflow claim.');
             }

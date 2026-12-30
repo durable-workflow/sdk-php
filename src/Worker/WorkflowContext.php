@@ -301,7 +301,6 @@ final class WorkflowContext
     /**
      * @param list<array<string, mixed>> $history
      * @param Fiber<mixed, mixed, mixed, mixed>|null $execution
-     * @param list<string> $localActivityCancellationPolicies
      */
     public function __construct(
         public readonly string $workflowId,
@@ -312,10 +311,6 @@ final class WorkflowContext
         ?Fiber $execution = null,
         private readonly ?string $workflowCommandId = null,
         private readonly ?Closure $localActivityExecutor = null,
-        private readonly bool $prepareLocalActivities = false,
-        private readonly bool $prepareLocalActivityGroups = false,
-        private readonly array $localActivityCancellationPolicies = [],
-        private bool $hasAuthoredCancellationScopes = false,
         private readonly ?BusinessReplayClock $businessReplayClock = null,
         ?AppliedMessages $messages = null,
         private readonly ?PayloadProtection $payloadProtection = null,
@@ -373,7 +368,6 @@ final class WorkflowContext
             $this->refuse(new WorkflowClaimAborted('Scope body requires its original canonical opening identity.'));
         }
         $this->cancellationScopeId = $scopeId;
-        $this->hasAuthoredCancellationScopes = true;
         $this->scopeShieldDepths[$scopeId] = $this->cancellationShieldDepth;
         try {
             return $body(new CancellationScope($this, $scopeId, $parent, $shieldParent));
@@ -589,33 +583,12 @@ final class WorkflowContext
     public function localActivity(string $activityType, array $arguments = [], array $options = []): mixed
     {
         $this->assertActiveFiber();
-        if ($this->shieldIsUnrecorded() && !$this->isCapturing()) {
+        // The Server records these before they start. It gets any other local activity with the task's completion.
+        $prepared = $this->isCapturing() || array_key_exists('cancellation_policy', $options) || $this->openScopeId() !== 'root';
+        if ($prepared && !$this->isCapturing() && $this->shieldIsUnrecorded()) {
             return $this->cancellationScope(fn (): mixed => $this->localActivity($activityType, $arguments, $options));
         }
         $this->leaveToTheTask();
-        if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isShieldedFrom($this->cancellationScopeId)) {
-            $this->stepScope();
-        }
-        $deliveredScope = isset($this->deliveredScopeCancellations[$this->cancellationScopeId]);
-        // The Server records an ordinary local activity for the run, never for a scope. In the cleanup of a cancelled scope,
-        // a step belongs to the enclosing scope, which can be the run.
-        if ($this->hasAuthoredCancellationScopes && ($this->prepareLocalActivities
-            ? ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId) : $this->isCapturing() && !$this->isCancellationShielded())
-            : $this->stepScope() !== 'root')) {
-            WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
-                "cancellation_scope_local_activity_not_supported: a local activity can't run in a cancellation scope. Use a normal activity, or run it outside the scope.",
-            ), $activityType, 'record_local_activity'));
-        }
-        if (!$this->prepareLocalActivities && $this->isCapturing()) {
-            WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
-                "local_activity_group_not_supported: a local activity can't run in a group. Use normal activities, or call the local activities one after the other.",
-            ), $activityType, 'record_local_activity'));
-        }
-        if ($this->prepareLocalActivities && $this->isCapturing() && !$this->prepareLocalActivityGroups) {
-            $this->refuse(new WorkflowClaimAborted(
-                'prepared_local_parallel_admission_unavailable: the installed prepared-local contract cannot atomically admit this group.',
-            ), 'record_local_activity');
-        }
         if ($this->localActivityExecutor === null) {
             $this->refuse(new WorkflowClaimAborted('This worker explicitly refuses local activity execution.'), 'record_local_activity');
         }
@@ -630,16 +603,9 @@ final class WorkflowContext
             $arguments,
             $options,
             fn (string $type, array $input, array $settings): array => ($this->localActivityExecutor)($type, $input, $settings, $this->isCancellationShielded()),
-            prepared: $this->prepareLocalActivities,
         );
-        $command = $this->withCancellationScope($command);
-        if (array_key_exists('cancellation_policy', $command->attributes)
-            && !in_array($command->attributes['cancellation_policy'], $this->localActivityCancellationPolicies, true)) {
-            $this->refuse(new WorkflowClaimAborted('prepared_local_activity_cancellation_policy_not_supported: requested '.$command->attributes['cancellation_policy']
-                .', installed policies '.($this->localActivityCancellationPolicies === [] ? 'none' : implode(', ', $this->localActivityCancellationPolicies))
-                .'. A negotiated original claim requires prepared_local_activity_cancellation_policies.'), 'record_local_activity');
-        }
-        if ($this->prepareLocalActivities && $this->isCapturing()) {
+        $command = $this->withCancellationScope($command, $prepared);
+        if ($this->isCapturing()) {
             $operation = new DeferredWorkflowOperation($command->preparePayloads($this->codec));
             $this->capture($operation);
 
@@ -941,9 +907,6 @@ final class WorkflowContext
         }
 
         if ($group->has('record_local_activity')) {
-            if ($group->has('open_condition_wait')) {
-                $this->refuse(new WorkflowClaimAborted("prepared_local_group_wait_admission_unavailable: a group can't hold a local activity together with a condition. Wait for the condition by itself, then start the group."), 'record_local_activity');
-            }
             if ($this->shieldIsUnrecorded()) {
                 return $this->cancellationScope(fn (CancellationScope $scope): array => $this->suspend($group->withLocalActivitiesIn($scope->id)));
             }
@@ -959,7 +922,7 @@ final class WorkflowContext
      */
     private function shieldIsUnrecorded(): bool
     {
-        return $this->prepareLocalActivities && $this->deliveredCancellationContext === null
+        return $this->deliveredCancellationContext === null
             && $this->isShieldedFrom($this->cancellationScopeId) && !isset($this->deliveredScopeCancellations[$this->cancellationScopeId]);
     }
 
@@ -1644,7 +1607,7 @@ final class WorkflowContext
         $this->raisePendingScopeCancellation();
         $author = $this->cancellationScopeId;
         if (isset($this->deliveredScopeCancellations[$author])
-            && !($command instanceof WorkflowCommand && ($this->isScopeCleanup($command) || self::belongsToNoScope($command)))) {
+            && !($command instanceof WorkflowCommand && (($command->isPreparedLocalActivity() && ($command->attributes['cancellation_scope_id'] ?? null) === $author) || self::belongsToNoScope($command)))) {
             $scope = $this->stepScope();
         }
 
@@ -1702,16 +1665,16 @@ final class WorkflowContext
         $this->endedSteps = 0;
     }
 
-    private function withCancellationScope(WorkflowCommand $command): WorkflowCommand
+    private function withCancellationScope(WorkflowCommand $command, bool $preparedLocal = false): WorkflowCommand
     {
         $this->raisePendingScopeCancellation();
         if (array_key_exists('cancellation_scope_id', $command->attributes)) {
             throw new \InvalidArgumentException('Operation scope membership is assigned by the workflow authoring boundary.');
         }
-        $scope = $this->cancellationScopeId;
-        if (!$this->isScopeCleanup($command)) {
-            $scope = $this->stepScope();
-        }
+        // A prepared local activity in the cleanup of a cancelled scope stays in that scope, because the Server checks it
+        // against the scope's cleanup time.
+        $scope = $preparedLocal && isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && $this->isShieldedFrom($this->cancellationScopeId)
+            ? $this->cancellationScopeId : $this->stepScope();
 
         return $scope === 'root' ? $command : $command->withAttributes(['cancellation_scope_id' => $scope]);
     }
@@ -1720,17 +1683,6 @@ final class WorkflowContext
     private static function belongsToNoScope(WorkflowCommand $command): bool
     {
         return in_array($command->type, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes'], true);
-    }
-
-    /** A prepared local activity in a shield runs in the cancelled scope, as the Server checks it against the scope's cleanup time. */
-    private function isScopeCleanup(WorkflowCommand $command): bool
-    {
-        if (!$this->prepareLocalActivities || $command->type !== 'record_local_activity') {
-            return false;
-        }
-
-        return isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
-            ? $this->isShieldedFrom($this->cancellationScopeId) : $this->isCancellationShielded();
     }
 
     private function assertActiveFiber(): void

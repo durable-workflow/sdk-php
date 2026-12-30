@@ -22,7 +22,7 @@ final class StoodStillWorkflow
             self::steps($context, $form);
             $context->sleep(600);
         } catch (WorkflowCancelled $cancelled) {
-            $form === 'local cleanup' ? $context->localActivity('cleanup')
+            $form === 'local cleanup' ? $context->localActivity('cleanup', options: ['cancellation_policy' => 'try_cancel'])
                 : $context->cancellationShield(static fn (): mixed => $context->activity('cleanup'));
             throw $cancelled;
         }
@@ -95,7 +95,7 @@ final class StoodStillWorkflow
                 'now' => $context->deferCondition(static fn (): bool => true, 'now'), 'late' => $context->deferTimer(15),
             ])->handles['late'], shieldParent: true)->await(),
             'local cleanup' => null,
-            'local activity in a shield' => $context->cancellationShield(static fn (): mixed => [$context->sleep(8), $context->localActivity('quick')]),
+            'local activity in a shield' => $context->cancellationShield(static fn (): mixed => [$context->sleep(8), $context->localActivity('quick', options: ['cancellation_policy' => 'try_cancel'])]),
         };
     }
 

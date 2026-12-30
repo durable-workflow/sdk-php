@@ -27,13 +27,13 @@ final class StoodStillTest extends TestCase
         $workers = [];
         $runs = [];
         try {
-            foreach (['ordinary', 'prepared'] as $local) {
+            foreach (['no process', 'a process'] as $each) {
                 for ($i = 0; $i < 3; ++$i) {
-                    $workers[] = $this->startWorker($url, "{$queue}-{$local}", $local === 'prepared');
+                    $workers[] = $this->startWorker($url, "{$queue}-{$each}", $each === 'a process');
                 }
                 foreach (StoodStillWorkflow::FORMS as $form) {
-                    $runs["{$form}, {$local}"] = $id = $queue.'-'.count($runs);
-                    $client->startWorkflow('stood still', $id, "{$queue}-{$local}", [$form]);
+                    $runs["{$form}, {$each} per activity"] = $id = $queue.'-'.count($runs);
+                    $client->startWorkflow('stood still', $id, "{$queue}-{$each}", [$form]);
                 }
             }
             sleep(3);
@@ -66,7 +66,7 @@ final class StoodStillTest extends TestCase
                 }
                 $records = getenv('DURABLE_WORKFLOW_RECORD_HISTORIES');
                 if (is_string($records) && $records !== '') {
-                    file_put_contents($records.'/'.str_replace([', ', ' '], '-', $name).'.json', json_encode(['form' => explode(', ', $name)[0], 'prepared' => str_ends_with($name, 'prepared'), 'history' => $history], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n");
+                    file_put_contents($records.'/'.str_replace([', ', ' '], '-', $name).'.json', json_encode(['form' => explode(', ', $name)[0], 'history' => $history], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n");
                 }
             }
             self::assertSame([], $wrong);
@@ -78,7 +78,7 @@ final class StoodStillTest extends TestCase
         }
     }
 
-    private function startWorker(string $url, string $queue, bool $prepared): int
+    private function startWorker(string $url, string $queue, bool $processes): int
     {
         $pid = pcntl_fork();
         self::assertGreaterThanOrEqual(0, $pid);
@@ -88,7 +88,7 @@ final class StoodStillTest extends TestCase
         try {
             // Almost every task replays its run from the start.
             $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue,
-                stickyCacheCapacity: 1, activityProcesses: $prepared, enablePreparedLocalActivities: $prepared);
+                stickyCacheCapacity: 1, activityProcesses: $processes);
             $worker->registerWorkflow('stood still', StoodStillWorkflow::run(...));
             $worker->declareSignal('stood still', 'go', static fn (): mixed => null);
             $worker->registerWorkflow('sleeps', static fn (WorkflowContext $context, int $seconds): mixed => $context->sleep($seconds));
