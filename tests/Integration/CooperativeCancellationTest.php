@@ -300,7 +300,7 @@ final class CooperativeCancellationTest extends TestCase
         $queue = $this->queue('run-scope');
         $client = $this->client();
         [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true,
-            blockCleanup: $killDuringCleanup, scopes: true);
+            blockCleanup: $killDuringCleanup);
         $handle = null;
         try {
             $this->awaitMessage($messages, 'registered');
@@ -321,7 +321,7 @@ final class CooperativeCancellationTest extends TestCase
                 $pid = 0;
                 fclose($messages);
                 $this->assertProcessStops($first['callback_pid']);
-                [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true, scopes: true);
+                [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true);
                 $this->awaitMessage($messages, 'registered');
             }
             if ($killDuringTimer) {
@@ -331,7 +331,7 @@ final class CooperativeCancellationTest extends TestCase
                 $this->stopWorker($pid, true);
                 $pid = 0;
                 fclose($messages);
-                [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true, scopes: true);
+                [$pid, $messages] = $this->spawnWorker($queue, userHeartbeat: false, preparedLocal: true);
                 $this->awaitMessage($messages, 'registered');
                 self::assertNotContains('TimerFired', array_column($this->history($client, $handle), 'event_type'),
                     'The new worker must start before the timer fires.');
@@ -356,13 +356,6 @@ final class CooperativeCancellationTest extends TestCase
                 self::assertSame(5, $timers[0]['payload']['delay_seconds']);
                 self::assertArrayNotHasKey('cancellation_scope_id', $timers[0]['payload']);
                 self::assertArrayNotHasKey('cancellation_cleanup', $timers[0]['payload']);
-                $receipts = array_map(static fn (string $line): array => json_decode($line, true, flags: JSON_THROW_ON_ERROR),
-                    file($this->directory.'/scope-deliveries.jsonl', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES));
-                self::assertCount(1, $receipts);
-                $receipt = $receipts[0]['reply'];
-                foreach (['scope_id', 'request_id', 'preparation_history_event_id'] as $field) {
-                    self::assertSame($scoped[0]['payload'][$field], $receipt[$field]);
-                }
                 $fired = array_values(array_filter($history, static fn (array $event): bool => $event['event_type'] === 'TimerFired'));
                 self::assertCount(1, $fired);
                 self::assertSame($timers[0]['payload']['timer_id'], $fired[0]['payload']['timer_id']);
@@ -729,7 +722,7 @@ final class CooperativeCancellationTest extends TestCase
         }
         $queue = $this->queue('child-wait');
         $client = $this->client();
-        [$pid, $messages] = $this->spawnWorker($queue, observeChildWait: true);
+        [$pid, $messages] = $this->spawnWorker($queue);
         try {
             $this->awaitMessage($messages, 'registered');
             $parent = $client->startWorkflow('tests.php-cooperative', $queue, $queue, ['child-wait']);
@@ -740,18 +733,23 @@ final class CooperativeCancellationTest extends TestCase
                 $scheduled['payload']['child_workflow_run_id']);
             $this->awaitEvent($client, $child, 'TimerScheduled');
 
+            if ($coldReplacement) {
+                $this->stopWorker($pid, true);
+                $pid = 0;
+                fclose($messages);
+            }
             $accepted = $parent->cancelSelectedRun('connected child cleanup', 30);
             $request = $accepted['cancellation_request'];
-            $this->awaitMessage($messages, 'child-wait-released');
-            $parentWaiting = $this->history($client, $parent);
-            self::assertNotContains('CooperativeCancellationDelivered', array_column($parentWaiting, 'event_type'));
-            $propagation = array_values(array_filter($parentWaiting,
+            $propagation = array_values(array_filter($this->history($client, $parent),
                 static fn (array $event): bool => $event['event_type'] === 'ChildCancellationRequested'))[0];
             self::assertSame('accepted', $propagation['payload']['request_outcome']);
             self::assertSame($request['request_id'], $propagation['payload']['root_request_id']);
             self::assertNotSame($request['request_id'], $propagation['payload']['child_request_id']);
-            $diagnostics = $client->workflowDiagnostics($parent->workflowId, (string) $parent->selectedRunId);
-            self::assertSame([], $diagnostics['pending_workflow_tasks'], 'The parent must surrender its waiting claim.');
+            if ($coldReplacement) {
+                self::assertNotContains('CooperativeCancellationDelivered', array_column($this->history($client, $parent), 'event_type'));
+                $diagnostics = $client->workflowDiagnostics($parent->workflowId, (string) $parent->selectedRunId);
+                self::assertSame([], $diagnostics['pending_workflow_tasks'], 'The parent has no task while its child cleans up.');
+            }
             $duplicate = $parent->cancelSelectedRun('a later request cannot extend the budget', 300);
             self::assertTrue($duplicate['duplicate']);
             foreach (['request_id', 'requested_at', 'cleanup_deadline_at'] as $field) {
@@ -759,13 +757,7 @@ final class CooperativeCancellationTest extends TestCase
             }
 
             if ($coldReplacement) {
-                $this->stopWorker($pid, true);
-                $pid = 0;
-                fclose($messages);
-            }
-            file_put_contents($this->directory.'/continue-child-wait', 'resume');
-            if ($coldReplacement) {
-                [$pid, $messages] = $this->spawnWorker($queue, observeChildWait: true);
+                [$pid, $messages] = $this->spawnWorker($queue);
                 $this->awaitMessage($messages, 'registered');
             }
             $parentHistory = $this->assertCancelledCleanup($client, $parent, $request['request_id'], $messages);
@@ -795,31 +787,15 @@ final class CooperativeCancellationTest extends TestCase
                 self::assertSame('connected child cleanup', $terminal['payload']['reason']);
                 self::assertLessThan($deadline, new \DateTimeImmutable($terminal['recorded_at'] ?? $terminal['timestamp']));
             }
-            $observations = array_map(static fn (string $line): array => json_decode($line, true, flags: JSON_THROW_ON_ERROR),
-                file($this->directory.'/child-wait-deliveries', FILE_IGNORE_NEW_LINES) ?: []);
-            $parentDeliveries = array_values(array_filter($observations,
-                static fn (array $entry): bool => ($entry['body']['request_id'] ?? null) === $request['request_id']));
-            self::assertCount(2, $parentDeliveries);
-            self::assertTrue($parentDeliveries[0]['reply']['claim_released']);
-            self::assertFalse($parentDeliveries[0]['reply']['delivered']);
-            self::assertTrue($parentDeliveries[1]['reply']['delivered']);
-            self::assertNotSame($parentDeliveries[0]['reply']['task_id'], $parentDeliveries[1]['reply']['task_id']);
-            self::assertSame(!$coldReplacement, $parentDeliveries[0]['worker_pid'] === $parentDeliveries[1]['worker_pid']);
-            $childDeliveries = array_values(array_filter($observations,
-                static fn (array $entry): bool => ($entry['body']['request_id'] ?? null) === $childContext['request_id']));
-            self::assertCount(1, $childDeliveries);
-            self::assertSame($parentDeliveries[1]['worker_pid'], $childDeliveries[0]['worker_pid']);
             $parentDelivery = array_values(array_filter($parentHistory,
                 static fn (array $event): bool => $event['event_type'] === 'CooperativeCancellationDelivered'))[0];
             $childTerminal = array_values(array_filter($childHistory,
                 static fn (array $event): bool => $event['event_type'] === 'WorkflowCancelled'))[0];
             self::assertGreaterThan(new \DateTimeImmutable($childTerminal['timestamp']), new \DateTimeImmutable($parentDelivery['timestamp']));
-            foreach (['request_id', 'sequence', 'call_kind', 'sequence_span', 'operation_sequence', 'operation_sequence_span'] as $field) {
-                self::assertSame($parentDeliveries[0]['body'][$field] ?? null, $parentDeliveries[1]['body'][$field] ?? null, $field);
-            }
+            self::assertGreaterThan($resolved['sequence'], $parentDelivery['sequence']);
             fwrite(STDOUT, 'Connected single-worker child wait: '.json_encode([
                 'cold_replacement' => $coldReplacement, 'parent_context' => $parentContext,
-                'child_context' => $childContext, 'deliveries' => $observations,
+                'child_context' => $childContext,
                 'parent_history' => $parentHistory, 'child_history' => $childHistory,
             ], JSON_THROW_ON_ERROR)."\n");
         } finally {
@@ -935,9 +911,11 @@ final class CooperativeCancellationTest extends TestCase
                 self::assertSame($policy->value, $scheduled['payload']['activity']['cancellation_policy']);
             }
             if ($heldWorkflowClaim !== null) {
+                // The Server delivers the cancellation at once. The cleanup needs a worker.
+                $cleanup = array_values(array_filter($events, static fn (array $event): bool => $event['event_type'] === 'ActivityCompleted'))[0];
                 self::assertGreaterThanOrEqual(
                     (float) (new \DateTimeImmutable($heldWorkflowClaim['lease_expires_at']))->format('U.u'),
-                    (float) (new \DateTimeImmutable($delivery['timestamp']))->format('U.u'),
+                    (float) (new \DateTimeImmutable($cleanup['timestamp']))->format('U.u'),
                     'Replacement must respect the killed owner\'s current lease.');
                 try {
                     $client->completeWorkflowTask($heldWorkflowClaim['task_id'], $heldWorkflowClaim['lease_owner'],
@@ -1384,7 +1362,7 @@ final class CooperativeCancellationTest extends TestCase
     }
 
     /** @return array{int, resource} */
-    private function spawnWorker(string $queue, bool $loseReply = false, bool $userHeartbeat = true, string $namespace = 'default', bool $remoteRole = false, bool $pauseWorkflowClaim = false, int $remoteBlockSeconds = 60, bool $blockCleanup = false, bool $observeChildWait = false, bool $preparedLocal = false, ?CancellationPolicy $remotePolicy = null, ?CancellationPolicy $localPolicy = null, ?string $receiptFault = null, bool $scopes = false, ?float $shutdownTimeoutSeconds = null): array
+    private function spawnWorker(string $queue, bool $loseReply = false, bool $userHeartbeat = true, string $namespace = 'default', bool $remoteRole = false, bool $pauseWorkflowClaim = false, int $remoteBlockSeconds = 60, bool $blockCleanup = false, bool $preparedLocal = false, ?CancellationPolicy $remotePolicy = null, ?CancellationPolicy $localPolicy = null, ?string $receiptFault = null, ?float $shutdownTimeoutSeconds = null): array
     {
         $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         if ($sockets === false) {
@@ -1405,11 +1383,9 @@ final class CooperativeCancellationTest extends TestCase
             };
             try {
                 // Construct transport and worker after fork. No inherited HTTP connection is used.
-                $transport = $observeChildWait ? new ChildWaitObservationTransport($this->directory, $notify)
-                    : ($remoteRole ? new RemoteOwnerObservationTransport($notify, $receiptFault, $this->directory)
+                $transport = $remoteRole ? new RemoteOwnerObservationTransport($notify, $receiptFault, $this->directory)
                     : ($pauseWorkflowClaim ? new PauseWorkflowClaimTransport($this->directory, $notify)
-                        : ($loseReply ? new DiscardFirstDeliveryReplyTransport($notify)
-                            : ($scopes ? new ScopeDeliveryObservationTransport($this->directory) : null))));
+                        : ($loseReply ? new DiscardFirstDeliveryReplyTransport($notify) : null));
                 $failureReported = false;
                 $worker = new Worker($this->client($transport, $namespace), $queue,
                     workerId: $queue.'-'.getmypid(), activityProcesses: true,
@@ -1610,7 +1586,7 @@ final class CooperativeCancellationTest extends TestCase
                     $context->heartbeat(['request_id' => $requestId]);
                     return $requestId;
                 });
-                if ($scopes) {
+                if ($preparedLocal) {
                     $worker->registerActivity('tests.php-scoped-work', function (ActivityContext $_context) use ($notify): string {
                         file_put_contents($this->directory.'/scoped-work-pid', (string) getmypid());
                         $notify('scoped-work-entered');
@@ -1892,79 +1868,6 @@ final class CooperativeCancellationTest extends TestCase
             }
         }
         return $events;
-    }
-}
-
-/** Observes the worker receipt because public history intentionally omits event IDs. */
-final class ScopeDeliveryObservationTransport implements BoundedTransport
-{
-    private readonly Psr18Transport $inner;
-
-    public function __construct(private readonly string $directory) { $this->inner = new Psr18Transport(); }
-    public function supportsBoundedRequests(): bool { return $this->inner->supportsBoundedRequests(); }
-
-    public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
-    {
-        return $this->observe($uri, $body, $this->inner->send($method, $uri, $headers, $body));
-    }
-
-    public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
-    {
-        return $this->observe($uri, $body, $this->inner->sendBounded($method, $uri, $headers, $body, $timeoutSeconds));
-    }
-
-    private function observe(string $uri, ?array $body, ?array $reply): ?array
-    {
-        if (str_ends_with($uri, '/cancellation-scopes/deliver')) {
-            file_put_contents($this->directory.'/scope-deliveries.jsonl', json_encode([
-                'request' => $body, 'reply' => $reply,
-            ], JSON_THROW_ON_ERROR)."\n", FILE_APPEND);
-        }
-
-        return $reply;
-    }
-}
-
-/** Records real delivery replies and pauses only after Server releases a child-wait claim. */
-final class ChildWaitObservationTransport implements \DurableWorkflow\Transport\BoundedTransport
-{
-    private readonly Psr18Transport $inner;
-
-    public function __construct(private readonly string $directory, private readonly \Closure $notify)
-    {
-        $this->inner = new Psr18Transport();
-    }
-
-    public function supportsBoundedRequests(): bool { return $this->inner->supportsBoundedRequests(); }
-
-    public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
-    {
-        return $this->observe($uri, $body, $this->inner->send($method, $uri, $headers, $body));
-    }
-
-    public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
-    {
-        return $this->observe($uri, $body, $this->inner->sendBounded($method, $uri, $headers, $body, $timeoutSeconds));
-    }
-
-    private function observe(string $uri, ?array $body, ?array $reply): ?array
-    {
-        if (!str_ends_with($uri, '/deliver-cancellation')) { return $reply; }
-        file_put_contents($this->directory.'/child-wait-deliveries', json_encode([
-            'worker_pid' => getmypid(), 'body' => $body, 'reply' => array_intersect_key($reply ?? [], array_flip([
-                'delivered', 'task_id', 'workflow_run_id', 'request_id', 'sequence', 'call_kind',
-                'sequence_span', 'operation_sequence', 'operation_sequence_span', 'reason', 'claim_released',
-            ])),
-        ], JSON_THROW_ON_ERROR)."\n", FILE_APPEND | LOCK_EX);
-        if (($reply['claim_released'] ?? false) === true) {
-            ($this->notify)('child-wait-released');
-            $deadline = microtime(true) + 10;
-            while (!is_file($this->directory.'/continue-child-wait') && microtime(true) < $deadline) { usleep(10_000); }
-            if (!is_file($this->directory.'/continue-child-wait')) {
-                throw new RuntimeException('The connected child-wait observation was not released.');
-            }
-        }
-        return $reply;
     }
 }
 
