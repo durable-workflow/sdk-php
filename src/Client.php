@@ -481,7 +481,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $budget !== null && $this->supportsBoundedPayloads() ? $this->withBoundedWorkerRequests() : $this;
     }
 
-    private function supportsBoundedPayloads(): bool
+    /** @internal Whether the transport can cut off a request when its time is up. */
+    public function supportsBoundedPayloads(): bool
     {
         return $this->supportsBoundedWorkerRequests()
             && (!$this->transport instanceof PayloadTransport || $this->transport instanceof BoundedPayloadTransport)
