@@ -220,6 +220,7 @@ final class UnprotectedStepTest extends TestCase
             $worker->registerWorkflow('nexus', static fn (WorkflowContext $context, string $text): mixed => $context->serviceOperation(
                 'billing', 'cards', 'charge', $text));
             $worker->registerWorkflow('read', self::readsTwice(...));
+            $worker->declareSignal('read', 'finish');
             $worker->registerWorkflow('read-another', static function (WorkflowContext $context): void {
                 self::readsTwice($context);
                 $context->messageStream('invoices')->receiveOne();

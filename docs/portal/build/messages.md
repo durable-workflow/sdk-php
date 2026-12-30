@@ -20,7 +20,9 @@ next:
 
 ## Declare and consume a signal
 
-Declaration advertises the signal name and argument shape. The signature callback is reflected for registration metadata and is never invoked. The Server refuses arguments that don't fit it. Without a signature, the signal takes any arguments:
+Declaration advertises the signal name and argument shape. The signature callback is reflected for registration metadata and is never invoked. The Server refuses arguments that don't fit it. Without a signature, the signal takes any arguments.
+
+If a workflow reads or waits for a signal that its worker doesn't declare, its workflow task fails with `undeclared_signal`, because the Server refuses such a signal. The run goes on once a worker declares it.
 
 ```php
 $worker->declareSignal(

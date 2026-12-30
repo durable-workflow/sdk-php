@@ -210,6 +210,7 @@ final class WorkflowFiberMemoryTest extends TestCase
         $worker = new Worker(new Client('https://server.invalid', transport: $transport), 'orders', workerId: 'worker', stickyCacheCapacity: $cachedRuns);
         $worker->registerWorkflow('order', static fn (WorkflowContext $context): mixed => $context->cancellationScope(
             static fn (): bool => $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go')));
+        $worker->declareSignal('order', 'go');
         gc_collect_cycles();
         $before = memory_get_usage();
         // Not in the suite's own process: PHP refuses a limit below what earlier tests still hold.
