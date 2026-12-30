@@ -516,11 +516,25 @@ final class Replayer
                     $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, null);
                     continue;
                 }
+                $lost = null;
                 if ($suspended instanceof DurableOperationHandle && ($cancelledCalls[$nextSequence] ?? null) !== 'selection_handle'
                     && $this->selectionCancellationForHandle($suspended, $selectionCancellations) === null
                     && ($condition = $this->lostCondition($suspended, $stepsBySequence[$suspended->baseSequence] ?? null, $recordedStep, $history,
                         ($cancelledCalls[$nextSequence] ?? null) === 'condition')) !== null) {
                     $this->assertDurableHandleExecutionIdentity($suspended, $context);
+                    $race = $stepsBySequence[$suspended->baseSequence] ?? null;
+                    if ($recordedStep !== null && !isset($cancelledCalls[$nextSequence]) && ($race['failure'] ?? null) instanceof WorkflowCancelled
+                        && (!$recordedStep['resolved'] || $recordedStep['resolution_order'] > $race['resolution_order'])) {
+                        // The scope of the race was cancelled during the new wait. That ends the wait too, and the await() gets the cancellation.
+                        if (!$recordedStep['resolved']) {
+                            $commands[] = self::resolveConditionWait($recordedStep['sequence']);
+                            $canBeLate = $canBeLate || isset($condition->attributes['timeout_seconds']);
+                        }
+                        ++$stepCursor;
+                        $nextSequence = max($nextSequence, $recordedStep['sequence'] + 1);
+                        continue;
+                    }
+                    $lost = $suspended;
                     $suspended = $condition->inScope($context->openScopeId());
                 }
                 if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select' && $recordedStep !== null
@@ -735,7 +749,7 @@ final class Replayer
                 if ($committedScopes->hasPendingRequests() && !$goesOn && !$completedHistory
                     && !isset($steps[$stepCursor + $followingSequence - $nextSequence])) {
                     $open = self::openSteps(array_slice($steps, 0, $stepCursor), $commands, $history);
-                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, $open, $committedScopes, $scopes, $cancelledAgain);
+                    $awaited = $this->awaitedStepsOfCancelledScopes($lost ?? $suspended, $context, $open, $committedScopes, $scopes, $cancelledAgain);
                     $runIsCancelled = $cancellation->request !== null && !$cancellationConsumed;
                     $due = $awaited === [] && ($pending !== null || ($runIsCancelled && $context->isCancellationShielded())) ? null
                         : $this->openStepOfACancelledScope($context, $committedScopes, $scopes, $awaited !== [] || $runIsCancelled ? $awaited : $open,
