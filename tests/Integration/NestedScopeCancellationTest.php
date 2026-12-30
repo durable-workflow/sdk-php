@@ -54,7 +54,7 @@ final class NestedScopeCancellationTest extends TestCase
     public static function cases(): iterable
     {
         foreach (['update', 'workflow', 'run'] as $by) {
-            foreach (['timer', 'activity', 'inner cleanup'] as $waits) {
+            foreach (['timer', 'activity', 'inner cleanup', 'inner condition'] as $waits) {
                 yield "cancelled by the {$by}, waiting for: {$waits}" => [$by, $waits];
             }
         }
@@ -67,7 +67,11 @@ final class NestedScopeCancellationTest extends TestCase
         $this->startWorker();
         $client->startWorkflow('nested', $this->id, $this->id, [$by, $waits]);
         if ($by !== 'workflow') {
-            $timers = $waits === 'activity' ? ['ActivityScheduled', 1] : ['TimerScheduled', 2];
+            $timers = match ($waits) {
+                'activity' => ['ActivityScheduled', 1],
+                'inner condition' => ['TimerScheduled', 1],
+                default => ['TimerScheduled', 2],
+            };
             $this->until(fn (): bool => count(array_keys($this->events($client), $timers[0], true)) >= $timers[1]);
         }
         if ($by === 'update') {
@@ -205,7 +209,11 @@ final class NestedScopeCancellationTest extends TestCase
                     $names[$inner->id] = 'inner';
                     $inner->cancel('not needed');
                     try {
-                        $context->sleep(600);
+                        // The outer delivery repeats the Server's receipt for a wait that the inner one cancelled.
+                        match ($waits) {
+                            'inner condition' => $context->waitCondition(static fn (): bool => false, 'never'),
+                            default => $context->sleep(600),
+                        };
                     } catch (WorkflowCancelled $cancelled) {
                         $seen[] = 'inner: '.$name($cancelled);
                         if ($waits === 'inner cleanup') {

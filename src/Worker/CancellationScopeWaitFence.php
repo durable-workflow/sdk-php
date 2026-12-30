@@ -126,17 +126,23 @@ final class CancellationScopeWaitFence
     /**
      * Check a `deliver` response's `wait_cancellations` against the refreshed history: one
      * receipt per frozen wait, the scope's and then each descendant's, naming the wait's
-     * first outcome; `cancelled` only for this preparation's own wait cancellation.
+     * first outcome; `cancelled` only for this preparation's own wait cancellation. A descendant
+     * that got its cancellation before keeps the receipts of that delivery.
      *
      * @param list<array<string, mixed>> $waitMembers The scope's frozen waits.
      * @param list<array<string, mixed>> $descendants The frozen descendants, each with its `wait_members`.
      * @param list<array<string, mixed>> $history
+     * @param array<string, string> $reachedBy The preparation event id of the delivery that reached each scope first.
      */
-    public static function assertReceipts(mixed $receipts, array $waitMembers, array $descendants, array $history, string $preparationId): void
+    public static function assertReceipts(mixed $receipts, array $waitMembers, array $descendants, array $history, string $preparationId, array $reachedBy = []): void
     {
         $members = $waitMembers;
+        $preparations = array_fill(0, count($members), $preparationId);
         foreach ($descendants as $descendant) {
-            array_push($members, ...$descendant['wait_members']);
+            foreach ($descendant['wait_members'] as $member) {
+                $members[] = $member;
+                $preparations[] = $reachedBy[$descendant['scope_id']] ?? $preparationId;
+            }
         }
         if ($receipts === null && $members === []) {
             return;
@@ -156,7 +162,7 @@ final class CancellationScopeWaitFence
             ksort($expected);
             ksort($receipt);
             if ($receipt !== $expected
-                || ($cancelled && ($terminal['payload']['cancellation_scope']['preparation_history_event_id'] ?? null) !== $preparationId)) {
+                || ($cancelled && ($terminal['payload']['cancellation_scope']['preparation_history_event_id'] ?? null) !== $preparations[$index])) {
                 throw new InvalidArgumentException('Scope delivery answers a wait receipt that history does not record.');
             }
         }

@@ -385,7 +385,7 @@ final class Worker
          * activity. What the activity changes in memory is gone when it ends.
          */
         private readonly bool $activityProcesses = false,
-        /** The Server records each local activity before it starts, so a crash never repeats a finished one. */
+        /** The Server records each local activity before it starts: https://php.durable-workflow.com/build/workflows-activities/#cancel-part-of-a-workflow-with-a-scope */
         private readonly bool $enablePreparedLocalActivities = false,
         private readonly bool $requireQueryTaskAuthority = false,
         private readonly ?ExecutionTelemetry $telemetry = null,
@@ -4265,6 +4265,25 @@ final class Worker
         };
     }
 
+    /**
+     * The Server can refuse a local activity because a cancellation came first, and the next replay delivers that. If the
+     * same local activity is refused again, another replay changes nothing.
+     *
+     * @param ?list<array{int, ?array<string, mixed>}> $last
+     * @param list<PreparedLocalActivityCall> $calls
+     * @return list<array{int, ?array<string, mixed>}>
+     */
+    private static function refusedOnce(?array $last, array $calls, CooperativeCancellationObserved $error): array
+    {
+        $refused = array_map(static fn (PreparedLocalActivityCall $call): array => [$call->sequence, $call->cleanupSnapshot()], $calls);
+        if ($refused === $last) {
+            throw new WorkflowClaimRevoked('cancellation_requested',
+                "The Server refused the local activity at step {$refused[0][0]} twice because of a cancellation. The task is tried again after a pause.", previous: $error);
+        }
+
+        return $refused;
+    }
+
     /** @param callable(WorkflowContext, mixed ...$input): mixed $handler
      *  @param list<array<string, mixed>> $history
      *  @param list<mixed> $input
@@ -4277,6 +4296,7 @@ final class Worker
         }
         $cancellationPasses = 0;
         $lastScopeOpening = 0;
+        $refusedLocal = null;
         /** @var array<string, array{claim: CancellationScopeDeliveryClaim, budget: RequestBudget, phase: string, checkpointed: bool}> $scopeClaims */
         $scopeClaims = [];
         while (true) {
@@ -4298,7 +4318,7 @@ final class Worker
                     $this->enablePreparedLocalActivities ? ['try_cancel', 'wait_cancellation_completed'] : [],
                     stagedPatchIds: $this->supportedPatchIds,
                     now: new \DateTimeImmutable(),
-                    argumentCheck: $this->argumentCheck($task));
+                    argumentCheck: $this->argumentCheck($task), recordConditionEnds: true);
             } catch (CooperativeCancellationObserved) {
                 if (++$cancellationPasses > 3) {
                     throw new WorkflowClaimAborted('Cancellation replay did not converge on its canonical delivery.');
@@ -4316,6 +4336,14 @@ final class Worker
             }
             if ($replay->terminalFailure instanceof WorkflowClaimAborted) {
                 throw $replay->terminalFailure;
+            }
+            if ($replay->recordFirst) {
+                $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
+                    $task, self::prefix($replay), $replay->nextSequence ?? 1, scopePrefix: true));
+                if ($history instanceof ReplayResult) {
+                    return $history;
+                }
+                continue;
             }
             if ($replay->cancellationScopeDelivery !== null) {
                 $intent = $replay->cancellationScopeDelivery;
@@ -4410,7 +4438,8 @@ final class Worker
                     if ($history instanceof ReplayResult) {
                         return $history;
                     }
-                } catch (CooperativeCancellationObserved) {
+                } catch (CooperativeCancellationObserved $error) {
+                    $refusedLocal = self::refusedOnce($refusedLocal, $replay->preparedLocalActivityGroup->calls, $error);
                     $history = $this->refreshCancellationHistory($task);
                 }
                 $cancellationPasses = 0;
@@ -4432,7 +4461,8 @@ final class Worker
                     // Retain the hosting claim and replay the canonical scope boundary.
                     $history = $this->refreshWorkflowClaimHistory($task, $error->historyRefreshPageToken);
                     $this->adoptRunCancellation($task, $history, $error->historyRefreshPageToken);
-                } catch (CooperativeCancellationObserved) {
+                } catch (CooperativeCancellationObserved $error) {
+                    $refusedLocal = self::refusedOnce($refusedLocal, [$replay->preparedLocalActivity], $error);
                     $history = $this->refreshCancellationHistory($task);
                 }
                 $cancellationPasses = 0;
@@ -4804,7 +4834,11 @@ final class Worker
             throw new WorkflowClaimAborted('Prepared local operation lacks a Server-issued canonical history cursor.');
         }
 
-        return $this->refreshWorkflowClaimHistory($task, $token);
+        $history = $this->refreshWorkflowClaimHistory($task, $token);
+        // The run can be cancelled while its local activity runs in a cleanup or a shield.
+        $this->adoptRunCancellation($task, $history, $token);
+
+        return $history;
     }
 
     /** @param array<string, mixed> $task

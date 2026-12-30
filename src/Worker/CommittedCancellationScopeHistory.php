@@ -20,11 +20,14 @@ final class CommittedCancellationScopeHistory
     /** @var array<string, array{context: ScopedCancellationContext, boundary: CancellationDelivery, event: array<string, mixed>}> */
     public readonly array $preparations;
 
+    /** @var array<string, string> The preparation event id of the delivery that reached each scope first, its own or that of a scope around it. */
+    public readonly array $reachedBy;
+
     /** @var array<string, array{context: ScopedCancellationContext, time: DateTimeImmutable, index: int}> */
     private readonly array $pendingRequests;
 
     /** @param list<array<string, mixed>> $history */
-    public function __construct(array $history, string $runId, string $workflowId, CancellationScopeHistory $scopes, bool $requireCommittedDelivery = true, bool $inspectActivityProjections = false, bool $inspectOperationProjections = false, bool $allowPreparedLocalBoundary = false)
+    public function __construct(array $history, string $runId, string $workflowId, CancellationScopeHistory $scopes, bool $requireCommittedDelivery = true, bool $inspectActivityProjections = false, bool $inspectOperationProjections = false)
     {
         $addresses = [];
         foreach ($scopes->openings as $sequence => $opening) {
@@ -42,6 +45,7 @@ final class CommittedCancellationScopeHistory
         $opened = [];
         $admissions = [];
         $localActivities = [];
+        $reachedBy = [];
         /** @var array<string, true> $deliveredScopes */
         $deliveredScopes = [];
         /** @var array<string, array<string, mixed>> $preparationEvents */
@@ -62,10 +66,11 @@ final class CommittedCancellationScopeHistory
                 }
                 continue;
             }
-            $timerCleanup = null;
-            if ($kind === 'TimerScheduled') {
+            $isCleanup = false;
+            if ($kind === 'TimerScheduled' || $kind === 'ActivityScheduled') {
                 try {
-                    $timerCleanup = CancellationScopeTimerCleanup::fromHistory($event, array_slice($history, 0, $historyIndex));
+                    $isCleanup = $kind === 'ActivityScheduled' ? CancellationScopeActivityProjection::isCleanup($history, $historyIndex)
+                        : CancellationScopeTimerCleanup::fromHistory($event, array_slice($history, 0, $historyIndex)) !== null;
                 } catch (InvalidArgumentException $error) {
                     throw new NonDeterministicWorkflow($error->getMessage(), reason: 'invalid_cancellation_scope_history');
                 }
@@ -74,7 +79,7 @@ final class CommittedCancellationScopeHistory
                 $opened[$eventPayload['scope_id']] = true;
             }
             if (in_array($kind, ['ActivityScheduled', 'TimerScheduled', 'ChildWorkflowScheduled', 'ConditionWaitOpened', 'SignalWaitOpened'], true)
-                && is_int($eventPayload['sequence'] ?? null) && $timerCleanup === null) {
+                && is_int($eventPayload['sequence'] ?? null) && !$isCleanup) {
                 $admissions[$kind][$eventPayload['sequence']] = $scopes->memberships[$eventPayload['sequence']] ?? 'root';
                 if ($kind === 'ActivityScheduled') {
                     $localActivities[$eventPayload['sequence']] = ($eventPayload['local_activity'] ?? false) === true;
@@ -205,9 +210,6 @@ final class CommittedCancellationScopeHistory
                         self::assertCompleteGroup($boundary, $operationScope, array_slice($history, 0, $historyIndex), $scopes);
                     } elseif ($boundary->callKind === 'selection_handle') {
                         self::assertHandleRange($boundary, $projectionsByScope, $admissions, $scopes);
-                    } elseif (!in_array($boundary->callKind, ['activity', 'timer', 'condition', 'child'], true)
-                        && !($allowPreparedLocalBoundary && $boundary->callKind === 'local_activity')) {
-                        throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker only supports committed single activity, timer, condition and child scope boundaries.');
                     }
                     // Every admitted operation must be accounted for by its qualified projection.
                     foreach ($projectionsByScope as $memberScope => $projections) {
@@ -240,6 +242,9 @@ final class CommittedCancellationScopeHistory
                 }
                 $deliveries[$boundary->sequence] = ['context' => $context, 'boundary' => $boundary, 'event' => $event];
                 $deliveredScopes[$scopeId] = true;
+                foreach ([$scopeId, ...array_column($preparationEvents[(string) $preparation['id']]['payload']['descendant_members'], 'scope_id')] as $reached) {
+                    $reachedBy[$reached] ??= (string) $preparation['id'];
+                }
                 // A scope cannot deliver twice at different positions either.
                 unset($preparations[$scopeId]);
             } catch (InvalidArgumentException $error) {
@@ -267,6 +272,7 @@ final class CommittedCancellationScopeHistory
         ksort($deliveries);
         $this->deliveries = $deliveries;
         $this->preparations = $verifiedPreparations;
+        $this->reachedBy = $reachedBy;
         $this->pendingRequests = array_diff_key($requests, $coveredRequests);
     }
 

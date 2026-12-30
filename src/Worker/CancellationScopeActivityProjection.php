@@ -45,7 +45,7 @@ final class CancellationScopeActivityProjection
         $members = [];
         $ids = [];
         $sequences = [];
-        foreach ($prefix as $event) {
+        foreach ($prefix as $index => $event) {
             if (($event['event_type'] ?? $event['type'] ?? null) !== 'ActivityScheduled') {
                 continue;
             }
@@ -67,9 +67,8 @@ final class CancellationScopeActivityProjection
             if ($address !== $scopeId) {
                 continue;
             }
-            if (isset($payload['local_preparation']['cancellation_cleanup']['scope_id'])
-                || isset($payload['local_group_admission']['cancellation_cleanup']['scope_id'])) {
-                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: nested cleanup projections need their original cleanup proof.');
+            if (self::isCleanup($prefix, $index)) {
+                continue;
             }
             $policy = $activity['cancellation_policy'] ?? 'try_cancel';
             if (!in_array($policy, ['try_cancel', 'wait_cancellation_completed', 'abandon'], true)
@@ -87,6 +86,29 @@ final class CancellationScopeActivityProjection
         }
 
         return $members;
+    }
+
+    /**
+     * Whether a prepared local activity, alone or in a group, cleaned up in its cancelled scope. As on the Server, it isn't one
+     * of the scope's members then.
+     *
+     * @param list<array<string, mixed>> $history
+     * @param int $index of the activity's `ActivityScheduled` event
+     */
+    public static function isCleanup(array $history, int $index): bool
+    {
+        $payload = $history[$index]['payload'];
+        $proof = $payload['local_preparation']['cancellation_cleanup'] ?? $payload['local_group_admission']['cancellation_cleanup'] ?? null;
+        if (!isset($proof['scope_id'])) {
+            return false;
+        }
+        if (($payload['local_activity'] ?? null) !== true) {
+            throw new InvalidArgumentException('Only a local activity carries the proof of its scope cleanup.');
+        }
+        CancellationScopeTimerCleanup::proven($proof, $payload['cancellation_scope_id'] ?? $payload['activity']['cancellation_scope_id'] ?? null,
+            $history[$index], array_slice($history, 0, $index));
+
+        return true;
     }
 
     private static function identity(mixed $value): bool

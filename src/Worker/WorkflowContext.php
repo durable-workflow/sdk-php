@@ -340,7 +340,8 @@ final class WorkflowContext
      * run's cancellation arrives together with it where it leaves the outermost
      * scope: {@see isCancellationRequested()} is true there, and the next steps
      * are cleanup steps. Scopes nest. A scope opened with
-     * $shieldParent stays out of its parent's and the run's cancellation. So
+     * $shieldParent stays out of its parent's and the run's cancellation, so it
+     * can also clean up in a scope that is cancelled already. So
      * does a scope opened inside a {@see cancellationShield()} that began in the
      * same parent; its own cancel() still reaches it.
      *
@@ -355,6 +356,9 @@ final class WorkflowContext
     public function cancellationScope(callable $body, bool $shieldParent = false): mixed
     {
         $this->assertActiveFiber();
+        if ($shieldParent && isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isShieldedFrom($this->cancellationScopeId)) {
+            return $this->cancellationShield(fn (): mixed => $this->cancellationScope($body, true)); // The cleanup of a cancelled scope.
+        }
         $this->leaveToTheTask();
         $this->raisePendingScopeCancellation();
         if ($this->isCapturing()) {
@@ -585,6 +589,9 @@ final class WorkflowContext
     public function localActivity(string $activityType, array $arguments = [], array $options = []): mixed
     {
         $this->assertActiveFiber();
+        if ($this->shieldIsUnrecorded() && !$this->isCapturing()) {
+            return $this->cancellationScope(fn (): mixed => $this->localActivity($activityType, $arguments, $options));
+        }
         $this->leaveToTheTask();
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isShieldedFrom($this->cancellationScopeId)) {
             $this->stepScope();
@@ -593,7 +600,7 @@ final class WorkflowContext
         // The Server records an ordinary local activity for the run, never for a scope. In the cleanup of a cancelled scope,
         // a step belongs to the enclosing scope, which can be the run.
         if ($this->hasAuthoredCancellationScopes && ($this->prepareLocalActivities
-            ? ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId) : $this->isCapturing())
+            ? ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId) : $this->isCapturing() && !$this->isCancellationShielded())
             : $this->stepScope() !== 'root')) {
             WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
                 "cancellation_scope_local_activity_not_supported: a local activity can't run in a cancellation scope. Use a normal activity, or run it outside the scope.",
@@ -933,8 +940,22 @@ final class WorkflowContext
             return [];
         }
 
+        if ($this->shieldIsUnrecorded() && $group->hasLocalActivity()) {
+            return $this->cancellationScope(fn (CancellationScope $scope): array => $this->suspend($group->withLocalActivitiesIn($scope->id)));
+        }
+
         /** @var list<mixed> */
         return $this->suspend($group);
+    }
+
+    /**
+     * Whether prepared local activities need a scope of their own here. The Server knows a shield only from a scope that
+     * was opened in it, and stops the other local activities at once when the run or a scope is cancelled.
+     */
+    private function shieldIsUnrecorded(): bool
+    {
+        return $this->prepareLocalActivities && $this->deliveredCancellationContext === null
+            && $this->isShieldedFrom($this->cancellationScopeId) && !isset($this->deliveredScopeCancellations[$this->cancellationScopeId]);
     }
 
     /**
@@ -1132,13 +1153,13 @@ final class WorkflowContext
     /** The original context becomes visible at its committed authored boundary. */
     public function cancellationContext(): CancellationContext|ScopedCancellationContext|null
     {
-        $scope = $this->deliveredScopeCancellations[$this->cancellationScopeId] ?? null;
-        if ($scope !== null && $this->scopeShieldDepths[$this->cancellationScopeId] > 0) {
-            // A scope that the run's cleanup opened and cancelled.
-            return $scope;
-        }
+        return $this->cancellationContextIn($this->cancellationScopeId);
+    }
 
-        return $this->deliveredCancellationContext ?? $scope;
+    /** @internal The cancellation that a step of this active scope runs under: the scope's own one, otherwise the run's. */
+    public function cancellationContextIn(string $scopeId): CancellationContext|ScopedCancellationContext|null
+    {
+        return $this->deliveredScopeCancellations[$scopeId] ?? $this->deliveredCancellationContext;
     }
 
     /** @internal Immediate authored address, retained while its body unwinds. */

@@ -390,7 +390,19 @@ again, the next step outside the scope throws `WorkflowCancelled` for the run.
 recorded, the next worker runs it again. So give a refund or a payment an idempotency key.
 
 Anywhere else in a scope, the run stops at a local activity with `cancellation_scope_local_activity_not_supported`. That includes the cleanup of a
-scope inside another scope that isn't cancelled. Use a normal activity there, or run it outside the scope.
+scope inside another scope that isn't cancelled. Use a normal activity there, or run it outside the scope, or turn on the option below.
+
+**With `enablePreparedLocalActivities: true`,** the Server records each local activity before it starts. The option needs
+[`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process). Then:
+
+- After a crash, the activity's retry policy decides whether it runs again.
+- Local activities can run in every scope, and in a group with `all()`. In a scope that isn't cancelled, a group needs a shield around it.
+  A group can't hold a local activity together with a condition: wait for the condition by itself, then start the group.
+- Cancelling the run also stops a local activity that is running, unless it's in a shield.
+
+In a shield, the SDK opens a scope with `shieldParent: true` for each local activity or group, because the Server knows a shield only from such a scope.
+
+The price is two more requests for each local activity, one before it and one after it. In a shield, it's one more request and one more history event.
 
 ### Cancel a scope from an update
 

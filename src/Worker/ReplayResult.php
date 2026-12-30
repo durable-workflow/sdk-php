@@ -31,6 +31,8 @@ final class ReplayResult
         public readonly array $argumentsNotCompared = [],
         /** The place of the next step, when a scope delivery names one that has started before. */
         public readonly ?int $nextSequence = null,
+        /** Whether the Server has to record these commands before the next step runs, because it can refuse them. */
+        public readonly bool $recordFirst = false,
     ) {
     }
 }

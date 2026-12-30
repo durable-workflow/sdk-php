@@ -903,12 +903,6 @@ final class WorkflowCommand
         return $this->copyWithAttributes(array_merge($this->attributes, $attributes));
     }
 
-    /** @internal Only a prepared local activity has a cancellation policy. */
-    public function withoutLocalCancellationPolicy(): self
-    {
-        return $this->copyWithAttributes(array_diff_key($this->attributes, ['cancellation_policy' => true]));
-    }
-
     /** @internal The same step in this cancellation scope. */
     public function inScope(string $scopeId): self
     {

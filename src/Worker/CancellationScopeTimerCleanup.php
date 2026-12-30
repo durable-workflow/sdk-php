@@ -52,47 +52,60 @@ final class CancellationScopeTimerCleanup
             }
             return null;
         }
-        $stored = $payload['cancellation_cleanup'];
+        $expected = self::proven($payload['cancellation_cleanup'], $payload['cancellation_scope_id'] ?? null, $event, $prefix);
+        if (self::timestamp($payload['fire_at'] ?? null) < self::timestamp($event['timestamp'] ?? $event['recorded_at'] ?? null)
+            || ($payload['timer_kind'] ?? null) !== null) {
+            throw new InvalidArgumentException('Scope cleanup timer changes its original delivery.');
+        }
+
+        return $expected;
+    }
+
+    /**
+     * The recorded proof that a step cleans up in a cancelled scope: it names the delivery that reached the scope, and comes after it.
+     *
+     * @param array<string, mixed> $event The step's own event.
+     * @param list<array<string, mixed>> $prefix Events strictly before it.
+     * @return array<string, string>
+     */
+    public static function proven(mixed $stored, mixed $scopeId, array $event, array $prefix): array
+    {
         if (!is_array($stored)) {
-            throw new InvalidArgumentException('Scope cleanup timer requires its original delivery snapshot.');
+            throw new InvalidArgumentException('Scope cleanup requires its original delivery snapshot.');
         }
         $deliveries = array_values(array_filter($prefix, static fn (array $row): bool =>
             ($row['event_type'] ?? $row['type'] ?? null) === 'CancellationScopeDelivered'
             && ($row['id'] ?? null) === ($stored['delivery_history_event_id'] ?? null)));
         if (count($deliveries) !== 1) {
-            throw new InvalidArgumentException('Scope cleanup timer lacks its earlier canonical delivery.');
+            throw new InvalidArgumentException('Scope cleanup lacks its earlier canonical delivery.');
         }
         $delivery = $deliveries[0];
         $preparations = array_values(array_filter($prefix, static fn (array $row): bool =>
             ($row['event_type'] ?? $row['type'] ?? null) === 'CancellationScopeDeliveryPrepared'
             && ($row['id'] ?? null) === $delivery['payload']['preparation_history_event_id']));
         if (count($preparations) !== 1 || $preparations[0]['sequence'] >= $delivery['sequence']) {
-            throw new InvalidArgumentException('Scope cleanup timer lacks its original preparation.');
+            throw new InvalidArgumentException('Scope cleanup lacks its original preparation.');
         }
         $context = ScopedCancellationContext::fromArray($delivery['payload']['cancellation']);
         $authority = $delivery['payload']['authority_deadline_at'];
-        $scopeId = $payload['cancellation_scope_id'] ?? null;
         if ($scopeId !== $context->scopeId) {
             $members = array_values(array_filter($preparations[0]['payload']['descendant_members'],
                 static fn (array $member): bool => $member['scope_id'] === $scopeId));
             if (count($members) !== 1) {
-                throw new InvalidArgumentException('Scope cleanup timer changes its frozen subtree membership.');
+                throw new InvalidArgumentException('Scope cleanup changes its frozen subtree membership.');
             }
             $context = ScopedCancellationContext::fromArray($members[0]['cancellation']);
             $authority = $members[0]['authority_deadline_at'];
         }
         $expected = self::snapshot($context, $authority, $delivery);
         ksort($expected); ksort($stored);
-        $sequence = $payload['sequence'] ?? null;
+        $sequence = $event['payload']['sequence'] ?? null;
         $recorded = self::timestamp($event['timestamp'] ?? $event['recorded_at'] ?? null);
-        $fireAt = self::timestamp($payload['fire_at'] ?? null);
         if ($stored !== $expected || $scopeId !== $context->scopeId
             || !is_int($sequence) || $sequence < $delivery['payload']['sequence'] + $delivery['payload']['sequence_span']
             || !is_int($event['sequence'] ?? null) || $delivery['sequence'] >= $event['sequence']
-            || $recorded < self::timestamp($delivery['timestamp'] ?? $delivery['recorded_at'] ?? null)
-            || $fireAt < $recorded
-            || ($payload['timer_kind'] ?? null) !== null) {
-            throw new InvalidArgumentException('Scope cleanup timer changes its original delivery.');
+            || $recorded < self::timestamp($delivery['timestamp'] ?? $delivery['recorded_at'] ?? null)) {
+            throw new InvalidArgumentException('Scope cleanup changes its original delivery.');
         }
 
         return $expected;

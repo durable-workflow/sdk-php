@@ -16,6 +16,9 @@ project follows [Semantic Versioning](https://semver.org/).
   cancellation now arrives where the scope's `WorkflowCancelled` leaves the outermost scope. Before, it interrupted the next step, so the first step of
   the cleanup never started. Code that catches the exception and goes on isn't interrupted any more: ask `$context->isCancellationRequested()` first.
   A run that was cancelled in a scope before the upgrade may fail its replay as non-deterministic.
+- **With `enablePreparedLocalActivities`, a local activity or a group in a shield gets its own `shieldParent` scope.** The Server knows a shield only
+  from such a scope. Before, cancelling the run stopped the local activity in the shield, and the rest of the cleanup was lost. A run that already has
+  a local activity in a shield from an older version may fail its replay as non-deterministic.
 
 ### Fixed
 
@@ -44,8 +47,23 @@ project follows [Semantic Versioning](https://semver.org/).
   and another step of the scope was still open, such as a timer that had lost a race.
 - **The first cleanup step is no longer lost after an awaited timer.** If the run's cancellation ended a timer that the workflow awaited outside the
   timer's scope, the workflow got `WorkflowCancelled` there, and once more at the first step of its cleanup. Now it gets one, as in every other case.
-- **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** Such a worker stopped the
-  run at a local activity in the cleanup without a shield, and at one in a shield that began after the run was cancelled.
+- **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** With that option, a run stood still
+  if a local activity started:
+  - in the cleanup without a shield, or in a shield that began after the run was cancelled.
+  - together with others in a group, in the cleanup of a cancelled scope.
+  - in the cleanup of an inner scope while the cancellation of the scope around it was on its way, or if that cancellation came afterwards.
+  - in the cleanup of a scope that the workflow cancelled while it cleaned up after the cancellation of the run.
+  - as the step at which the cancellation of a scope arrived, if another scope was cancelled later.
+  - in a scope with `shieldParent: true`, after the run was cancelled.
+- **A local activity that the Server refuses twice in a row no longer keeps the worker busy.** With `enablePreparedLocalActivities`, the worker asked
+  again without a pause and without a message. Now it reports `worker.claim_aborted`, and the task is tried again after a pause.
+- **A cleanup in a scope with `shieldParent: true` runs in a cancelled scope.** Before, opening the scope threw the cancellation again.
+- **A local activity or a side effect no longer runs twice after a race.** If a condition won a `select()` or ended a group, and another member ended
+  during the next local activity, the Server refused the whole task and the activity ran again. Now the end of the condition is recorded first.
+- **The cancellation of an outer scope no longer costs a workflow task.** If an inner scope with an open condition had been cancelled before,
+  the worker refused the Server's correct answer and repeated the task a few seconds later.
+- **The history of a cancelled run replays if a group of prepared local activities had failed.** The replay took the group's other activities for
+  normal ones.
 - **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.
   The history also replays if the workflow only got the cancellation of a scope, at a step that it awaited outside, and then ended.
 - **What a workflow does right before an error is no longer lost.** If nothing caught the error, a memo, a search attribute, a side effect or a

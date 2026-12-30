@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
+use DurableWorkflow\Worker\PreparedLocalActivityCall;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class PreparedLocalActivityReplayTest extends TestCase
@@ -24,6 +28,15 @@ final class PreparedLocalActivityReplayTest extends TestCase
         ]), [], [], 'prepared', localActivityExecutor: static function (): never {
             self::fail('Parallel callbacks must not fall through to legacy inline execution.');
         }, prepareLocalActivities: true);
+    }
+
+    public function test_a_group_with_a_local_activity_and_a_condition_is_refused_with_a_way_out(): void
+    {
+        $this->expectException(\DurableWorkflow\Worker\WorkflowClaimAborted::class);
+        $this->expectExceptionMessage('Wait for the condition by itself, then start the group.');
+        (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context) => $context->all([
+            static fn () => $context->localActivity('php.local'), $context->deferCondition(static fn (): bool => true),
+        ]), [], [], 'prepared', self::task(), static function (): never { self::fail('It ran.'); }, true, true);
     }
 
     public function test_admission_preserves_prefix_without_starting_application_code(): void
@@ -172,15 +185,35 @@ final class PreparedLocalActivityReplayTest extends TestCase
         }
     }
 
-    public function test_a_shielded_local_activity_runs_like_an_ordinary_one_until_the_cancellation_is_delivered(): void
+    #[DataProvider('shieldedSteps')]
+    public function test_a_shield_becomes_a_scope_for_its_local_activities(bool $cancelled, bool $group): void
     {
-        $result = (new Replayer(new AvroPayloadCodec()))->replay(
-            static fn (WorkflowContext $context) => $context->cancellationShield(static fn () => $context->localActivity('golden.cleanup')),
-            [self::cleanupHistory()[0]], [], 'prepared', self::task(), static fn () => ['result' => 'done', 'attempts' => 1], true,
-        );
+        $steps = static fn (WorkflowContext $context): mixed => $group
+            ? $context->all([static fn (): mixed => $context->localActivity('golden.cleanup'), static fn (): mixed => $context->localActivity('golden.cleanup')])
+            : $context->localActivity('golden.cleanup');
+        $replay = static fn (array $history): ReplayResult => (new Replayer(new AvroPayloadCodec()))->replay(
+            static fn (WorkflowContext $context): mixed => $context->cancellationShield(static fn (): mixed => $steps($context)),
+            $history, [], 'prepared', self::task(), static fn () => [], true, true);
+        $event = ['namespace' => 'default', 'timestamp' => '2026-12-30T00:00:00.000000Z'];
+        $history = $cancelled ? [['id' => 'requested', 'sequence' => 1] + $event + self::cleanupHistory()[0]] : [];
+        $opening = $replay($history)->cancellationScopeOpening;
+        self::assertSame([1, 'root', true], [$opening?->sequence, $opening?->parentScopeId, $opening?->shieldParent]);
 
-        self::assertNull($result->preparedLocalActivity);
-        self::assertSame('record_local_activity', $result->commands[0]['type']);
+        $history[] = $event + ['id' => 'opened', 'sequence' => 2, 'event_type' => 'CancellationScopeOpened', 'payload' => ['schema' => 'durable-workflow.cancellation-scope/v1',
+            'workflow_run_id' => self::task()['run_id'], 'sequence' => 1, 'scope_id' => 'shield', 'parent_scope_id' => 'root', 'shield_parent' => true]];
+        $next = $replay($history);
+        $calls = $group ? $next->preparedLocalActivityGroup?->calls : [$next->preparedLocalActivity];
+        self::assertSame($group ? ['shield', 'shield'] : ['shield'],
+            array_map(static fn (?PreparedLocalActivityCall $call): mixed => $call?->command->attributes['cancellation_scope_id'], $calls ?? []));
+    }
+
+    /** @return iterable<string, array{bool, bool}> */
+    public static function shieldedSteps(): iterable
+    {
+        yield 'one' => [false, false];
+        yield 'a group' => [false, true];
+        yield 'one, the run is cancelled' => [true, false];
+        yield 'a group, the run is cancelled' => [true, true];
     }
 
     public function test_a_local_activity_after_the_delivery_needs_no_shield(): void
@@ -190,6 +223,32 @@ final class PreparedLocalActivityReplayTest extends TestCase
         }, self::cleanupHistory(), [], 'prepared', self::task(), static fn () => [], true);
 
         self::assertSame('golden.cleanup', $result->preparedLocalActivity?->command->attributes['activity_type']);
+    }
+
+    /**
+     * One activity of the group failed, and the others were still open when the run closed. Server 3.81.0 records their end
+     * without saying that they are local.
+     */
+    public function test_an_activity_keeps_the_kind_that_it_was_scheduled_with(): void
+    {
+        $history = array_map(static fn (array $event): array => $event + ['event_type' => $event['type'], 'namespace' => 'default'],
+            json_decode((string) file_get_contents(__DIR__.'/fixtures/prepared-local/group-open-at-the-end.json'), true, flags: JSON_THROW_ON_ERROR));
+        $start = $history[0]['payload'];
+        $local = static fn (WorkflowContext $context, int $member): \Closure => static fn (): mixed => $context->localActivity('a', ["all4-{$member}"]);
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use ($local): string {
+            try {
+                $context->cancellationShield(static fn (): array => $context->cancellationScope(static fn (): array => $context->all([
+                    $local($context, 0), $local($context, 1), $context->deferTimer(3), $local($context, 3),
+                ])));
+            } catch (ActivityFailed) {
+                return 'failed';
+            }
+
+            return 'done';
+        }, $history, [], 'prepared', ['run_id' => $start['workflow_run_id'], 'workflow_id' => $start['workflow_instance_id']]);
+
+        self::assertSame('complete_workflow', $result->commands[0]['type']);
+        self::assertSame('failed', (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
     }
 
     public function test_missing_canonical_delivery_identity_cannot_authorize_cleanup(): void

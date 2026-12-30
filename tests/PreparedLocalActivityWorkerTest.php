@@ -288,6 +288,48 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame(WorkflowCancelled::class, $transport->completions[0]['commands'][0]['exception_type']);
     }
 
+    /** The first refusal can be a race with a cancellation. The worker asked again without end, and said nothing. */
+    #[DataProvider('refusedCleanups')]
+    public function test_a_local_activity_that_is_refused_again_ends_the_claim(bool $group): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->cancelOnSecondPreparation = true;
+        $transport->refuseCleanup = true;
+        $aborted = [];
+        $worker = $this->worker($transport, static function (string $event, array $fields) use (&$aborted): void {
+            if ($event === 'worker.claim_aborted') {
+                $aborted[] = $fields['reason'];
+            }
+        });
+        $worker->registerWorkflow('prepared', static function (WorkflowContext $context) use ($group): void {
+            $two = static fn (string $type): array => $context->all([
+                static fn () => $context->localActivity($type), static fn () => $context->localActivity($type),
+            ]);
+            try { $two('effect'); } catch (WorkflowCancelled $cancelled) {
+                $context->cancellationShield(static fn () => $group ? $two('cleanup') : $context->localActivity('cleanup'));
+                throw $cancelled;
+            }
+        });
+        $entered = $this->directory.'/unsafe';
+        foreach (['effect', 'cleanup'] as $type) {
+            $worker->registerActivity($type, static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
+        }
+        $worker->run(0);
+
+        self::assertCount(2, array_filter($transport->operations('prepare'), static fn (array $request): bool => isset($request['body']['descriptor']['cancellation_cleanup'])));
+        self::assertSame(['cancellation_requested'], $aborted);
+        self::assertSame([[], []], [$transport->completions, $transport->failures]);
+        self::assertFileDoesNotExist($entered);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function refusedCleanups(): iterable
+    {
+        yield 'one local activity' => [false];
+        yield 'a group' => [true];
+    }
+
     public function test_partial_canonical_group_never_admits_or_executes_a_missing_sibling(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -487,11 +529,11 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame([], $transport->completions);
     }
 
-    private function worker(PreparedWorkerTransport $transport): Worker
+    private function worker(PreparedWorkerTransport $transport, ?\Closure $listener = null): Worker
     {
         return new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'original', clock: static fn (): float => 0,
-            activityProcesses: true, enablePreparedLocalActivities: true);
+            diagnosticListener: $listener, activityProcesses: true, enablePreparedLocalActivities: true);
     }
 }
 
@@ -513,6 +555,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     public bool $stopAuxiliaryPolls = false;
     public bool $malformedGroupReceipt = false;
     public bool $cancelOnSecondPreparation = false;
+    public bool $refuseCleanup = false;
     public array $attempts = [];
     public array $cancelAfterFiles = [];
     public array $callbacksAliveAtStopAcknowledgment = [];
@@ -615,6 +658,9 @@ final class PreparedWorkerTransport implements BoundedTransport
                 if ($this->cancelOnSecondPreparation && count($this->attempts) === 1 && !isset($descriptor['cancellation_cleanup'])) {
                     $this->requestCancellation();
                     throw new \DurableWorkflow\Exception\ServerException('Cancellation fenced group admission.', 409, 'cancellation_requested');
+                }
+                if ($this->refuseCleanup && isset($descriptor['cancellation_cleanup'])) {
+                    throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'cancellation_requested');
                 }
                 $this->sequence = $body['sequence'];
                 ++$this->attemptCount;

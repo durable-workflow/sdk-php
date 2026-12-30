@@ -120,7 +120,7 @@ final class CancellationScopeDeliveryReceipt
             $scopes = new CancellationScopeHistory($history, $expected['workflow_run_id']);
             $committed = new CommittedCancellationScopeHistory($history, $expected['workflow_run_id'],
                 $expected['workflow_instance_id'], $scopes, requireCommittedDelivery: false, inspectActivityProjections: true,
-                inspectOperationProjections: true, allowPreparedLocalBoundary: $expected['call_kind'] === 'local_activity');
+                inspectOperationProjections: true);
             $prepared = $committed->preparations[$expected['scope_id']] ?? null;
             $context = ScopedCancellationContext::fromArray($receipt['cancellation']);
             $boundary = CancellationDelivery::fromPayload([...$receipt, 'workflow_command_id' => $expected['request_id']]);
@@ -156,7 +156,7 @@ final class CancellationScopeDeliveryReceipt
             if ($delivering) {
                 try {
                     CancellationScopeWaitFence::assertReceipts($receipt['wait_cancellations'] ?? null, $projections['wait_members'],
-                        $descendants, $history, $receipt['preparation_history_event_id']);
+                        $descendants, $history, $receipt['preparation_history_event_id'], $committed->reachedBy);
                 } catch (InvalidArgumentException $error) {
                     throw new WorkflowClaimAborted('Scope delivery wait receipts differ from canonical history.', previous: $error);
                 }

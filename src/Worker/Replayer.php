@@ -271,6 +271,7 @@ final class Replayer
         ?DateTimeImmutable $now = null,
         array $acceptChangedArguments = [],
         ?ArgumentCheck $argumentCheck = null,
+        bool $recordConditionEnds = false,
     ): ReplayResult {
         if ($prepareLocalActivityGroups && !$prepareLocalActivities) {
             throw new LogicException('Prepared local groups require prepared local activity admission.');
@@ -286,7 +287,15 @@ final class Replayer
         $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
         $this->argumentHistory = $history;
         if ($argumentCheck === null) {
-            // A replay test has no worker. It reads recorded local activities, and runs none.
+            // A replay test has no worker. Its history shows whether the worker had enablePreparedLocalActivities.
+            foreach ($history as $event) {
+                if (isset($event['payload']['local_preparation']) || isset($event['payload']['local_group_admission'])) {
+                    $prepareLocalActivities = $prepareLocalActivityGroups = true;
+                    $localActivityCancellationPolicies = ['try_cancel', 'wait_cancellation_completed'];
+                    break;
+                }
+            }
+            // It reads recorded local activities, and runs none.
             $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
                 "The history has no result for local activity \"{$activityType}\", and a replay runs no activities.",
             );
@@ -299,7 +308,7 @@ final class Replayer
         $scopeDeliveries = [];
         $committedScopes = new CommittedCancellationScopeHistory($hasScopes ? $history : [], (string) ($task['run_id'] ?? ''),
             (string) ($task['workflow_id'] ?? ''), $scopes, requireCommittedDelivery: false,
-            inspectOperationProjections: true, allowPreparedLocalBoundary: $prepareLocalActivities);
+            inspectOperationProjections: true);
         $deliveredScopeIds = [];
         foreach ($committedScopes->deliveries as $scopeSequence => $delivery) {
             $states = $committedScopes->scopeStatesForDelivery($delivery);
@@ -443,6 +452,7 @@ final class Replayer
 
         $stepCursor = 0;
         $commands = [];
+        $canBeLate = false; // Whether this task ends a condition that the Server may have ended in another way meanwhile.
         $nextSequence = 1;
         $messages->bind(static function () use (&$stepCursor, &$steps): ?int {
             return $steps[$stepCursor]['recorded_order'] ?? null;
@@ -742,6 +752,7 @@ final class Replayer
                     $this->assertConditionWaitCompatible($recordedStep, $suspended);
                     if (self::conditionHolds($suspended, $messages)) {
                         $commands[] = self::resolveConditionWait($recordedStep['sequence']);
+                        $canBeLate = $canBeLate || isset($suspended->attributes['timeout_seconds']);
                         ++$stepCursor;
                         $nextSequence = max($nextSequence, $recordedStep['sequence'] + 1);
                         $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task, true);
@@ -786,7 +797,7 @@ final class Replayer
                     if ($preparedGroup) {
                         foreach ($descriptors as $descriptor) {
                             if (in_array($descriptor['operation']->command->type, ['open_condition_wait', 'open_signal_wait'], true)) {
-                                throw new WorkflowClaimAborted('prepared_local_group_wait_admission_unavailable: this atomic group cannot include turn-closing waits.');
+                                throw new WorkflowClaimAborted("prepared_local_group_wait_admission_unavailable: a group can't hold a local activity together with a condition. Wait for the condition by itself, then start the group.");
                             }
                         }
                     }
@@ -977,6 +988,7 @@ final class Replayer
                         foreach ($openConditions as $offset => $condition) {
                             if (self::conditionHolds($condition['command'], $messages)) {
                                 $commands[] = self::resolveConditionWait($condition['sequence']);
+                                $canBeLate = true;
                                 $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task,
                                     $suspended->selectionWonBy($baseSequence, $offset, $results, $failures, $context, $selectionOperationIdentities));
                                 continue 2;
@@ -1001,6 +1013,7 @@ final class Replayer
                     foreach ($openConditions as $offset => $condition) {
                         if (self::conditionHolds($condition['command'], $messages)) {
                             $commands[] = self::resolveConditionWait($condition['sequence']);
+                            $canBeLate = true;
                             $results[$offset] = true;
                             $endedNow = true;
                         } else {
@@ -1313,6 +1326,11 @@ final class Replayer
                 if ($uncovered !== null) {
                     return $this->result($commands, $context, $uncovered);
                 }
+                if ($recordConditionEnds && $canBeLate && in_array($suspended->type, ['record_side_effect', 'record_local_activity'], true)) {
+                    // The Server refuses the end of a condition whose race or time limit was decided meanwhile. This step would run again then.
+                    return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
+                        nextSequence: $nextSequence, recordFirst: true);
+                }
                 if ($suspended->type === 'record_side_effect') {
                     if (!$allowNewSideEffects) {
                         // A speculative continuation cannot record this callback's result.
@@ -1321,14 +1339,7 @@ final class Replayer
                     $suspended = $suspended->resolveSideEffect();
                 }
                 if ($suspended->type === 'record_local_activity') {
-                    // Between the cancellation of the run and its delivery, the Server prepares no local activity of the run.
-                    // One in a shield runs like an ordinary one then, and is recorded when the task completes.
-                    $ordinary = $cancellation->request !== null && !$cancellationConsumed && $context->isCancellationShielded()
-                        && !isset($suspended->attributes['cancellation_scope_id']);
-                    if ($ordinary) {
-                        $suspended = $suspended->withoutLocalCancellationPolicy();
-                    }
-                    if ($prepareLocalActivities && !$ordinary) {
+                    if ($prepareLocalActivities) {
                         return $this->result($commands, $context, preparedLocalActivity: $this->preparedLocalCall(
                             $suspended, $nextSequence, false, $history, $cancellation, $context, $cancellationConsumed,
                         ));
@@ -1950,8 +1961,10 @@ final class Replayer
         bool $cancellationConsumed,
     ): PreparedLocalActivityCall {
         $command = self::withRecordedLocalTimeouts($command, $sequence, $history);
-        if ($context->cancellationContext() instanceof ScopedCancellationContext) {
-            if (!$context->isShieldedFrom($context->currentCancellationScopeId())) {
+        // A group waits in the nearest open scope, but its local activities clean up in the cancelled one.
+        $scopeId = $command->attributes['cancellation_scope_id'] ?? 'root';
+        if ($context->cancellationContextIn($scopeId) instanceof ScopedCancellationContext) {
+            if (!$context->isShieldedFrom($scopeId)) {
                 throw new NonDeterministicWorkflow('Prepared scoped cleanup requires a shield after canonical delivery.', $sequence,
                     reason: 'local_activity_cleanup_authority_missing');
             }
@@ -1960,12 +1973,12 @@ final class Replayer
                 $command, $sequence, $recover, $history, $context->runId, $context->workflowId,
             );
         }
-        if ($cancellation->request === null || (!$cancellationConsumed && $context->isCancellationShielded())) {
+        if (!$cancellationConsumed) {
             return new PreparedLocalActivityCall($command, $sequence, $recover);
         }
         $delivery = $cancellation->delivery;
         $eventId = $cancellation->deliveryIndex === null ? null : ($history[$cancellation->deliveryIndex]['id'] ?? null);
-        if (!$cancellationConsumed || $delivery === null || $cancellation->request->context === null
+        if ($delivery === null || $cancellation->request?->context === null
             || $sequence < $delivery->sequence + $delivery->sequenceSpan
             || !is_string($eventId) || trim($eventId) === '') {
             throw new NonDeterministicWorkflow(
@@ -2811,7 +2824,7 @@ final class Replayer
                     'activity',
                     null,
                     $failure,
-                    $this->payloadDetail($payload, 'activity') ?? ($steps[$key]['detail'] ?? null),
+                    $steps[$key]['detail'] ?? $this->payloadDetail($payload, 'activity'),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
                 );

@@ -218,6 +218,50 @@ final class DecidedSelectionTest extends TestCase
     }
 
     /** A signal counts from the task that applies it. */
+    /** The Server refuses that end if another member ended meanwhile. The local activity would run again then. */
+    #[DataProvider('waitsThatCanEndOtherwise')]
+    public function testTheEndOfAnOpenConditionIsRecordedBeforeTheNextStepRuns(string $wait, string $step, bool $first): void
+    {
+        $ran = 0;
+        $on = false;
+        $workflow = static function (WorkflowContext $context) use ($wait, $step, &$ran, &$on): void {
+            $condition = static function () use (&$on): bool { return $on; };
+            match ($wait) {
+                'race' => $context->select(['go' => $context->deferCondition($condition, 'go'), 'timer' => $context->deferTimer(20)]),
+                'group' => $context->all([$context->deferCondition($condition, 'go')]),
+                'time limit' => $context->waitCondition($condition, 'go', 20),
+                default => $context->waitCondition($condition, 'go'),
+            };
+            $step === 'side effect' ? $context->sideEffect(static function () use (&$ran): int { return ++$ran; }) : $context->localActivity('charge');
+        };
+        $charge = static function () use (&$ran): array { ++$ran; return ['result' => null, 'attempts' => []]; };
+        $replay = static fn (array $history): ReplayResult => (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'queue',
+            ['workflow_id' => 'race', 'workflow_type' => 'race', 'run_id' => 'run-1'], $charge, recordConditionEnds: true);
+        $history = [];
+        foreach ($replay([])->commands as $at => $command) {
+            $history[] = $command['type'] === 'open_condition_wait' ? self::opened($at + 1, $command)
+                : ['event_type' => 'TimerScheduled', 'payload' => [...array_diff_key($command, ['type' => true]), 'sequence' => $at + 1, 'timer_id' => 'timer']];
+        }
+        $on = true;
+        $result = $replay($history);
+
+        self::assertSame([$first, $first ? 0 : 1], [$result->recordFirst, $ran]);
+        self::assertSame('resolve_condition_wait', $result->commands[0]['type']);
+        if ($first) {
+            self::assertSame([1, count($history) + 1], [count($result->commands), $result->nextSequence]);
+        }
+    }
+
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function waitsThatCanEndOtherwise(): iterable
+    {
+        foreach (['race' => true, 'group' => true, 'time limit' => true, 'condition alone' => false] as $wait => $first) {
+            foreach (['side effect', 'local activity'] as $step) {
+                yield "{$wait}, {$step}" => [$wait, $step, $first];
+            }
+        }
+    }
+
     public function testASignalThatIsNotAppliedYetDecidesNoSelection(): void
     {
         $workflow = static function (WorkflowContext $context): array {

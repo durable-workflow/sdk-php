@@ -86,6 +86,28 @@ class ParallelWorkflowCommand
         $this->keys = $keys;
     }
 
+    /** @internal */
+    public function hasLocalActivity(): bool
+    {
+        foreach ($this->operations as $operation) {
+            if ($operation instanceof self ? $operation->hasLocalActivity() : $operation->command->type === 'record_local_activity') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @internal */
+    public function withLocalActivitiesIn(string $scopeId): self
+    {
+        return new self(array_combine($this->keys, array_map(static fn (DeferredWorkflowOperation|self $operation): DeferredWorkflowOperation|self => match (true) {
+            $operation instanceof self => $operation->withLocalActivitiesIn($scopeId),
+            $operation->command->type === 'record_local_activity' => new DeferredWorkflowOperation($operation->command->inScope($scopeId)),
+            default => $operation,
+        }, $this->operations)), $this->mode, $this->failurePolicy);
+    }
+
     /**
      * The same group with the failure policy that history recorded. What a failure does to the other members is an
      * option. Whether the group waits for all of them, or ends at the first failure, still has to match.
