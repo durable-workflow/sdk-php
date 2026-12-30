@@ -323,7 +323,7 @@ final class WorkerInterceptorTest extends TestCase
             'payload_codec' => 'avro', 'query_task_id' => 'query-1', 'query_task_attempt' => 1, 'lease_owner' => 'worker-1',
             'workflow_id' => 'workflow-1', 'run_id' => 'run-1', 'workflow_type' => 'query.workflow', 'query_name' => 'value',
             'history_events' => [], 'query_arguments' => (new AvroPayloadCodec())->envelope([2]),
-        ]);
+        ] + FakeTransport::queryClaim('workers', 'worker-1'));
 
         self::assertSame(['outer:before', 'inner:before', 'query:workflow-1', 'inner:after', 'outer:after'], $log->events);
         $context = $log->queryContexts[0];
