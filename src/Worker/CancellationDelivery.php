@@ -9,8 +9,12 @@ use InvalidArgumentException;
 /** The durable authored call at which the Server committed cancellation delivery. */
 final class CancellationDelivery
 {
+    /** The cancellation of the run arrives where the error of a scope leaves the outermost scope, not at a step. */
+    public const SCOPE_EXIT = 'cancellation_scope';
+
     public const CALL_KINDS = [
         'activity', 'local_activity', 'timer', 'condition', 'signal', 'child', 'parallel', 'selection_handle', 'service_operation',
+        self::SCOPE_EXIT,
     ];
 
     private function __construct(

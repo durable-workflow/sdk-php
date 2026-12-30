@@ -336,8 +336,12 @@ final class WorkflowContext
      * next await inside the scope, the Server fences the scope's activities and
      * timers, asks its children to cancel under their cancellation_policy, and
      * the await throws {@see \DurableWorkflow\Exception\WorkflowCancelled}.
-     * Catch it outside the scope to continue. Scopes nest. A scope opened with
-     * $shieldParent stays out of its parent's and the run's cancellation. So
+     * Catch it outside the scope to continue. If the run was cancelled, the
+     * run's cancellation arrives together with it where it leaves the outermost
+     * scope: {@see isCancellationRequested()} is true there, and the next steps
+     * are cleanup steps. Scopes nest. A scope opened with
+     * $shieldParent stays out of its parent's and the run's cancellation, so it
+     * can also clean up in a scope that is cancelled already. So
      * does a scope opened inside a {@see cancellationShield()} that began in the
      * same parent; its own cancel() still reaches it.
      *
@@ -352,6 +356,9 @@ final class WorkflowContext
     public function cancellationScope(callable $body, bool $shieldParent = false): mixed
     {
         $this->assertActiveFiber();
+        if ($shieldParent && isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isShieldedFrom($this->cancellationScopeId)) {
+            return $this->cancellationShield(fn (): mixed => $this->cancellationScope($body, true)); // The cleanup of a cancelled scope.
+        }
         $this->leaveToTheTask();
         $this->raisePendingScopeCancellation();
         if ($this->isCapturing()) {
@@ -370,9 +377,30 @@ final class WorkflowContext
         $this->scopeShieldDepths[$scopeId] = $this->cancellationShieldDepth;
         try {
             return $body(new CancellationScope($this, $scopeId, $parent, $shieldParent));
+        } catch (Throwable $error) {
+            $left = $error;
+            throw $error;
         } finally {
             $this->cancellationScopeId = $author;
             unset($this->scopeShieldDepths[$scopeId]);
+            if (isset($left)) {
+                $this->receiveRunCancellationWith($left);
+            }
+        }
+    }
+
+    /**
+     * A cancellation of the run reaches a scope first. Its own arrives when that error comes out of the outermost scope or
+     * shield, so the code there gets one error for both, and its next step is a cleanup step (durable-workflow/.github#904).
+     */
+    private function receiveRunCancellationWith(Throwable $error): void
+    {
+        if ($this->cancellationScopeId !== 'root' || $this->isCancellationShielded() || $this->deliveredCancellationRequestId !== null) {
+            return;
+        }
+        $requests = TimeoutCleanup::runRequestsBehind($error);
+        if ($requests !== []) {
+            WorkflowFiberSuspension::suspend(new WorkflowCommand('receive_run_cancellation', 'cancellation_scope', ['request_ids' => $requests]));
         }
     }
 
@@ -561,6 +589,9 @@ final class WorkflowContext
     public function localActivity(string $activityType, array $arguments = [], array $options = []): mixed
     {
         $this->assertActiveFiber();
+        if ($this->shieldIsUnrecorded() && !$this->isCapturing()) {
+            return $this->cancellationScope(fn (): mixed => $this->localActivity($activityType, $arguments, $options));
+        }
         $this->leaveToTheTask();
         if (isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isShieldedFrom($this->cancellationScopeId)) {
             $this->stepScope();
@@ -569,7 +600,7 @@ final class WorkflowContext
         // The Server records an ordinary local activity for the run, never for a scope. In the cleanup of a cancelled scope,
         // a step belongs to the enclosing scope, which can be the run.
         if ($this->hasAuthoredCancellationScopes && ($this->prepareLocalActivities
-            ? ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId) : $this->isCapturing())
+            ? ($deliveredScope ? !$this->isShieldedFrom($this->cancellationScopeId) : $this->isCapturing() && !$this->isCancellationShielded())
             : $this->stepScope() !== 'root')) {
             WorkflowFiberSuspension::suspend(new RefusedStep(new WorkflowClaimAborted(
                 "cancellation_scope_local_activity_not_supported: a local activity can't run in a cancellation scope. Use a normal activity, or run it outside the scope.",
@@ -909,8 +940,27 @@ final class WorkflowContext
             return [];
         }
 
+        if ($group->has('record_local_activity')) {
+            if ($group->has('open_condition_wait')) {
+                $this->refuse(new WorkflowClaimAborted("prepared_local_group_wait_admission_unavailable: a group can't hold a local activity together with a condition. Wait for the condition by itself, then start the group."), 'record_local_activity');
+            }
+            if ($this->shieldIsUnrecorded()) {
+                return $this->cancellationScope(fn (CancellationScope $scope): array => $this->suspend($group->withLocalActivitiesIn($scope->id)));
+            }
+        }
+
         /** @var list<mixed> */
         return $this->suspend($group);
+    }
+
+    /**
+     * Whether prepared local activities need a scope of their own here. The Server knows a shield only from a scope that
+     * was opened in it, and stops the other local activities at once when the run or a scope is cancelled.
+     */
+    private function shieldIsUnrecorded(): bool
+    {
+        return $this->prepareLocalActivities && $this->deliveredCancellationContext === null
+            && $this->isShieldedFrom($this->cancellationScopeId) && !isset($this->deliveredScopeCancellations[$this->cancellationScopeId]);
     }
 
     /**
@@ -965,8 +1015,18 @@ final class WorkflowContext
                 $this->suspend($member instanceof DeferredWorkflowOperation ? $member->command : $member), $this);
         }
 
-        /** @var SelectionResult */
+        assert($result instanceof SelectionResult);
+        foreach ($result->handles as $handle) {
+            $handle->in($this);
+        }
+
         return $result;
+    }
+
+    /** @internal Called by DurableOperationHandle::await(). */
+    public function awaitHandle(DurableOperationHandle $handle): mixed
+    {
+        return $this->outcome($handle);
     }
 
     /** @internal Start a select() member that didn't start with the others, because one of them had already won. */
@@ -1009,8 +1069,8 @@ final class WorkflowContext
      * value rather than the history's later size, and a loop that continues as new on
      * `continueAsNewRecommended` or `pressure` decides the same way every time. Each call records one
      * event and follows sideEffect()'s rules, including leaving replayNow() unavailable until the next
-     * boundary. Native recommends continue-as-new at 10,000 events, 5 MiB or a fan-out of 200 by
-     * default, and warns from 8,000 events, 4 MiB or 160.
+     * boundary. Native recommends continue-as-new at 5,000 events, 5 MiB or a fan-out of 200 by
+     * default, and warns from 4,000 events, 4 MiB or 160.
      */
     public function historyBudget(): HistoryBudget
     {
@@ -1098,13 +1158,13 @@ final class WorkflowContext
     /** The original context becomes visible at its committed authored boundary. */
     public function cancellationContext(): CancellationContext|ScopedCancellationContext|null
     {
-        $scope = $this->deliveredScopeCancellations[$this->cancellationScopeId] ?? null;
-        if ($scope !== null && $this->scopeShieldDepths[$this->cancellationScopeId] > 0) {
-            // A scope that the run's cleanup opened and cancelled.
-            return $scope;
-        }
+        return $this->cancellationContextIn($this->cancellationScopeId);
+    }
 
-        return $this->deliveredCancellationContext ?? $scope;
+    /** @internal The cancellation that a step of this active scope runs under: the scope's own one, otherwise the run's. */
+    public function cancellationContextIn(string $scopeId): CancellationContext|ScopedCancellationContext|null
+    {
+        return $this->deliveredScopeCancellations[$scopeId] ?? $this->deliveredCancellationContext;
     }
 
     /** @internal Immediate authored address, retained while its body unwinds. */
@@ -1122,8 +1182,10 @@ final class WorkflowContext
     /**
      * Hold back every cancellation from outside $cleanup until it returns: the
      * run's, and that of a scope around the shield. A scope that $cleanup opens
-     * can still be cancelled by its own cancel(). Cleanup after a delivery needs
-     * a shield too.
+     * or that the workflow has left can still be cancelled by its own cancel().
+     * Afterwards, a cancellation that waited arrives at the next wait and stops
+     * every open step that it covers, also one that was started in $cleanup.
+     * Cleanup inside a cancelled scope needs a shield too.
      * Server still owns the original cleanup deadline and task lease.
      *
      * @template TResult
@@ -1136,8 +1198,14 @@ final class WorkflowContext
         ++$this->cancellationShieldDepth;
         try {
             return $cleanup();
+        } catch (Throwable $error) {
+            $left = $error;
+            throw $error;
         } finally {
             --$this->cancellationShieldDepth;
+            if (isset($left)) {
+                $this->receiveRunCancellationWith($left);
+            }
         }
     }
 
@@ -1586,9 +1654,22 @@ final class WorkflowContext
 
         $this->cancellationScopeId = $scope ?? $author;
         try {
-            return WorkflowFiberSuspension::suspend($command);
+            return $this->outcome($command, $author);
         } finally {
             $this->cancellationScopeId = $author;
+        }
+    }
+
+    /** @param string|null $author the scope in which the workflow waits, if that isn't the one of the step */
+    private function outcome(mixed $command, ?string $author = null): mixed
+    {
+        try {
+            return WorkflowFiberSuspension::suspend($command);
+        } catch (WorkflowCancelled $error) {
+            // A wait outside for a step of a scope that has ended: that scope's error comes out here.
+            $this->cancellationScopeId = $author ?? $this->cancellationScopeId;
+            $this->receiveRunCancellationWith($error);
+            throw $error;
         }
     }
 

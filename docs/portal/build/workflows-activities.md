@@ -199,9 +199,9 @@ step out on purpose, call its `cancel()`.
 - `all()` takes up to 1,000 steps. It can contain another group, `static fn () => $context->all([...])`, with the same `failurePolicy`.
 - `select()` takes two steps: a timer with an activity, a child workflow, a group of child workflows or a condition, or a condition with a child
   workflow or such a group. The Server refuses other pairs with `development_selection_shape_unqualified`.
-- In a [cancellation scope](#cancel-part-of-a-workflow-with-a-scope), child workflows can't be part of a group.
 
-**The step that loses in `select()`** runs on. A timer can be stopped with `cancel()`. A step that is already decided when `select()` begins, such as a condition
+**The step that loses in `select()`** runs on. `cancel()` on its handle stops an activity or a timer. To stop a child workflow or a group, call
+`select()` in a [cancellation scope](#cancel-part-of-a-workflow-with-a-scope) and cancel the scope. A step that is already decided when `select()` begins, such as a condition
 that is true, wins at once, and nothing else starts.
 
 Don't change the number, order or kind of the steps in a group while a run can still get there.
@@ -359,14 +359,18 @@ try {
         $hold->await(); // throws WorkflowCancelled if the scope was cancelled
     });
 } catch (WorkflowCancelled $cancelled) {
-    // The activity and the child workflow were cancelled. The workflow goes on.
-    $context->cancellationShield(fn () => $context->activity('order.release', [$orderId]));
+    // The activity and the child workflow were cancelled.
+    $context->activity('order.release', [$orderId]);
+    if ($context->isCancellationRequested()) {
+        throw $cancelled; // The whole run was cancelled, not only the scope.
+    }
 }
 $context->activity('order.notify', [$orderId]);
 ```
 
-**Keep the shield around the cleanup:** the whole run may have been cancelled, not only the scope. Without the shield, the first cleanup step then
-receives the run's own cancellation and never starts. A saga needs no shield, because it has its own.
+**If the whole run was cancelled,** the workflow gets the same exception, once, and all its next steps are cleanup. So check
+`isCancellationRequested()` before you go on with other work: no later step tells you. If code inside the scope catches the exception and doesn't throw it
+again, the next step outside the scope throws `WorkflowCancelled` for the run.
 
 - **Everything started in the scope belongs to it:** activities, timers, child workflows and conditions. Steps that ended before the cancellation keep their result.
 - **`cancel()` doesn't throw.** The next step in the scope that waits throws `WorkflowCancelled`. Catch it outside the scope.
@@ -375,6 +379,10 @@ receives the run's own cancellation and never starts. A saga needs no shield, be
   `'cancellation_policy' => 'abandon'`.
 - **Cleanup inside the scope** goes into `$context->cancellationShield()`. The scope has 30 seconds for it. Allow more, up to an hour, with
   `$scope->cancel($reason, cleanupTimeoutSeconds: 600)`.
+- **A shield holds a cancellation back.** While the workflow is in the shield, the cancellation of the run and of the scopes around the shield waits.
+  - If the workflow has left a scope, that scope's own `cancel()` still reaches its steps, also while the workflow waits for them in a shield.
+  - After the shield, a waiting cancellation arrives at the next wait. It stops all open steps that it covers, including those that were started in the
+    shield. Start a step that must outlive it in a scope with `shieldParent: true`.
 - **Scopes can contain scopes.** Cancelling the outer one, or the whole run, cancels the inner ones too. With `shieldParent: true`, a scope is left out.
 - **An activity or a child workflow with the policy `abandon`** runs on. The activity needs a `schedule_to_close_timeout`.
 
@@ -382,7 +390,19 @@ receives the run's own cancellation and never starts. A saga needs no shield, be
 recorded, the next worker runs it again. So give a refund or a payment an idempotency key.
 
 Anywhere else in a scope, the run stops at a local activity with `cancellation_scope_local_activity_not_supported`. That includes the cleanup of a
-scope inside another scope that isn't cancelled. Use a normal activity there, or run it outside the scope.
+scope inside another scope that isn't cancelled. Use a normal activity there, or run it outside the scope, or turn on the option below.
+
+**With `enablePreparedLocalActivities: true`,** the Server records each local activity before it starts. The option needs
+[`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process). Then:
+
+- After a crash, the activity's retry policy decides whether it runs again.
+- Local activities can run in every scope, and in a group with `all()`. In a scope that isn't cancelled, a group needs a shield around it.
+  A group can't hold a local activity together with a condition: wait for the condition by itself, then start the group.
+- Cancelling the run also stops a local activity that is running, unless it's in a shield.
+
+In a shield, the SDK opens a scope with `shieldParent: true` for each local activity or group, because the Server knows a shield only from such a scope.
+
+The price is two more requests for each local activity, one before it and one after it. In a shield, it's one more request and one more history event.
 
 ### Cancel a scope from an update
 
@@ -422,15 +442,7 @@ while (true) {
 }
 ```
 
-**Lower the threshold on the Server.** A run with more than 10,000 events can't take another step, and the Server recommends a new run only at that number. With this setting on the Server, it
-recommends it in time:
-
-```ini
-DW_V2_CONTINUE_AS_NEW_EVENT_THRESHOLD=5000
-DW_V2_HISTORY_EVENT_WARNING_THRESHOLD=4000
-```
-
-If you can't change the Server, compare the number yourself: `$context->historyBudget()->eventCount >= 5_000`.
+The Server recommends a new run at 5,000 events. A run with more than 10,000 events can't take another step.
 
 - The Server also recommends a new run at 5 MiB, or when a run started 200 steps side by side. `pressureDimensions` names the reason, and `sizeBytes` and `fanOut` have the numbers.
 - Every call adds an event, so ask once per round.

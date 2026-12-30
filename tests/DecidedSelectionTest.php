@@ -7,9 +7,13 @@ namespace DurableWorkflow\Tests;
 use Closure;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\DurableOperationCancelled;
+use DurableWorkflow\Worker\DurableOperationHandle;
+use DurableWorkflow\Worker\ParallelWorkflowCommand;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
+use Fiber;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -127,6 +131,56 @@ final class DecidedSelectionTest extends TestCase
     }
 
     /** The workflow goes on in the task that finds the condition true, and sees the same later. */
+    /** The Server records nothing for it, so the command would come with every task, and in a cancelled run each one brings another task. */
+    public function testCancellingALoserThatHasEndedSendsNothing(): void
+    {
+        $run = json_decode((string) file_get_contents(__DIR__.'/fixtures/ended-loser.json'), true, flags: JSON_THROW_ON_ERROR);
+        $history = array_map(static fn (array $event): array => $event + ['event_type' => $event['type'], 'namespace' => 'default'], $run['history']);
+        $workflow = static function (WorkflowContext $context): string {
+            $selection = $context->select(['a' => $context->deferActivity('quick'), 'b' => $context->deferTimer(2)]);
+            $context->sleep(3);
+            $selection->handles['b']->cancel();
+
+            return $context->cancellationShield(static fn (): string => $context->activity('die', [],
+                ['retry_policy' => ['max_attempts' => 3, 'backoff_seconds' => [1, 2]]]));
+        };
+        $commands = [];
+        foreach (['ActivityHeartbeatRecorded', 'CooperativeCancellationRequested', 'ActivityRetryScheduled', 'WorkflowCompleted'] as $event) {
+            $place = array_search($event, array_column($history, 'event_type'), true);
+            self::assertIsInt($place);
+            $commands[$event] = array_column($this->replay($workflow, array_slice($history, 0, $place),
+                ['workflow_type' => 'y', 'workflow_id' => $run['workflow_id'], 'run_id' => $run['run_id']])->commands, 'type');
+        }
+
+        self::assertSame(['ActivityHeartbeatRecorded' => [], 'CooperativeCancellationRequested' => [], 'ActivityRetryScheduled' => [],
+            'WorkflowCompleted' => ['complete_workflow']], $commands);
+    }
+
+    /** The Server takes only an activity or a timer, and would refuse the same task again and again. */
+    #[DataProvider('kinds')]
+    public function testOnlyAnActivityOrATimerIsCancelled(string $kind, bool $sent, bool $refused): void
+    {
+        $handle = new DurableOperationHandle('late', 0, $kind, 'id', 1, 1, 'select-calls:1:2', new ParallelWorkflowCommand([]), 'workflow', 'run');
+        $fiber = new Fiber($handle->cancel(...));
+        if ($refused) {
+            $this->expectException(LogicException::class);
+            $this->expectExceptionMessage("To stop 'late', call select() in a cancellationScope()");
+        }
+
+        $fiber->start();
+        self::assertSame($sent, $fiber->isSuspended());
+    }
+
+    /** @return iterable<string, array{string, bool, bool}> */
+    public static function kinds(): iterable
+    {
+        yield 'an activity' => ['activity', true, false];
+        yield 'a timer' => ['timer', true, false];
+        yield 'a condition, which is over' => ['condition', false, false];
+        yield 'a child workflow' => ['child', false, true];
+        yield 'a group' => ['group', false, true];
+    }
+
     public function testARaceThatAConditionWinsGoesOnInTheSameTask(): void
     {
         $workflow = static function (WorkflowContext $context): array {
@@ -164,6 +218,50 @@ final class DecidedSelectionTest extends TestCase
     }
 
     /** A signal counts from the task that applies it. */
+    /** The Server refuses that end if another member ended meanwhile. The local activity would run again then. */
+    #[DataProvider('waitsThatCanEndOtherwise')]
+    public function testTheEndOfAnOpenConditionIsRecordedBeforeTheNextStepRuns(string $wait, string $step, bool $first): void
+    {
+        $ran = 0;
+        $on = false;
+        $workflow = static function (WorkflowContext $context) use ($wait, $step, &$ran, &$on): void {
+            $condition = static function () use (&$on): bool { return $on; };
+            match ($wait) {
+                'race' => $context->select(['go' => $context->deferCondition($condition, 'go'), 'timer' => $context->deferTimer(20)]),
+                'group' => $context->all([$context->deferCondition($condition, 'go')]),
+                'time limit' => $context->waitCondition($condition, 'go', 20),
+                default => $context->waitCondition($condition, 'go'),
+            };
+            $step === 'side effect' ? $context->sideEffect(static function () use (&$ran): int { return ++$ran; }) : $context->localActivity('charge');
+        };
+        $charge = static function () use (&$ran): array { ++$ran; return ['result' => null, 'attempts' => []]; };
+        $replay = static fn (array $history): ReplayResult => (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'queue',
+            ['workflow_id' => 'race', 'workflow_type' => 'race', 'run_id' => 'run-1'], $charge, recordConditionEnds: true);
+        $history = [];
+        foreach ($replay([])->commands as $at => $command) {
+            $history[] = $command['type'] === 'open_condition_wait' ? self::opened($at + 1, $command)
+                : ['event_type' => 'TimerScheduled', 'payload' => [...array_diff_key($command, ['type' => true]), 'sequence' => $at + 1, 'timer_id' => 'timer']];
+        }
+        $on = true;
+        $result = $replay($history);
+
+        self::assertSame([$first, $first ? 0 : 1], [$result->recordFirst, $ran]);
+        self::assertSame('resolve_condition_wait', $result->commands[0]['type']);
+        if ($first) {
+            self::assertSame([1, count($history) + 1], [count($result->commands), $result->nextSequence]);
+        }
+    }
+
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function waitsThatCanEndOtherwise(): iterable
+    {
+        foreach (['race' => true, 'group' => true, 'time limit' => true, 'condition alone' => false] as $wait => $first) {
+            foreach (['side effect', 'local activity'] as $step) {
+                yield "{$wait}, {$step}" => [$wait, $step, $first];
+            }
+        }
+    }
+
     public function testASignalThatIsNotAppliedYetDecidesNoSelection(): void
     {
         $workflow = static function (WorkflowContext $context): array {

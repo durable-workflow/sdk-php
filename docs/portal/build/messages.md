@@ -20,7 +20,7 @@ next:
 
 ## Declare and consume a signal
 
-Declaration advertises the signal name and argument shape. The signature callback is reflected for registration metadata and is never invoked:
+Declaration advertises the signal name and argument shape. The signature callback is reflected for registration metadata and is never invoked. The Server refuses arguments that don't fit it. Without a signature, the signal takes any arguments:
 
 ```php
 $worker->declareSignal(

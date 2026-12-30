@@ -268,21 +268,15 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         }
     }
 
-    #[DataProvider('unsupportedGroups')]
-    public function test_unqualified_group_shapes_remain_refused_before_entry(string $layout): void
+    public function test_an_incomplete_group_is_refused_before_entry(): void
     {
         $entered = false;
         $this->expectException(WorkflowClaimAborted::class);
         try {
-            $this->replay(static function () use (&$entered): void { $entered = true; }, self::fixture($layout));
+            $this->replay(static function () use (&$entered): void { $entered = true; }, self::fixture('flat-incomplete'));
         } finally {
             self::assertFalse($entered);
         }
-    }
-
-    public static function unsupportedGroups(): iterable
-    {
-        foreach (['flat-local', 'flat-incomplete', 'flat-signal'] as $layout) { yield $layout => [$layout]; }
     }
 
     public function test_group_cannot_consume_a_sibling_scope_member(): void

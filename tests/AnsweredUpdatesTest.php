@@ -134,22 +134,28 @@ final class AnsweredUpdatesTest extends TestCase
         $stopped = array_pop($recorded);
         self::assertSame('ActivityCancellationAcknowledged', $stopped['event_type']);
         $ping = array_map(static fn (array $event): array => [...$stopped, 'id' => 'ping-'.$event['event_type'], ...$event], self::applied('two', 'ping'));
-        $answers = static function (array ...$history) use ($fixture): array {
+        $renewals = 0;
+        $answers = static function (array ...$history) use ($fixture, &$renewals): array {
             foreach ($history as $index => &$event) {
                 $event = ['sequence' => $index + 1] + $event;
             }
             unset($event);
 
             return array_map(static fn (array $command): array => [$command['type'], $command['update_id'] ?? null],
-                ReplayRegressionFixture::answerAnUpdateAfterADelivery($fixture, $history));
+                ReplayRegressionFixture::answerAnUpdateAfterADelivery($fixture, $history, $renewals));
         };
         $stop = array_values(array_filter($recorded, static fn (array $event): bool => $event['event_type'] === 'UpdateApplied'))[0]['payload']['update_id'];
 
-        self::assertSame([['complete_update', 'two']], $answers(...$recorded, ...$ping), 'The activity is still stopping, and only the other update has its answer.');
         self::assertSame([['request_scope_cancellation', null], ['complete_update', $stop], ['complete_update', 'two']],
             $answers(...$recorded, ...[$stopped], ...$ping, ...[$delivered]), 'Both after the delivery.');
+        $renewals = 2;
+        self::assertSame([['request_scope_cancellation', null], ['complete_update', $stop], ['complete_update', 'two']],
+            $answers(...$recorded, ...$ping, ...[$delivered]), 'The Server takes no task back without the answer, so the worker keeps it until the activity has stopped.');
 
         $withoutStop = array_filter($recorded, static fn (array $event): bool => !str_starts_with($event['event_type'], 'Update'));
+        self::assertSame([['complete_update', 'two'], ['start_timer', null]],
+            $answers(...array_values($withoutStop), ...$ping, ...[$delivered]), 'The Server takes no answer before the delivery, also if the update cancels no scope.');
+        $renewals = 0;
         self::assertSame([['complete_update', 'two'], ['start_timer', null]],
             $answers(...array_values($withoutStop), ...[$stopped], ...$ping, ...[$delivered]), 'The workflow goes on in the same task.');
     }

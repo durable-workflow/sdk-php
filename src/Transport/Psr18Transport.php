@@ -140,15 +140,10 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
     /** min(32 MiB, memory_limit / 4); an unlimited memory_limit keeps 32 MiB. */
     public static function defaultMaxDecodedResponseBytes(?string $memoryLimit = null): int
     {
-        $limit = trim($memoryLimit ?? (string) ini_get('memory_limit'));
-        if ($limit === '' || $limit === '-1' || preg_match('/\A(\d+)\s*([kmg]?)\z/i', $limit, $match) !== 1) {
-            return self::DEFAULT_MAX_DECODED_RESPONSE_BYTES;
-        }
-        $bytes = (int) $match[1] * match (strtolower($match[2])) {
-            'g' => 1024 ** 3, 'm' => 1024 ** 2, 'k' => 1024, default => 1,
-        };
+        $bytes = MemoryLimit::bytes($memoryLimit);
 
-        return max(1024 * 1024, min(self::DEFAULT_MAX_DECODED_RESPONSE_BYTES, intdiv($bytes, 4)));
+        return $bytes === null ? self::DEFAULT_MAX_DECODED_RESPONSE_BYTES
+            : max(1024 * 1024, min(self::DEFAULT_MAX_DECODED_RESPONSE_BYTES, intdiv($bytes, 4)));
     }
 
     /**

@@ -15,7 +15,7 @@ use InvalidArgumentException;
  */
 final class CancellationScopeDeliveryClaim
 {
-    private readonly RequestBudget $budget;
+    private RequestBudget $budget;
     private ?CancellationScopeDeliveryReceipt $preparation = null;
     private ?CancellationScopeDeliveryReceipt $delivery = null;
 
@@ -55,6 +55,12 @@ final class CancellationScopeDeliveryClaim
         $this->budget->remainingSeconds();
 
         return $this->preparation = $prepared;
+    }
+
+    /** Gives the next deliver() its own time for requests, under the same authority. */
+    public function askAgain(): void
+    {
+        $this->budget = $this->budget->renewed(5);
     }
 
     /** The prepared history must be replayed before dispatching its frozen operations. */

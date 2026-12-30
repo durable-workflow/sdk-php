@@ -324,12 +324,44 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         self::boundary($transport, true, self::preparation(), new RequestBudget(1));
     }
 
+    /** Otherwise the run would stand still: the Server recorded the delivery, and nothing else wakes it. */
+    public function test_a_delivery_whose_answer_comes_after_the_wait_is_seen(): void
+    {
+        $asked = 0;
+        $transport = self::transport([], static function (string $method, string $uri) use (&$asked): array {
+            if (!str_ends_with($uri, '/deliver')) {
+                return self::page(self::history($asked > 1));
+            }
+            if (++$asked === 1) {
+                return self::pendingStop();
+            }
+            usleep(2_100_000);
+
+            return self::receipt(true);
+        });
+        $delivered = self::boundary($transport, true, self::preparation(), new RequestBudget(2));
+        self::assertSame(self::history()[6]['id'], $delivered->deliveryHistoryEventId);
+    }
+
     private static function pendingStop(): array
     {
         $receipt = self::receipt();
         unset($receipt['history_event_id']);
         $receipt['reason'] = 'cancellation_scope_activity_stop_not_acknowledged';
         return $receipt;
+    }
+
+    public function test_an_activity_that_takes_its_time_to_stop_does_not_hold_the_worker(): void
+    {
+        $transport = self::transport([], static fn (string $method, string $uri): array =>
+            str_ends_with($uri, '/deliver') ? self::pendingStop() : self::page(self::history(false)));
+        $started = hrtime(true);
+        try {
+            self::boundary($transport, true, self::preparation(), new RequestBudget(5));
+            self::fail('The activity has not stopped.');
+        } catch (CancellationScopeDeliveryPending) {
+            self::assertLessThan(2, (hrtime(true) - $started) / 1e9);
+        }
     }
 
     public function test_persistent_uncertainty_has_only_one_reconciliation_without_inventing_a_receipt(): void

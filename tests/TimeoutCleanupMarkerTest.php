@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowTimeoutCleanupRequested;
+use DurableWorkflow\Tests\Support\ScopeExitDelivery;
 use DurableWorkflow\Worker\CancellationContext;
 use DurableWorkflow\Worker\CancellationHistory;
 use DurableWorkflow\Worker\Replayer;
@@ -111,10 +112,10 @@ final class TimeoutCleanupMarkerTest extends TestCase
             try {
                 $context->cancellationScope(static fn (): mixed => $context->sleep(60));
             } catch (WorkflowTimeoutCleanupRequested $limit) {
-                $context->cancellationShield(static fn (): mixed => $context->activity('release'));
+                $context->activity('release');
                 throw $limit;
             }
-        }, $history, [], 'queue', ['workflow_id' => $recorded['workflow_id'], 'run_id' => $recorded['run_id']]);
+        }, ScopeExitDelivery::in($history), [], 'queue', ['workflow_id' => $recorded['workflow_id'], 'run_id' => $recorded['run_id']]);
 
         self::assertSame(['schedule_activity'], array_column($result->commands, 'type'));
     }

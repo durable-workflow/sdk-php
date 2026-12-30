@@ -6,6 +6,20 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.72.0] - 2026-12-30
+
+**Update it together with Server 3.81.0: stop the workers, update the Server, and start the new workers.**
+
+### Changed
+
+- **A cleanup around a cancellation scope runs when the whole run is cancelled, also without a shield** (durable-workflow/.github#904). The run's
+  cancellation now arrives where the scope's `WorkflowCancelled` leaves the outermost scope. Before, it interrupted the next step, so the first step of
+  the cleanup never started. Code that catches the exception and goes on isn't interrupted any more: ask `$context->isCancellationRequested()` first.
+  A run that was cancelled in a scope before the upgrade may fail its replay as non-deterministic.
+- **With `enablePreparedLocalActivities`, a local activity or a group in a shield gets its own `shieldParent` scope.** The Server knows a shield only
+  from such a scope. Before, cancelling the run stopped the local activity in the shield, and the rest of the cleanup was lost. A run that already has
+  a local activity in a shield from an older version may fail its replay as non-deterministic.
+
 ### Fixed
 
 - **A run no longer stands still if it's cancelled at the step after an awaited one** (durable-workflow/.github#1036). A workflow that
@@ -16,20 +30,66 @@ project follows [Semantic Versioning](https://semver.org/).
   `operation_scope_cancellation_prepared`, and the run stood still.
 - **More cancelled runs that stood still now clean up and end.** Random programs found them. In each, the run or a scope was cancelled:
   - after `cancel()` of the step that had lost a race. The worker repeated the same task until its memory was full.
-  - while the workflow awaited, inside a scope, a step or a condition that had lost a race outside it.
+  - while the workflow awaited, inside a scope, a step or a condition from outside it, such as the loser of a race. The cancellation of the run, or of
+    the scope around, now arrives at that `await()`. Before, it waited for the step to end, or got lost.
   - after a scope inside another one was cancelled and left a child behind.
   - after the workflow had awaited a step of a cancelled scope that ended by itself.
   - while the workflow awaited a step of a `shieldParent` scope outside that scope. The step ends first, and the next one gets the cancellation.
   - before a record such as `sideEffect()`, or a condition that became true, in a cancelled scope with an open step.
-- **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** Such a worker stopped the
-  run at a local activity in the cleanup without a shield, and at one in a shield that began after the run was cancelled.
+  - at about the time when the workflow cancelled a scope that it then left with an open step. This also goes for a scope inside
+    another one, and for a workflow that awaits the step in a shield or in another scope.
+  - after `cancel()` of a timer or an activity that had lost a race and had already ended, while an activity in a shield lost its worker.
+    The worker sent the `cancel()` again with every task, and the activity's retry never started.
+- **`cancel()` of a child workflow, a group or a condition that lost a `select()` no longer makes the run stand still.** The Server takes the command
+  only for an activity or a timer, so the worker repeated the task without end. A child workflow or a group now gets a `LogicException` that says how to
+  stop it: in a cancellation scope. A condition that lost is over, so its `cancel()` does nothing.
+- **A run no longer ends as cancelled if the workflow only awaits a step that has ended.** This happened if the workflow had left the step's scope
+  and another step of the scope was still open, such as a timer that had lost a race.
+- **The first cleanup step is no longer lost after an awaited timer.** If the run's cancellation ended a timer that the workflow awaited outside the
+  timer's scope, the workflow got `WorkflowCancelled` there, and once more at the first step of its cleanup. Now it gets one, as in every other case.
+- **A local activity works in every cleanup and in every shield, also with `enablePreparedLocalActivities`.** With that option, a run stood still
+  if a local activity started:
+  - in the cleanup without a shield, or in a shield that began after the run was cancelled.
+  - together with others in a group, in the cleanup of a cancelled scope.
+  - in the cleanup of an inner scope while the cancellation of the scope around it was on its way, or if that cancellation came afterwards.
+  - in the cleanup of a scope that the workflow cancelled while it cleaned up after the cancellation of the run.
+  - as the step at which the cancellation of a scope arrived, if another scope was cancelled later.
+  - in a group in a scope inside a shield, if the cancellation of that scope arrived at the group.
+  - in a scope with `shieldParent: true`, after the run was cancelled.
+- **A local activity that the Server refuses twice in a row no longer keeps the worker busy.** With `enablePreparedLocalActivities`, the worker asked
+  again without a pause and without a message. Now it reports `worker.claim_aborted`, and the task is tried again after a pause.
+- **A cleanup in a scope with `shieldParent: true` runs in a cancelled scope.** Before, opening the scope threw the cancellation again.
+- **A local activity or a side effect no longer runs twice after a race.** If a condition won a `select()` or ended a group, and another member ended
+  during the next local activity, the Server refused the whole task and the activity ran again. Now the end of the condition is recorded first.
+- **The cancellation of an outer scope no longer costs a workflow task.** If an inner scope with an open condition had been cancelled before,
+  the worker refused the Server's correct answer and repeated the task a few seconds later.
 - **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.
+  The history also replays if the workflow only got the cancellation of a scope, at a step that it awaited outside, and then ended.
 - **What a workflow does right before an error is no longer lost.** If nothing caught the error, a memo, a search attribute, a side effect or a
   version from the same workflow task never reached the Server. That includes the last steps of a cleanup, before `throw $cancelled`.
 - **A worker no longer misses a stop signal.** One that arrived in the moment between two tasks could be lost, and the worker went on until it was killed.
+  PHP itself can still lose one while an exception is thrown. PHP 8.4.27 and 8.5.12 fixed that.
+- **A cleanup is no longer lost if an activity stops just as the worker gives up asking for it.** The worker asks for up to 5 seconds whether an
+  activity of a cancelled scope has stopped. If the last answer said yes but came too late, the worker left the run, and nothing woke it until the
+  cleanup time was over.
+- **A worker does other work while an activity of a cancelled scope stops.** Before, it asked for up to 5 seconds whether the activity had stopped, and
+  did nothing else. If many runs were cancelled at once with few workers, their cleanups waited for each other.
+- **An update that arrives while an activity of a cancelled scope stops no longer makes workflow tasks fail.** If the activity took longer than 5 seconds,
+  the worker reported `operation_cancellation_delivery_reserved` and tried again until the activity had stopped.
+- **One worker can serve many open runs with PHP's default `memory_limit`.** It keeps the histories of up to 100 recent runs, whatever they need. With
+  128 MB, 60 runs whose activities send many heartbeats were too much: PHP ended the worker. Now the oldest histories go as soon as half of the limit is in
+  use. The worker also frees large histories of finished tasks at once.
+- **A signal that is declared without a signature takes any arguments,** as in `declareSignal('orders.process', 'approve')`. The worker told the
+  Server that it has no parameters, and Server 3.81.0 would refuse every argument with `invalid_signal_arguments`.
 - **An activity runs although its reservation is short.** The worker dropped it without asking the Server if the poll had been open for longer than
   the reservation lasts, or if the reservation had less than 2 seconds left, as in a cleanup of 5 seconds.
 - **A worker that stood still for long goes on.** It ended with `poll_cached_task_expired` if the Server had given its task to another worker meanwhile.
+
+### Known limitations
+
+- **Leave logical turns off in the Server** (`DW_WORKFLOW_TURN_ENROLLMENT`, off by default). With them (#934):
+  - a cancelled workflow can stand still.
+  - `getVersion()` or `patched()` right after `startChildWorkflow()` can take the old path for new code, and records no marker.
 
 ## [3.71.1] - 2026-12-26
 

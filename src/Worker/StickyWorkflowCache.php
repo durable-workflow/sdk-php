@@ -57,10 +57,21 @@ final class StickyWorkflowCache
         }
         $this->evictExpired($now);
         while (count($this->entries) > $this->capacity) {
-            uasort($this->entries, static fn (array $left, array $right): int => $left['touched_at'] <=> $right['touched_at']);
-            array_shift($this->entries);
-            ++$this->metrics['eviction'];
+            $this->dropOldest();
         }
+    }
+
+    /** Whether there was one to drop. */
+    public function dropOldest(): bool
+    {
+        if ($this->entries === []) {
+            return false;
+        }
+        uasort($this->entries, static fn (array $left, array $right): int => $left['touched_at'] <=> $right['touched_at']);
+        array_shift($this->entries);
+        ++$this->metrics['eviction'];
+
+        return true;
     }
 
     /**

@@ -12,7 +12,6 @@ use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\CancellationScopeHistory;
 use DurableWorkflow\Worker\CommittedCancellationScopeHistory;
 use DurableWorkflow\Worker\ScopedCancellationContext;
-use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -312,19 +311,12 @@ final class CommittedCancellationScopeReplayTest extends TestCase
     public function test_an_unqualified_projection_is_refused_before_workflow_entry(string $case): void
     {
         $fixture = self::fixture();
-        if (in_array($case, ['local_activity', 'signal'], true)) {
-            foreach ([5, 6] as $index) { $fixture['history'][$index]['payload']['call_kind'] = $case; }
-        } else { $fixture['history'][5]['payload'][$case] = [['unqualified' => true]]; }
+        $fixture['history'][5]['payload'][$case] = [['unqualified' => true]];
         $entered = false;
         try {
             $this->replay(static function () use (&$entered): void { $entered = true; }, $fixture);
             self::fail('An unqualified projection cannot run workflow code.');
-        } catch (WorkflowClaimAborted $error) {
-            self::assertFalse(str_ends_with($case, '_members'));
-            self::assertStringContainsString('cancellation_scope_execution_not_supported', $error->getMessage());
-            self::assertFalse($entered);
         } catch (NonDeterministicWorkflow $error) {
-            self::assertTrue(str_ends_with($case, '_members'));
             self::assertSame('invalid_cancellation_scope_history', $error->reason);
             self::assertFalse($entered);
         }
@@ -332,9 +324,28 @@ final class CommittedCancellationScopeReplayTest extends TestCase
 
     public static function unqualifiedProjections(): array
     {
-        $cases = ['local_activity', 'signal', 'activity_members', 'timer_members',
-            'wait_members', 'child_members', 'descendant_members'];
+        $cases = ['activity_members', 'timer_members', 'wait_members', 'child_members', 'descendant_members'];
         return array_combine($cases, array_map(static fn (string $case): array => [$case], $cases));
+    }
+
+    #[DataProvider('otherKinds')]
+    public function test_a_delivery_at_another_kind_of_step_than_the_workflow_takes_is_refused(string $kind): void
+    {
+        $fixture = self::fixture();
+        foreach ([5, 6] as $index) { $fixture['history'][$index]['payload']['call_kind'] = $kind; }
+
+        $this->expectException(NonDeterministicWorkflow::class);
+        $this->replay(static function (WorkflowContext $context): void {
+            $context->cancellationScope(static fn () => $context->sleep(10));
+        }, $fixture);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function otherKinds(): iterable
+    {
+        foreach (['activity', 'local_activity', 'condition', 'signal', 'child', 'service_operation'] as $kind) {
+            yield $kind => [$kind];
+        }
     }
 
     /** sdk-php#729: a selection handle boundary names operations of the frozen subtree, never a scope opening. */

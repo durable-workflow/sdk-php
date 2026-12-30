@@ -57,7 +57,9 @@ use DurableWorkflow\Worker\CancellationHistory;
 use DurableWorkflow\Worker\CancellationDelivery;
 use DurableWorkflow\Worker\CancellationRequest;
 use DurableWorkflow\Worker\CancellationScopeDeliveryClaim;
+use DurableWorkflow\Worker\CancellationScopeDeliveryIntent;
 use DurableWorkflow\Worker\CancellationScopeDeliveryPending;
+use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
 use DurableWorkflow\Worker\TimeoutCleanup;
 use DurableWorkflow\Worker\CarriedPoll;
 use DurableWorkflow\Worker\ChangedArguments;
@@ -109,6 +111,7 @@ use DurableWorkflow\Worker\WorkerSession;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\PreparedLocalCheckpointId;
 use DurableWorkflow\Worker\WorkflowCommand;
+use DurableWorkflow\Transport\MemoryLimit;
 use DurableWorkflow\Transport\RequestBudget;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
 use DurableWorkflow\Metrics\MetricsObserver;
@@ -278,6 +281,8 @@ final class Worker
     private ?\Closure $activityProcessStarted = null;
     /** @var array<string, mixed> the claimed task that errors and log lines belong to */
     private array $currentTask = [];
+    /** How much memory was in use after the worker last freed what finished tasks had left behind. */
+    private int $memoryInUse = 0;
     /** Lets the worker still write its last log line when it ran out of memory. */
     private ?string $memoryReserve = null;
     /** @var array<string, mixed>|null the task whose payloads the last poll read */
@@ -380,7 +385,7 @@ final class Worker
          * activity. What the activity changes in memory is gone when it ends.
          */
         private readonly bool $activityProcesses = false,
-        /** The Server records each local activity before it starts, so a crash never repeats a finished one. */
+        /** The Server records each local activity before it starts: https://php.durable-workflow.com/build/workflows-activities/#cancel-part-of-a-workflow-with-a-scope */
         private readonly bool $enablePreparedLocalActivities = false,
         private readonly bool $requireQueryTaskAuthority = false,
         private readonly ?ExecutionTelemetry $telemetry = null,
@@ -703,8 +708,8 @@ final class Worker
      * Declare a replay-consumed signal and its argument signature.
      *
      * The optional signature is reflected for registration metadata only and
-     * is never invoked. Workflows continue to consume signals deterministically
-     * through WorkflowContext::signals().
+     * is never invoked. Without it, the signal takes any arguments. Workflows
+     * continue to consume signals deterministically through WorkflowContext::signals().
      *
      * @param callable(mixed ...$arguments): mixed|null $signature
      */
@@ -715,7 +720,7 @@ final class Worker
         $this->assertSignalNameIsNotRuntimeReserved($signalName);
         $this->signals[$workflowType] ??= [];
         $this->assertUnique($this->signals[$workflowType], $signalName, 'signal');
-        $this->signals[$workflowType][$signalName] = $signature ?? static fn (): mixed => null;
+        $this->signals[$workflowType][$signalName] = $signature ?? static fn (mixed ...$arguments): mixed => null;
 
         return $this;
     }
@@ -2860,9 +2865,27 @@ final class Worker
                 --$this->workflowTasksInFlight;
             }
             ++$this->finishedTasks;
+            $this->freeFinishedTasks();
             // Within the tick, so that a task that the last completion already brought along is finished too.
             $this->stopAtRunLimit();
         }
+    }
+
+    /**
+     * PHP looks for unused objects by their number, and a few objects of a finished replay can keep a whole history.
+     * The cached histories only save time, so they never take the memory that the next task needs.
+     */
+    private function freeFinishedTasks(): void
+    {
+        $limit = MemoryLimit::bytes() ?? PHP_INT_MAX;
+        if (memory_get_usage() - $this->memoryInUse < min(16 * 1048576, intdiv($limit, 8))) {
+            return;
+        }
+        gc_collect_cycles();
+        while (memory_get_usage() > intdiv($limit, 2) && $this->stickyCache->dropOldest()) {
+            continue;
+        }
+        $this->memoryInUse = memory_get_usage();
     }
 
     /** Ends run() as a signal does once it has reached one of its limits. */
@@ -3148,8 +3171,8 @@ final class Worker
                     }
 
                     if ($answers === null) {
-                        // The delivery still waits, for an activity to stop for example. So does an update that cancels a scope.
-                        [$answers] = $this->answerUpdates($workflowType, $history, $task, scopeRequests: false);
+                        // The delivery still waits, for a child to close for example.
+                        [$answers] = $this->answerUpdates($workflowType, $history, $task);
                     }
 
                     return [...$answers, ...$commands];
@@ -4242,6 +4265,25 @@ final class Worker
         };
     }
 
+    /**
+     * The Server can refuse a local activity because a cancellation came first, and the next replay delivers that. If the
+     * same local activity is refused again, another replay changes nothing.
+     *
+     * @param ?list<array{int, ?array<string, mixed>}> $last
+     * @param list<PreparedLocalActivityCall> $calls
+     * @return list<array{int, ?array<string, mixed>}>
+     */
+    private static function refusedOnce(?array $last, array $calls, CooperativeCancellationObserved $error): array
+    {
+        $refused = array_map(static fn (PreparedLocalActivityCall $call): array => [$call->sequence, $call->cleanupSnapshot()], $calls);
+        if ($refused === $last) {
+            throw new WorkflowClaimRevoked('cancellation_requested',
+                "The Server refused the local activity at step {$refused[0][0]} twice because of a cancellation. The task is tried again after a pause.", previous: $error);
+        }
+
+        return $refused;
+    }
+
     /** @param callable(WorkflowContext, mixed ...$input): mixed $handler
      *  @param list<array<string, mixed>> $history
      *  @param list<mixed> $input
@@ -4254,6 +4296,7 @@ final class Worker
         }
         $cancellationPasses = 0;
         $lastScopeOpening = 0;
+        $refusedLocal = null;
         /** @var array<string, array{claim: CancellationScopeDeliveryClaim, budget: RequestBudget, phase: string, checkpointed: bool}> $scopeClaims */
         $scopeClaims = [];
         while (true) {
@@ -4275,7 +4318,7 @@ final class Worker
                     $this->enablePreparedLocalActivities ? ['try_cancel', 'wait_cancellation_completed'] : [],
                     stagedPatchIds: $this->supportedPatchIds,
                     now: new \DateTimeImmutable(),
-                    argumentCheck: $this->argumentCheck($task));
+                    argumentCheck: $this->argumentCheck($task), recordConditionEnds: true);
             } catch (CooperativeCancellationObserved) {
                 if (++$cancellationPasses > 3) {
                     throw new WorkflowClaimAborted('Cancellation replay did not converge on its canonical delivery.');
@@ -4293,6 +4336,14 @@ final class Worker
             }
             if ($replay->terminalFailure instanceof WorkflowClaimAborted) {
                 throw $replay->terminalFailure;
+            }
+            if ($replay->recordFirst) {
+                $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPreparedLocalPrefix(
+                    $task, self::prefix($replay), $replay->nextSequence ?? 1, scopePrefix: true));
+                if ($history instanceof ReplayResult) {
+                    return $history;
+                }
+                continue;
             }
             if ($replay->cancellationScopeDelivery !== null) {
                 $intent = $replay->cancellationScopeDelivery;
@@ -4327,7 +4378,7 @@ final class Worker
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
-                        $receipt = $claim['claim']->deliver($intent);
+                        $receipt = $this->deliverScopeCancellation($task, $history, $claim['claim'], $intent);
                         $history = $this->historyAfterScopeOperation($task, $receipt->history, $receipt->historyRefreshPageToken);
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
@@ -4387,7 +4438,8 @@ final class Worker
                     if ($history instanceof ReplayResult) {
                         return $history;
                     }
-                } catch (CooperativeCancellationObserved) {
+                } catch (CooperativeCancellationObserved $error) {
+                    $refusedLocal = self::refusedOnce($refusedLocal, $replay->preparedLocalActivityGroup->calls, $error);
                     $history = $this->refreshCancellationHistory($task);
                 }
                 $cancellationPasses = 0;
@@ -4409,7 +4461,8 @@ final class Worker
                     // Retain the hosting claim and replay the canonical scope boundary.
                     $history = $this->refreshWorkflowClaimHistory($task, $error->historyRefreshPageToken);
                     $this->adoptRunCancellation($task, $history, $error->historyRefreshPageToken);
-                } catch (CooperativeCancellationObserved) {
+                } catch (CooperativeCancellationObserved $error) {
+                    $refusedLocal = self::refusedOnce($refusedLocal, [$replay->preparedLocalActivity], $error);
                     $history = $this->refreshCancellationHistory($task);
                 }
                 $cancellationPasses = 0;
@@ -4781,7 +4834,11 @@ final class Worker
             throw new WorkflowClaimAborted('Prepared local operation lacks a Server-issued canonical history cursor.');
         }
 
-        return $this->refreshWorkflowClaimHistory($task, $token);
+        $history = $this->refreshWorkflowClaimHistory($task, $token);
+        // The run can be cancelled while its local activity runs in a cleanup or a shield.
+        $this->adoptRunCancellation($task, $history, $token);
+
+        return $history;
     }
 
     /** @param array<string, mixed> $task
@@ -6179,6 +6236,31 @@ final class Worker
     }
 
     /**
+     * Delivers a scope's cancellation. While a step of the scope still stops, the task goes back to the Server, which wakes the run
+     * afterwards. Only a task with an unanswered update can't go back: the Server takes no answer before this delivery, and no task
+     * without the answer. So the worker keeps it while an activity stops. It doesn't wait for a child, which may need this worker.
+     *
+     * @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
+     */
+    private function deliverScopeCancellation(array $task, array $history, CancellationScopeDeliveryClaim $claim, CancellationScopeDeliveryIntent $intent): CancellationScopeDeliveryReceipt
+    {
+        while (true) {
+            try {
+                return $claim->deliver($intent);
+            } catch (CancellationScopeDeliveryPending $pending) {
+                if ($pending->reason !== CancellationScopeDeliveryPending::ACTIVITY || AppliedMessages::unanswered($history) === []
+                    || !$this->renewWorkflowTaskLease((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
+                        (int) ($task['workflow_task_attempt'] ?? 1))) {
+                    throw $pending;
+                }
+                usleep(500_000);
+                $claim->askAgain();
+            }
+        }
+    }
+
+    /**
      * Whether a scope's cancellation is prepared and not delivered yet.
      *
      * @param list<array<string, mixed>> $history
@@ -6203,10 +6285,9 @@ final class Worker
      *
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
-     * @param bool $scopeRequests whether to answer an update that cancels a scope
      * @return array{list<array<string, mixed>>, bool} the answers, and whether a handler cancelled a scope
      */
-    private function answerUpdates(string $workflowType, array $history, array $task, bool $scopeRequests = true): array
+    private function answerUpdates(string $workflowType, array $history, array $task): array
     {
         $answers = [];
         $requested = [];
@@ -6219,10 +6300,8 @@ final class Worker
         foreach (AppliedMessages::unanswered($history) as $position => $update) {
             [$commands, $scopes] = $this->withoutRepeatedRequests(
                 $this->answerUpdate($workflowType, $update, $position, $history, $task), $requested);
-            if ($scopes === [] || $scopeRequests) {
-                $requested += $scopes;
-                array_push($answers, ...$commands);
-            }
+            $requested += $scopes;
+            array_push($answers, ...$commands);
         }
 
         return [$answers, count($requested) > $before];

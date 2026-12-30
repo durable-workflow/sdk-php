@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use Closure;
+use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -161,6 +165,63 @@ final class WorkflowFiberMemoryTest extends TestCase
             $other->replay($workflow, [self::event('UpdateApplied', ['update_id' => 'update-'.$number, 'update_name' => 'add',
                 'arguments' => $codec->envelope([str_repeat('x', 5_000)])])], [], 'php-workers', ['run_id' => 'run-'.$number]);
         }];
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function cachedRuns(): iterable
+    {
+        yield 'only garbage' => [1];
+        yield 'every run in the cache' => [100];
+    }
+
+    /** Nobody calls the garbage collector here, and the runs stay open. */
+    #[DataProvider('cachedRuns')]
+    #[RunInSeparateProcess]
+    public function testAWorkerKeepsWithinItsMemory(int $cachedRuns): void
+    {
+        $task = 0;
+        $progress = str_repeat('x', 10_000);
+        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$task, $progress): array {
+            if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                ++$task;
+                $history = [['id' => 'opened', 'sequence' => 1, 'namespace' => 'default'] + self::event('CancellationScopeOpened', [
+                    'schema' => 'durable-workflow.cancellation-scope/v1', 'workflow_run_id' => "run-{$task}", 'sequence' => 1,
+                    'scope_id' => 'scope-one', 'parent_scope_id' => 'root', 'shield_parent' => false])];
+                for ($heartbeat = 2; $heartbeat <= 200; ++$heartbeat) {
+                    $history[] = ['id' => "heartbeat-{$heartbeat}", 'sequence' => $heartbeat, 'namespace' => 'default'] + self::event('ActivityHeartbeatRecorded', [
+                        'activity_execution_id' => 'slow', 'sequence' => 2, 'progress' => $progress.$heartbeat]);
+                }
+
+                return ['poll_status' => 'leased', 'task' => ['task_id' => "task-{$task}", 'workflow_task_attempt' => 1, 'lease_owner' => 'worker',
+                    'workflow_id' => "order-{$task}", 'run_id' => "run-{$task}", 'workflow_type' => 'order', 'payload_codec' => 'avro',
+                    'arguments' => (new AvroPayloadCodec())->envelope([]), 'history_events' => $history]];
+            }
+            if (str_ends_with($uri, '/complete')) {
+                return ['task_id' => "task-{$task}", 'workflow_task_attempt' => 1, 'completed' => true, 'outcome' => 'completed',
+                    'run_status' => 'waiting', 'created_task_ids' => []];
+            }
+            if (str_ends_with($uri, '/heartbeat')) {
+                return ['task_id' => "task-{$task}", 'workflow_task_attempt' => 1, 'lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
+            }
+
+            return str_ends_with($uri, '/cluster/info') ? ['version' => '3.81.0'] : ['registered' => true, 'worker_id' => 'worker',
+                'task_queue' => 'orders', 'namespace' => 'default', 'task' => null, 'poll_status' => 'empty'];
+        });
+        $worker = new Worker(new Client('https://server.invalid', transport: $transport), 'orders', workerId: 'worker', stickyCacheCapacity: $cachedRuns);
+        $worker->registerWorkflow('order', static fn (WorkflowContext $context): mixed => $context->cancellationScope(
+            static fn (): bool => $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go')));
+        gc_collect_cycles();
+        $before = memory_get_usage();
+        // Not in the suite's own process: PHP refuses a limit below what earlier tests still hold.
+        self::assertNotFalse(ini_set('memory_limit', (string) (2 * ($before + 16 * 1048576))));
+        $most = 0;
+        while ($task < 40) {
+            $worker->tick(0);
+            $most = max($most, memory_get_usage() - $before);
+        }
+
+        self::assertContains('/complete', array_map(static fn (array $request): string => strrchr($request['uri'], '/'), $transport->requests));
+        self::assertLessThan(40 * 1048576, $most, 'Each history takes 2 MB.');
     }
 
     public function testWorkflowsSuspendInOnePlaceOnly(): void

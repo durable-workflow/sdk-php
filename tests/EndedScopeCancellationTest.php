@@ -8,6 +8,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
+use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -48,7 +49,11 @@ final class EndedScopeCancellationTest extends TestCase
         yield 'the workflow returns' => ['return', ['child', 2]];
         yield 'the workflow throws' => ['throw', ['child', 2]];
         yield 'the whole run is cancelled' => ['run', ['child', 2]];
+        yield 'the whole run is cancelled while it awaits an abandoned child' => ['abandoned', ['selection_handle', 4]];
+        yield 'the whole run is cancelled while it awaits the abandoned loser of a race' => ['loser', ['selection_handle', 5]];
         yield 'the whole run is cancelled while it waits in a shield' => ['shielded', ['child', 2]];
+        yield 'the workflow awaits the step in a scope inside its own one' => ['inner', ['selection_handle', 7]];
+        yield 'the whole run is cancelled while it awaits the step there' => ['inner-run', ['selection_handle', 6]];
     }
 
     /** @param list<string> $commands */
@@ -57,18 +62,43 @@ final class EndedScopeCancellationTest extends TestCase
     {
         $history = self::recorded($form)['history'];
         $ends = array_search('WorkflowCompleted', array_column($history, 'event_type'), true);
-        $result = $this->replay($form, is_int($ends) ? array_slice($history, 0, $ends) : $history);
+        // Once before the run has ended, and once as a finished run.
+        foreach ([is_int($ends) ? array_slice($history, 0, $ends) : $history, $history] as $recorded) {
+            $result = $this->replay($form, $recorded);
 
-        self::assertNull($result->cancellationScopeDelivery);
-        self::assertSame($commands, array_column($result->commands, 'type'));
+            self::assertNull($result->cancellationScopeDelivery);
+            self::assertSame($commands, array_column($result->commands, 'type'));
+        }
     }
 
     /** @return iterable<string, array{string, list<string>}> */
     public static function ends(): iterable
     {
-        foreach (['self', 'wait', 'race', 'update', 'return'] as $form) {
+        foreach (['self', 'wait', 'race', 'update', 'return', 'abandoned', 'loser', 'inner'] as $form) {
             yield $form => [$form, ['complete_workflow']];
         }
+    }
+
+    /** The awaited child has ended, so the open timer of its scope doesn't keep the workflow from going on. */
+    public function testAnotherOpenStepOfTheScopeDoesNotHoldAFinishedOne(): void
+    {
+        $history = self::recorded('passed')['history'];
+        foreach ([array_slice($history, 0, self::position($history, 'TimerCancelled')), $history] as $recorded) {
+            $result = $this->replay('passed', $recorded);
+
+            self::assertNull($result->cancellationScopeDelivery);
+            self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
+        }
+    }
+
+    /** The step belongs to the run, so the run's cancellation ends it, also if the workflow awaits it in a scope. */
+    public function testTheRunIsCancelledAtAStepFromOutsideTheScope(): void
+    {
+        $history = self::recorded('outside')['history'];
+        $result = $this->replay('outside', array_slice($history, 0, self::position($history, 'ActivityCancelled')));
+
+        self::assertNull($result->cancellationScopeDelivery);
+        self::assertSame(['selection_handle', 1], [$result->cancellationDelivery?->callKind, $result->cancellationDelivery?->operationSequence]);
     }
 
     public function testTheErrorOfTheWorkflowStays(): void
@@ -91,6 +121,8 @@ final class EndedScopeCancellationTest extends TestCase
     {
         yield 'at a wait' => ['run'];
         yield 'after a shield' => ['shielded'];
+        yield 'in a scope inside the step\'s own one' => ['inner-run'];
+        yield 'in a scope that was opened after the step' => ['outside'];
     }
 
     /** The Server delivers a request on the next task, so the request must not share its task with the end of the run. */
@@ -155,22 +187,72 @@ final class EndedScopeCancellationTest extends TestCase
     private static function workflow(WorkflowContext $context, string $form): string
     {
         $opened = null;
-        $policy = $form === 'wait' ? 'wait_cancellation_completed' : 'try_cancel';
-        $context->cancellationScope(static function (CancellationScope $scope) use ($context, $form, $policy, &$opened): void {
+        $step = null;
+        if ($form === 'passed') {
+            $context->cancellationScope(static function () use ($context, &$step): void {
+                $context->select(['a' => $context->deferActivity('slow'), 't' => $context->deferTimer(600)]);
+                $step = $context->startChildWorkflow('kid', [], ['cancellation_policy' => 'try_cancel']);
+            });
+            // The run is cancelled here. The child has ended by then, and only the timer that lost is open.
+            $context->cancellationShield(static function () use ($context): void {
+                $context->sleep(3);
+                $context->sleep(2);
+            });
+            $step?->await();
+
+            return 'end';
+        }
+        if (in_array($form, ['inner', 'inner-run', 'outside'], true)) {
+            $race = static fn (): DurableOperationHandle => $context->select([
+                'a' => $context->deferActivity('slow', [], ['queue' => 'nobody']), 't' => $context->deferTimer(1),
+            ])->handles['a'];
+            try {
+                $step = $form === 'outside' ? $race() : null;
+                $context->cancellationScope(static function (CancellationScope $scope) use ($context, $form, $race, $step): void {
+                    $step ??= $race();
+                    if ($form === 'inner') {
+                        $scope->cancel('stop');
+                    }
+                    $context->cancellationScope(static fn (): mixed => $context->cancellationScope(static fn (): mixed => $step->await()));
+                });
+            } catch (WorkflowCancelled $cancelled) {
+                $context->sleep(1);
+
+                return $context->isCancellationRequested() ? throw $cancelled : 'cancelled';
+            }
+
+            return 'end';
+        }
+        $policy = ['wait' => 'wait_cancellation_completed', 'abandoned' => 'abandon'][$form] ?? 'try_cancel';
+        $context->cancellationScope(static function (CancellationScope $scope) use ($context, $form, $policy, &$opened, &$step): void {
             $opened = $scope;
             if ($form === 'race') {
                 $context->select(['a' => $context->deferActivity('slow'), 't' => $context->deferTimer(1)]);
 
                 return;
             }
-            $context->startChildWorkflow('kid', [], ['cancellation_policy' => $policy]);
-            if (!in_array($form, ['update', 'run', 'shielded'], true)) {
+            if ($form === 'loser') {
+                $slow = $context->deferActivity('slow', [], ['cancellation_policy' => 'abandon', 'schedule_to_close_timeout' => 600]);
+                $step = $context->select(['a' => $slow, 't' => $context->deferTimer(1)])->handles['a'];
+
+                return;
+            }
+            $step = $context->startChildWorkflow('kid', [], ['cancellation_policy' => $policy]);
+            if (!in_array($form, ['update', 'run', 'shielded', 'abandoned'], true)) {
                 $context->sleep(1);
                 $scope->cancel('stop');
             }
         });
         if ($form === 'race') {
             $opened?->cancel('stop');
+        }
+        if (in_array($form, ['abandoned', 'loser'], true)) {
+            $opened?->cancel('left');
+            try {
+                $step?->await();
+            } catch (WorkflowCancelled) {
+                return 'cancelled';
+            }
         }
         if ($form === 'throw') {
             throw new \RuntimeException('the end');

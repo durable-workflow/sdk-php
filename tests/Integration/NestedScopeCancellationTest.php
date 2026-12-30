@@ -19,7 +19,10 @@ use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Log\AbstractLogger;
 
-/** A scope is cancelled after a scope inside it had its own cancellation (sdk-php#912). */
+/**
+ * A scope is cancelled after a scope inside it had its own cancellation (sdk-php#912). If the run cancels it, the run's cancellation arrives
+ * with the outer one's, so nothing interrupts the next step (durable-workflow/.github#904).
+ */
 final class NestedScopeCancellationTest extends TestCase
 {
     private string $id;
@@ -51,7 +54,7 @@ final class NestedScopeCancellationTest extends TestCase
     public static function cases(): iterable
     {
         foreach (['update', 'workflow', 'run'] as $by) {
-            foreach (['timer', 'activity', 'inner cleanup'] as $waits) {
+            foreach (['timer', 'activity', 'inner cleanup', 'inner condition'] as $waits) {
                 yield "cancelled by the {$by}, waiting for: {$waits}" => [$by, $waits];
             }
         }
@@ -64,7 +67,11 @@ final class NestedScopeCancellationTest extends TestCase
         $this->startWorker();
         $client->startWorkflow('nested', $this->id, $this->id, [$by, $waits]);
         if ($by !== 'workflow') {
-            $timers = $waits === 'activity' ? ['ActivityScheduled', 1] : ['TimerScheduled', 2];
+            $timers = match ($waits) {
+                'activity' => ['ActivityScheduled', 1],
+                'inner condition' => ['TimerScheduled', 1],
+                default => ['TimerScheduled', 2],
+            };
             $this->until(fn (): bool => count(array_keys($this->events($client), $timers[0], true)) >= $timers[1]);
         }
         if ($by === 'update') {
@@ -79,7 +86,6 @@ final class NestedScopeCancellationTest extends TestCase
             'inner: inner',
             ...($waits === 'inner cleanup' ? ['inner cleaned up'] : []),
             'outer: outer', 'outer cleaned up',
-            ...($by === 'run' ? ['run'] : []),
             'went on',
         ], json_decode($report[1], true), $this->log());
         self::assertStringNotContainsString('worker.handler_failed', $this->log());
@@ -123,11 +129,12 @@ final class NestedScopeCancellationTest extends TestCase
         $this->startWorker();
         $this->until(fn (): bool => str_contains($this->log(), 'report: '), 60);
         preg_match('/^report: (.*)$/m', $this->log(), $report);
-        self::assertSame(['inner: inner', 'inner cleaned up', 'outer: outer', 'outer cleaned up', ...($by === 'run' ? ['run'] : []), 'went on'],
+        self::assertSame(['inner: inner', 'inner cleaned up', 'outer: outer', 'outer cleaned up', 'went on'],
             json_decode($report[1], true), $this->log());
         if ($by === 'update') {
             self::assertSame(['CancellationScopeDelivered', 'UpdateCompleted', 'CancellationScopeDelivered'], array_values(array_filter($this->events($client),
                 static fn (string $type): bool => in_array($type, ['CancellationScopeDelivered', 'UpdateCompleted'], true))));
+            self::assertStringNotContainsString('update_not_answered', $this->log(), 'The task keeps the answer that it owes.');
         }
 
         $requests = array_column(array_filter($this->history($client), static fn (array $event): bool => $event['event_type'] === 'CancellationScopeRequested'), 'payload');
@@ -202,7 +209,11 @@ final class NestedScopeCancellationTest extends TestCase
                     $names[$inner->id] = 'inner';
                     $inner->cancel('not needed');
                     try {
-                        $context->sleep(600);
+                        // The outer delivery repeats the Server's receipt for a wait that the inner one cancelled.
+                        match ($waits) {
+                            'inner condition' => $context->waitCondition(static fn (): bool => false, 'never'),
+                            default => $context->sleep(600),
+                        };
                     } catch (WorkflowCancelled $cancelled) {
                         $seen[] = 'inner: '.$name($cancelled);
                         if ($waits === 'inner cleanup') {

@@ -529,6 +529,18 @@ final class WorkerPollTest extends TestCase
         ], $transport->requests[0]['body']['workflow_command_contracts'] ?? null);
     }
 
+    public function testASignalWithoutASignatureTakesAnyArguments(): void
+    {
+        $transport = FakeTransport::forWorker([['registered' => true], ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped']]);
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'worker-1');
+        $worker->registerWorkflow('orders.process', static fn (WorkflowContext $context): string => 'complete');
+        $worker->declareSignal('orders.process', 'approve');
+        $worker->run(0);
+
+        self::assertSame([[true, 'mixed', false]], array_map(static fn (array $parameter): array => [$parameter['variadic'], $parameter['type'], $parameter['required']],
+            $transport->requests[0]['body']['workflow_command_contracts']['orders.process']['signal_contracts'][0]['parameters']));
+    }
+
     public function testDuplicateSignalDeclarationsFailLocally(): void
     {
         $worker = new Worker(
