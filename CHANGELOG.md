@@ -6,20 +6,18 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.73.0] - 2026-12-30
+
+**Update it together with Server 3.82.0: stop the workers, update the Server, and start the new workers.** If you use `dw server:start-dev`, update `dw`
+to 2.48.0, which has this Server.
+
 ### Changed
 
 - **The SDK needs Server 3.82.0 or later.** With an older one, a worker ends at its start with a message that names both versions.
-- **The worker option `enablePreparedLocalActivities` is gone** (durable-workflow/sdk-php#951). Remove it: what it switched on now always works. A run
-  that already has a local activity from an older version may fail its replay as non-deterministic.
+- **Remove these worker options, because they no longer exist:** `enablePreparedLocalActivities`, `enableActivityContinuation` (`activity_continuation` in
+  Laravel and Symfony), `stopOnStaleRegistration`, `enableCompletionPipelining` and `requireQueryTaskAuthority`.
+- A run that already has a local activity from an older version may fail its replay as non-deterministic.
 - **Local activities in the same group run one after the other,** also with `activityProcesses`.
-- **Four more worker options are gone.** Remove them from your `Worker` or `Worker::create()` call. The worker now does what it did by default:
-  - `enableActivityContinuation`, and `activity_continuation` in Laravel and Symfony: an activity's result and the next step go to the Server
-    together, except with worker interceptors or payload protection.
-  - `stopOnStaleRegistration`: a worker that lost its registration always registers again.
-  - `enableCompletionPipelining`: removed together with what it switched on.
-  - `requireQueryTaskAuthority`: with the SDK's own HTTP client, a worker always asks the Server whether a query is still its own before it answers.
-    With an HTTP client of yours that can't cut off a request, the option refused to start the worker. Now the worker starts, logs
-    `worker.query_authority_unavailable`, and checks only the query's deadline by its own clock. The Server refuses an answer that comes too late.
 
 ### Fixed
 
