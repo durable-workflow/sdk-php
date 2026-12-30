@@ -21,7 +21,7 @@
   },
   "overrides": {
     "@11ty/recursive-copy": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.25"
     },
     "domutils": "4.1.2"
   }
