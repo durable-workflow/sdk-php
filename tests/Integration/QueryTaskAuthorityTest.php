@@ -150,6 +150,11 @@ final class QueryTaskAuthorityTest extends TestCase
             $before = $client->workflowHistory($namespace, $handle->selectedRunId);
             if ($mode === 'timely') {
                 self::assertSame(['long' => PHP_INT_MAX, 'nil' => null, 'text' => 'λ'], $handle->query('value'));
+                // The caller can have the answer before the worker hears that the Server took it.
+                $until = microtime(true) + 8;
+                while (!in_array('acknowledgement', array_column(self::readJournal($journal), 'event'), true) && microtime(true) < $until) {
+                    usleep(50000);
+                }
             } else {
                 try {
                     $handle->query('value');
