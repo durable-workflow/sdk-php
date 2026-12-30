@@ -12,6 +12,12 @@ project follows [Semantic Versioning](https://semver.org/).
   local activity, and the option decides only for runs that have none yet. Before, a run stood still after the change if a local activity ran in a
   shield, in the cleanup of a scope, in a group or in a scope.
 
+### Fixed
+
+- **A run no longer stands still if a scope is cancelled while the workflow awaits a race's losing condition** (durable-workflow/sdk-php#946). It
+  happened when the race ran in that scope and the workflow awaited the condition after leaving it. Now the `await()` gets the cancellation, as it does
+  for a timer or an activity that lost.
+
 ## [3.72.0] - 2026-12-30
 
 **Update it together with Server 3.81.0: stop the workers, update the Server, and start the new workers.**
