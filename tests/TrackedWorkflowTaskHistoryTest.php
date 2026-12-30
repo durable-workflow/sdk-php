@@ -65,7 +65,6 @@ final class TrackedWorkflowTaskHistoryTest extends TestCase
         self::assertSame($claim['workflow_task_turn'], $history->currentTurn);
         self::assertSame([['history_sequence' => 4, 'turn_sequence' => 2]], $history->applications);
         self::assertSame(['history_sequence' => 6, 'turn_sequence' => 3], $history->pendingInput);
-        self::assertSame(['rollout' => 'active', 'other' => 'inactive'], $history->patchStates);
 
         foreach (['first', 'second'] as $index => $cursor) {
             $request = $transport->requests[$index];
@@ -97,7 +96,6 @@ final class TrackedWorkflowTaskHistoryTest extends TestCase
         self::assertSame(7, $history->lastHistorySequence);
         self::assertSame($claim['workflow_task_turn'], $history->currentTurn);
         self::assertNull($history->pendingInput);
-        self::assertSame(['rollout' => 'active', 'other' => 'inactive'], $history->patchStates);
     }
 
     public function testSingleRowPagesCanReadTheWholeClaim(): void
@@ -228,7 +226,6 @@ final class TrackedWorkflowTaskHistoryTest extends TestCase
             'lease_owner' => 'worker', 'history_after_sequence' => 1,
             'workflow_task_turn' => $current,
             'workflow_task_pending_input' => ['history_sequence' => 6, 'turn_sequence' => 3],
-            'staged_workflow_patch_state' => ['turn_sequence' => 3, 'states' => ['rollout' => 'active', 'other' => 'inactive']],
             'history_events' => [self::event(2, 'WorkflowStarted')],
             'workflow_task_turns' => [['turn_sequence' => 1, 'history_start_sequence' => 2, 'history_end_sequence' => 3]],
             'workflow_task_turn_inputs' => [],

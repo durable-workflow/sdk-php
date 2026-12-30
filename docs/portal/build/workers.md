@@ -129,26 +129,6 @@ In Laravel, set `worker.session_capabilities` and
 Symfony, set `session_capabilities` and `max_concurrent_worker_sessions` under
 `durable_workflow.worker`.
 
-## Staged workflow patches
-
-A staged patch lets you deploy new workflow code everywhere first, and turn it on for the queue later. Name the patches
-that this worker's code knows, and ask for one in the workflow with `$context->patched('shipping-rate')`:
-
-```php
-$worker = Worker::create($client, 'orders', supportedPatchIds: ['shipping-rate']);
-```
-
-In Laravel, set `worker.supported_patch_ids` in `config/durable-workflow.php`. In Symfony, set `supported_patch_ids` under
-`durable_workflow.worker`. Both take the same list.
-
-The Server needs workflow turn enrollment for it. Until you activate the patch, `patched()` returns `false`. A run that has already
-decided keeps its decision. Keep the old branch in the code while such runs are open.
-
-If a workflow asks for a staged patch that its worker doesn't list, the task fails, and the message names the patch. The
-run waits, and goes on with a worker that lists it. So list a patch in the same deployment that brings the code. The
-[staged workflow patch guide](https://github.com/durable-workflow/workflow/blob/main/docs/architecture/staged-workflow-patches.md)
-has the steps.
-
 ## What the worker does by itself
 
 `run()` registers the worker, takes tasks, keeps its leases alive and reports the results. You don't need code of your own for any of this:

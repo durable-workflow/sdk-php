@@ -25,7 +25,6 @@ final class TrackedWorkflowTaskHistory
      * @param list<Turn> $turns
      * @param list<Input> $applications
      * @param Input|null $pendingInput
-     * @param array<int|string, string>|null $patchStates
      */
     private function __construct(
         public readonly string $taskId,
@@ -36,7 +35,6 @@ final class TrackedWorkflowTaskHistory
         public readonly array $turns,
         public readonly array $applications,
         public readonly ?array $pendingInput,
-        public readonly ?array $patchStates,
     ) {
     }
 
@@ -62,7 +60,6 @@ final class TrackedWorkflowTaskHistory
             || $pending['history_sequence'] > $originalHead)) {
             throw self::invalid('the pending input does not belong to the original claim');
         }
-        $states = self::decodePatchStates($claim['staged_workflow_patch_state'] ?? null, $current['turn_sequence']);
         $head = $originalHead;
         $streams = ['history_events' => [], 'workflow_task_turns' => [], 'workflow_task_turn_inputs' => []];
         if ($refreshPageToken === null) {
@@ -111,7 +108,7 @@ final class TrackedWorkflowTaskHistory
             $pending = self::pendingInput($pending, $events, $applications, $refreshPageToken !== null);
         }
 
-        return new self($taskId, $attempt, $head, $events, $current, $turns, $applications, $pending, $states);
+        return new self($taskId, $attempt, $head, $events, $current, $turns, $applications, $pending);
     }
 
     /** @param Row $page
@@ -159,29 +156,6 @@ final class TrackedWorkflowTaskHistory
         }
 
         return $token;
-    }
-
-    /**
-     * @internal
-     * @return array<int|string, string>|null
-     */
-    public static function decodePatchStates(mixed $row, int $turn): ?array
-    {
-        if ($row === null) {
-            return null;
-        }
-        if (!is_array($row) || ($row['turn_sequence'] ?? null) !== $turn || !is_array($row['states'] ?? null)) {
-            throw self::invalid('patch readiness does not belong to the open turn');
-        }
-        foreach ($row['states'] as $id => $state) {
-            // PHP normalizes numeric JSON object keys when reading associative arrays.
-            $name = (string) $id;
-            if ($name === '' || trim($name) !== $name || !in_array($state, ['unready', 'inactive', 'active'], true)) {
-                throw self::invalid('invalid staged patch readiness');
-            }
-        }
-
-        return $row['states'];
     }
 
     /** @param Input $pending

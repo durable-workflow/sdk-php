@@ -214,7 +214,6 @@ final class Replayer
      * ones, or if an activity or a signal to another workflow gets other arguments.
      *
      * @param callable(WorkflowContext, mixed ...$input): mixed $handler
-     * @param list<string>|null $stagedPatchIds Patch IDs supported by the replaying workflow.
      * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments
      *     you changed on purpose.
      */
@@ -223,13 +222,12 @@ final class Replayer
         string $json,
         string $taskQueue,
         ?string $signingKey = null,
-        ?array $stagedPatchIds = null,
         array $acceptChangedArguments = [],
     ): ReplayResult {
         $history = PortableReplayHistory::read($json, $this->codec, $signingKey);
 
         return $this->replay($handler, $history['events'], $history['input'], $history['queue'] ?? $taskQueue,
-            $history['task'], stagedPatchIds: $stagedPatchIds, acceptChangedArguments: $acceptChangedArguments);
+            $history['task'], acceptChangedArguments: $acceptChangedArguments);
     }
 
     /**
@@ -237,7 +235,6 @@ final class Replayer
      * @param list<array<string, mixed>> $history
      * @param list<mixed> $input
      * @param array<string, mixed> $task
-     * @param list<string>|null $stagedPatchIds Patch IDs from an acknowledged worker registration.
      * @param ?DateTimeImmutable $now The time that decides whether a request held in a shield can still be delivered.
      * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments you changed
      *     on purpose. Without it, a replay fails if an activity or a signal to another workflow gets other
@@ -252,7 +249,6 @@ final class Replayer
         string $taskQueue,
         array $task = [],
         ?callable $localActivityExecutor = null,
-        ?array $stagedPatchIds = null,
         bool $allowNewSideEffects = true,
         ?DateTimeImmutable $now = null,
         array $acceptChangedArguments = [],
@@ -1147,19 +1143,6 @@ final class Replayer
                     $changeId = (string) $suspended->attributes['change_id'];
                     $min = (int) $suspended->attributes['min_supported'];
                     $max = (int) $suspended->attributes['max_supported'];
-                    // A run without staged decisions treats only the staged range as declared, so a
-                    // getVersion() call that reuses the ID keeps the ordinary rule it always had there.
-                    $declared = $stagedPatchIds !== null && in_array($changeId, $stagedPatchIds, true)
-                        && ($patchReplay !== null || ($min === -1 && $max === 1));
-                    if ($stagedPatchIds !== null && !$declared && !isset($versionDecisions[$changeId]) && !isset($steps[$stepCursor])
-                        && !$completedHistory && $patchReplay?->decidesNow($changeId) === true) {
-                        throw new UndeclaredStagedPatch([$changeId], $min === -1 && $max === 1);
-                    }
-                    $staged = $declared || $patchReplay?->staged($changeId) === true;
-                    if ($staged && ($min !== -1 || $max !== 1)) {
-                        throw new NonDeterministicWorkflow("Staged workflow patch {$changeId} requires range -1..1.",
-                            $nextSequence, reason: 'version_marker_incompatible_range');
-                    }
                     $decision = $versionDecisions[$changeId] ?? null;
                     if ($decision !== null) {
                         $this->assertVersionDecisionCompatible($changeId, $decision, $suspended);
@@ -1170,7 +1153,7 @@ final class Replayer
                     $step = $steps[$stepCursor] ?? null;
                     $recordedMarker = $step !== null && $step['shape'] === 'version_marker'
                         && ($patchReplay === null || $patchReplay->containsMarker($step['resolution_order']));
-                    if ($recordedMarker && ($step['detail'] === $changeId || !$staged)) {
+                    if ($recordedMarker) {
                         if ($step['detail'] !== $changeId) {
                             throw new NonDeterministicWorkflow(
                                 "Recorded version marker {$step['detail']} does not match change ID {$changeId}.",
@@ -1187,9 +1170,8 @@ final class Replayer
                     }
 
                     // Consuming a turn's last command still leaves its remaining code in that turn.
-                    $state = $patchReplay?->state($changeId) ?? ($declared ? 'unready' : null);
-                    $record = $step === null && !$completedHistory && $patchReplay?->committed() !== true && $state !== 'unready';
-                    $version = !$record || $state === 'inactive' ? -1 : $max;
+                    $record = $step === null && !$completedHistory && $patchReplay?->committed() !== true;
+                    $version = $record ? $max : -1;
                     $this->assertVersionSupported($changeId, $version, $min, $max, $step['sequence'] ?? null);
                     if ($record) {
                         $suspended = $suspended->withAttributes(['version' => $version]);

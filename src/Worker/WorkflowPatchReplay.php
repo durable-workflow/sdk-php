@@ -20,15 +20,11 @@ final class WorkflowPatchReplay
     private ?\Closure $nextStep = null;
 
     /**
-     * @param array<int|string, string> $states
-     * @param array<int|string, true> $stagedMarkers
      * @param array<int, int> $applyingTurns
      * @param array<int, int> $stepTurns The turn that recorded each step.
      */
     private function __construct(
         private readonly WorkflowTaskTurnProjection $projection,
-        private readonly array $states,
-        private readonly array $stagedMarkers,
         private readonly array $applyingTurns,
         private readonly array $stepTurns,
     ) {
@@ -41,7 +37,7 @@ final class WorkflowPatchReplay
     public static function read(array $history, array $task): ?self
     {
         if (!array_key_exists('workflow_task_turn', $task) && !array_key_exists('workflow_task_turns', $task)
-            && !array_key_exists('workflow_task_turn_inputs', $task) && !array_key_exists('staged_workflow_patch_state', $task)) {
+            && !array_key_exists('workflow_task_turn_inputs', $task)) {
             return null;
         }
         $projection = WorkflowTaskTurnProjection::read($history, $task['workflow_task_turns'] ?? null,
@@ -49,19 +45,17 @@ final class WorkflowPatchReplay
         $tail = $projection->turns[array_key_last($projection->turns)];
         $current = isset($task['workflow_task_turn']) ? WorkflowTaskTurnProjection::turn($task['workflow_task_turn']) : null;
         $pending = isset($task['workflow_task_pending_input']) ? WorkflowTaskTurnProjection::input($task['workflow_task_pending_input']) : null;
-        $state = $task['staged_workflow_patch_state'] ?? null;
         if ($current === null) {
             $last = $history[(int) $tail['history_end_sequence'] - 1] ?? [];
             // A message can still be refused after the run has ended.
             $ended = in_array($last['event_type'] ?? $last['type'] ?? null, ['WorkflowCompleted', 'WorkflowFailed', 'WorkflowCancelled', 'WorkflowContinuedAsNew'], true);
-            if (($tail['history_end_sequence'] !== count($history) && !$ended) || $pending !== null || $state !== null) {
+            if (($tail['history_end_sequence'] !== count($history) && !$ended) || $pending !== null) {
                 throw new UnexpectedValueException('Tracked workflow replay requires the final closed turn or the exact open claim.');
             }
         } elseif ($current !== $tail || $current['history_end_sequence'] !== null
             || ($task['last_history_sequence'] ?? null) !== count($history)) {
             throw new UnexpectedValueException('Tracked workflow replay does not match the open claim snapshot.');
         }
-        $states = TrackedWorkflowTaskHistory::decodePatchStates($state, $tail['turn_sequence']) ?? [];
         $applyingTurns = array_column($projection->inputs, 'turn_sequence', 'history_sequence');
         if ($pending !== null) {
             $sequence = $pending['history_sequence'];
@@ -74,13 +68,8 @@ final class WorkflowPatchReplay
             $applyingTurns[$sequence] = $pending['turn_sequence'];
         }
 
-        $stagedMarkers = [];
         $signalTurns = [];
         foreach ($history as $offset => $event) {
-            $marker = self::stagedMarker($event);
-            if ($marker !== null) {
-                $stagedMarkers[$marker['change_id']] = true;
-            }
             $signal = self::signalId($event);
             if ($signal !== null && isset($applyingTurns[$offset + 1])) {
                 $signalTurns[$signal] = $applyingTurns[$offset + 1];
@@ -97,7 +86,7 @@ final class WorkflowPatchReplay
             }
         }
 
-        return new self($projection, $states, $stagedMarkers, $applyingTurns, self::stepTurns($projection));
+        return new self($projection, $applyingTurns, self::stepTurns($projection));
     }
 
     /** @return array<int, int> */
@@ -118,27 +107,6 @@ final class WorkflowPatchReplay
         return $stepTurns;
     }
 
-    /** @param array<string, mixed> $event
-     * @return array{change_id: string, version: int}|null
-     */
-    public static function stagedMarker(array $event): ?array
-    {
-        $payload = $event['payload'] ?? null;
-        if (($event['event_type'] ?? $event['type'] ?? null) !== 'VersionMarkerRecorded'
-            || !is_array($payload) || ($payload['staged_workflow_patch'] ?? null) !== true) {
-            return null;
-        }
-        $id = $payload['change_id'] ?? null;
-        $version = $payload['version'] ?? null;
-        if (!is_string($id) || $id === '' || trim($id) !== $id || !in_array($version, [-1, 1], true)
-            || ($payload['min_supported'] ?? null) !== -1 || ($payload['max_supported'] ?? null) !== 1) {
-            throw new NonDeterministicWorkflow('The recorded staged patch has an invalid ID or version range.',
-                reason: 'version_marker_history_range_invalid');
-        }
-
-        return ['change_id' => $id, 'version' => $version];
-    }
-
     public function committed(): bool
     {
         return $this->projection->turns[$this->turn - 1]['history_end_sequence'] !== null;
@@ -151,22 +119,6 @@ final class WorkflowPatchReplay
 
         return $sequence > $turn['history_start_sequence']
             && $sequence <= ($turn['history_end_sequence'] ?? count($this->projection->events));
-    }
-
-    public function staged(string $id): bool
-    {
-        return isset($this->states[$id]) || isset($this->stagedMarkers[$id]);
-    }
-
-    /** Whether the workflow asks now, and not in recorded work, for a patch whose state came with the claim. */
-    public function decidesNow(string $id): bool
-    {
-        return isset($this->states[$id]) && !$this->committed();
-    }
-
-    public function state(string $id): ?string
-    {
-        return $this->states[$id] ?? (isset($this->stagedMarkers[$id]) ? 'unready' : null);
     }
 
     /** @param \Closure(): ?int $nextStep The sequence of the first recorded step that the workflow hasn't reached yet. */

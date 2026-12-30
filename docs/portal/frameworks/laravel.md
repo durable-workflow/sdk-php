@@ -290,7 +290,6 @@ They are in `config/durable-workflow.php` under `worker`:
 | `shutdown_timeout_seconds` | `DURABLE_WORKFLOW_SHUTDOWN_TIMEOUT` | how long a [stopping worker](/operate/graceful-shutdown/) waits for its activity. Without it, until the activity ends |
 | `sticky_cache.capacity`, `sticky_cache.ttl_seconds` | | how many [histories](/build/workers/#how-much-memory-a-worker-needs) stay in memory, and for how long: 100 and 300 seconds |
 | `session_capabilities`, `max_concurrent_worker_sessions` | | [worker sessions](/build/workers/#run-a-series-of-activities-on-one-worker) |
-| `supported_patch_ids` | | the [staged workflow patches](/build/workers/#staged-workflow-patches) that the worker's code knows, for example `['shipping-rate']` |
 
 ### Side by side, and undone if something fails
 
