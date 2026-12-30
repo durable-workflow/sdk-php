@@ -9,6 +9,9 @@ project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **The SDK needs Server 3.82.0 or later.** With an older one, a worker ends at its start with a message that names both versions.
+- **You can switch `enablePreparedLocalActivities` on or off while runs are open** (durable-workflow/sdk-php#942). A run keeps the kind of its first
+  local activity, and the option decides only for runs that have none yet. Before, a run stood still after the change if a local activity ran in a
+  shield, in the cleanup of a scope, in a group or in a scope.
 
 ### Fixed
 

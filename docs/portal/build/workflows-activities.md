@@ -400,6 +400,8 @@ scope inside another scope that isn't cancelled. Use a normal activity there, or
   A group can't hold a local activity together with a condition: wait for the condition by itself, then start the group.
 - Cancelling the run also stops a local activity that is running, unless it's in a shield.
 
+You can switch the option on or off at any time. A run keeps the kind of its first local activity, and the option decides only for runs that have none yet.
+
 In a shield, the SDK opens a scope with `shieldParent: true` for each local activity or group, because the Server knows a shield only from such a scope.
 
 The price is two more requests for each local activity, one before it and one after it. In a shield, it's one more request and one more history event.

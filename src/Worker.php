@@ -266,6 +266,7 @@ final class Worker
     private readonly ?int $workerIdMadeIn;
     private readonly Client $client;
     private readonly Replayer $replayer;
+    private readonly bool $canPrepareLocalActivities;
     private readonly HandlerDiscovery $handlerDiscovery;
     private readonly LoggerInterface $logger;
     private readonly StickyWorkflowCache $stickyCache;
@@ -457,6 +458,7 @@ final class Worker
         $this->diagnosticListener = $diagnosticListener === null
             ? null
             : \Closure::fromCallable($diagnosticListener);
+        $this->canPrepareLocalActivities = !$enableCompletionPipelining && CooperativeActivityExecutor::available() && $client->supportsBoundedPayloads();
         $workerClient = $telemetry === null ? $client : $client->withTelemetry($telemetry);
         $workerClient = $activityProcesses ? $workerClient->withBoundedWorkerRequests() : $workerClient;
         $this->client = $workerClient->withWorkerPayloadObserver($this->observeWorkerPayload(...))
@@ -1522,7 +1524,8 @@ final class Worker
                         'cooperative_cancellation', 'nexus_cooperative_cancellation',
                         // The Server accepts a start with timeout cleanup as soon as one worker names it.
                         ...($this->workflows !== [] ? [TimeoutCleanup::CAPABILITY] : []),
-                        ...($this->enablePreparedLocalActivities ? ['prepared_local_activities', 'prepared_local_activity_groups',
+                        // Also without the option: a run whose local activities are prepared keeps that form (sdk-php#942).
+                        ...($this->canPrepareLocalActivities ? ['prepared_local_activities', 'prepared_local_activity_groups',
                             'prepared_local_activity_cancellation_policies'] : []),
                         ...($this->updateValidationTasksEnabled ? [self::UPDATE_VALIDATION_TASKS_CAPABILITY] : []),
                         // sdk-php#755: what this worker offers sessions, matched against their requirements.
@@ -1539,21 +1542,21 @@ final class Worker
                         ],
                         // Server #1017: a suffix is accepted only when it continues the cached prefix exactly.
                         'sticky_history_suffix' => ['supported' => true, 'minimum_protocol_version' => '1.18', 'version' => 1],
-                        ...($this->enablePreparedLocalActivities ? [
+                        ...($this->canPrepareLocalActivities ? [
                             'prepared_local_activity_cancellation_policies' => [
                                 'supported' => true,
                                 'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
                                 'implementation' => 'prepared_local_policy_admission_and_replay',
                             ],
                         ] : []),
-                        ...($this->enablePreparedLocalActivities ? [
+                        ...($this->canPrepareLocalActivities ? [
                             'prepared_local_activities' => [
                                 'supported' => true,
                                 'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
                                 'implementation' => 'durable_sequential_admission',
                             ],
                         ] : []),
-                        ...($this->enablePreparedLocalActivities ? [
+                        ...($this->canPrepareLocalActivities ? [
                             'prepared_local_activity_groups' => [
                                 'supported' => true,
                                 'minimum_protocol_version' => Version::COOPERATIVE_CANCELLATION_MINIMUM_WORKER_PROTOCOL,
@@ -4578,9 +4581,6 @@ final class Worker
     private function executePreparedLocalActivityGroup(array $task, array $history, ReplayResult $replay): array
     {
         $group = $replay->preparedLocalActivityGroup ?? throw new \LogicException('Missing prepared local group.');
-        if (!$this->enablePreparedLocalActivities) {
-            throw new WorkflowClaimAborted('Prepared local group execution lacks its negotiated capability.');
-        }
         $taskId = (string) $task['task_id'];
         $runId = (string) $task['run_id'];
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);

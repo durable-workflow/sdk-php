@@ -27,6 +27,7 @@ use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Transport\Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\AppliedMessages;
+use DurableWorkflow\Worker\ArgumentCheck;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
@@ -476,6 +477,19 @@ final class ReplayRegressionFixture
             self::assertMatches($fixture['expected'], ['cancellation_point' => $result->cancellationPoint], "{$identity}.expected");
 
             return [];
+        }
+
+        if ($workflowType === 'golden.local-activity-kind') {
+            // sdk-php#942: a worker without enablePreparedLocalActivities goes on with a run whose local activities are prepared.
+            $codec = new AvroPayloadCodec();
+            $result = (new Replayer($codec))->replay(LocalActivityFormsWorkflow::run(...), $history, $workflow['input'], 'regression-corpus', $workflow['task'],
+                localActivityExecutor: static fn (): mixed => throw new RuntimeException('Every local activity is recorded.'),
+                prepareLocalActivities: false, argumentCheck: ArgumentCheck::test([]));
+            $commands = array_map(static fn (array $command): array => ['type' => $command['type'],
+                'result' => $codec->decodeEnvelope($command['result'])], $result->commands);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
         }
 
         if ($workflowType === 'golden.losing-condition') {
