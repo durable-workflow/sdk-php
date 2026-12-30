@@ -402,7 +402,7 @@ Use a normal activity there.
   run again. The Server records each of them before it starts and when it ends, which takes two more requests. Any other local activity is recorded
   at the latest when the workflow task ends. If the worker dies before that, the activity runs again, whatever its retry policy says. So give a refund or a payment
   an idempotency key.
-- **`failurePolicy` isn't possible** in a group with a local activity.
+- **`failurePolicy` isn't possible** in a group with a local activity. If you need it, use a normal activity instead.
 
 ### Cancel a scope from an update
 
