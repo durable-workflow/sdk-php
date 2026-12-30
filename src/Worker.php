@@ -4369,6 +4369,8 @@ final class Worker
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $sealed);
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
         $budget ??= new RequestBudget(5);
+        // The Server keeps the local activities even of a checkpoint that it refuses.
+        $this->replayer->takeUnrecorded();
         // A local activity that has run is only recorded by this request.
         try {
             $receipt = $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
