@@ -11,6 +11,7 @@ use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\CancellationContext;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\Replayer;
@@ -158,6 +159,25 @@ final class CancellationScopeWorkerTest extends TestCase
         $checkpoints = array_values(array_filter($transport->requests, static fn (array $r): bool => $r['phase'] === 'checkpoint'));
         self::assertCount(5, $checkpoints);
         self::assertCount(1, array_unique(array_column($checkpoints, 'body'), SORT_REGULAR));
+    }
+
+    /** The Server keeps the local activities of a checkpoint that it refuses, so the worker doesn't send them again before it reports the failure. */
+    public function test_a_refused_prefix_is_not_sent_again(): void
+    {
+        $transport = new ScopeWorkerTransport(self::fixture(), 2);
+        $transport->fault = 'refused prefix';
+        $worker = self::worker($transport);
+        $worker->registerActivity('charge', static fn (ActivityContext $context): string => 'receipt');
+        $worker->registerWorkflow('scoped', static function (WorkflowContext $context): mixed {
+            $context->localActivity('charge');
+            $context->upsertSearchAttributes(['Count' => 'many']);
+
+            return $context->cancellationScope(static fn (): mixed => $context->sleep(60));
+        });
+        $worker->run(0);
+        self::assertSame([['record_local_activity', 'upsert_search_attributes']], array_map(static fn (array $request): array => array_column($request['body']['commands'], 'type'),
+            array_values(array_filter($transport->requests, static fn (array $request): bool => $request['phase'] === 'checkpoint'))));
+        self::assertCount(1, $transport->failures);
     }
 
     public static function prefixReplies(): iterable { yield 'accepted' => [false]; yield 'lost reply' => [true]; }
@@ -367,6 +387,9 @@ final class ScopeWorkerTransport implements BoundedTransport
             return ['task_id' => 'replacement-task', 'workflow_task_attempt' => 19, 'history_events' => $history, 'next_history_page_token' => null];
         }
         if ($phase === 'checkpoint') {
+            if ($this->fault === 'refused prefix') {
+                throw TransportException::fromResponse(422, ['reason' => 'validation_failed'], '');
+            }
             if ($this->checkpointRefusals > 0) {
                 --$this->checkpointRefusals;
                 throw TransportException::fromResponse(503, ['reason' => 'storage_unavailable'], '');

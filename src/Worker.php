@@ -90,6 +90,7 @@ use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ScopeRefusal;
 use DurableWorkflow\Worker\ScopedActivityCancellationObserved;
 use DurableWorkflow\Worker\UndeclaredSignal;
+use DurableWorkflow\Worker\UnencodableStep;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowClaimDeferred;
 use DurableWorkflow\Worker\WorkflowClaimRevoked;
@@ -2925,6 +2926,7 @@ final class Worker
     {
         // Lines a replay left behind (a failed task, a declined speculation) are never written by another task.
         $this->replayer->takeWorkflowLogs();
+        $this->replayer->takeUnrecorded();
         $traceScope = null;
         $previousLocalActivity = $this->workflowExecutedLocalActivity;
         $this->workflowExecutedLocalActivity = false;
@@ -3046,6 +3048,7 @@ final class Worker
             $carried = $this->reserveActivityPoll($leaseOwner, $canCarryPoll);
             $workflowCarried = $canCarryPoll ? $this->reserveWorkflowPoll($leaseOwner, workflowCompletion: true) : null;
             $this->notifyDeliveredWorkflowHistory('completion', $taskId, $attempt, $commands);
+            $this->replayer->takeUnrecorded(); // The Server keeps the local activities even of a completion that it refuses.
             $complete = fn (array $commands, array $messageStreamCursors, array $messageStreamWaits, ?array $selectionChildAwait = null, ?array $cancellationPoint = null): array
                 => $this->retryStorageAdmission('workflow_complete', function () use (
                     $task, $taskId, $leaseOwner, $attempt, $commands, $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried, $workflowCarried, $promotedContinuation, $selectionChildAwait, $cancellationPoint, &$continuationTail,
@@ -3175,11 +3178,15 @@ final class Worker
                 // The run closed at its deadline, so there is nothing left to report.
                 throw $exception;
             }
+            $unrecorded = $this->replayer->takeUnrecorded();
             $this->acknowledgeTaskFailure(
                 'workflow',
                 $taskId,
                 $exception,
-                function (Throwable $failure) use ($taskId, $leaseOwner, $attempt): void {
+                function (Throwable $failure) use ($task, $taskId, $leaseOwner, $attempt, $unrecorded): void {
+                    if ($unrecorded !== null && $this->recordBeforeFailure($task, $unrecorded)) {
+                        return;
+                    }
                     $this->client->failWorkflowTask(
                         $taskId,
                         $leaseOwner,
@@ -4243,6 +4250,35 @@ final class Worker
         }
     }
 
+    /**
+     * Record the local activities that ran in a task that now fails, with everything before them. The next try finds
+     * them in history and fails at the same place without running them again (.github#1052).
+     *
+     * @param array<string, mixed> $task
+     * @return bool whether that completed the task, so that the next one fails instead
+     */
+    private function recordBeforeFailure(array $task, ReplayResult $replay): bool
+    {
+        $taskId = (string) $task['task_id'];
+        $attempt = (int) ($task['workflow_task_attempt'] ?? 1);
+        try {
+            $end = $this->completionInsteadOf($task, [], $replay, fn (): array => $this->checkpointPrefix($task, self::prefix($replay), $replay->nextSequence ?? 1));
+            if ($end instanceof ReplayResult) {
+                $this->client->completeWorkflowTask($taskId, (string) ($task['lease_owner'] ?? $this->workerId), $attempt,
+                    $this->client->sealWorkflowCommands($this->withoutScopeReasons($end->commands)), $end->messageStreamCursors, $end->messageStreamWaits);
+
+                return true;
+            }
+        } catch (Throwable $refused) {
+            if (TransientFailure::is($refused) || $this->isTaskAuthorityLost('workflow', $taskId, $refused, $attempt)) {
+                throw $refused;
+            }
+            // The Server keeps the local activities of commands that it refuses, and the task still has to fail.
+        }
+
+        return false;
+    }
+
     /** @param array<string, mixed> $task
      * @param list<array<string, mixed>> $history
      * @return list<array<string, mixed>>
@@ -4333,6 +4369,8 @@ final class Worker
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $sealed);
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
         $budget ??= new RequestBudget(5);
+        // The Server keeps the local activities even of a checkpoint that it refuses.
+        $this->replayer->takeUnrecorded();
         // A local activity that has run is only recorded by this request.
         try {
             $receipt = $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
@@ -7531,7 +7569,7 @@ final class Worker
     {
         return match (true) {
             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted,
-            $failure instanceof UndeclaredSignal => $failure->reason,
+            $failure instanceof UndeclaredSignal, $failure instanceof UnencodableStep => $failure->reason,
             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
             $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
@@ -7542,8 +7580,8 @@ final class Worker
 
     private function workflowTaskFailureMessage(Throwable $failure): string
     {
-        // A signal's name is no protected value: history has it.
-        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal) {
+        // The name of a signal or a step is no protected value: history has it.
+        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep) {
             return 'PHP workflow task execution failed: '
                 .($failure instanceof ServerException ? TaskFaults::describe($failure) : $failure->getMessage());
         }

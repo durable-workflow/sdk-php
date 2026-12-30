@@ -11,6 +11,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Testing\WorkflowClientFake;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\UndeclaredSignal;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
 
@@ -139,6 +140,30 @@ final class MessageStreamTest extends TestCase
         $result = (new Replayer($codec))->replay($workflow, [...$start, $opened, self::applied('position'), self::applied('message-2')], [], 'php-workers');
         self::assertSame(['two'], $codec->decodeEnvelope($result->commands[1]['result']));
         self::assertSame([['stream_name' => 'orders', 'through_position' => 2]], $result->messageStreamCursors);
+    }
+
+    /** Corrected code may do something else after the last local activity, so a message that was read there stays unread. */
+    public function testOnlyWhatCameBeforeALocalActivityIsRecordedBeforeAFailure(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $replayer = new Replayer($codec);
+        $history = [self::arrived(self::messageEvent($codec, 'message-1', 1, ['one']), 'message-1'), self::applied('message-1'),
+            self::arrived(self::messageEvent($codec, 'message-2', 2, ['two']), 'message-2'), self::applied('message-2')];
+        try {
+            $replayer->replay(static function (WorkflowContext $context): void {
+                $context->messageStream('orders')->receiveOne();
+                $context->localActivity('charge');
+                $context->messageStream('orders')->receiveOne();
+                $context->waitCondition(static fn (): bool => $context->signals('undeclared') !== [], 'undeclared');
+            }, $history, [], 'php-workers', [], static fn (): array => ['outcome' => 'completed', 'result' => null, 'attempts' => []], declaredSignals: []);
+            self::fail('The signal was not refused.');
+        } catch (UndeclaredSignal) {
+            $recorded = $replayer->takeUnrecorded();
+        }
+        self::assertSame(['open_condition_wait', 'resolve_condition_wait', 'record_local_activity'], array_column($recorded->commands ?? [], 'type'));
+        self::assertSame([['stream_name' => 'orders', 'through_position' => 1]], $recorded?->messageStreamCursors);
+        self::assertSame([], $recorded->messageStreamWaits);
+        self::assertSame(3, $recorded->nextSequence);
     }
 
     /** What this release has read says nothing about the size of an earlier batch. */
