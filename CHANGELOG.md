@@ -8,15 +8,24 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- **A workflow has to declare the signals that it reads** (durable-workflow/.github#986). The Server accepts any other signal only
-  for a run that started before a worker was there, so a run could wait forever, without a word. Now the workflow task fails with `undeclared_signal`, and the message names the signal. Declare it with a `#[Signal]` method or
-  `declareSignal()` and deploy the worker again; then the run goes on.
+- **A workflow has to declare the signals that it reads** (durable-workflow/.github#986). The Server accepts any other signal only for a run
+  that started before a worker was there, so a run could wait forever, without a word. Now the workflow task fails with `undeclared_signal`, and the
+  message names the signal. Declare it with a `#[Signal]` method or `declareSignal()` and deploy the worker again; then the run goes on.
 
 ### Removed
 
 - **Staged workflow patches:** the worker option `supportedPatchIds`, `supported_patch_ids` in Laravel and Symfony, and the parts of `Client` that served
   them (durable-workflow/.github#1043). With the option set, a run could stop for good, and `patched()` could return `false` without a word. `patched()`,
   `deprecatePatch()` and `getVersion()` work as before. If you used the option, let the open runs of that task queue finish before you update.
+
+### Fixed
+
+- **A local activity no longer runs again on each new try when its workflow task fails after it** (durable-workflow/.github#1052). The worker records it
+  before it reports the failure.
+- **A value that no payload can hold no longer ends the run** (durable-workflow/.github#1052). Now only the workflow task fails, with
+  `payload_encode_failed` and the name of the step, and the run goes on with corrected code. A workflow can't catch this error any more. It holds for
+  an argument, a memo, the result of a side effect and the workflow's own result.
+- **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 
 ## [3.73.0] - 2026-12-30
 

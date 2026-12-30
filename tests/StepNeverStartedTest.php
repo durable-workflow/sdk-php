@@ -105,7 +105,7 @@ final class StepNeverStartedTest extends TestCase
     public function testTheForgottenStepDecidesWhenItIsPassedOnAsAValue(): void
     {
         $this->expectException(StepNeverStarted::class);
-        $this->expectExceptionMessage('The workflow also threw: avro_value_encode_failed');
+        $this->expectExceptionMessage('The workflow also threw: The activity "ship" can\'t be sent');
         $this->commands(static fn (WorkflowContext $context): mixed => $context->activity('ship', [$context->deferActivity('charge')]));
     }
 

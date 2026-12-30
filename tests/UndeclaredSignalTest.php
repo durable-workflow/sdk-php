@@ -149,15 +149,22 @@ final class UndeclaredSignalTest extends TestCase
     #[DataProvider('ends')]
     public function testALocalActivityBeforeTheSignalIsRecordedFirst(Closure $next): void
     {
-        $result = self::replay(static function (WorkflowContext $context) use ($next): mixed {
-            $context->localActivity('charge');
+        $replayer = new Replayer(new AvroPayloadCodec());
+        try {
+            $replayer->replay(static function (WorkflowContext $context) use ($next): mixed {
+                $context->localActivity('charge');
 
-            return $next($context);
-        }, declared: [], local: static fn (): array => ['outcome' => 'completed', 'result' => null, 'attempts' => []]);
-
-        self::assertTrue($result->recordFirst);
+                return $next($context);
+            }, [], [], 'orders', ['workflow_type' => 'orders', 'run_id' => 'run'],
+                static fn (): array => ['outcome' => 'completed', 'result' => null, 'attempts' => []], declaredSignals: []);
+            self::fail('The signal was not refused.');
+        } catch (UndeclaredSignal) {
+            $result = $replayer->takeUnrecorded();
+        }
+        self::assertNotNull($result);
         self::assertSame(['record_local_activity'], self::types($result));
         self::assertSame(2, $result->nextSequence);
+        self::assertNull($replayer->takeUnrecorded());
     }
 
     private static function waits(WorkflowContext $context): bool
