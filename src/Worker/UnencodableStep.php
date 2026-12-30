@@ -22,14 +22,24 @@ final class UnencodableStep extends WorkflowClaimAborted
     public function __construct(string $step, Throwable $failure)
     {
         $this->reason = 'payload_encode_failed';
+        parent::__construct(sprintf("%s can't be sent, because a payload can't hold its value: %s. The run waits, and goes on with corrected code.",
+            $step, self::why($failure)), previous: $failure);
+    }
+
+    /** The message of a local activity whose result no payload can hold. It has run, so that is a failed attempt. */
+    public static function ofResult(Throwable $failure): string
+    {
+        return sprintf("The local activity's result can't be recorded, because a payload can't hold it: %s.", self::why($failure));
+    }
+
+    private static function why(Throwable $failure): string
+    {
         // Only these two describe the value without quoting it. Another codec's text could have the value in it.
-        $why = match (true) {
+        return rtrim(match (true) {
             $failure instanceof CodecException && str_starts_with($failure->getMessage(), self::PREFIX) => substr($failure->getMessage(), strlen(self::PREFIX)),
             $failure instanceof \JsonException => $failure->getMessage(),
             default => $failure::class,
-        };
-        parent::__construct(sprintf("%s can't be sent, because a payload can't hold its value: %s. The run waits, and goes on with corrected code.",
-            $step, rtrim($why, '.')), previous: $failure);
+        }, '.');
     }
 
     public static function of(WorkflowCommand $step, Throwable $failure): self

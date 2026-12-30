@@ -699,7 +699,7 @@ final class WorkflowCommand
             try {
                 $resultEnvelope = $codec->envelope($outcome['result'] ?? null);
             } catch (Throwable $exception) {
-                $outcome = self::unencodableLocalActivityResult($outcome, $exception, $codec->name());
+                $outcome = self::unencodableLocalActivityResult($outcome, $exception);
                 $status = 'failed';
             }
         }
@@ -773,9 +773,8 @@ final class WorkflowCommand
     private static function unencodableLocalActivityResult(
         array $outcome,
         Throwable $exception,
-        string $codecName,
     ): array {
-        $message = sprintf('Local activity result could not be encoded with the %s payload codec.', $codecName);
+        $message = UnencodableStep::ofResult($exception);
         $attempts = is_array($outcome['attempts'] ?? null) && array_is_list($outcome['attempts'])
             ? $outcome['attempts']
             : [];

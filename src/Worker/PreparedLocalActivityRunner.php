@@ -134,7 +134,7 @@ final class PreparedLocalActivityRunner
         try {
             $value = $error === null ? $this->client->payloadCodec()->envelope($result) : null;
         } catch (Throwable $encoding) {
-            $error = new ActivityExecutionFailure($encoding->getMessage(), InvalidLocalActivityReport::class, duringEncoding: true);
+            $error = new ActivityExecutionFailure(UnencodableStep::ofResult($encoding), InvalidLocalActivityReport::class, duringEncoding: true);
         }
         if ($error === null) {
             $report = ['outcome' => 'completed', 'result' => $value, 'payload_codec' => $this->client->payloadCodec()->name()];

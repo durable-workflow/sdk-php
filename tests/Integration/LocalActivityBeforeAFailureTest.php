@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
@@ -61,6 +62,30 @@ final class LocalActivityBeforeAFailureTest extends TestCase
         $this->startWorker('corrected');
         self::assertSame('receipt', $client->workflowHandle($this->id)->result(40));
         self::assertSame(1, substr_count($this->logged(), "charged\n"));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function results(): iterable
+    {
+        foreach (['alone', 'scope', 'group'] as $form) {
+            foreach (['NAN', 'a closure', 'an open file'] as $value) {
+                yield "{$value}, {$form}" => [$form, $value];
+            }
+        }
+    }
+
+    /** The activity has run, so its attempt is recorded as failed, and no try of the task runs it again. */
+    #[DataProvider('results')]
+    public function testAResultThatNoPayloadCanHoldIsAFailedAttempt(string $form, string $value): void
+    {
+        $client = $this->client();
+        $client->startWorkflow('result', $this->id, $this->id, [$form, $value]);
+        $this->startWorker('argument');
+        $this->eventually(fn (): bool => substr_count($this->logged(), "failed\n") >= 3);
+        $this->stopWorker();
+        $this->startWorker('corrected');
+        self::assertStringStartsWith("The local activity's result can't be recorded, because a payload can't hold it: ", $client->workflowHandle($this->id)->result(40));
+        self::assertSame(1, substr_count($this->logged(), "returned\n"));
     }
 
     private static function ignoringErrors(callable $step): void
@@ -130,6 +155,31 @@ final class LocalActivityBeforeAFailureTest extends TestCase
                 });
                 $worker->declareSignal($type, 'go');
             }
+            $worker->registerWorkflow('result', static function (WorkflowContext $context, string $form, string $value) use ($code): string {
+                $options = ['retry_policy' => ['max_attempts' => 3, 'backoff_seconds' => [0]]];
+                try {
+                    match ($form) {
+                        'scope' => $context->cancellationScope(static fn (): mixed => $context->localActivity('return', [$value], $options)),
+                        'group' => $context->all([static fn (): mixed => $context->localActivity('return', [$value], $options), $context->deferTimer(1)]),
+                        default => $context->localActivity('return', [$value], $options),
+                    };
+                    $said = 'nothing failed';
+                } catch (ActivityFailed $failure) {
+                    $said = $failure->getMessage();
+                }
+                $code === 'argument' && $context->activity('charge', [NAN]);
+
+                return $said;
+            });
+            $worker->registerActivity('return', static function (ActivityContext $context, string $value) use ($file): mixed {
+                file_put_contents($file, "returned\n", FILE_APPEND);
+
+                return match ($value) {
+                    'NAN' => NAN,
+                    'a closure' => static fn (): string => 'a function',
+                    default => fopen('php://memory', 'r'),
+                };
+            });
             $worker->registerActivity('charge', static function (ActivityContext $context) use ($file): string {
                 file_put_contents($file, "charged\n", FILE_APPEND);
 
