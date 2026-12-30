@@ -181,6 +181,6 @@ final class UndeclaredSignalTest extends TestCase
     private static function replay(Closure $workflow, array $history = [], ?array $declared = null, ?Closure $local = null): ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'orders', ['workflow_type' => 'orders', 'run_id' => 'run'],
-            $local ?? static fn (): never => self::fail('No local activity may run.'), declaredSignals: $declared);
+            $local ?? static fn (): mixed => self::fail('No local activity may run.'), declaredSignals: $declared);
     }
 }
