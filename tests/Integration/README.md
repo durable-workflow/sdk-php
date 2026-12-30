@@ -11,6 +11,7 @@ once a night passes. To check the report itself, start it by hand with the `run_
 | Test | What it checks |
 | --- | --- |
 | `CooperativeCancellationTest` | A run or a scope is cancelled while it waits for a timer, a local or a remote activity, a group or a child. The callback's process stops, the cleanup runs once and before the original deadline, and a new worker goes on with it when the first one is killed. |
+| `OpenUpdateBesideADeliveryTest` | While a scope's cancellation waits for a child or an activity, an update that cancels another scope stays open without a failed task, and another update is answered at once. |
 | `StartedChildCancellationTest` | The parent is cancelled after it started a child without waiting for it, in a scope and outside. |
 | `CleanupOutcomeTest` | What a run says about its cleanup, after a cancellation and after its time limit (durable-workflow/.github#985). |
 | `LateScopeDeliveryLiveTest` | How much of its cleanup time a cancelled scope has left, after a delivery in time and after one that was interrupted for longer than that. A Server before 3.79.0 refuses the late one. Also an activity with `wait_cancellation_completed` that confirms its stop late or never. |

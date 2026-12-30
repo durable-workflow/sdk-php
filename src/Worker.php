@@ -3020,8 +3020,8 @@ final class Worker
                     }
 
                     if ($answers === null) {
-                        // The delivery still waits, for a child to close for example.
-                        [$answers] = $this->answerUpdates($workflowType, $history, $task);
+                        // The delivery still waits, for a child to close for example. The next task delivers and then answers what stays open.
+                        [$answers] = $this->answerUpdates($workflowType, $history, $task, besideADelivery: true);
                     }
 
                     return [...$answers, ...$commands];
@@ -4093,7 +4093,7 @@ final class Worker
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
-                        $receipt = $this->deliverScopeCancellation($task, $history, $claim['claim'], $intent);
+                        $receipt = $claim['claim']->deliver($intent);
                         $history = $receipt->history;
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
@@ -5782,31 +5782,6 @@ final class Worker
     }
 
     /**
-     * Delivers a scope's cancellation. While a step of the scope still stops, the task goes back to the Server, which wakes the run
-     * afterwards. Only a task with an unanswered update can't go back: the Server takes no answer before this delivery, and no task
-     * without the answer. So the worker keeps it while an activity stops. It doesn't wait for a child, which may need this worker.
-     *
-     * @param array<string, mixed> $task
-     * @param list<array<string, mixed>> $history
-     */
-    private function deliverScopeCancellation(array $task, array $history, CancellationScopeDeliveryClaim $claim, CancellationScopeDeliveryIntent $intent): CancellationScopeDeliveryReceipt
-    {
-        while (true) {
-            try {
-                return $claim->deliver($intent);
-            } catch (CancellationScopeDeliveryPending $pending) {
-                if ($pending->reason !== CancellationScopeDeliveryPending::ACTIVITY || AppliedMessages::unanswered($history) === []
-                    || !$this->renewWorkflowTaskLease((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
-                        (int) ($task['workflow_task_attempt'] ?? 1))) {
-                    throw $pending;
-                }
-                usleep(500_000);
-                $claim->askAgain();
-            }
-        }
-    }
-
-    /**
      * Whether a scope's cancellation is prepared and not delivered yet.
      *
      * @param list<array<string, mixed>> $history
@@ -5831,9 +5806,10 @@ final class Worker
      *
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
+     * @param bool $besideADelivery whether a prepared delivery waits; the Server takes no scope request then, so an update that makes one stays open
      * @return array{list<array<string, mixed>>, bool} the answers, and whether a handler cancelled a scope
      */
-    private function answerUpdates(string $workflowType, array $history, array $task): array
+    private function answerUpdates(string $workflowType, array $history, array $task, bool $besideADelivery = false): array
     {
         $answers = [];
         $requested = [];
@@ -5846,6 +5822,9 @@ final class Worker
         foreach (AppliedMessages::unanswered($history) as $position => $update) {
             [$commands, $scopes] = $this->withoutRepeatedRequests(
                 $this->answerUpdate($workflowType, $update, $position, $history, $task), $requested);
+            if ($besideADelivery && $scopes !== []) {
+                continue;
+            }
             $requested += $scopes;
             array_push($answers, ...$commands);
         }

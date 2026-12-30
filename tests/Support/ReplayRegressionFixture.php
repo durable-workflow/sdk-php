@@ -1240,7 +1240,7 @@ final class ReplayRegressionFixture
      * @param int $renewals how often the worker renews its task before the activity has stopped
      * @return list<array<string, mixed>>
      */
-    public static function answerAnUpdateAfterADelivery(array $fixture, array $history, int $renewals = 0): array
+    public static function answerAnUpdateAfterADelivery(array $fixture, array $history): array
     {
         return self::claimAPreparedDelivery($fixture, $history, static function (WorkflowContext $context): void {
             $context->cancellationScope(static function (CancellationScope $outer) use ($context): void {
@@ -1261,7 +1261,7 @@ final class ReplayRegressionFixture
         }, [
             'stop' => static fn (QueryContext $context, string $scopeId) => $context->requestScopeCancellation($scopeId, 'enough', 30),
             'ping' => static fn (QueryContext $context): string => 'pong',
-        ], $renewals);
+        ]);
     }
 
     /**
@@ -1274,7 +1274,7 @@ final class ReplayRegressionFixture
      * @param int $renewals how often the worker renews its task before the activity has stopped
      * @return list<array<string, mixed>> the commands; none if the worker says that the run waits
      */
-    private static function claimAPreparedDelivery(array $fixture, array $history, callable $workflow, array $updates = [], int $renewals = 0): array
+    private static function claimAPreparedDelivery(array $fixture, array $history, callable $workflow, array $updates = []): array
     {
         $workflowType = $fixture['workflow']['type'];
         $delivered = $history[array_key_last($history)]['event_type'] === 'CancellationScopeDelivered' ? array_pop($history) : null;
@@ -1286,7 +1286,7 @@ final class ReplayRegressionFixture
         ];
         $commands = null;
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($fixture, $workflowType, &$history, &$delivered, $claim, $receipt, &$commands, &$renewals): array {
+            use ($fixture, $workflowType, &$history, &$delivered, $claim, $receipt, &$commands): array {
             if (str_ends_with($uri, '/cluster/info')) {
                 return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => []]];
             }
@@ -1306,7 +1306,7 @@ final class ReplayRegressionFixture
                 return $receipt + ['reason' => null];
             }
             if (str_ends_with($uri, '/cancellation-scopes/deliver')) {
-                if ($delivered !== null && $renewals === 0) {
+                if ($delivered !== null) {
                     $history[] = $delivered;
                     $id = $delivered['id'];
                     $delivered = null;
@@ -1321,11 +1321,11 @@ final class ReplayRegressionFixture
                 return $claim + ['last_history_sequence' => count($history), 'history_events' => $history, 'next_history_page_token' => null];
             }
             if (str_ends_with($uri, '/heartbeat')) {
-                $renewals = max(0, $renewals - 1);
-
                 return $claim + ['lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
             }
-            if (str_ends_with($uri, '/complete') || str_ends_with($uri, '/fail')) {
+            // While the delivery waits, a task may leave an update open (server#2337).
+            $waits = !in_array('CancellationScopeDelivered', array_column($history, 'event_type'), true);
+            if (!$waits && (str_ends_with($uri, '/complete') || str_ends_with($uri, '/fail'))) {
                 $answered = array_column($body['commands'] ?? [], 'update_id');
                 foreach (AppliedMessages::unanswered($history) as $update) {
                     if (!in_array($update['update_id'], $answered, true)) {
@@ -1334,7 +1334,7 @@ final class ReplayRegressionFixture
                 }
             }
             if (str_ends_with($uri, '/workflow-tasks/pending/complete')) {
-                if ($delivered !== null) {
+                if ($waits && array_diff(array_column($body['commands'], 'type'), ['complete_update', 'fail_update']) !== []) {
                     throw new RuntimeException('Server returned HTTP 409: operation_cancellation_delivery_reserved.');
                 }
                 $commands = $body['commands'];
