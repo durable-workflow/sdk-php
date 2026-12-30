@@ -566,6 +566,7 @@ final class ReplayRegressionConsumer
             'golden.local-activity-result-too-large',
             'golden.step-too-large',
             'golden.withdrawn-signal',
+            'golden.scope-request-before-an-answer',
             'golden.exported-run-with-logical-turns',
             'golden.activity-that-has-not-stopped', 'golden.update-before-a-prepared-delivery', 'golden.local-activities-at-a-stop'], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';

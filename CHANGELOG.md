@@ -65,6 +65,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
   same task.
 
+- **A cancellation of a scope that an update's handler asks for names its update in history,** so replay no longer has to guess from its place who asked.
+  Update the SDK together with the Server.
+
 ## [3.73.0] - 2026-12-30
 
 **Update it together with Server 3.82.0: stop the workers, update the Server, and start the new workers.** If you use `dw server:start-dev`, update `dw`

@@ -5906,7 +5906,7 @@ final class Worker
             $position,
         );
         // sdk-php#704: an update handler may cancel a scope in its completion.
-        $context->allowScopeRequests();
+        $context->allowScopeRequests($updateId);
         $bound = false;
         try {
             $arguments = $this->bindUpdateArguments(

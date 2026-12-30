@@ -64,6 +64,7 @@ final class NativeCancellationScopeTest extends TestCase
         $sorted = $positions;
         sort($sorted);
         self::assertSame($sorted, $positions, implode(',', $kinds));
+        self::assertArrayNotHasKey('update_id', $client->workflowHistory($queue, $handle->selectedRunId, 500)['events'][$positions[2]]['payload'], 'The workflow asked itself.');
         if ($policy === 'wait_cancellation_completed') {
             self::assertLessThan(array_search('CancellationScopeDelivered', $kinds, true),
                 array_search('ChildRunCancelled', $kinds, true), 'The waiting child closes before delivery.');
@@ -103,12 +104,8 @@ final class NativeCancellationScopeTest extends TestCase
         self::assertSame($sorted, $positions, implode(',', $kinds));
         $request = $events[array_search('ScopeCancellationRequested', $kinds, true)];
         self::assertSame($scopeId, $request['payload']['scope_id']);
-        // The export keeps each event's workflow task: the request rides in
-        // the update's completion, which is how replay tells it from the body.
-        $exported = $client->exportWorkflowHistory($queue, $handle->selectedRunId)['history_events'];
-        $tasks = array_column($exported, 'workflow_task_id', 'type');
-        self::assertIsString($tasks['ScopeCancellationRequested'] ?? null);
-        self::assertSame($tasks['UpdateCompleted'] ?? null, $tasks['ScopeCancellationRequested']);
+        // Replay tells it from a request of the workflow by that.
+        self::assertSame($events[array_search('UpdateCompleted', $kinds, true)]['payload']['update_id'], $request['payload']['update_id'] ?? null);
         $fixture = getenv('DURABLE_WORKFLOW_SCOPE_UPDATE_FIXTURE');
         if (is_string($fixture) && $fixture !== '') {
             file_put_contents($fixture, json_encode(['workflow_id' => $queue, 'run_id' => $handle->selectedRunId,
