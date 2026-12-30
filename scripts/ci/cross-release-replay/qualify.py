@@ -19,7 +19,7 @@ PACKAGE_KEY = "durable-workflow-sdk"
 # The Server that this SDK release runs with, and the one that the previous SDK release ran with. The gate upgrades
 # from one to the other while runs are open. Both are the same if the SDK's minimum Server hasn't changed.
 NATIVE_VERSION = "3.82.0"
-NATIVE_INDEX = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+NATIVE_INDEX = "sha256:702fee9ca408b63f3946654f71b8239bb55de9af6f39e6bb9a1e5db2914d9d2e"
 PREVIOUS_NATIVE_VERSION = "3.81.0"
 PREVIOUS_NATIVE_INDEX = "sha256:8d511947118bd8a56787bfd7f912c5831d2d435c2d4fe42f3089b5c50277cf19"
 REORDER = "reorder-after-restart"
