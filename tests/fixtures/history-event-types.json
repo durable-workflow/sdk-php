@@ -60,7 +60,6 @@
     "CancellationScopeDelivered",
     "CancellationScopeRequestConflicted",
     "ActivityCancellationAcknowledged",
-    "SdkBehaviorFlagsActivated",
     "SelectionResolved",
     "SelectionOperationCancelled",
     "ServiceOperationScheduled"
@@ -88,6 +87,7 @@
     "WorkflowTimeoutCleanupStarted",
     "ParentCloseCancellationRequested",
     "ActivityOutcomeRejected",
-    "MessageCursorAdvanced"
+    "MessageCursorAdvanced",
+    "SdkBehaviorFlagsActivated"
   ]
 }

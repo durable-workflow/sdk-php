@@ -29,7 +29,7 @@ final class PortableReplayHistory
             'workflow_id' => self::requiredText($workflow->instance_id ?? null),
             'run_id' => self::requiredText($workflow->run_id ?? null),
             'last_history_sequence' => count($events),
-        ] + self::closedTurns($body, $decoded);
+        ];
 
         return [
             // An export holds one run, so its events don't name their namespace. A history with scopes is checked for a
@@ -151,31 +151,6 @@ final class PortableReplayHistory
         }
 
         return $decoded['history_events'];
-    }
-
-    /**
-     * @param array<string, mixed> $decoded
-     * @return array<string, mixed>
-     */
-    private static function closedTurns(stdClass $body, array $decoded): array
-    {
-        if (!property_exists($body, 'workflow_task_turns') && !property_exists($body, 'workflow_task_turn_inputs')) {
-            return [];
-        }
-
-        if (!is_array($body->workflow_task_turns ?? null) || !is_array($body->workflow_task_turn_inputs ?? null)) {
-            throw new UnexpectedValueException('Portable tracked replay requires turn and input streams.');
-        }
-        foreach ($body->workflow_task_turns as $turn) {
-            if (!$turn instanceof stdClass || !is_int($turn->history_end_sequence ?? null)) {
-                throw new UnexpectedValueException('Portable tracked replay requires closed turns.');
-            }
-        }
-
-        return [
-            'workflow_task_turns' => $decoded['workflow_task_turns'],
-            'workflow_task_turn_inputs' => $decoded['workflow_task_turn_inputs'],
-        ];
     }
 
     private static function verify(string $canonical, stdClass $integrity, ?string $key, bool $requireKeyForSignature = true): void

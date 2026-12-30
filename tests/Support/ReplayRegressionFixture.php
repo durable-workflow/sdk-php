@@ -10,7 +10,6 @@ use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityFailure;
-use DurableWorkflow\Exception\ActivityFailureCause;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
@@ -47,158 +46,6 @@ final class ReplayRegressionFixture
     private const BOUNDED_LOCAL_FAILURE = 'golden.bounded-local-failure';
 
     private static int $sideEffectCalls = 0;
-
-    /**
-     * @param array<string, mixed> $fixture
-     * @param list<array<string, mixed>> $history
-     * @return list<array<string, mixed>>
-     */
-    private static function executeStagedPatchRelease(array $fixture, array $history): array
-    {
-        $marker = $history[1]['payload'];
-        $change = $marker['change_id'];
-        $version = $marker['version'];
-        $transport = new class($history, $change, $version) implements Transport {
-            /** @param list<array<string, mixed>> $history */
-            public function __construct(
-                private readonly array $history,
-                private readonly string $change,
-                private readonly int $version,
-            ) {
-            }
-
-            public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
-            {
-                $descriptor = ['supported' => true, 'minimum_protocol_version' => '1.24'];
-                $capabilities = ['workflow_task_turns' => $descriptor, 'staged_workflow_patches' => $descriptor];
-                $protocol = $headers['X-Durable-Workflow-Protocol-Version'] ?? null;
-                if (str_ends_with($uri, '/cluster/info')) {
-                    return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
-                }
-                if (str_ends_with($uri, '/worker/register')) {
-                    return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
-                        'registration_token' => str_repeat('3', 32), 'protocol_version' => '1.24',
-                        'server_capabilities' => ($body['supported_patch_ids'] ?? null) === [$this->change] ? $capabilities : []];
-                }
-                if (str_ends_with($uri, '/workflow-tasks/poll') && $protocol === '1.24') {
-                    $cut = count($this->history);
-                    $opened = ['turn_sequence' => 2, 'history_start_sequence' => $cut, 'history_end_sequence' => null];
-                    return ['task' => [
-                        'task_id' => 'staged', 'lease_owner' => 'worker', 'workflow_task_attempt' => 2,
-                        'last_history_sequence' => $cut, 'history_events' => $this->history, 'workflow_task_turn' => $opened,
-                        'workflow_task_turns' => [
-                            ['turn_sequence' => 1, 'history_start_sequence' => 1, 'history_end_sequence' => $cut], $opened,
-                        ],
-                        'workflow_task_turn_inputs' => [],
-                    ]];
-                }
-                if (str_ends_with($uri, '/workflow-tasks/staged/fail') && $protocol === '1.24'
-                    && ($body['registration_token'] ?? null) === str_repeat('3', 32)
-                    && ($body['lease_owner'] ?? null) === 'worker' && ($body['workflow_task_attempt'] ?? null) === 2
-                    && ($body['failure']['change_id'] ?? null) === $this->change
-                    && ($body['failure']['recorded_version'] ?? null) === $this->version
-                    && ($body['failure']['reason'] ?? null) === 'unsupported_workflow_patch') {
-                    return ['task_id' => 'staged', 'workflow_task_attempt' => 2, 'outcome' => 'released',
-                        'recorded' => true, 'reason' => $body['failure']['reason']];
-                }
-
-                throw new RuntimeException('The staged patch claim or release used the wrong protocol or identity.');
-            }
-        };
-        $client = new Client('https://replay.invalid', transport: $transport);
-        // Pass the trailing capability positionally so older source takes the same public entry point.
-        $registered = $client->registerWorker('worker', 'queue', [$fixture['workflow']['type']], [], [], 1, 1,
-            null, null, null, 10, null, [$change]);
-        $claim = $client->pollWorkflowTaskResponse('worker', 'queue', 0)['task'];
-        $read = $client->trackedWorkflowTaskHistory($claim);
-        $recorded = $read->events[1]['payload'];
-        $released = $client->releaseUnsupportedWorkflowPatch($read->taskId, $claim['lease_owner'], $read->attempt,
-            $registered['registration_token'], $recorded['change_id'], $recorded['version']);
-        $outcome = ['type' => 'claim_deferred', 'reason' => $released['reason']];
-        if ($fixture['expected'] !== $outcome) {
-            throw new RuntimeException('The staged patch claim did not report the expected recoverable outcome.');
-        }
-
-        return [$outcome];
-    }
-
-    /**
-     * Replay a live-recorded Native portable export of the `sdkq.flags.timer`
-     * run (turn 1 sleeps one second, turn 2 returns "done") on a flag reader.
-     * The ordinary state replays with no flag at any turn. In the flagged state
-     * the unknown flag stops replay before workflow code, a prefix through the
-     * emitting turn replays without it, and a known flag applies to turn 2 only.
-     *
-     * @param array<string, mixed> $fixture
-     * @return list<array<string, mixed>>
-     */
-    private static function executeSdkBehaviorFlags(array $fixture, string $identity, mixed $export, bool $flagged): array
-    {
-        if (!is_array($export)) {
-            throw new RuntimeException("{$identity}.workflow.input[0] must be a portable history export.");
-        }
-        $flag = 'php.fixture-future-order';
-        $codec = new AvroPayloadCodec();
-        $replayer = new Replayer($codec);
-        $calls = 0;
-        $observed = [];
-        $workflow = static function (WorkflowContext $context) use ($replayer, $flag, &$calls, &$observed): string {
-            ++$calls;
-            $observed[] = $replayer->sdkBehaviorFlag($flag);
-            $context->sleep(1);
-            $observed[] = $replayer->sdkBehaviorFlag($flag);
-
-            return 'done';
-        };
-        $json = json_encode($export, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
-        $decode = static fn (array $commands): array => array_map(
-            static fn (array $command): array => self::decodeEnvelopes($command, $codec), $commands);
-        $outcome = [];
-        if ($flagged) {
-            try {
-                $replayer->replayPortableHistory($workflow, $json, 'regression-corpus');
-                throw new RuntimeException("{$identity} replayed an unknown effective SDK behaviour flag.");
-            } catch (\DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag $error) {
-                $outcome = ['type' => $error->reason, 'flag_id' => $error->flagId, 'turn_sequence' => $error->turnSequence,
-                    'workflow_callbacks' => $calls];
-            }
-            $body = $export['replay_body'];
-            $emitter = $body['workflow_task_turns'][0];
-            $calls = 0;
-            $observed = [];
-            $prefix = $replayer->replay($workflow, array_slice($body['history_events'], 0, $emitter['history_end_sequence']), [],
-                'regression-corpus', ['workflow_type' => $body['workflow']['workflow_type'],
-                    'workflow_task_turns' => [$emitter], 'workflow_task_turn_inputs' => []]);
-            $outcome['emitter_prefix'] = ['commands' => $decode($prefix->commands), 'flag_at_turns' => $observed,
-                'workflow_callbacks' => $calls];
-            \DurableWorkflow\Worker\SdkBehaviorFlags::registerKnownFlagForTesting($flag);
-        }
-        try {
-            $calls = 0;
-            $observed = [];
-            $commands = $decode($replayer->replayPortableHistory($workflow, $json, 'regression-corpus')->commands);
-        } finally {
-            \DurableWorkflow\Worker\SdkBehaviorFlags::forgetKnownFlagsForTesting();
-        }
-        if (!$flagged) {
-            if ($observed !== [false, false]) {
-                throw new RuntimeException("{$identity} saw an SDK behaviour flag in ordinary history.");
-            }
-            self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
-            self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
-
-            return $commands;
-        }
-        if ($commands !== [['type' => 'complete_workflow', 'result' => 'done']]) {
-            throw new RuntimeException("{$identity} did not complete with the flag registered as known.");
-        }
-        // The refusal is this fixture's outcome; the known-flag replay is part of its evidence.
-        $outcome += ['known_flag_at_turns' => $observed];
-        self::assertMatches($fixture['command_sequence'], [$outcome], "{$identity}.command_sequence");
-        self::assertMatches($fixture['expected'], $outcome, "{$identity}.expected");
-
-        return [$outcome];
-    }
 
     /** @return list<array<string, mixed>> */
     public static function executeFile(string $path): array
@@ -245,41 +92,6 @@ final class ReplayRegressionFixture
         }
         if ($workflowType === 'golden.entry-avro-maps') {
             $input = array_map((new AvroPayloadCodec())->decode(...), $input);
-        }
-
-        if ($workflowType === 'golden.portable-tracked-activity-causes') {
-            $codec = new AvroPayloadCodec();
-            $handler = static function (WorkflowContext $context, string $name) use ($codec): array {
-                try {
-                    $context->activity('settle', [$name]);
-                    throw new RuntimeException('Expected a recorded activity failure.');
-                } catch (ActivityFailed $failure) {
-                    return [
-                        'name' => $name,
-                        'type' => $failure->failureType,
-                        'message' => $failure->getMessage(),
-                        'retry_stopped' => $failure->nonRetryable,
-                        'detail' => $codec->decodeEnvelope($failure->failure['exception']['details']),
-                        'causes' => array_map(
-                            static fn (ActivityFailureCause $cause): array => [$cause->failureType, $cause->message],
-                            $failure->causes(),
-                        ),
-                    ];
-                }
-            };
-            $replay = (new Replayer($codec))->replayPortableHistory($handler,
-                json_encode($input[0], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
-                'regression-corpus', 'published-sdk-replay-fixture');
-            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $replay->commands);
-            self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
-            self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
-
-            return $commands;
-        }
-
-        if ($workflowType === 'golden.sdk-behavior-flags-ordinary' || $workflowType === 'golden.sdk-behavior-flags-flagged') {
-            return self::executeSdkBehaviorFlags($fixture, $identity, $input[0] ?? null,
-                $workflowType === 'golden.sdk-behavior-flags-flagged');
         }
 
         $history = $fixture['history'] ?? [];
@@ -636,28 +448,8 @@ final class ReplayRegressionFixture
             return [];
         }
 
-        if ($workflowType === 'golden.staged-patch-claim-release') {
-            return self::executeStagedPatchRelease($fixture, $history);
-        }
-
-        if ($workflowType === 'golden.tracked-query-input-turns') {
-            return self::executeTrackedQuery($fixture, $history);
-        }
-
-        if ($workflowType === 'golden.staged-patch-historical-tail') {
-            return self::executeStagedPatchHistoricalTail($fixture, $history, $input[0]);
-        }
-
-        if ($workflowType === 'golden.staged-patch-unnegotiated-server') {
-            return self::executeStagedPatchUnnegotiatedServer($fixture, $history, $input[0]);
-        }
-
         if ($workflowType === 'golden.local-activities-at-a-stop') {
             return self::executeLocalActivitiesAtAStop($fixture, $history, $input);
-        }
-
-        if ($workflowType === 'golden.tracked-scope-opening') {
-            return self::executeTrackedScopeOpening($fixture, $history);
         }
 
         if ($workflowType === 'golden.activity-that-has-not-stopped') {
@@ -670,6 +462,25 @@ final class ReplayRegressionFixture
         if ($workflowType === 'golden.update-before-a-prepared-delivery') {
             $commands = self::answerAnUpdateAfterADelivery($fixture, $history);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $workflowType.'.expected');
+
+            return $commands;
+        }
+
+        // The run asked for a staged patch that wasn't on. One update came during its last task and one after its end, and that made
+        // SDK 3.73.0 refuse the replay.
+        if ($workflowType === 'golden.exported-run-with-logical-turns') {
+            $codec = new AvroPayloadCodec();
+            $replay = (new Replayer($codec))->replayPortableHistory(
+                static function (WorkflowContext $context): array {
+                    $result = [$context->patched('rate'), $context->activity('ship', ['parcel'])];
+                    $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go');
+
+                    return $result;
+                },
+                (string) $input[0], 'regression-corpus');
+            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $replay->commands);
+            self::assertMatches($fixture['command_sequence'], $commands, "{$identity}.command_sequence");
+            self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
 
             return $commands;
         }
@@ -689,41 +500,6 @@ final class ReplayRegressionFixture
             self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
 
             return [];
-        }
-
-        if ($workflowType === 'golden.staged-patch-not-listed') {
-            // .github#989: the claim names the staged patch, and the worker lists the IDs in $input[1].
-            try {
-                $observed = ['command_sequence' => (new Replayer(new AvroPayloadCodec()))->replay(
-                    static fn (WorkflowContext $context): string => $context->patched($input[0]) ? 'active' : 'legacy',
-                    $history, [], 'regression-corpus', $workflow['task'], stagedPatchIds: $input[1])->commands];
-            } catch (WorkflowClaimAborted $refused) {
-                $observed = ['type' => 'claim_aborted', 'message' => $refused->getMessage()];
-            }
-            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
-
-            return [];
-        }
-
-        if ($workflowType === 'golden.staged-patch-mixed-queue') {
-            $codec = new AvroPayloadCodec();
-            $replayer = new Replayer($codec);
-            $arguments = [
-                static fn (WorkflowContext $context): string => $context->patched($input[0]) ? 'active' : 'legacy',
-                $history, [], 'regression-corpus',
-            ];
-            $parameters = (new \ReflectionMethod($replayer, 'replay'))->getParameters();
-            foreach ($parameters as $parameter) {
-                if ($parameter->getName() === 'stagedPatchIds') {
-                    $arguments['stagedPatchIds'] = [$input[0]];
-                    break;
-                }
-            }
-            $commands = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec),
-                $replayer->replay(...$arguments)->commands);
-            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
-
-            return $commands;
         }
 
         if ($workflowType === 'golden.protected-side-effect') {
@@ -1257,209 +1033,6 @@ final class ReplayRegressionFixture
     }
 
     /**
-     * @param array<string, mixed> $fixture
-     * @param list<array<string, mixed>> $history
-     * @return list<array<string, mixed>>
-     */
-    private static function executeTrackedQuery(array $fixture, array $history): array
-    {
-        $workflowType = $fixture['workflow']['type'];
-        $task = $fixture['workflow']['input'][0] + [
-            'query_task_id' => 'query', 'lease_owner' => 'worker', 'query_task_attempt' => 1,
-            'workflow_id' => 'workflow', 'run_id' => 'run', 'workflow_type' => $workflowType,
-            'query_name' => 'inputs', 'payload_codec' => 'avro', 'history_events' => $history,
-        ];
-        $result = null;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($task, &$result): array {
-            if (str_ends_with($uri, '/query-tasks/poll')) {
-                return ['task' => $task, 'poll_status' => 'leased'];
-            }
-            if (str_ends_with($uri, '/poll')) {
-                return ['task' => null, 'poll_status' => 'empty'];
-            }
-            if (str_ends_with($uri, '/query-tasks/query/complete') && is_string($body['result_envelope']['blob'] ?? null)) {
-                $result = ['type' => 'query_result', 'result' => (new AvroPayloadCodec())->decode($body['result_envelope']['blob'])];
-
-                return ['completed' => true];
-            }
-
-            $failure = $body['failure']['message'] ?? 'no failure message';
-            throw new RuntimeException("The replay worker did not complete the projected query: {$method} {$uri}: {$failure}");
-        });
-        $worker = new Worker(new Client('https://replay.invalid', transport: $transport), 'queue', workerId: 'worker');
-        $worker->registerQuery($workflowType, 'inputs', static function (QueryContext $context): array {
-            $projection = $context->workflowTaskTurns ?? null;
-
-            return [
-                'empty_turn' => $projection?->inputsAppliedInTurn(2) ?? [],
-                'applying_turn' => array_column($projection?->inputsAppliedInTurn(3) ?? [], 'sequence'),
-            ];
-        });
-        if (!$worker->tick(0) || $result !== $fixture['expected']) {
-            throw new RuntimeException('The query did not preserve the recorded turn of the committed input.');
-        }
-
-        return [$result];
-    }
-
-    /**
-     * A managed worker declares the patch on a Server that negotiates workflow turns but not
-     * staged patches. A fresh run keeps the legacy branch without a marker. The fixture history
-     * is a run that PHP SDK 3.52.0 recorded there with an ordinary marker, and it replays that
-     * recorded branch.
-     *
-     * @param array<string, mixed> $fixture
-     * @param list<array<string, mixed>> $history
-     * @return list<array<string, mixed>>
-     */
-    private static function executeStagedPatchUnnegotiatedServer(array $fixture, array $history, string $change): array
-    {
-        $codec = new AvroPayloadCodec();
-        $workflowType = $fixture['workflow']['type'];
-        $recordedAt = null;
-        foreach ($history as $offset => $event) {
-            if (($event['event_type'] ?? null) === 'VersionMarkerRecorded' && $recordedAt === null) {
-                $recordedAt = $offset;
-            }
-        }
-        if ($recordedAt === null) {
-            throw new RuntimeException('The unnegotiated staged patch fixture needs a recorded marker.');
-        }
-        $claims = ['fresh' => array_slice($history, 0, $recordedAt), 'recorded' => $history];
-        $commands = [];
-        $turns = ['supported' => true, 'minimum_protocol_version' => '1.24'];
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($workflowType, &$claims, &$commands, $turns): array {
-            if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['workflow_task_turns' => $turns]]];
-            }
-            if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
-                    'registration_token' => str_repeat('3', 32), 'protocol_version' => '1.20',
-                    'server_capabilities' => ['workflow_task_turns' => $turns]];
-            }
-            if (str_ends_with($uri, '/workflow-tasks/poll')
-                && ($headers['X-Durable-Workflow-Protocol-Version'] ?? null) === '1.20' && ($id = array_key_first($claims)) !== null) {
-                $events = $claims[$id];
-                unset($claims[$id]);
-
-                return ['poll_status' => 'leased', 'task' => [
-                    'task_id' => $id, 'workflow_task_attempt' => 1, 'lease_owner' => 'worker', 'workflow_id' => $id,
-                    'run_id' => $id, 'workflow_type' => $workflowType, 'payload_codec' => 'avro', 'history_events' => $events,
-                ]];
-            }
-            if (str_ends_with($uri, '/poll')) {
-                return ['task' => null, 'poll_status' => 'empty'];
-            }
-            if (preg_match('~/workflow-tasks/([a-z]+)/heartbeat$~', $uri, $match) === 1) {
-                return ['task_id' => $match[1], 'workflow_task_attempt' => 1, 'lease_owner' => 'worker', 'renewed' => true];
-            }
-            if (preg_match('~/workflow-tasks/([a-z]+)/complete$~', $uri, $match) === 1 && is_array($body['commands'] ?? null)) {
-                $commands[$match[1]] = $body['commands'];
-
-                return ['recorded' => true, 'outcome' => 'completed', 'run_status' => 'completed'];
-            }
-
-            $failure = $body['failure']['message'] ?? 'no failure message';
-            throw new RuntimeException("The worker did not complete the unnegotiated claim: {$method} {$uri}: {$failure}");
-        });
-        $client = new Client('https://replay.invalid', transport: $transport);
-        $client->registerWorker('worker', 'queue', [$workflowType], [], [], 1, 1, null, null, null, 10, null, [$change]);
-        if ($client->stagedWorkflowPatchesNegotiated('worker', 'queue')) {
-            throw new RuntimeException('The unnegotiated Server acknowledged staged patches.');
-        }
-        $worker = new Worker($client, 'queue', workerId: 'worker', supportedPatchIds: [$change]);
-        $worker->registerWorkflow($workflowType,
-            static fn (WorkflowContext $context): string => $context->patched($change) ? 'active' : 'legacy');
-        if (!$worker->tick(0) || !$worker->tick(0) || array_keys($commands) !== ['fresh', 'recorded']) {
-            throw new RuntimeException('The worker did not complete both unnegotiated claims.');
-        }
-        $sequence = [];
-        foreach ($commands as $completed) {
-            foreach ($completed as $command) {
-                $sequence[] = $command['type'] === 'complete_workflow'
-                    ? [...$command, 'result' => $codec->decodeEnvelope($command['result'])] : $command;
-            }
-        }
-        if ($sequence !== $fixture['expected']['command_sequence']) {
-            throw new RuntimeException('A declared patch on a Server without staged patches must keep the legacy branch '
-                .'on a fresh run and replay a recorded decision: '.json_encode($sequence));
-        }
-
-        return $sequence;
-    }
-
-    /**
-     * @param array<string, mixed> $fixture
-     * @param list<array<string, mixed>> $history
-     * @param array<string, mixed> $snapshot
-     * @return list<array<string, mixed>>
-     */
-    private static function executeStagedPatchHistoricalTail(array $fixture, array $history, array $snapshot): array
-    {
-        $codec = new AvroPayloadCodec();
-        $workflowType = $fixture['workflow']['type'];
-        $identity = ['task_id' => 'tail', 'workflow_task_attempt' => 1, 'last_history_sequence' => count($history)];
-        $claim = array_replace($snapshot, $identity, [
-            'worker_id' => 'worker', 'lease_owner' => 'worker', 'workflow_id' => 'workflow', 'run_id' => 'run',
-            'workflow_type' => $workflowType, 'payload_codec' => 'avro',
-            'history_events' => array_slice($history, 0, -1), 'next_history_page_token' => 'second',
-            'workflow_task_turns' => [$snapshot['workflow_task_turns'][0]],
-        ]);
-        $commands = null;
-        $reads = 0;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($claim, $identity, $history, $snapshot, &$commands, &$reads): array {
-            if (str_ends_with($uri, '/workflow-tasks/poll')) {
-                return ['task' => $claim, 'poll_status' => 'leased'];
-            }
-            if (str_ends_with($uri, '/poll')) {
-                return ['task' => null, 'poll_status' => 'empty'];
-            }
-            if (str_ends_with($uri, '/workflow-tasks/tail/history')
-                && ($headers['X-Durable-Workflow-Protocol-Version'] ?? null) === '1.24'
-                && ($body['next_history_page_token'] ?? null) === 'second') {
-                ++$reads;
-
-                return $identity + [
-                    'history_events' => array_slice($history, -1), 'next_history_page_token' => null,
-                    'workflow_task_turns' => [$snapshot['workflow_task_turns'][1]], 'workflow_task_turn_inputs' => [],
-                ];
-            }
-            if (str_ends_with($uri, '/workflow-tasks/tail/heartbeat')) {
-                return $identity + ['lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
-            }
-            if (str_ends_with($uri, '/workflow-tasks/tail/complete') && is_array($body['commands'] ?? null)) {
-                $commands = $body['commands'];
-
-                return ['recorded' => true, 'outcome' => 'completed', 'run_status' => 'completed'];
-            }
-
-            $failure = $body['failure']['message'] ?? 'no failure message';
-            throw new RuntimeException("The workflow worker did not consume the tracked claim: {$method} {$uri}: {$failure}");
-        });
-        $worker = new Worker(new Client('https://replay.invalid', transport: $transport), 'test', workerId: 'worker');
-        $worker->registerWorkflow($workflowType, static function (WorkflowContext $context): string {
-            $value = $context->sideEffect(static function (): never {
-                throw new RuntimeException('Replayed a recorded side effect.');
-            });
-
-            return $value.($context->patched('rate') ? ':active' : ':legacy');
-        });
-        if (!$worker->tick(0) || $reads !== 1 || $commands === null) {
-            throw new RuntimeException('The tracked claim did not complete after reading its continuation page.');
-        }
-        $commands = array_map(static fn (array $command): array => $command['type'] === 'complete_workflow'
-            ? [...$command, 'result' => $codec->decodeEnvelope($command['result'])] : $command, $commands);
-        if ($commands !== $fixture['expected']['command_sequence']) {
-            throw new RuntimeException('A staged patch first encountered in a closed turn must replay the legacy branch with no marker.');
-        }
-
-        return $commands;
-    }
-
-    /**
      * The worker is asked to stop during the first local activity. The stop is the outcome of neither.
      *
      * @param array<string, mixed> $fixture
@@ -1669,87 +1242,6 @@ final class ReplayRegressionFixture
             throw new RuntimeException('The worker neither completed the task nor left it to the activity that is stopping.');
         }
         return $commands;
-    }
-
-    /**
-     * sdk-php#907: a workflow opens a cancellation scope in a run with logical turns. The claim has the
-     * history before the opening. The Server hands out history pages of such a run only for protocol 1.24.
-     *
-     * @param array<string, mixed> $fixture
-     * @param list<array<string, mixed>> $history The last event is the opening.
-     * @return list<array<string, mixed>>
-     */
-    private static function executeTrackedScopeOpening(array $fixture, array $history): array
-    {
-        $workflowType = $fixture['workflow']['type'];
-        $opened = $history[array_key_last($history)];
-        $turn = ['turn_sequence' => 1, 'history_start_sequence' => 2, 'history_end_sequence' => null];
-        $claim = ['task_id' => 'scope', 'workflow_task_attempt' => 1];
-        $commands = null;
-        $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($workflowType, $history, $opened, $turn, $claim, &$commands): array {
-            $descriptor = ['supported' => true, 'minimum_protocol_version' => '1.24'];
-            $capabilities = ['workflow_task_turns' => $descriptor, 'staged_workflow_patches' => $descriptor];
-            if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
-            }
-            if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
-                    'registration_token' => str_repeat('3', 32), 'protocol_version' => '1.24', 'server_capabilities' => $capabilities];
-            }
-            if (str_ends_with($uri, '/workflow-tasks/poll')) {
-                return ['poll_status' => 'leased', 'task' => $claim + [
-                    'worker_id' => 'worker', 'lease_owner' => 'worker', 'workflow_id' => 'workflow', 'run_id' => 'run',
-                    'workflow_type' => $workflowType, 'payload_codec' => 'avro', 'last_history_sequence' => count($history) - 1,
-                    'history_events' => array_slice($history, 0, -1), 'next_history_page_token' => null,
-                    'workflow_task_turn' => $turn, 'workflow_task_turns' => [$turn], 'workflow_task_turn_inputs' => [],
-                ]];
-            }
-            if (str_ends_with($uri, '/poll')) {
-                return ['task' => null, 'poll_status' => 'empty'];
-            }
-            if (str_ends_with($uri, '/cancellation-scopes/open')) {
-                return $claim + array_diff_key($opened['payload'], ['schema' => true]) + [
-                    'opened' => true, 'duplicate' => false, 'claim_released' => false, 'lease_owner' => 'worker',
-                    'history_event_id' => $opened['id'], 'created_task_ids' => [], 'reason' => null,
-                    'history_refresh_page_token' => 'refresh',
-                ];
-            }
-            if (str_ends_with($uri, '/workflow-tasks/scope/history')) {
-                if (($headers['X-Durable-Workflow-Protocol-Version'] ?? null) !== '1.24') {
-                    throw new ServerException('This run needs protocol 1.24.', 409, 'workflow_task_turns_required', []);
-                }
-
-                return $claim + [
-                    'last_history_sequence' => count($history), 'history_events' => $history, 'next_history_page_token' => null,
-                    'workflow_task_turns' => [$turn], 'workflow_task_turn_inputs' => [],
-                ];
-            }
-            if (str_ends_with($uri, '/heartbeat')) {
-                return $claim + ['lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
-            }
-            if (str_ends_with($uri, '/workflow-tasks/scope/complete') && is_array($body['commands'] ?? null)) {
-                $commands = $body['commands'];
-
-                return ['recorded' => true, 'outcome' => 'completed', 'run_status' => 'completed'];
-            }
-
-            throw new RuntimeException("Unexpected request: {$method} {$uri}: ".($body['failure']['message'] ?? 'no failure message'));
-        });
-        $client = new Client('https://replay.invalid', transport: $transport);
-        $client->registerWorker('worker', 'queue', [$workflowType], [], supportedPatchIds: []);
-        $worker = new Worker($client, 'queue', workerId: 'worker', supportedPatchIds: []);
-        $worker->registerWorkflow($workflowType, static fn (WorkflowContext $context): string =>
-            $context->cancellationScope(static fn (): string => 'done in the scope'));
-        $worker->tick(0);
-        if ($commands === null) {
-            throw new RuntimeException('The workflow did not complete after opening its scope.');
-        }
-        $codec = new AvroPayloadCodec();
-        $observed = array_map(static fn (array $command): array => self::decodeEnvelopes($command, $codec), $commands);
-        self::assertMatches($fixture['expected'], ['command_sequence' => $observed], 'golden.tracked-scope-opening.expected');
-
-        return $observed;
     }
 
     /**

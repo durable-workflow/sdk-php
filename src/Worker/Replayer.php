@@ -21,7 +21,6 @@ use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\StepNeverStarted;
-use DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
@@ -113,8 +112,6 @@ final class Replayer
 
     private mixed $lastSuspended = null;
 
-    private ?WorkflowPatchReplay $patchReplay = null;
-
     private ?ArgumentCheck $argumentCheck = null;
 
     /** @var list<array<string, mixed>> the history that $argumentCheck reads */
@@ -202,16 +199,6 @@ final class Replayer
 
     private ?BusinessReplayClock $lastBusinessReplayClock = null;
 
-    /**
-     * @internal Whether an SDK behaviour flag applies to the logical turn the
-     * current replay is executing. Turns before and at the activating turn
-     * replay without it.
-     */
-    public function sdkBehaviorFlag(string $id): bool
-    {
-        return $this->patchReplay?->behaviorFlag($id) ?? false;
-    }
-
     /** @internal Whether the most recent replay asked for business time it could not have. */
     public function lastReplayReadUnavailableTime(): bool
     {
@@ -225,7 +212,6 @@ final class Replayer
      * ones, or if an activity or a signal to another workflow gets other arguments.
      *
      * @param callable(WorkflowContext, mixed ...$input): mixed $handler
-     * @param list<string>|null $stagedPatchIds Patch IDs supported by the replaying workflow.
      * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments
      *     you changed on purpose.
      */
@@ -234,13 +220,12 @@ final class Replayer
         string $json,
         string $taskQueue,
         ?string $signingKey = null,
-        ?array $stagedPatchIds = null,
         array $acceptChangedArguments = [],
     ): ReplayResult {
         $history = PortableReplayHistory::read($json, $this->codec, $signingKey);
 
         return $this->replay($handler, $history['events'], $history['input'], $history['queue'] ?? $taskQueue,
-            $history['task'], stagedPatchIds: $stagedPatchIds, acceptChangedArguments: $acceptChangedArguments);
+            $history['task'], acceptChangedArguments: $acceptChangedArguments);
     }
 
     /**
@@ -248,7 +233,6 @@ final class Replayer
      * @param list<array<string, mixed>> $history
      * @param list<mixed> $input
      * @param array<string, mixed> $task
-     * @param list<string>|null $stagedPatchIds Patch IDs from an acknowledged worker registration.
      * @param ?DateTimeImmutable $now The time that decides whether a request held in a shield can still be delivered.
      * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments you changed
      *     on purpose. Without it, a replay fails if an activity or a signal to another workflow gets other
@@ -263,7 +247,6 @@ final class Replayer
         string $taskQueue,
         array $task = [],
         ?callable $localActivityExecutor = null,
-        ?array $stagedPatchIds = null,
         bool $allowNewSideEffects = true,
         ?DateTimeImmutable $now = null,
         array $acceptChangedArguments = [],
@@ -284,7 +267,6 @@ final class Replayer
                 "The history has no result for local activity \"{$activityType}\", and a replay runs no activities.",
             );
         }
-        $patchReplay = $this->patchReplay = WorkflowPatchReplay::read($history, $task);
         $input = WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
         $this->validateParallelPolicyHistory($history);
         $hasScopes = $this->hasCancellationScopes($history, $task);
@@ -377,12 +359,9 @@ final class Replayer
             WorkerReplayClock::fromTask($task['replay_clock'] ?? null, (string) ($task['run_id'] ?? '')));
         $this->lastBusinessReplayClock = $businessReplayClock;
         // Recorded steps remain while the code being run already ran before (#227).
-        $replaying = static function () use (&$stepCursor, &$steps, $completedHistory, $patchReplay): bool {
-            return $completedHistory || $patchReplay?->committed() === true || $stepCursor < count($steps);
+        $replaying = static function () use (&$stepCursor, &$steps, $completedHistory): bool {
+            return $completedHistory || $stepCursor < count($steps);
         };
-        $patchReplay?->follow(static function () use (&$stepCursor, &$steps): ?int {
-            return $steps[(int) $stepCursor]['sequence'] ?? null;
-        });
         // Durable progress: recorded steps consumed and new commands appended.
         $this->durableProgress = static function () use (&$stepCursor, &$commands): string {
             $authored = self::authoredCommandCount($commands);
@@ -494,14 +473,14 @@ final class Replayer
                         $context->observeCancellationReplayTime($history[$cancellation->deliveryIndex] ?? null);
                         $context->deliveredCancellation($request->requestId, $request->context);
                     }
-                    $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, null);
+                    $suspended = $this->resume($execution, $businessReplayClock, null);
                     continue;
                 }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'request_scope_cancellation' && ($recordedStep['shape'] ?? null) !== 'scope_cancellation'
                     && self::scopeHasRequest($history, $suspended->attributes['scope_id'])) {
                     // The scope is cancelled already, for example with the run. Another request isn't recorded.
                     $cancelledAgain[$suspended->attributes['scope_id']] = true;
-                    $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, null);
+                    $suspended = $this->resume($execution, $businessReplayClock, null);
                     continue;
                 }
                 if ($suspended instanceof DurableOperationHandle && ($cancelledCalls[$nextSequence] ?? null) !== 'selection_handle'
@@ -528,7 +507,7 @@ final class Replayer
                     $won = $this->recordedWinner($suspended, array_slice($steps, $stepCursor, $suspended->leafCount()),
                         $strictSequences ? $nextSequence : $recordedStep['sequence']);
                     if ($won !== null) {
-                        $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $won);
+                        $suspended = $this->resume($execution, $businessReplayClock, $won);
                         continue;
                     }
                 }
@@ -770,7 +749,7 @@ final class Replayer
                     $raceSteps = array_slice($steps, $stepCursor, $suspended->leafCount());
                     $decided = $this->decidedMember($suspended, $raceSteps, $raceSequence);
                     if ($decided !== null) {
-                        $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, $decided);
+                        $suspended = $this->resume($execution, $businessReplayClock, $decided);
                         continue;
                     }
                 }
@@ -968,14 +947,12 @@ final class Replayer
                             if (isset($history[$winner['_resolution_order']]['payload']['resolved_at'])) {
                                 // The workflow went on in the task that found the condition true.
                                 $this->advanceCancellationClock($context, $history, [$winner['_resolution_order']]);
-                                $this->patchReplay?->resumeAfterWait();
                                 $businessReplayClock->consumeCondition(['resolution_order' => $winner['_resolution_order'], 'sequence' => $baseSequence]);
                                 $suspended = $this->resume($execution, $businessReplayClock, $selection);
                                 continue;
                             }
                             $markerOrder = $selectionResolutionOrders[(string) $groupId];
                             $this->advanceCancellationClock($context, $history, [$markerOrder]);
-                            $this->patchReplay?->resumeAt($winner['_resolution_order']);
                             $clockStep = $markerOrder > $winner['_resolution_order']
                                 ? ['shape' => 'selection', 'sequence' => $baseSequence, 'resolution_order' => $markerOrder]
                                 : null;
@@ -1029,9 +1006,6 @@ final class Replayer
                         $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task, $groupResult);
                         continue;
                     }
-                    if (in_array('condition_wait', array_column(array_column($clockMembers, 'step'), 'shape'), true)) {
-                        $this->patchReplay?->resumeAfterWait();
-                    }
                     $suspended = $this->resumeGroupExecution($execution, $businessReplayClock,
                         $groupResult, $clockMembers, count($descriptors));
                     continue;
@@ -1071,9 +1045,6 @@ final class Replayer
                         return $waits();
                     }
                     $this->advanceCancellationClock($context, $history, $resolution['resolution_orders']);
-                    foreach ($resolution['resolution_orders'] as $order) {
-                        $this->patchReplay?->resumeAt($order);
-                    }
                     $suspended = $resolution['failure'] instanceof Throwable
                         ? $this->throwIntoExecution($execution, $businessReplayClock, $resolution['failure'])
                         : $this->resumeExecution($execution, $businessReplayClock, $resolution['value']);
@@ -1158,19 +1129,6 @@ final class Replayer
                     $changeId = (string) $suspended->attributes['change_id'];
                     $min = (int) $suspended->attributes['min_supported'];
                     $max = (int) $suspended->attributes['max_supported'];
-                    // A run without staged decisions treats only the staged range as declared, so a
-                    // getVersion() call that reuses the ID keeps the ordinary rule it always had there.
-                    $declared = $stagedPatchIds !== null && in_array($changeId, $stagedPatchIds, true)
-                        && ($patchReplay !== null || ($min === -1 && $max === 1));
-                    if ($stagedPatchIds !== null && !$declared && !isset($versionDecisions[$changeId]) && !isset($steps[$stepCursor])
-                        && !$completedHistory && $patchReplay?->decidesNow($changeId) === true) {
-                        throw new UndeclaredStagedPatch([$changeId], $min === -1 && $max === 1);
-                    }
-                    $staged = $declared || $patchReplay?->staged($changeId) === true;
-                    if ($staged && ($min !== -1 || $max !== 1)) {
-                        throw new NonDeterministicWorkflow("Staged workflow patch {$changeId} requires range -1..1.",
-                            $nextSequence, reason: 'version_marker_incompatible_range');
-                    }
                     $decision = $versionDecisions[$changeId] ?? null;
                     if ($decision !== null) {
                         $this->assertVersionDecisionCompatible($changeId, $decision, $suspended);
@@ -1179,9 +1137,7 @@ final class Replayer
                     }
 
                     $step = $steps[$stepCursor] ?? null;
-                    $recordedMarker = $step !== null && $step['shape'] === 'version_marker'
-                        && ($patchReplay === null || $patchReplay->containsMarker($step['resolution_order']));
-                    if ($recordedMarker && ($step['detail'] === $changeId || !$staged)) {
+                    if ($step !== null && $step['shape'] === 'version_marker') {
                         if ($step['detail'] !== $changeId) {
                             throw new NonDeterministicWorkflow(
                                 "Recorded version marker {$step['detail']} does not match change ID {$changeId}.",
@@ -1197,10 +1153,8 @@ final class Replayer
                         continue;
                     }
 
-                    // Consuming a turn's last command still leaves its remaining code in that turn.
-                    $state = $patchReplay?->state($changeId) ?? ($declared ? 'unready' : null);
-                    $record = $step === null && !$completedHistory && $patchReplay?->committed() !== true && $state !== 'unready';
-                    $version = !$record || $state === 'inactive' ? -1 : $max;
+                    $record = $step === null && !$completedHistory;
+                    $version = $record ? $max : -1;
                     $this->assertVersionSupported($changeId, $version, $min, $max, $step['sequence'] ?? null);
                     if ($record) {
                         $suspended = $suspended->withAttributes(['version' => $version]);
@@ -1271,7 +1225,6 @@ final class Replayer
                             $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $step['failure'], $step);
                             continue;
                         }
-                        $this->patchReplay?->resumeAfterWait();
                         $businessReplayClock->consumeCondition($step);
                         $suspended = $this->resume($execution, $businessReplayClock, $step['value']);
                         continue;
@@ -1420,7 +1373,7 @@ final class Replayer
             if ($fault === null && $commands !== [] && $execution->isTerminated() && !$completedHistory && !isset($steps[$stepCursor])
                 && !$failure instanceof ActivityResultTypeMismatch && !$failure instanceof HistoryPayloadTypeMismatch
                 && !$failure instanceof ReplayClockUnavailable && !$failure instanceof StepNeverStarted
-                && !$failure instanceof UnsupportedSdkBehaviorFlag && !$failure instanceof WorkflowClaimAborted) {
+                && !$failure instanceof WorkflowClaimAborted) {
                 return $this->result($commands, $context, $failure); // What the workflow did in this task comes before its error.
             }
             throw $fault ?? $failure;
@@ -2680,14 +2633,6 @@ final class Replayer
         }
         foreach ($history as $resolutionOrder => $event) {
             $type = (string) ($event['event_type'] ?? $event['type'] ?? '');
-            if ($type === SdkBehaviorFlags::ACTIVATION_EVENT) {
-                // A flag activation is neither a command step nor an input application.
-                if ($this->patchReplay?->boundActivation($resolutionOrder) !== true) {
-                    throw new NonDeterministicWorkflow('An SDK behaviour flag activation has no validated logical turn.',
-                        reason: 'sdk_behavior_flag_history_invalid');
-                }
-                continue;
-            }
             $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
             $sequence = match ($type) {
                 'VersionMarkerRecorded' => $this->versionMarkerSequence($payload),
@@ -3777,7 +3722,6 @@ final class Replayer
         if ($step !== null) {
             $this->replayedContext?->get()?->passedRecordedStep();
         }
-        $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         $clock->consume($step);
 
         return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
@@ -3796,18 +3740,6 @@ final class Replayer
     }
 
     /**
-     * A call that recorded nothing keeps the replay clock where it was.
-     *
-     * @param Fiber<mixed, mixed, mixed, mixed> $execution
-     */
-    private function resumeUnrecorded(Fiber $execution, BusinessReplayClock $clock, mixed $value): mixed
-    {
-        $this->patchReplay?->resumeAt(-1);
-
-        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
-    }
-
-    /**
      * Resume after a wait that ends in this task. The Server records the time of the task's claim for its end.
      *
      * @param Fiber<mixed, mixed, mixed, mixed> $execution
@@ -3815,7 +3747,6 @@ final class Replayer
      */
     private function resumeInThisTask(Fiber $execution, BusinessReplayClock $clock, WorkflowContext $context, array $task, mixed $value): mixed
     {
-        $this->patchReplay?->resumeAfterWait();
         $startedAt = $task['started_at'] ?? null;
         if (is_string($startedAt)) {
             $clock->consumeTaskStart($startedAt);
@@ -3839,7 +3770,6 @@ final class Replayer
      */
     private function throwIntoExecution(Fiber $execution, BusinessReplayClock $clock, Throwable $failure, ?array $step = null): mixed
     {
-        $this->patchReplay?->resumeAt($step['resolution_order'] ?? -1);
         $clock->consume($step);
 
         return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->throw($failure)));
@@ -3850,9 +3780,6 @@ final class Replayer
      */
     private function resumeGroupExecution(Fiber $execution, BusinessReplayClock $clock, mixed $value, array $members, int $size): mixed
     {
-        foreach ($members as $member) {
-            $this->patchReplay?->resumeAt($member['step']['resolution_order'] ?? -1);
-        }
         $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...));
 
         return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
@@ -3863,12 +3790,6 @@ final class Replayer
      */
     private function throwGroupIntoExecution(Fiber $execution, BusinessReplayClock $clock, Throwable $failure, array $members, int $size, int $order): mixed
     {
-        foreach ($members as $member) {
-            $resolved = $member['step']['resolution_order'] ?? -1;
-            if ($resolved <= $order) {
-                $this->patchReplay?->resumeAt($resolved);
-            }
-        }
         $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...), $order);
 
         return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->throw($failure)));
