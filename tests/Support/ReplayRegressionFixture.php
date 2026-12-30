@@ -470,6 +470,14 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.losing-condition') {
+            // sdk-php#946: the race's scope is cancelled, so the await() after it gets the cancellation.
+            $commands = NativeCancellationScopeScenario::replayWith(LosingConditionWorkflow::run(...), $history, $workflow['input'], $workflow['task']);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
+
+            return $commands;
+        }
+
         if ($workflowType === 'golden.stood-still') {
             // The shield is around the cancelled scope, so it doesn't keep the cancellation from the step in it.
             try {

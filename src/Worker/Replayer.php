@@ -516,7 +516,6 @@ final class Replayer
                     $suspended = $this->resumeUnrecorded($execution, $businessReplayClock, null);
                     continue;
                 }
-                $lost = null;
                 if ($suspended instanceof DurableOperationHandle && ($cancelledCalls[$nextSequence] ?? null) !== 'selection_handle'
                     && $this->selectionCancellationForHandle($suspended, $selectionCancellations) === null
                     && ($condition = $this->lostCondition($suspended, $stepsBySequence[$suspended->baseSequence] ?? null, $recordedStep, $history,
@@ -534,7 +533,6 @@ final class Replayer
                         $nextSequence = max($nextSequence, $recordedStep['sequence'] + 1);
                         continue;
                     }
-                    $lost = $suspended;
                     $suspended = $condition->inScope($context->openScopeId());
                 }
                 if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select' && $recordedStep !== null
@@ -749,7 +747,7 @@ final class Replayer
                 if ($committedScopes->hasPendingRequests() && !$goesOn && !$completedHistory
                     && !isset($steps[$stepCursor + $followingSequence - $nextSequence])) {
                     $open = self::openSteps(array_slice($steps, 0, $stepCursor), $commands, $history);
-                    $awaited = $this->awaitedStepsOfCancelledScopes($lost ?? $suspended, $context, $open, $committedScopes, $scopes, $cancelledAgain);
+                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, $open, $committedScopes, $scopes, $cancelledAgain);
                     $runIsCancelled = $cancellation->request !== null && !$cancellationConsumed;
                     $due = $awaited === [] && ($pending !== null || ($runIsCancelled && $context->isCancellationShielded())) ? null
                         : $this->openStepOfACancelledScope($context, $committedScopes, $scopes, $awaited !== [] || $runIsCancelled ? $awaited : $open,
