@@ -74,12 +74,13 @@ final class CancelledGroupTest extends TestCase
                 $open[$name] = ['id' => $id, 'case' => $waiting[$name], 'cancelled' => false];
                 unset($waiting[$name]);
             }
-            foreach ($open as $name => ['id' => $id, 'case' => [, , $by, $when], 'cancelled' => $cancelled]) {
+            foreach ($open as $name => ['id' => $id, 'case' => [$first, $second, $by, $when], 'cancelled' => $cancelled]) {
                 $log = file(self::$log, FILE_IGNORE_NEW_LINES) ?: [];
                 $ready = array_values(preg_grep("/^{$id} ready /", $log) ?: [])[0] ?? null;
                 if ($ready !== null && $by !== 'the workflow' && !$cancelled) {
                     [, , $scope, $at] = explode(' ', $ready);
-                    if (microtime(true) - (float) $at > ($when === 'before it' ? 1 : 2)) {
+                    $begun = count(array_unique(preg_grep("/^{$id} ran member /", $log) ?: []));
+                    if (microtime(true) - (float) $at > ($when === 'before it' ? 1 : 2) && $begun >= self::beginning($first[0], $second[0], $when)) {
                         $open[$name]['cancelled'] = true;
                         try {
                             $by === 'a client' ? $client->cancelWorkflow($id, 'stop', cleanupTimeoutSeconds: 600)
@@ -131,6 +132,18 @@ final class CancelledGroupTest extends TestCase
                 }
             }
         }
+    }
+
+    /** How many activities have to begin before the cancellation. All workers can be busy, so that takes a while. */
+    private static function beginning(string $first, string $second, string $when): int
+    {
+        $activities = count(array_intersect([$first, $second], ['activity', 'local activity']));
+
+        return match ($when) {
+            'before it' => 0,
+            'while both run' => $first === 'local activity' && $second === 'local activity' ? 1 : $activities,
+            default => $activities,
+        };
     }
 
     /**

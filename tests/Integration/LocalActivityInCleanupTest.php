@@ -45,7 +45,7 @@ final class LocalActivityInCleanupTest extends TestCase
     /** @return iterable<string, array{string, bool}> */
     public static function cleanups(): iterable
     {
-        foreach (['the workflow cancels the scope', 'the outer scope is cancelled'] as $case) {
+        foreach (['the workflow cancels the scope', 'the outer scope stays open', 'the outer scope is cancelled'] as $case) {
             yield "{$case}, in the worker's process" => [$case, false];
             yield "{$case}, in its own process" => [$case, true];
         }
@@ -101,17 +101,6 @@ final class LocalActivityInCleanupTest extends TestCase
 
         self::assertSame('refunded, went on', $run->result(40), $this->log());
         self::assertSame(2, substr_count($this->log(), 'refund began'), $this->log());
-    }
-
-    public function testItIsRefusedWhileTheEnclosingScopeIsOpen(): void
-    {
-        $this->startWorker(false);
-        $client = $this->client();
-        $client->startWorkflow('cleanup', $this->id, $this->id, ['the outer scope stays open']);
-        $this->until(fn (): bool => str_contains($this->log(), 'cancellation_scope_local_activity_not_supported'));
-
-        self::assertStringNotContainsString('refund began', $this->log());
-        self::assertSame('waiting', $client->describeWorkflow($this->id)->status);
     }
 
     private static function workflow(WorkflowContext $context, string $case): string
