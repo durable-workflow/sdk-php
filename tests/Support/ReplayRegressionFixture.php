@@ -31,6 +31,7 @@ use DurableWorkflow\Worker\ArgumentCheck;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
+use DurableWorkflow\Worker\CancellationScopeDeliveryPending;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\QueryContext;
@@ -462,6 +463,24 @@ final class ReplayRegressionFixture
 
         if ($workflowType === 'golden.update-before-a-prepared-delivery') {
             $commands = self::answerAnUpdateAfterADelivery($fixture, $history);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $workflowType.'.expected');
+
+            return $commands;
+        }
+
+        if ($workflowType === 'golden.open-update-beside-a-delivery') {
+            // The delivery waits for a child, and the first update cancels the outer scope. Only the second one is answered.
+            $commands = self::claimAPreparedDelivery($fixture, $history, static function (WorkflowContext $context): void {
+                $context->cancellationScope(static fn (): mixed => $context->cancellationScope(static function (CancellationScope $inner) use ($context): void {
+                    $slow = $context->select(['slow' => $context->deferChildWorkflow('slow', [], ['cancellation_policy' => 'wait_cancellation_completed']),
+                        'began' => $context->deferTimer(2)])->handles['slow'];
+                    $inner->cancel('enough');
+                    $slow->await();
+                }));
+            }, [
+                'stop' => static fn (QueryContext $context, string $scopeId): mixed => $context->requestScopeCancellation($scopeId, 'stop'),
+                'ping' => static fn (QueryContext $context): string => 'pong',
+            ]);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $workflowType.'.expected');
 
             return $commands;
@@ -1312,6 +1331,10 @@ final class ReplayRegressionFixture
                     $delivered = null;
 
                     return ['delivered' => true, 'history_event_id' => $id, 'reason' => null, 'wait_cancellations' => []] + $receipt;
+                }
+                if (in_array('ChildWorkflowScheduled', array_column($history, 'event_type'), true)) {
+                    $refusal = ['reason' => CancellationScopeDeliveryPending::CHILD];
+                    throw TransportException::fromResponse(409, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR));
                 }
                 unset($receipt['history_event_id']);
 

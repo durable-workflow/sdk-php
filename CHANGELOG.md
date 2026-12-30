@@ -71,6 +71,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - **An update that cancels a scope no longer makes tasks fail while the cancellation of another scope waits** for a child or an activity to stop.
   The task goes back to the Server, the worker does other work, and the update is answered after the delivery. Other updates are answered at once.
 
+- **A run that waits for a cancelled activity to stop no longer holds up the worker's other runs.** The worker asks the Server once whether the
+  activity has stopped, and gives the task back. Before, it asked for half a second in each task.
+
 ## [3.73.0] - 2026-12-30
 
 **Update it together with Server 3.82.0: stop the workers, update the Server, and start the new workers.** If you use `dw server:start-dev`, update `dw`

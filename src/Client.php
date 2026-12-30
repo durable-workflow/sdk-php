@@ -3237,52 +3237,30 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $expected = ['task_id' => $taskId, 'workflow_run_id' => $runId, 'workflow_instance_id' => $workflowId,
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'namespace' => $this->namespace, ...$body];
         $body['accepts_cleanup_ends_at'] = true;
-        $wait = $budget;
-        $asked = hrtime(true);
         try {
-            do {
-                $budget->remainingSeconds();
-                try {
-                    $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
-                } catch (ServerException $error) {
-                    if (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure()) {
-                        throw $error;
-                    }
-                    $budget->remainingSeconds();
-                    $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
-                }
-                $pending = $delivering && ($receipt['reason'] ?? null) === CancellationScopeDeliveryPending::ACTIVITY;
-                if ($pending) {
-                    if (array_key_exists('history_event_id', $receipt)) {
-                        throw new WorkflowClaimAborted('Pending scope stop cannot claim a committed delivery.');
-                    }
-                    // Prove only the retained preparation until the callback stops.
-                    // This internal frame grants no delivery or cleanup authority.
-                    $receipt['reason'] = null;
-                    $receipt['history_event_id'] = $preparation->preparationHistoryEventId;
-                }
-                $committed = $delivering && !$pending;
-                $token = CancellationScopeDeliveryReceipt::assertAcknowledgement($receipt, $expected, $committed);
-                $history = $this->cancellationScopeClaimHistory($taskId, $leaseOwner, $attempt, $token, $budget);
-                $proved = CancellationScopeDeliveryReceipt::fromCanonicalHistory($receipt, $history, $expected, $committed);
-                if ($preparation !== null) {
-                    $proved->assertOriginalPreparation($preparation);
+            $budget->remainingSeconds();
+            try {
+                $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
+            } catch (ServerException $error) {
+                if (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure()) {
+                    throw $error;
                 }
                 $budget->remainingSeconds();
+                $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
+            }
+            if ($delivering && ($receipt['reason'] ?? null) === CancellationScopeDeliveryPending::ACTIVITY) {
+                // The activity's stop wakes the run, and until then this worker does other work.
+                throw CancellationScopeDeliveryPending::activity();
+            }
+            $token = CancellationScopeDeliveryReceipt::assertAcknowledgement($receipt, $expected, $delivering);
+            $history = $this->cancellationScopeClaimHistory($taskId, $leaseOwner, $attempt, $token, $budget);
+            $proved = CancellationScopeDeliveryReceipt::fromCanonicalHistory($receipt, $history, $expected, $delivering);
+            if ($preparation !== null) {
+                $proved->assertOriginalPreparation($preparation);
+            }
+            $budget->remainingSeconds();
 
-                if (!$pending) {
-                    return $proved;
-                }
-                // An activity that stops at once is worth a short wait. A later stop wakes the run, and until then
-                // this worker does other work.
-                // Only a known answer ends the wait, so each request has its own time: the Server doesn't wake
-                // a run whose delivery it recorded, and the worker would leave it without having seen that.
-                usleep(100000);
-                if (hrtime(true) - $asked >= 500_000_000) {
-                    throw CancellationScopeDeliveryPending::activity();
-                }
-                $budget = $wait->renewed(5);
-            } while (true);
+            return $proved;
         } catch (WorkflowClaimAborted|CancellationScopeDeliveryPending $error) {
             throw $error;
         } catch (\Throwable $error) {
