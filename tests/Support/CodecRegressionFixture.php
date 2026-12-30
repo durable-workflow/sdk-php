@@ -97,6 +97,9 @@ final class CodecRegressionFixture
         $wire = $fixture['framing']['wire_base64'] ?? null;
         $operation = $fixture['failure_policy']['operation'] ?? null;
         $error = $fixture['failure_policy']['error'] ?? null;
+        if (isset($fixture['value']['php_max_depth'])) {
+            $codec = new AvroPayloadCodec(maxDepth: $fixture['value']['php_max_depth']);
+        }
         $identity = is_string($fixture['id'] ?? null) ? $fixture['id'] : $path;
         if (($fixture['framing']['encoding'] ?? null) === 'utf8-blob-text') {
             // The wire bytes are the blob text exactly as received, such as a
