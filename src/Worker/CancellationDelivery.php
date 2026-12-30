@@ -61,6 +61,14 @@ final class CancellationDelivery
         return new self($requestId, $sequence, $kind, $span, $operation, $operationSpan);
     }
 
+    /** @return array<string, int|string> the place alone, in the fields of the worker protocol */
+    public function place(): array
+    {
+        return ['sequence' => $this->sequence, 'call_kind' => $this->callKind, 'sequence_span' => $this->sequenceSpan,
+            ...($this->operationSequence === null ? [] : ['operation_sequence' => $this->operationSequence,
+                'operation_sequence_span' => $this->operationSequenceSpan])];
+    }
+
     public function interrupts(int $sequence): bool
     {
         $base = $this->operationSequence ?? $this->sequence;

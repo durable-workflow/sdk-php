@@ -44,7 +44,7 @@ final class FakeTransport implements Transport
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
         if ($this->passesStartCheck && str_ends_with($uri, '/cluster/info')) {
-            return ['version' => '3.77.0'];
+            return ['version' => '3.82.0'];
         }
         $this->requests[] = compact('method', 'uri', 'headers', 'body');
 

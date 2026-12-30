@@ -72,7 +72,7 @@ final class ReplayRegressionFixture
                 $capabilities = ['workflow_task_turns' => $descriptor, 'staged_workflow_patches' => $descriptor];
                 $protocol = $headers['X-Durable-Workflow-Protocol-Version'] ?? null;
                 if (str_ends_with($uri, '/cluster/info')) {
-                    return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+                    return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
                 }
                 if (str_ends_with($uri, '/worker/register')) {
                     return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
@@ -468,6 +468,14 @@ final class ReplayRegressionFixture
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
 
             return $commands;
+        }
+
+        if ($workflowType === 'golden.cancellation-point') {
+            // Server #2300: the worker says where the workflow waits, and which scope would get a cancellation of the run first.
+            $result = (new Replayer(new AvroPayloadCodec()))->replay(BusyWorkerWorkflow::run(...), $history, $workflow['input'], 'regression-corpus', $workflow['task']);
+            self::assertMatches($fixture['expected'], ['cancellation_point' => $result->cancellationPoint], "{$identity}.expected");
+
+            return [];
         }
 
         if ($workflowType === 'golden.losing-condition') {
@@ -1301,7 +1309,7 @@ final class ReplayRegressionFixture
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
             use ($workflowType, &$claims, &$commands, $turns): array {
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['workflow_task_turns' => $turns]]];
+                return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['workflow_task_turns' => $turns]]];
             }
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',
@@ -1565,7 +1573,7 @@ final class ReplayRegressionFixture
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
             use ($fixture, $workflowType, &$history, &$delivered, $claim, $receipt, &$commands, &$renewals): array {
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.77.1', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => []]];
+                return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => []]];
             }
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default', 'server_capabilities' => []];
@@ -1660,7 +1668,7 @@ final class ReplayRegressionFixture
             $descriptor = ['supported' => true, 'minimum_protocol_version' => '1.24'];
             $capabilities = ['workflow_task_turns' => $descriptor, 'staged_workflow_patches' => $descriptor];
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.77.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+                return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
             }
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default',

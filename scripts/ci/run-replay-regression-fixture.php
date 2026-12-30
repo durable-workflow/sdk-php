@@ -596,6 +596,7 @@ final class ReplayRegressionConsumer
             'golden.ahead-of-the-task',
             'golden.awaited-lost-condition',
             'golden.cancelled-after-an-awaited-step',
+            'golden.cancellation-point',
             'golden.losing-condition',
             'golden.stood-still',
             'golden.steps-before-an-error',

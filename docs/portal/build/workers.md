@@ -251,7 +251,9 @@ If the workflow waits for a child workflow, the child is cancelled too. [To keep
 
 An activity that is already running learns of the cancellation when it sends its next [heartbeat](/build/failures-retries/): `heartbeat()` then throws `ActivityCancelled`. An activity without heartbeats runs to its end.
 
-**Run at least two worker processes per task queue.** A PHP worker does one task at a time. If your only worker is busy with an activity when its run is cancelled, nobody can tell the workflow about it. The cleanup starts only when that activity ends. If the cleanup time is over first, the run closes without its cleanup. With more long activities than workers, the same happens, so keep one process free for workflow tasks.
+This also works if the activity keeps your only worker busy: the Server tells the activity, and then the worker runs the cleanup. It doesn't work if something for the workflow has arrived while the activity runs, such as a signal, an update or the first step of a `select()` that ended. Only a free worker can find out where the workflow waits after it. Without one, the cleanup starts only when the activity ends. If the cleanup time is over first, the run closes without its cleanup.
+
+**So run at least two worker processes per task queue.** With many long activities, keep one process free for workflow tasks.
 
 ### Run each activity in its own process
 
@@ -342,7 +344,7 @@ A worker process does one task at a time. While it runs a long activity, every o
 php worker.php
 ```
 
-Under Supervisor, set `numprocs`, for example to 4. Under Kubernetes, raise `replicas`. Run at least two processes in any case: one of them has to be free to tell a waiting workflow about its cancellation.
+Under Supervisor, set `numprocs`, for example to 4. Under Kubernetes, raise `replicas`. Run at least two processes in any case, because [a cancellation can need a free one](#let-a-cancelled-workflow-clean-up).
 
 If the long activities would fill every process, give them a task queue and workers of their own.
 

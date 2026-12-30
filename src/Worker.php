@@ -164,7 +164,7 @@ final class Worker
     private const ACTIVITY_OBSERVATION_RETRY_SECONDS = 5.0;
     private const WORKFLOW_HISTORY_PAGE_SIZE = 500;
     /** The oldest Server that this SDK works with. */
-    private const MINIMUM_SERVER_VERSION = '3.77.0';
+    private const MINIMUM_SERVER_VERSION = '3.82.0';
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
     private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
     private const PROTECTED_UPDATE_TASKS_CAPABILITY = 'protected_update_tasks_v1';
@@ -3083,7 +3083,7 @@ final class Worker
         $leaseOwner = (string) ($task['lease_owner'] ?? $this->workerId);
         $messageStreamCursors = [];
         $messageStreamWaits = [];
-        $selectionChildAwait = null;
+        $selectionChildAwait = $cancellationPoint = null;
         try {
             if (array_key_exists('cancellation_request', $task) && $task['cancellation_request'] !== null) {
                 $this->observeClaimCancellation($task['cancellation_request']);
@@ -3105,7 +3105,7 @@ final class Worker
             $commands = $this->interceptors->workflowTask(
                 fn (): WorkflowTaskInterceptorContext => WorkflowTaskInterceptorContext::forTask(
                     $this->workerId, $this->taskQueue, $this->client->namespace, $task, $history),
-                function () use ($task, $history, $workflowType, &$messageStreamCursors, &$messageStreamWaits, &$selectionChildAwait): array {
+                function () use ($task, $history, $workflowType, &$messageStreamCursors, &$messageStreamWaits, &$selectionChildAwait, &$cancellationPoint): array {
                     $handler = $this->workflows[$workflowType] ?? null;
                     if ($handler === null) {
                         throw new \RuntimeException("No workflow handler is registered for {$workflowType}.");
@@ -3144,6 +3144,7 @@ final class Worker
                         $messageStreamCursors = $replay->messageStreamCursors;
                         $messageStreamWaits = $replay->messageStreamWaits;
                         $selectionChildAwait = $replay->selectionChildAwait;
+                        $cancellationPoint = $replay->cancellationPoint;
                         if ($replay->terminalFailure instanceof ServerException
                             && $replay->terminalFailure->isStorageAdmissionFailure()) {
                             throw $replay->terminalFailure;
@@ -3205,15 +3206,15 @@ final class Worker
             $carried = $this->reserveActivityPoll($leaseOwner, $canCarryPoll);
             $workflowCarried = $canCarryPoll ? $this->reserveWorkflowPoll($leaseOwner, workflowCompletion: true) : null;
             $this->notifyDeliveredWorkflowHistory('completion', $taskId, $attempt, $commands);
-            $complete = fn (array $commands, array $messageStreamCursors, array $messageStreamWaits, ?array $selectionChildAwait = null): array
+            $complete = fn (array $commands, array $messageStreamCursors, array $messageStreamWaits, ?array $selectionChildAwait = null, ?array $cancellationPoint = null): array
                 => $this->retryStorageAdmission('workflow_complete', function () use (
-                    $task, $taskId, $leaseOwner, $attempt, $commands, $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried, $workflowCarried, $promotedContinuation, $selectionChildAwait, &$continuationTail,
+                    $task, $taskId, $leaseOwner, $attempt, $commands, $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried, $workflowCarried, $promotedContinuation, $selectionChildAwait, $cancellationPoint, &$continuationTail,
                 ): array {
                     try {
                         try {
                             return $this->client->completeWorkflowTask($taskId, $leaseOwner, $attempt, $commands,
                                 $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried?->request, $workflowCarried?->request, $selectionChildAwait,
-                                $continuationTail ? ['version' => 2] : null);
+                                $continuationTail ? ['version' => 2] : null, $cancellationPoint);
                         } catch (ServerException $error) {
                             if (!$continuationTail || $error->status !== 422 || $error->reason !== 'invalid_continuation_tail') {
                                 throw $error;
@@ -3227,7 +3228,8 @@ final class Worker
                             ], 'warning');
 
                             return $this->client->completeWorkflowTask($taskId, $leaseOwner, $attempt, $commands,
-                                $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried?->request, $workflowCarried?->request, $selectionChildAwait);
+                                $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried?->request, $workflowCarried?->request, $selectionChildAwait,
+                                cancellationPoint: $cancellationPoint);
                         }
                     } catch (ServerException $error) {
                         $carried?->uncertainCompletion();
@@ -3246,7 +3248,7 @@ final class Worker
                 }, ['task_id' => $taskId, 'lease_owner' => $leaseOwner, 'attempt' => $attempt]);
             try {
                 try {
-                    $completion = $complete($commands, $messageStreamCursors, $messageStreamWaits, $selectionChildAwait);
+                    $completion = $complete($commands, $messageStreamCursors, $messageStreamWaits, $selectionChildAwait, $cancellationPoint);
                 } catch (WorkflowTaskCompletionTooLarge|WorkflowTaskHistoryLimitExceeded $tooLarge) {
                     // .github#228: the Server refused the whole completion before reading it
                     // (413) or rolled its history transaction back over the history budget
@@ -3636,7 +3638,8 @@ final class Worker
         $this->speculativeWorkflowLogs = $this->replayer->takeWorkflowLogs();
 
         return ['version' => 2, 'history_through_sequence' => $through, 'history_last_event_id' => $lastEventId,
-            'sticky_cache' => $claim, 'commands' => $commands];
+            'sticky_cache' => $claim, 'commands' => $commands,
+            ...($replay->cancellationPoint === null ? [] : ['cancellation_point' => $replay->cancellationPoint])];
     }
 
     /** Server #1181: an activity poll for the activity an accepted v2 continuation's commands schedule. */

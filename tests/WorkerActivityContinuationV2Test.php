@@ -55,7 +55,7 @@ final class WorkerActivityContinuationV2Test extends TestCase
         $first = self::requests($transport, '/act-1/continuation/complete');
         self::assertCount(1, $first);
         $body = $first[0]['body'];
-        self::assertSame(['version', 'history_through_sequence', 'history_last_event_id', 'sticky_cache', 'commands'],
+        self::assertSame(['version', 'history_through_sequence', 'history_last_event_id', 'sticky_cache', 'commands', 'cancellation_point'],
             array_keys($body['continuation']));
         self::assertSame(2, $body['continuation']['version']);
         self::assertSame(3, $body['continuation']['history_through_sequence']);

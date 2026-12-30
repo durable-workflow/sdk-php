@@ -66,7 +66,7 @@ final class ConfiguredHistoryCacheTransport implements Transport
         }
 
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['version' => '3.77.0'];
+            return ['version' => '3.82.0'];
         }
 
         throw new RuntimeException("Unexpected configured cache request: {$method} {$uri}");

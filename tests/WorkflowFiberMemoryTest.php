@@ -204,7 +204,7 @@ final class WorkflowFiberMemoryTest extends TestCase
                 return ['task_id' => "task-{$task}", 'workflow_task_attempt' => 1, 'lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
             }
 
-            return str_ends_with($uri, '/cluster/info') ? ['version' => '3.81.0'] : ['registered' => true, 'worker_id' => 'worker',
+            return str_ends_with($uri, '/cluster/info') ? ['version' => '3.82.0'] : ['registered' => true, 'worker_id' => 'worker',
                 'task_queue' => 'orders', 'namespace' => 'default', 'task' => null, 'poll_status' => 'empty'];
         });
         $worker = new Worker(new Client('https://server.invalid', transport: $transport), 'orders', workerId: 'worker', stickyCacheCapacity: $cachedRuns);

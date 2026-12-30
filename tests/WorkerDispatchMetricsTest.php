@@ -233,7 +233,7 @@ final class WorkerDispatchMetricsTest extends TestCase
                 return ['deregistered' => true];
             }
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.77.0'];
+                return ['version' => '3.82.0'];
             }
             if (str_ends_with($uri, '/'.$kind.'-tasks/poll')) {
                 return ['task' => $metadata + ['task_id' => $kind.'-task', 'workflow_id' => 'private-workflow',
