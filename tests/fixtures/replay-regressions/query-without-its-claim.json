@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-query-without-its-claim",
+  "protocol_version": "1.20",
+  "bindings": ["php"],
+  "workflow": {
+    "type": "golden.query-without-its-claim",
+    "input": []
+  },
+  "command_sequence": [
+    {"type": "no_answer", "handler_calls": 0}
+  ],
+  "expected": {
+    "type": "no_answer",
+    "handler_calls": 0
+  }
+}

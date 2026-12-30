@@ -105,6 +105,27 @@ final class WorkerActivityContinuationV2Test extends TestCase
         self::assertSame(0, $sideEffects);
     }
 
+    public function testALocalActivityNeverRunsAheadOfTheActivitysCompletion(): void
+    {
+        $transport = $this->transport();
+        $activities = [];
+        $local = 0;
+        $worker = $this->worker($transport, $activities, handler: static function (WorkflowContext $context): mixed {
+            $context->activity('test.activity');
+
+            return $context->localActivity('test.local');
+        });
+        $worker->registerActivity('test.local', static function (ActivityContext $context) use (&$local): int {
+            return ++$local;
+        });
+
+        self::assertTrue($worker->tick(0));
+        self::assertSame(['activity'], $activities);
+        self::assertSame([], self::requests($transport, '/continuation/complete'));
+        self::assertCount(1, self::requests($transport, '/act-1/complete'));
+        self::assertSame(0, $local);
+    }
+
     /** Only the Server can give the result's event its time. */
     #[DataProvider('clockReaders')]
     public function testReadingBusinessTimeAfterTheResultKeepsTheOrdinaryCompletion(\Closure $workflow): void

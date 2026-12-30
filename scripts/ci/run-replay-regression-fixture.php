@@ -759,6 +759,14 @@ final class ReplayRegressionConsumer
             return;
         }
 
+        if ($workflowType === 'golden.query-without-its-claim') {
+            require_once __DIR__.'/../../tests/Support/QueryWithoutItsClaimScenario.php';
+            self::assertMatches($fixture['command_sequence'], \DurableWorkflow\Tests\Support\QueryWithoutItsClaimScenario::run(),
+                $identity.self::COMMAND_SEQUENCE_CONTEXT);
+
+            return;
+        }
+
         if ($workflowType === 'golden.continuation-empty-tail') {
             require_once __DIR__.'/../../tests/Support/FakeTransport.php';
             require_once __DIR__.'/../../tests/Support/ContinuationEmptyTailScenario.php';
