@@ -85,7 +85,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                 $polls[] = (string) $request->getBody();
                 $task = self::task($blob);
                 $task['query_task_id'] = 'task-1';
-                $task += FakeTransport::queryClaim('payload-workers', 'worker-1');
+                $task['query_task_attempt'] = 1;
                 return self::json(['task' => $task, 'poll_status' => 'leased']);
             }
             return self::json(['deregistered' => true]);
@@ -390,7 +390,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                     $worker?->requestShutdown();
                 }
 
-                return self::json(['task' => $polls > 1 ? null : ['query_task_id' => 'task-1'] + self::task($blob) + FakeTransport::queryClaim('payload-workers', 'worker-1')]);
+                return self::json(['task' => $polls > 1 ? null : ['query_task_id' => 'task-1', 'query_task_attempt' => 1] + self::task($blob)]);
             }
             if (str_ends_with($path, '/workflow-tasks/task-1/heartbeat')) {
                 return self::json(['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true]);
@@ -474,8 +474,18 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             public function __construct(private readonly Closure $handler) {}
             public function sendRequest(RequestInterface $request): ResponseInterface
             {
-                return str_ends_with($request->getUri()->getPath(), '/cluster/info')
-                    ? new Response(200, [], '{"version":"3.82.0"}') : ($this->handler)($request);
+                if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) {
+                    return new Response(200, [], '{"version":"3.82.0"}');
+                }
+                $response = ($this->handler)($request);
+                if (str_ends_with($request->getUri()->getPath(), '/query-tasks/poll')) {
+                    $answer = json_decode((string) $response->getBody(), true);
+                    if (is_array($answer['task'] ?? null)) {
+                        $answer['task'] += ['query_task_id' => 'task-1'] + FakeTransport::queryClaim('payload-workers', 'worker-1');
+                        return $response->withBody(\GuzzleHttp\Psr7\Utils::streamFor(json_encode($answer, JSON_THROW_ON_ERROR)));
+                    }
+                }
+                return $response;
             }
         };
         return new Client('https://server.example', transport: new Psr18Transport($http), workerToken: 'fixture-worker');
