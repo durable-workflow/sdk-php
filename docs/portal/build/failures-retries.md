@@ -98,8 +98,8 @@ stop if any classified cause sets `nonRetryable`. Pass the original exception
 as `previous:` to preserve it in PHP.
 
 Local and remote activities match
-`non_retryable_error_types` exactly. Update existing local policies that use a
-short class name to use the fully qualified class name.
+`non_retryable_error_types` exactly. For a PHP class, write its fully qualified
+name.
 
 Remote activities can attach any optional Avro Value as details. The worker omits details
 if they cannot be encoded or the namespace requires payload protection.
@@ -220,8 +220,8 @@ running on the task queue. Every PHP worker with a workflow can. Otherwise nothi
 
 When the work deadline (the timeout minus the allowance) passes, the workflow
 receives `WorkflowTimeoutCleanupRequested`. It extends `WorkflowCancelled`,
-so existing compensation handlers run, and its context's `isTimeout()` is
-`true`. Put the cleanup in a cancellation shield:
+so the code that cleans up after a cancellation runs here too, and its context's
+`isTimeout()` is `true`:
 
 ```php
 use DurableWorkflow\Exception\WorkflowTimeoutCleanupRequested;
@@ -229,7 +229,7 @@ use DurableWorkflow\Exception\WorkflowTimeoutCleanupRequested;
 try {
     return $context->activity('orders.fulfil', [$orderId]);
 } catch (WorkflowTimeoutCleanupRequested $timeout) {
-    $context->cancellationShield(fn () => $context->activity('orders.release', [$orderId]));
+    $context->activity('orders.release', [$orderId]);
     throw $timeout;
 }
 ```
