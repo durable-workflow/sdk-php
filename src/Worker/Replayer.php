@@ -794,13 +794,6 @@ final class Replayer
                     if ($preparedGroup && count($descriptors) > 100) {
                         throw new WorkflowClaimAborted('prepared_local_group_limit_exceeded: atomic admission supports at most 100 members.');
                     }
-                    if ($preparedGroup) {
-                        foreach ($descriptors as $descriptor) {
-                            if (in_array($descriptor['operation']->command->type, ['open_condition_wait', 'open_signal_wait'], true)) {
-                                throw new WorkflowClaimAborted("prepared_local_group_wait_admission_unavailable: a group can't hold a local activity together with a condition. Wait for the condition by itself, then start the group.");
-                            }
-                        }
-                    }
                     $preparedCalls = [];
                     $results = [];
                     $pending = false;
@@ -2303,9 +2296,8 @@ final class Replayer
         foreach ($descriptors as $offset => $descriptor) {
             $command = $descriptor['operation']->command;
             $recorded += isset($stepsBySequence[$boundary->sequence + $offset]) ? 1 : 0;
-            if (!in_array($command->type, ['schedule_activity', 'start_timer', 'start_child_workflow', 'open_condition_wait'], true)
-                || ($command->attributes['cancellation_scope_id'] ?? 'root') !== $scopeId) {
-                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: a scope delivery at a group requires every member to be a supported operation of that scope.');
+            if (($command->attributes['cancellation_scope_id'] ?? 'root') !== $scopeId) {
+                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: a scope delivery at a group requires every member to belong to that scope.');
             }
         }
         // The cancellation can also reach a group that was never scheduled (sdk-php#779).

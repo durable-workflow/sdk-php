@@ -10,6 +10,7 @@ use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
 use DurableWorkflow\Worker\PreparedLocalActivityCall;
+use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -249,6 +250,26 @@ final class PreparedLocalActivityReplayTest extends TestCase
 
         self::assertSame('complete_workflow', $result->commands[0]['type']);
         self::assertSame('failed', (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
+    }
+
+    /** The workflow cancels its scope in a shield, and the group is the next step. Found by random programs. */
+    public function test_the_cancellation_of_a_scope_arrives_at_a_group_with_a_local_activity(): void
+    {
+        $history = array_map(static fn (array $event): array => $event + ['event_type' => $event['type'], 'namespace' => 'default'],
+            json_decode((string) file_get_contents(__DIR__.'/fixtures/prepared-local/group-after-its-scope-was-cancelled.json'), true, flags: JSON_THROW_ON_ERROR));
+        $start = $history[0]['payload'];
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): void {
+            $context->cancellationShield(static fn (): mixed => $context->cancellationScope(static function (CancellationScope $scope) use ($context): void {
+                $context->activity('a', ['undo8']);
+                $scope->cancel('enough', 60);
+                $context->all([$context->deferActivity('a', ['all10-0']), static fn (): mixed => $context->localActivity('a', ['all10-1'])]);
+            }));
+        }, $history, [], 'prepared', ['run_id' => $start['workflow_run_id'], 'workflow_id' => $start['workflow_instance_id']],
+            static function (): never { self::fail('The cancellation comes before the group.'); }, prepareLocalActivities: true, prepareLocalActivityGroups: true);
+
+        self::assertSame([], $result->commands);
+        self::assertSame(['parallel', 4, 2], [$result->cancellationScopeDelivery?->boundary->callKind,
+            $result->cancellationScopeDelivery?->boundary->sequence, $result->cancellationScopeDelivery?->boundary->sequenceSpan]);
     }
 
     public function test_missing_canonical_delivery_identity_cannot_authorize_cleanup(): void

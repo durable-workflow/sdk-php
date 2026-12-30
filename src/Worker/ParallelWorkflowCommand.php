@@ -87,10 +87,10 @@ class ParallelWorkflowCommand
     }
 
     /** @internal */
-    public function hasLocalActivity(): bool
+    public function has(string $type): bool
     {
         foreach ($this->operations as $operation) {
-            if ($operation instanceof self ? $operation->hasLocalActivity() : $operation->command->type === 'record_local_activity') {
+            if ($operation instanceof self ? $operation->has($type) : $operation->command->type === $type) {
                 return true;
             }
         }

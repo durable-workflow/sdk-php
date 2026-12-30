@@ -381,9 +381,6 @@ final class CommittedCancellationScopeHistory
             if (($scopes->memberships[$sequence] ?? 'root') !== $scopeId || isset($members[$sequence])) {
                 throw new InvalidArgumentException('Scope group changes an original member address or duplicates its authored position.');
             }
-            if ($kind === 'SignalWaitOpened' || ($payload['local_activity'] ?? false) === true || ($payload['execution_mode'] ?? null) === 'local') {
-                throw new WorkflowClaimAborted('cancellation_scope_execution_not_supported: this PHP worker has not qualified scoped signal or local group execution.');
-            }
             $path = $payload['parallel_group_path'] ?? [$payload];
             if (!is_array($path) || !array_is_list($path) || $path === [] || !is_array($path[0])) {
                 throw new InvalidArgumentException('Scope group requires its original admitted group path.');

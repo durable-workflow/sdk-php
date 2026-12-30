@@ -940,8 +940,13 @@ final class WorkflowContext
             return [];
         }
 
-        if ($this->shieldIsUnrecorded() && $group->hasLocalActivity()) {
-            return $this->cancellationScope(fn (CancellationScope $scope): array => $this->suspend($group->withLocalActivitiesIn($scope->id)));
+        if ($group->has('record_local_activity')) {
+            if ($group->has('open_condition_wait')) {
+                $this->refuse(new WorkflowClaimAborted("prepared_local_group_wait_admission_unavailable: a group can't hold a local activity together with a condition. Wait for the condition by itself, then start the group."), 'record_local_activity');
+            }
+            if ($this->shieldIsUnrecorded()) {
+                return $this->cancellationScope(fn (CancellationScope $scope): array => $this->suspend($group->withLocalActivitiesIn($scope->id)));
+            }
         }
 
         /** @var list<mixed> */

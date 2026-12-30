@@ -54,6 +54,7 @@ project follows [Semantic Versioning](https://semver.org/).
   - in the cleanup of an inner scope while the cancellation of the scope around it was on its way, or if that cancellation came afterwards.
   - in the cleanup of a scope that the workflow cancelled while it cleaned up after the cancellation of the run.
   - as the step at which the cancellation of a scope arrived, if another scope was cancelled later.
+  - in a group in a scope inside a shield, if the cancellation of that scope arrived at the group.
   - in a scope with `shieldParent: true`, after the run was cancelled.
 - **A local activity that the Server refuses twice in a row no longer keeps the worker busy.** With `enablePreparedLocalActivities`, the worker asked
   again without a pause and without a message. Now it reports `worker.claim_aborted`, and the task is tried again after a pause.
@@ -62,8 +63,6 @@ project follows [Semantic Versioning](https://semver.org/).
   during the next local activity, the Server refused the whole task and the activity ran again. Now the end of the condition is recorded first.
 - **The cancellation of an outer scope no longer costs a workflow task.** If an inner scope with an open condition had been cancelled before,
   the worker refused the Server's correct answer and repeated the task a few seconds later.
-- **The history of a cancelled run replays if a group of prepared local activities had failed.** The replay took the group's other activities for
-  normal ones.
 - **The history of a completed run replays although a cancellation came during its last task.** Before, the replay wanted to deliver it.
   The history also replays if the workflow only got the cancellation of a scope, at a step that it awaited outside, and then ended.
 - **What a workflow does right before an error is no longer lost.** If nothing caught the error, a memo, a search attribute, a side effect or a
