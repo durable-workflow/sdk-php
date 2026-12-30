@@ -90,6 +90,7 @@ use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ScopeRefusal;
 use DurableWorkflow\Worker\ScopedActivityCancellationObserved;
+use DurableWorkflow\Worker\UndeclaredSignal;
 use DurableWorkflow\Worker\UndeclaredStagedPatch;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowClaimDeferred;
@@ -3338,7 +3339,7 @@ final class Worker
             $replay = $this->replayer->replay($handler, $history, $input, $this->taskQueue, [
                 'workflow_type' => $workflowType, 'workflow_id' => $workflowId, 'run_id' => $runId, 'cancel_requested' => false,
             ], stagedPatchIds: $this->supportedPatchIds, allowNewSideEffects: false,
-                argumentCheck: $this->argumentCheck(['workflow_id' => $workflowId, 'run_id' => $runId]));
+                argumentCheck: $this->argumentCheck(['workflow_id' => $workflowId, 'run_id' => $runId]), declaredSignals: $this->signals[$workflowType] ?? []);
         } catch (Throwable $error) {
             $this->diagnostic('worker.activity_continuation_skipped', [
                 'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'version' => 2, 'error' => $error::class,
@@ -4046,7 +4047,8 @@ final class Worker
                     },
                     stagedPatchIds: $this->supportedPatchIds,
                     now: new \DateTimeImmutable(),
-                    argumentCheck: $this->argumentCheck($task), recordConditionEnds: true);
+                    argumentCheck: $this->argumentCheck($task), recordConditionEnds: true,
+                    declaredSignals: $this->signals[(string) ($task['workflow_type'] ?? '')] ?? []);
             } catch (CooperativeCancellationObserved) {
                 if (++$cancellationPasses > 3) {
                     throw new WorkflowClaimAborted('Cancellation replay did not converge on its canonical delivery.');
@@ -7785,7 +7787,7 @@ final class Worker
     {
         return match (true) {
             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted,
-            $failure instanceof UndeclaredStagedPatch => $failure->reason,
+            $failure instanceof UndeclaredStagedPatch, $failure instanceof UndeclaredSignal => $failure->reason,
             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
             $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
@@ -7796,8 +7798,8 @@ final class Worker
 
     private function workflowTaskFailureMessage(Throwable $failure): string
     {
-        // A change ID is no protected value: each version marker names it.
-        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredStagedPatch) {
+        // A change ID and a signal's name are no protected values: history names both.
+        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredStagedPatch || $failure instanceof UndeclaredSignal) {
             return 'PHP workflow task execution failed: '
                 .($failure instanceof ServerException ? TaskFaults::describe($failure) : $failure->getMessage());
         }

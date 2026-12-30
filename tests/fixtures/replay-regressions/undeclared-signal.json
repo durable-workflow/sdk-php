@@ -1,0 +1,45 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-undeclared-signal",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.undeclared-signal",
+    "input": []
+  },
+  "history": [
+    {
+      "sequence": 1,
+      "event_type": "StartAccepted",
+      "payload": {}
+    },
+    {
+      "sequence": 2,
+      "event_type": "WorkflowStarted",
+      "payload": {}
+    },
+    {
+      "sequence": 3,
+      "event_type": "ConditionWaitOpened",
+      "payload": {
+        "sequence": 1,
+        "condition_wait_id": "condition:1",
+        "condition_key": "first"
+      }
+    },
+    {
+      "sequence": 4,
+      "event_type": "SignalReceived",
+      "payload": {
+        "signal_name": "go"
+      }
+    }
+  ],
+  "expected": {
+    "type": "claim_aborted",
+    "message": "The workflow \"golden.undeclared-signal\" reads the signal \"go\", but the worker doesn't declare it. The Server accepts such a signal only for a run that started before a worker was there, so the run could wait forever. Give the workflow class a method with #[Signal('go')], or call declareSignal('golden.undeclared-signal', 'go') on the worker, and deploy the worker again. The run waits, and goes on then."
+  }
+}

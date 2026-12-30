@@ -254,6 +254,7 @@ final class Replayer
      *     on purpose. Without it, a replay fails if an activity or a signal to another workflow gets other
      *     arguments than the recorded ones.
      * @param ?ArgumentCheck $argumentCheck What a running worker does instead of failing.
+     * @param array<array-key, mixed>|null $declaredSignals What a running worker declares, by the signal's name. It refuses any other in new code.
      */
     public function replay(
         callable $handler,
@@ -268,6 +269,7 @@ final class Replayer
         array $acceptChangedArguments = [],
         ?ArgumentCheck $argumentCheck = null,
         bool $recordConditionEnds = false,
+        ?array $declaredSignals = null,
     ): ReplayResult {
         $this->stepsNotStarted = [];
         $this->workflowLogRecords = [];
@@ -387,7 +389,7 @@ final class Replayer
 
             return ((int) $stepCursor).':'.$authored;
         };
-        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $localActivityExecutor, $replaying, $allowNewSideEffects, &$context): mixed {
+        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $localActivityExecutor, $replaying, $allowNewSideEffects, $declaredSignals, &$context): mixed {
             $current = Fiber::getCurrent();
             if ($current === null) {
                 throw new LogicException('Workflow execution did not start inside its Fiber.');
@@ -416,6 +418,9 @@ final class Replayer
                 'workflow_type' => isset($task['workflow_type']) ? (string) $task['workflow_type'] : null,
             ]);
 
+            if ($declaredSignals !== null) {
+                $context->refuseUndeclaredSignals((string) ($task['workflow_type'] ?? ''), $declaredSignals);
+            }
             if (!$allowNewSideEffects) {
                 $context->runAheadOfTheTask();
             }
@@ -446,7 +451,7 @@ final class Replayer
         try {
             $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke($execution->start(...)));
         } catch (Throwable $failure) {
-            throw self::historyPayloadFault($context) ?? $this->forgottenStepBehind($failure, $execution, $context, $history) ?? $failure;
+            throw self::historyPayloadFault($context) ?? $context?->undeclaredSignal() ?? $this->forgottenStepBehind($failure, $execution, $context, $history) ?? $failure;
         }
         $cancellationConsumed = false;
         try {
@@ -740,6 +745,11 @@ final class Replayer
                         return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
                             cancellationScopeDelivery: $due, nextSequence: $nextSequence);
                     }
+                }
+                // Not before a cancellation, which such a wait gets too.
+                $undeclared = $recordedStep !== null || $completedHistory ? null : $context->undeclaredSignal(...self::conditionsIn($suspended));
+                if ($undeclared !== null) {
+                    return $this->refuseUndeclaredSignal($undeclared, $commands, $context, $nextSequence);
                 }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'open_condition_wait' && !isset($cancelledCalls[$nextSequence])
                     && $recordedStep !== null && $recordedStep['shape'] === 'condition_wait' && !$recordedStep['resolved']
@@ -1352,7 +1362,7 @@ final class Replayer
                             $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->localResult);
                         }
                     } catch (Throwable $failure) {
-                        if ($this->forgottenStepBehind($failure, $execution, $context, $history) !== null) {
+                        if ($context->undeclaredSignal() !== null || $this->forgottenStepBehind($failure, $execution, $context, $history) !== null) {
                             throw $failure;
                         }
 
@@ -1396,7 +1406,12 @@ final class Replayer
 
             throw self::historyPayloadFault($context) ?? $mismatch;
         } catch (Throwable $failure) {
-            $fault = self::historyPayloadFault($context) ?? $this->forgottenStepBehind($failure, $execution, $context, $history);
+            $fault = self::historyPayloadFault($context);
+            $undeclared = $fault === null ? $context?->undeclaredSignal() : null;
+            if ($undeclared !== null) {
+                return $this->refuseUndeclaredSignal($undeclared, $commands, $context, $nextSequence);
+            }
+            $fault ??= $this->forgottenStepBehind($failure, $execution, $context, $history);
             $first = $fault === null && $execution->isTerminated() && !$completedHistory && !isset($steps[$stepCursor]) && ($cancellation->request === null || $cancellationConsumed)
                 ? $this->beforeTheRunEnds($commands, $nextSequence, $context, $committedScopes, $scopes, self::openSteps(array_slice($steps, 0, $stepCursor), $commands, $history), $consumedScopeDeliveries) : null;
             if ($first !== null) {
@@ -1439,6 +1454,10 @@ final class Replayer
         if ($recordedContinueAsNew !== null) {
             throw new NonDeterministicWorkflow('Workflow replay finished without its recorded continue-as-new.',
                 $nextSequence, reason: 'continue_as_new_target_changed');
+        }
+        $undeclared = $context->undeclaredSignal();
+        if ($undeclared !== null) {
+            return $this->refuseUndeclaredSignal($undeclared, $commands, $context, $nextSequence);
         }
         $this->assertNoForgottenSteps($context, $history);
         $result = $execution->getReturn();
@@ -1793,6 +1812,31 @@ final class Replayer
     {
         return array_intersect(['WorkflowCompleted', 'WorkflowFailed', 'WorkflowCancelled', 'WorkflowContinuedAsNew'],
             array_map(static fn (array $event): mixed => $event['event_type'] ?? $event['type'] ?? null, $history)) !== [];
+    }
+
+    /**
+     * A local activity that has run is recorded first. Each new try of the task would run it again.
+     *
+     * @param list<array<string, mixed>> $commands
+     */
+    private function refuseUndeclaredSignal(UndeclaredSignal $refusal, array $commands, WorkflowContext $context, int $nextSequence): ReplayResult
+    {
+        if (!in_array('record_local_activity', array_column($commands, 'type'), true)) {
+            throw $refusal;
+        }
+
+        return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
+            nextSequence: $nextSequence, recordFirst: true);
+    }
+
+    /** @return list<WorkflowCommand> */
+    private static function conditionsIn(mixed $suspended): array
+    {
+        $commands = $suspended instanceof ParallelWorkflowCommand
+            ? array_map(static fn (array $leaf): WorkflowCommand => $leaf['operation']->command, $suspended->leafDescriptors(1)) : [$suspended];
+
+        return array_values(array_filter($commands,
+            static fn (mixed $command): bool => $command instanceof WorkflowCommand && $command->type === 'open_condition_wait'));
     }
 
     /** Whether the condition of an open wait is true now. */

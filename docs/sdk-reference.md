@@ -926,7 +926,9 @@ replays the workflow; these counters do not measure retained live execution.
 
 Signal methods are signature declarations for server admission and are not
 invoked. The workflow reads their committed values with
-`$context->signals('set-language')` during replay. Query and update methods are
+`$context->signals('set-language')` during replay. A workflow that reads or
+waits for a signal without a declaration fails its workflow task with
+`undeclared_signal`; the run goes on once a worker declares it. Query and update methods are
 executed with immutable `QueryContext` state.
 
 ### Validate updates before they are accepted

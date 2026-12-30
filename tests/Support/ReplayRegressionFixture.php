@@ -674,6 +674,23 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.undeclared-signal') {
+            // .github#986: the recorded wait goes on. The new one is refused, because the Server may refuse the next signal.
+            $workflowCode = static function (WorkflowContext $context): void {
+                $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 1, 'first');
+                $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 2, 'second');
+            };
+            try {
+                $observed = ['command_sequence' => (new Replayer(new AvroPayloadCodec()))->replay($workflowCode, $history, [], 'regression-corpus',
+                    ['workflow_type' => $workflowType], declaredSignals: [])->commands];
+            } catch (WorkflowClaimAborted $refused) {
+                $observed = ['type' => 'claim_aborted', 'message' => $refused->getMessage()];
+            }
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.staged-patch-not-listed') {
             // .github#989: the claim names the staged patch, and the worker lists the IDs in $input[1].
             try {

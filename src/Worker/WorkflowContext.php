@@ -117,6 +117,39 @@ final class WorkflowContext
         $this->logIdentity = $identity;
     }
 
+    /**
+     * @internal Refuse a signal that the worker doesn't declare.
+     *
+     * @param array<array-key, mixed> $declared by the signal's name
+     */
+    public function refuseUndeclaredSignals(string $workflowType, array $declared): void
+    {
+        $this->declaredSignals = $declared;
+        $this->workflowType = $workflowType;
+    }
+
+    /**
+     * @internal The first signal without a declaration that the workflow read in new code or reads in one of these new waits.
+     *
+     * The workflow itself never gets an error for it, because it could catch that and go on.
+     */
+    public function undeclaredSignal(WorkflowCommand ...$newWaits): ?UndeclaredSignal
+    {
+        if ($this->declaredSignals === null) {
+            return null;
+        }
+        $this->openingWait = true;
+        try {
+            foreach ($newWaits as $wait) {
+                $this->messages->live($wait->conditionSatisfied(...));
+            }
+        } finally {
+            $this->openingWait = false;
+        }
+
+        return $this->undeclaredSignal === null ? null : new UndeclaredSignal($this->workflowType, $this->undeclaredSignal);
+    }
+
     /** @internal This replay runs ahead of the workflow task, so it ends at a call that only the task can answer. */
     public function runAheadOfTheTask(): void
     {
@@ -289,6 +322,15 @@ final class WorkflowContext
 
     /** @var (Closure(): bool)|null true while recorded steps remain to be replayed */
     private ?Closure $replaying = null;
+
+    /** @var array<array-key, mixed>|null by the signal's name; null in a replay without a worker, which refuses none */
+    private ?array $declaredSignals = null;
+
+    private string $workflowType = '';
+
+    private ?string $undeclaredSignal = null;
+
+    private bool $openingWait = false;
 
     private bool $aheadOfTheTask = false;
 
@@ -1326,6 +1368,11 @@ final class WorkflowContext
      * it returns the same ones each time the workflow is replayed. A signal
      * that arrives while a worker runs a task is applied for the next one.
      *
+     * The workflow has to declare the signal, with a #[Signal] method or with
+     * {@see \DurableWorkflow\Worker::declareSignal()}. The Server refuses any other,
+     * except for a run that started before a worker was there. The workflow task
+     * fails with `undeclared_signal`, and the run goes on once a worker declares it.
+     *
      * Pass $kind to declare the first argument's value kind, or a map of field
      * name to kind for a first argument that is a record. A recorded signal
      * whose value does not match faults the workflow task at its
@@ -1338,6 +1385,12 @@ final class WorkflowContext
      */
     public function signals(string $signalName, ActivityResultKind|array|null $kind = null): array
     {
+        // A signal can have arrived before any worker was there. The workflow may read it, but not wait for the next one.
+        if ($this->declaredSignals !== null && !isset($this->declaredSignals[$signalName]) && ($this->openingWait
+            || ($this->replayState() === WorkflowReplayState::Executing && $this->messages->signals($signalName) === []))) {
+            $this->undeclaredSignal ??= $signalName;
+        }
+
         return $this->messageArguments('signal_input', $signalName, self::argumentBinding($kind));
     }
 
