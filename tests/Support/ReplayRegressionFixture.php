@@ -504,15 +504,19 @@ final class ReplayRegressionFixture
             return [];
         }
 
-        if ($workflowType === 'golden.unencodable-step') {
+        if (in_array($workflowType, ['golden.unencodable-step', 'golden.unencodable-service-call', 'golden.unencodable-stream-item'], true)) {
             // .github#1052: the mistake fails the task, even if the workflow catches the error. Before, it could end the run.
             $replayer = new Replayer(new AvroPayloadCodec());
             $observed = [];
             try {
-                $replayer->replay(static function (WorkflowContext $context): string {
+                $replayer->replay(static function (WorkflowContext $context) use ($workflowType): string {
                     $context->localActivity('charge');
                     try {
-                        $context->activity('billing.render_invoice_pdf', [[1 => 'a']]);
+                        match ($workflowType) {
+                            'golden.unencodable-step' => $context->activity('billing.render_invoice_pdf', [[1 => 'a']]),
+                            'golden.unencodable-service-call' => $context->serviceOperation('billing', 'invoices', 'render', [1 => 'a']),
+                            'golden.unencodable-stream-item' => $context->appendWorkflowStream('invoices', [new WorkflowStreamAppendItem([1 => 'a'])]),
+                        };
                     } catch (\Throwable) {
                     }
 

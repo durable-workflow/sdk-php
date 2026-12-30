@@ -42,7 +42,7 @@ when sending an empty or numeric-keyed map. Convert objects, resources, dates,
 UUIDs, decimals, enums, and arbitrary-precision integers to explicit supported
 values before starting work.
 
-### Decode limits
+### Payload limits
 
 Every binary Avro payload the SDK decodes is bounded, so a small hostile frame
 can't expand into millions of allocations or exhaust the stack. The defaults
@@ -61,6 +61,11 @@ before anything is allocated, because every item takes at least one byte.
 Refusals are `CodecException`s whose message starts with the code. A protected
 payload whose opened plaintext is over a limit reports
 `payload_plaintext_invalid`, like any other invalid plaintext.
+
+The codec keeps the value and nesting limits when it encodes, too, so it never
+sends a value that it can't read back. A workflow that hands a step such a
+value fails its workflow task with `payload_encode_failed`, and the run goes on
+with corrected code. The list of a step's arguments counts as one level.
 
 Set the limits on the codec the client uses. Its workers, their replays,
 external payloads and protected payloads opened through that client all apply

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.codec-regression/v1",
+  "id": "value-nested-too-deep-rejected-before-it-is-sent",
+  "protocol": {
+    "codec": "avro",
+    "schema": "durable_workflow.protocol.Value",
+    "version": "1",
+    "fingerprint": "e2a33dff55802237"
+  },
+  "bindings": [
+    "php"
+  ],
+  "value": {
+    "type": "array",
+    "items": [
+      {
+        "type": "array",
+        "items": [
+          {
+            "type": "array",
+            "items": [
+              {
+                "type": "null"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "php_max_depth": 2
+  },
+  "framing": {
+    "encoding": "avro-single-object-base64",
+    "wire_base64": null
+  },
+  "failure_policy": {
+    "operation": "encode_reject",
+    "error": "nesting_limit_exceeded"
+  }
+}
