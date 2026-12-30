@@ -14,7 +14,7 @@ on:
       sdk_version:
         description: Exact published PHP SDK version
         type: string
-        default: '3.72.0'
+        default: '3.73.0'
       candidate_source:
         description: Optional exact SDK commit for prepublication dist qualification
         type: string
@@ -31,7 +31,7 @@ jobs:
       run:
         shell: bash --noprofile --norc -e -o pipefail {0}
     env:
-      SDK_VERSION: ${{ inputs.sdk_version || '3.72.0' }}
+      SDK_VERSION: ${{ inputs.sdk_version || '3.73.0' }}
       CANDIDATE_SOURCE: ${{ inputs.candidate_source || (github.event_name != 'workflow_dispatch' && github.sha) || '' }}
       SERVER_VERSION: '3.82.0'
       SERVER_IMAGE: ghcr.io/durable-workflow/server@sha256:702fee9ca408b63f3946654f71b8239bb55de9af6f39e6bb9a1e5db2914d9d2e
