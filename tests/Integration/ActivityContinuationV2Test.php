@@ -491,7 +491,7 @@ final class ActivityContinuationV2Test extends TestCase
         self::assertContains('accepted', array_column($this->decisions(), 'outcome'));
     }
 
-    public function testARequestedCancellationDeclinesAndTheWorkflowClosesAsCancelled(): void
+    public function testACancelledRunRefusesTheContinuationAndClosesAsCancelled(): void
     {
         $client = new Client($this->url, token: $this->token);
         $receipt = null;
@@ -506,12 +506,11 @@ final class ActivityContinuationV2Test extends TestCase
 
         self::assertTrue($receipt['accepted'] ?? false);
         self::assertFalse($receipt['duplicate']);
-        self::assertSame(1, $run['activity_completed']);
+        // The Server has cancelled the activity with the request, so its result comes too late.
+        self::assertSame(0, $run['activity_completed']);
         self::assertCount(1, $run['requests']['continuation']);
         $answer = $run['requests']['continuation'][0]['answer'];
-        self::assertTrue($answer['recorded']);
-        self::assertSame(['version' => 2, 'outcome' => 'declined', 'reason' => 'cancellation_requested'], $answer['continuation']);
-        self::assertSame('cancellation_requested', $this->decisions()[0]['reason']);
+        self::assertSame([false, 'stale_attempt', 'cancelled'], [$answer['recorded'], $answer['reason'], $answer['activity_status']]);
         self::assertSame([], $run['requests']['ordinary']);
     }
 

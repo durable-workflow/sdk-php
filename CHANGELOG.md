@@ -8,12 +8,17 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The SDK needs Server 3.82.0 or later.** With an older one, a worker ends at its start with a message that names both versions.
 - **You can switch `enablePreparedLocalActivities` on or off while runs are open** (durable-workflow/sdk-php#942). A run keeps the kind of its first
   local activity, and the option decides only for runs that have none yet. Before, a run stood still after the change if a local activity ran in a
   shield, in the cleanup of a scope, in a group or in a scope.
 
 ### Fixed
 
+- **A cancelled run stops its activity also when that activity keeps the only worker busy** (durable-workflow/server#2300). Before,
+  the activity didn't hear of the cancellation. If it ran longer than the cleanup time, the run closed without its cleanup. The worker now says with
+  each workflow task where the workflow waits, and the Server delivers the cancellation there. If a signal, an update or the end of a race already
+  waits for the workflow, this still takes a second worker.
 - **A run no longer stands still if a scope is cancelled while the workflow awaits a race's losing condition** (durable-workflow/sdk-php#946). It
   happened when the race ran in that scope and the workflow awaited the condition after leaving it. Now the `await()` gets the cancellation, as it does
   for a timer or an activity that lost.

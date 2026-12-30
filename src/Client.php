@@ -86,6 +86,7 @@ use DurableWorkflow\Worker\PollResponse;
 use DurableWorkflow\Worker\CapabilityManifest;
 use DurableWorkflow\Worker\CancellationRequest;
 use DurableWorkflow\Worker\CancellationDelivery;
+use DurableWorkflow\Worker\CancellationScopeDeliveryIntent;
 use DurableWorkflow\Worker\CancellationScopeOpenReceipt;
 use DurableWorkflow\Worker\CancellationScopeDeliveryPending;
 use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
@@ -3404,7 +3405,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
         $delivering = $phase === 'deliver';
         if (!in_array($phase, ['prepare', 'deliver'], true) || $attempt < 1 || $scopeId === 'root'
-            || !in_array($boundary->callKind, ['activity', 'local_activity', 'timer', 'condition', 'child', 'parallel', 'selection_handle'], true)
+            || !in_array($boundary->callKind, CancellationScopeDeliveryIntent::CALL_KINDS, true)
             || ($delivering && $preparation === null) || (!$delivering && $preparation !== null)) {
             throw new InvalidArgumentException('Scope delivery requires its verified original preparation and claim.');
         }
@@ -3523,14 +3524,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'lease_owner' => $leaseOwner,
             'workflow_task_attempt' => $attempt,
             'request_id' => $delivery->requestId,
-            'sequence' => $delivery->sequence,
-            'call_kind' => $delivery->callKind,
-            'sequence_span' => $delivery->sequenceSpan,
+            ...$delivery->place(),
         ];
-        if ($delivery->operationSequence !== null) {
-            $body['operation_sequence'] = $delivery->operationSequence;
-            $body['operation_sequence_span'] = $delivery->operationSequenceSpan;
-        }
         $response = $this->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/deliver-cancellation', $body);
         try {
             if (($response['delivered'] ?? null) === false
@@ -3592,6 +3587,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @param array<string, int|string>|null $selectionChildAwait
      * @param array{version: int}|null $continuationTail Server #1181: ask for the history after the
      *     sticky_cache boundary, read after this completion's writes. Requires history_last_sequence.
+     * @param array<string, int|string>|null $cancellationPoint Server #2300: where the workflow waits now and would get a cancellation.
      * @return array<string, mixed>
      */
     public function completeWorkflowTask(
@@ -3606,6 +3602,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?array $workflowPoll = null,
         ?array $selectionChildAwait = null,
         ?array $continuationTail = null,
+        ?array $cancellationPoint = null,
     ): array {
         if ($commands === []) {
             return $this->failWorkflowTask(
@@ -3615,6 +3612,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 self::WORKFLOW_TASK_WAITING_FOR_HISTORY_MESSAGE,
                 self::WORKFLOW_TASK_WAITING_FOR_HISTORY_TYPE,
                 selectionChildAwait: $selectionChildAwait,
+                cancellationPoint: $cancellationPoint,
             );
         }
 
@@ -3655,12 +3653,14 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'workflow_poll' => $workflowPoll,
             'selection_handle' => $selectionChildAwait,
             'continuation_tail' => $continuationTail,
+            'cancellation_point' => $cancellationPoint,
         ], static fn (mixed $value): bool => $value !== [] && $value !== null),
             protocolOverride: $this->workflowTaskProtocol($leaseOwner));
     }
 
     /**
      * @param array<string, int|string>|null $selectionChildAwait
+     * @param array<string, int|string>|null $cancellationPoint
      * @return array<string, mixed>
      */
     public function failWorkflowTask(
@@ -3674,6 +3674,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?string $stackTrace = null,
         ?array $selectionChildAwait = null,
         ?string $codecError = null,
+        ?array $cancellationPoint = null,
     ): array {
         $client = $this;
         if ($reason === PromotedBuildUnavailable::REASON) {
@@ -3692,6 +3693,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'selection_handle' => $selectionChildAwait,
                 'codec_error' => HistoryPayloadTypeMismatch::normalizeCodecError($codecError),
             ], static fn (mixed $value): bool => $value !== null),
+            ...($cancellationPoint === null ? [] : ['cancellation_point' => $cancellationPoint]),
         ], protocolOverride: $this->workflowTaskProtocol($leaseOwner));
     }
 

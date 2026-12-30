@@ -13,6 +13,7 @@ final class ReplayResult
      * @param list<array{stream_name: string, through_position: int}> $messageStreamCursors
      * @param list<array{stream_name: string, after_position: int}> $messageStreamWaits
      * @param array<string, int|string>|null $selectionChildAwait
+     * @param array<string, int|string>|null $cancellationPoint Where the workflow waits and would get a cancellation of its run.
      * @param list<string> $argumentsNotCompared The steps of a replay test whose recorded arguments can't be read.
      */
     public function __construct(
@@ -33,6 +34,7 @@ final class ReplayResult
         public readonly ?int $nextSequence = null,
         /** Whether the Server has to record these commands before the next step runs, because it can refuse them. */
         public readonly bool $recordFirst = false,
+        public readonly ?array $cancellationPoint = null,
     ) {
     }
 }

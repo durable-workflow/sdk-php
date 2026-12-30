@@ -449,6 +449,11 @@ final class Replayer
 
         $stepCursor = 0;
         $commands = [];
+        $waitsAt = [null, 0]; // The call that the workflow has come to, and its place.
+        $waits = function () use (&$commands, &$context, &$waitsAt, $stepsBySequence, $cancellation, $committedScopes, $scopes): ReplayResult {
+            return $this->result($commands, $context, cancellationPoint: $cancellation->request !== null ? null
+                : $this->cancellationPoint($waitsAt[0], $waitsAt[1], $stepsBySequence, $context, $committedScopes, $scopes));
+        };
         $canBeLate = false; // Whether this task ends a condition that the Server may have ended in another way meanwhile.
         $nextSequence = 1;
         $messages->bind(static function () use (&$stepCursor, &$steps): ?int {
@@ -547,6 +552,7 @@ final class Replayer
                 $goesOn = isset($boundariesAt[$nextSequence])
                     && $this->goesOnBefore($suspended, $boundariesAt[$nextSequence], $this->isShieldedFromDelivery($context, $boundariesAt[$nextSequence], $committedScopes), $stepsBySequence,
                         $selectionCancellations, $selectionCancellationOrders, $versionDecisions);
+                $waitsAt = [$suspended, $nextSequence];
                 $waitScopeId = $this->waitScope($suspended, $context, $stepsBySequence, $runCancelled,
                     array_intersect_key($scopeDeliveries, $consumedScopeDeliveries), $scopes);
                 if (!$cancellationConsumed && !$goesOn && $cancellation->delivery?->sequence === $nextSequence
@@ -997,7 +1003,7 @@ final class Replayer
                             }
                         }
 
-                        return $this->result($commands, $context);
+                        return $waits();
                     }
                     if ($failure !== null && !$settle) {
                         $this->advanceCancellationClock($context, $history, array_values(array_filter($resolvedOrders,
@@ -1023,7 +1029,7 @@ final class Replayer
                         }
                     }
                     if ($pending) {
-                        return $this->result($commands, $context);
+                        return $waits();
                     }
 
                     ksort($results);
@@ -1073,7 +1079,7 @@ final class Replayer
                         }
                     }
                     if (!$resolution['resolved']) {
-                        return $this->result($commands, $context);
+                        return $waits();
                     }
                     $this->advanceCancellationClock($context, $history, $resolution['resolution_orders']);
                     foreach ($resolution['resolution_orders'] as $order) {
@@ -1228,7 +1234,7 @@ final class Replayer
                             (int) $suspended->attributes['sequence'], reason: 'child_workflow_handle_mismatch');
                     }
                     if ($awaited['resolved'] !== true) {
-                        return $this->result($commands, $context);
+                        return $waits();
                     }
                     $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($awaited));
                     $suspended = $awaited['failure'] instanceof Throwable
@@ -1269,7 +1275,7 @@ final class Replayer
                     if ($suspended->type === 'open_condition_wait') {
                         $this->assertConditionWaitCompatible($step, $suspended);
                         if (!$step['resolved']) {
-                            return $this->result($commands, $context);
+                            return $waits();
                         }
                         $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($step));
                         if ($step['failure'] instanceof Throwable) {
@@ -1292,7 +1298,7 @@ final class Replayer
                                 $history, $cancellation, $context, $cancellationConsumed,
                             ));
                         }
-                        return $this->result($commands, $context);
+                        return $waits();
                     }
                     if ($prepareLocalActivities || $suspended->type !== 'record_local_activity') {
                         $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($step));
@@ -1394,7 +1400,7 @@ final class Replayer
                     continue;
                 }
 
-                return $this->result($commands, $context);
+                return $waits();
             }
         } catch (CodecException $failure) {
             $forgotten = $this->forgottenStepBehind($failure, $execution, $context, $history);
@@ -2090,7 +2096,10 @@ final class Replayer
         throw self::historyPayloadFault($context) ?? $failure;
     }
 
-    /** @param list<array<string, mixed>> $commands */
+    /**
+     * @param list<array<string, mixed>> $commands
+     * @param array<string, int|string>|null $cancellationPoint
+     */
     private function result(
         array $commands,
         ?WorkflowContext $context,
@@ -2100,6 +2109,7 @@ final class Replayer
         ?PreparedLocalActivityCall $preparedLocalActivity = null,
         ?PreparedLocalActivityGroup $preparedLocalActivityGroup = null,
         ?CancellationScopeOpening $cancellationScopeOpening = null,
+        ?array $cancellationPoint = null,
     ): ReplayResult {
         $fault = self::historyPayloadFault($context);
         if ($fault !== null) {
@@ -2117,6 +2127,7 @@ final class Replayer
             cancellationScopeOpening: $cancellationScopeOpening,
             selectionChildAwait: $context?->selectionChildAwait(),
             argumentsNotCompared: $this->argumentCheck?->notCompared() ?? [],
+            cancellationPoint: $cancellationPoint,
         );
     }
 
@@ -2419,9 +2430,12 @@ final class Replayer
         array $stepsBySequence,
         string $waitScopeId,
     ): bool {
-        if ($waitScopeId !== 'root') {
-            return false;
-        }
+        return $waitScopeId === 'root' && $this->isInOneScope($command, $boundary, $stepsBySequence, 'root');
+    }
+
+    /** @param array<int, array<string, mixed>> $stepsBySequence */
+    private function isInOneScope(mixed $command, CancellationDelivery $boundary, array $stepsBySequence, string $scopeId): bool
+    {
         $base = $boundary->operationSequence ?? $boundary->sequence;
         if ($command instanceof DurableOperationHandle) {
             $command = $command->operation;
@@ -2435,13 +2449,44 @@ final class Replayer
         $leaves = $command instanceof ParallelWorkflowCommand ? $command->leafDescriptors($base)
             : [['operation' => new DeferredWorkflowOperation($command)]];
         foreach ($leaves as $offset => $leaf) {
-            if (($leaf['operation']->command->attributes['cancellation_scope_id'] ?? 'root') !== 'root'
-                || ($stepsBySequence[$base + $offset]['cancellation_scope_id'] ?? 'root') !== 'root') {
+            if (($leaf['operation']->command->attributes['cancellation_scope_id'] ?? 'root') !== $scopeId
+                || ($stepsBySequence[$base + $offset]['cancellation_scope_id'] ?? $scopeId) !== $scopeId) {
                 return false;
             }
         }
 
         return true;
+    }
+
+    /**
+     * Where the workflow, which waits here, would get a cancellation of its run, with the scope that gets it first. The Server
+     * delivers there when no worker is free (Server #2300). Null in a shield, and where only the next task can tell.
+     *
+     * @param array<int, array<string, mixed>> $stepsBySequence
+     * @return array<string, int|string>|null
+     */
+    private function cancellationPoint(mixed $command, int $sequence, array $stepsBySequence, WorkflowContext $context,
+        CommittedCancellationScopeHistory $committedScopes, CancellationScopeHistory $scopes): ?array
+    {
+        if ($context->isCancellationShielded() || $committedScopes->hasPendingRequests() || self::startsWithoutWaiting($command)) {
+            return null;
+        }
+        $waitScopeId = $this->scopeOfTheWait($command, $context, $stepsBySequence, true, $scopes);
+        $openings = array_column($scopes->openings, null, 'scope_id');
+        $outermost = null;
+        for ($scopeId = $waitScopeId; $scopeId !== 'root'; $scopeId = $openings[$scopeId]['parent_scope_id']) {
+            if (($openings[$scopeId]['shield_parent'] ?? true) || self::hadItsDelivery(['cancellation_scope_id' => $scopeId], $committedScopes)) {
+                return null;
+            }
+            $outermost = $scopeId;
+        }
+        $place = $this->cancellationBoundary($command, $sequence, $stepsBySequence, 'none yet');
+        if ($place === null || !$this->isInOneScope($command, $place, $stepsBySequence, $waitScopeId)
+            || ($outermost !== null && !in_array($place->callKind, CancellationScopeDeliveryIntent::CALL_KINDS, true))) {
+            return null;
+        }
+
+        return [...($outermost === null ? [] : ['scope_id' => $outermost]), ...$place->place()];
     }
 
     /** @param array<string, mixed> $payload */
