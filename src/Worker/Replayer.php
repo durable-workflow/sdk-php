@@ -279,6 +279,11 @@ final class Replayer
         if ($localActivityCancellationPolicies !== [] && !$prepareLocalActivities) {
             throw new LogicException('Local cancellation policies require prepared local activity admission.');
         }
+        $recorded = PreparedLocalActivityCall::recordedIn($history);
+        if ($recorded !== null) {
+            $prepareLocalActivities = $prepareLocalActivityGroups = $recorded;
+            $localActivityCancellationPolicies = $recorded ? ['try_cancel', 'wait_cancellation_completed'] : [];
+        }
         $this->stepsNotStarted = [];
         $this->workflowLogRecords = [];
         $this->durableProgress = null;
@@ -287,15 +292,7 @@ final class Replayer
         $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
         $this->argumentHistory = $history;
         if ($argumentCheck === null) {
-            // A replay test has no worker. Its history shows whether the worker had enablePreparedLocalActivities.
-            foreach ($history as $event) {
-                if (isset($event['payload']['local_preparation']) || isset($event['payload']['local_group_admission'])) {
-                    $prepareLocalActivities = $prepareLocalActivityGroups = true;
-                    $localActivityCancellationPolicies = ['try_cancel', 'wait_cancellation_completed'];
-                    break;
-                }
-            }
-            // It reads recorded local activities, and runs none.
+            // A replay test has no worker. It reads recorded local activities, and runs none.
             $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
                 "The history has no result for local activity \"{$activityType}\", and a replay runs no activities.",
             );
