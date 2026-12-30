@@ -33,8 +33,8 @@ jobs:
     env:
       SDK_VERSION: ${{ inputs.sdk_version || '3.72.0' }}
       CANDIDATE_SOURCE: ${{ inputs.candidate_source || (github.event_name != 'workflow_dispatch' && github.sha) || '' }}
-      SERVER_VERSION: '3.81.0'
-      SERVER_IMAGE: ghcr.io/durable-workflow/server@sha256:8d511947118bd8a56787bfd7f912c5831d2d435c2d4fe42f3089b5c50277cf19
+      SERVER_VERSION: '3.82.0'
+      SERVER_IMAGE: ghcr.io/durable-workflow/server@sha256:702fee9ca408b63f3946654f71b8239bb55de9af6f39e6bb9a1e5db2914d9d2e
       # worker-lifecycle-v1 fixture and the receipt validator (.github#542 and #562), with the
       # provisional delivery matrix (.github#584 and #668).
       LIFECYCLE_CONTRACT: 6a0e1b21c558ef14ea3f81d8cd3ac66f1867955e
