@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use Closure;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\UndeclaredSignal;
@@ -108,6 +109,28 @@ final class UndeclaredSignalTest extends TestCase
                 + array_diff_key($command, ['type' => true])];
         }
         self::assertSame([], self::replay($workflow, $history, [])->commands);
+    }
+
+    public function testACancelledRunGetsItsCancellationAtTheWait(): void
+    {
+        $history = [['event_type' => 'CooperativeCancellationRequested', 'recorded_at' => '2099-01-01T00:00:00Z', 'payload' => [
+            'workflow_run_id' => 'run', 'workflow_command_id' => 'request', 'reason' => 'enough',
+            'cleanup_timeout_seconds' => 120, 'cleanup_deadline_at' => '2099-01-01T00:02:00Z',
+        ]]];
+        $delivery = self::replay(self::waits(...), $history, [])->cancellationDelivery;
+        self::assertSame('condition', $delivery?->callKind);
+
+        $history[] = ['event_type' => 'CooperativeCancellationDelivered', 'recorded_at' => '2099-01-01T00:00:01Z', 'payload' => [
+            'workflow_run_id' => 'run', 'workflow_command_id' => 'request', 'sequence' => 1, 'sequence_span' => 1, 'call_kind' => 'condition',
+        ]];
+        $workflow = static function (WorkflowContext $context): mixed {
+            try {
+                return self::waits($context);
+            } catch (WorkflowCancelled) {
+                return $context->activity('cleanup');
+            }
+        };
+        self::assertSame(['schedule_activity'], self::types(self::replay($workflow, $history, [])));
     }
 
     /** @return iterable<string, array{Closure(WorkflowContext): mixed}> */
