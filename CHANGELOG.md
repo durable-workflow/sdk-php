@@ -6,7 +6,7 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [3.72.0] - 2026-12-29
+## [3.72.0] - 2026-12-30
 
 **Update it together with Server 3.81.0: stop the workers, update the Server, and start the new workers.**
 
