@@ -1370,8 +1370,8 @@ final class WorkflowContext
      *
      * The workflow has to declare the signal, with a #[Signal] method or with
      * {@see \DurableWorkflow\Worker::declareSignal()}. The Server refuses any other,
-     * so the workflow task fails with `undeclared_signal`, and the run goes on
-     * once a worker declares it.
+     * except for a run that started before a worker was there. The workflow task
+     * fails with `undeclared_signal`, and the run goes on once a worker declares it.
      *
      * Pass $kind to declare the first argument's value kind, or a map of field
      * name to kind for a first argument that is a record. A recorded signal

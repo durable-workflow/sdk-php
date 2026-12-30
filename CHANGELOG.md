@@ -8,8 +8,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- **A workflow has to declare the signals that it reads** (durable-workflow/.github#986). The Server refuses any other signal, so a wait for one never
-  ended, without a word. Now the workflow task fails with `undeclared_signal`, and the message names the signal. Declare it with a `#[Signal]` method or
+- **A workflow has to declare the signals that it reads** (durable-workflow/.github#986). The Server accepts any other signal only
+  for a run that started before a worker was there, so a run could wait forever, without a word. Now the workflow task fails with `undeclared_signal`, and the message names the signal. Declare it with a `#[Signal]` method or
   `declareSignal()` and deploy the worker again; then the run goes on.
 
 ## [3.73.0] - 2026-12-30

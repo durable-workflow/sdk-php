@@ -16,7 +16,7 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Throwable;
 
-/** The Server refuses a signal that no worker declares, so a workflow could wait for it forever (durable-workflow/.github#986). */
+/** The Server refuses a signal that the worker of the run's start didn't declare, so a workflow could wait for it forever (durable-workflow/.github#986). */
 final class UndeclaredSignalTest extends TestCase
 {
     /** @return iterable<string, array{Closure(WorkflowContext): mixed}> */

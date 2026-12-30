@@ -22,7 +22,7 @@ next:
 
 Declaration advertises the signal name and argument shape. The signature callback is reflected for registration metadata and is never invoked. The Server refuses arguments that don't fit it. Without a signature, the signal takes any arguments.
 
-If a workflow reads or waits for a signal that its worker doesn't declare, its workflow task fails with `undeclared_signal`, because the Server refuses such a signal. The run goes on once a worker declares it.
+If a workflow reads or waits for a signal that its worker doesn't declare, its workflow task fails with `undeclared_signal`. The Server accepts such a signal only for a run that started before a worker was there, so the run could wait forever. The run goes on once a worker declares it.
 
 ```php
 $worker->declareSignal(

@@ -240,6 +240,7 @@ final class UnprotectedStepTest extends TestCase
             $worker->registerWorkflow('nexus-in-scope', static fn (WorkflowContext $context, string $text): mixed => $context->cancellationScope(
                 static fn (): mixed => $context->serviceOperation('billing', 'cards', 'charge', $text)));
             $worker->registerWorkflow('scope', self::scopeWorkflow(...));
+            $worker->declareSignal('scope', 'finish');
             $worker->run(2);
         } catch (\Throwable $exception) {
             fwrite(STDERR, $exception::class.': '.$exception->getMessage()."\n");

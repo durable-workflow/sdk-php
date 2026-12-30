@@ -675,7 +675,7 @@ final class ReplayRegressionFixture
         }
 
         if ($workflowType === 'golden.undeclared-signal') {
-            // .github#986: the recorded wait goes on. The new one is refused, because the next signal can't arrive.
+            // .github#986: the recorded wait goes on. The new one is refused, because the Server may refuse the next signal.
             $workflowCode = static function (WorkflowContext $context): void {
                 $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 1, 'first');
                 $context->waitCondition(static fn (): bool => count($context->signals('go')) >= 2, 'second');

@@ -40,6 +40,6 @@
   ],
   "expected": {
     "type": "claim_aborted",
-    "message": "The workflow \"golden.undeclared-signal\" reads the signal \"go\", but the worker doesn't declare it. The Server refuses such a signal, so it can never arrive. Give the workflow class a method with #[Signal('go')], or call declareSignal('golden.undeclared-signal', 'go') on the worker, and deploy the worker again. The run waits, and goes on then."
+    "message": "The workflow \"golden.undeclared-signal\" reads the signal \"go\", but the worker doesn't declare it. The Server accepts such a signal only for a run that started before a worker was there, so the run could wait forever. Give the workflow class a method with #[Signal('go')], or call declareSignal('golden.undeclared-signal', 'go') on the worker, and deploy the worker again. The run waits, and goes on then."
   }
 }
