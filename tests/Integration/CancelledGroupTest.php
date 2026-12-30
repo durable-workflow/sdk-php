@@ -84,6 +84,9 @@ final class CancelledGroupTest extends TestCase
                         try {
                             $by === 'a client' ? $client->cancelWorkflow($id, 'stop', cleanupTimeoutSeconds: 600)
                                 : $client->updateWorkflow($id, 'stop', [$scope], 'accepted', 1);
+                            if ($when === 'before it') {
+                                $client->signalWorkflow($id, 'cancelled');
+                            }
                         } catch (ServerException) {
                             // The run has failed already, and the comparison shows it.
                         }
@@ -94,12 +97,16 @@ final class CancelledGroupTest extends TestCase
                     continue;
                 }
                 $seen[$name] = $run->status.self::calls($id, file(self::$log, FILE_IGNORE_NEW_LINES) ?: []).', replayed: '.self::replay($client->exportPortableWorkflowHistory($id, (string) $run->runId));
+                if ($seen[$name] !== $expected[$name]) {
+                    $seen[$name] .= self::history($client, $id, (string) $run->runId);
+                }
                 unset($open[$name]);
             }
             usleep(200_000);
         }
         foreach ([...$open, ...$waiting] as $name => $case) {
-            $seen[$name] = 'stands still'.self::calls($case['id'] ?? 'none', file(self::$log, FILE_IGNORE_NEW_LINES) ?: []);
+            $seen[$name] = 'stands still'.self::calls($case['id'] ?? 'none', file(self::$log, FILE_IGNORE_NEW_LINES) ?: [])
+                .(isset($case['id']) ? self::history($client, $case['id'], (string) $client->describeWorkflow($case['id'])->runId) : '');
         }
         ksort($seen);
         ksort($expected);
@@ -164,6 +171,16 @@ final class CancelledGroupTest extends TestCase
         return ': '.implode(', ', [...$calls, ...$failed]);
     }
 
+    private static function history(Client $client, string $id, string $run): string
+    {
+        $events = '';
+        foreach ($client->iterateWorkflowHistory($id, $run) as $event) {
+            $events .= "\n    {$event['timestamp']} {$event['event_type']} ".($event['payload']['sequence'] ?? '');
+        }
+
+        return $events;
+    }
+
     private static function replay(string $export): string
     {
         try {
@@ -196,7 +213,7 @@ final class CancelledGroupTest extends TestCase
                 }
             } elseif ($when === 'before it') {
                 $say();
-                $context->cancellationShield(static fn (): mixed => $context->sleep(3));
+                $context->cancellationShield(static fn (): mixed => $context->waitCondition(static fn (): bool => $context->signals('cancelled') !== [], 'cancelled'));
             } else {
                 $say();
             }
@@ -272,6 +289,7 @@ final class CancelledGroupTest extends TestCase
                 }, activityProcesses: $processes);
             $worker->registerWorkflow('group', self::workflow(...));
             $worker->registerWorkflow('sleeper', static fn (WorkflowContext $context, int $seconds): mixed => $seconds > 0 ? $context->sleep($seconds) : null);
+            $worker->declareSignal('group', 'cancelled', static fn (): mixed => null);
             $worker->registerUpdate('group', 'stop', static fn (QueryContext $context, string $scope): mixed => $context->requestScopeCancellation($scope, 'by update'));
             $worker->registerActivity('mark', static function (ActivityContext $context, string $mark, int $seconds): void {
                 self::say($mark);

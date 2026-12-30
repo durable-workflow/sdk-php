@@ -2251,23 +2251,37 @@ def _ref_files(root: Path, ref: str) -> dict[str, bytes]:
     }
 
 
-def _older_than_the_previous_release(root: Path, base_ref: str, paths: set[str]) -> set[str]:
-    """The paths that a release before the previous one already had.
+def _removable(root: Path, base_ref: str, paths: set[str]) -> set[str]:
+    """The paths that a release before the previous one already had, or that no release has.
 
     A running workflow survives the step from one minor release to the next. A
-    recorded case proves nothing after that, so it may go, whole.
+    recorded case proves nothing after that, so it may go, whole. A case that is
+    in no release protects nobody's history. Without the tags every case would
+    look like that, so the tag of the last release in the changelog has to exist.
     """
+    if not paths:
+        return set()
+    changelog = _ref_files(root, base_ref).get("CHANGELOG.md", b"").decode("utf-8", errors="replace")
+    released = re.search(r"^## \[(\d+\.\d+\.\d+)\]", changelog, re.MULTILINE)
     tags = [
         tuple(int(part) for part in tag.split("."))
         for tag in _run(["git", "tag", "--merged", base_ref], root).split()
         if re.fullmatch(r"\d+\.\d+\.\d+", tag)
     ]
-    older = [tag for tag in tags if tag[:2] < max(tags)[:2]]
-    if not older:
-        return set()
-    release = ".".join(str(part) for part in max(older))
-    recorded = _run(["git", "ls-tree", "-r", "--name-only", "-z", release], root).split("\0")
-    return paths.intersection(recorded)
+    last = tuple(int(part) for part in released.group(1).split(".")) if released else None
+    if last is None or last not in tags:
+        raise CorpusError(
+            f"cannot tell whether {', '.join(sorted(paths))} may go: the tag of the last release "
+            f"{released.group(1) if released else '(none in CHANGELOG.md)'} is missing. Fetch the full history with its tags"
+        )
+
+    def recorded(tag: tuple[int, ...]) -> set[str]:
+        name = ".".join(str(part) for part in tag)
+        return set(_run(["git", "ls-tree", "-r", "--name-only", "-z", name], root).split("\0"))
+
+    older = [tag for tag in tags if tag[:2] < last[:2]]
+
+    return (paths - recorded(last)) | (paths & recorded(max(older)) if older else set())
 
 
 def _matches(path: str, pattern: str) -> bool:
@@ -2614,7 +2628,7 @@ def validate(
         replay_policy = {"categories": {
             name: category for name, category in policy["categories"].items() if name == "replay"
         }}
-        retired = _older_than_the_previous_release(
+        retired = _removable(
             root, base_ref, _fixture_paths(replay_policy, base_files) - set(current_files)
         )
         for path in retired:
