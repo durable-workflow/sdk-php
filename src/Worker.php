@@ -2925,6 +2925,7 @@ final class Worker
     {
         // Lines a replay left behind (a failed task, a declined speculation) are never written by another task.
         $this->replayer->takeWorkflowLogs();
+        $this->replayer->takeUnrecorded();
         $traceScope = null;
         $previousLocalActivity = $this->workflowExecutedLocalActivity;
         $this->workflowExecutedLocalActivity = false;
@@ -3046,6 +3047,7 @@ final class Worker
             $carried = $this->reserveActivityPoll($leaseOwner, $canCarryPoll);
             $workflowCarried = $canCarryPoll ? $this->reserveWorkflowPoll($leaseOwner, workflowCompletion: true) : null;
             $this->notifyDeliveredWorkflowHistory('completion', $taskId, $attempt, $commands);
+            $this->replayer->takeUnrecorded(); // The Server keeps the local activities even of a completion that it refuses.
             $complete = fn (array $commands, array $messageStreamCursors, array $messageStreamWaits, ?array $selectionChildAwait = null, ?array $cancellationPoint = null): array
                 => $this->retryStorageAdmission('workflow_complete', function () use (
                     $task, $taskId, $leaseOwner, $attempt, $commands, $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried, $workflowCarried, $promotedContinuation, $selectionChildAwait, $cancellationPoint, &$continuationTail,
@@ -3175,11 +3177,15 @@ final class Worker
                 // The run closed at its deadline, so there is nothing left to report.
                 throw $exception;
             }
+            $unrecorded = $this->replayer->takeUnrecorded();
             $this->acknowledgeTaskFailure(
                 'workflow',
                 $taskId,
                 $exception,
-                function (Throwable $failure) use ($taskId, $leaseOwner, $attempt): void {
+                function (Throwable $failure) use ($task, $taskId, $leaseOwner, $attempt, $unrecorded): void {
+                    if ($unrecorded !== null && $this->recordBeforeFailure($task, $unrecorded)) {
+                        return;
+                    }
                     $this->client->failWorkflowTask(
                         $taskId,
                         $leaseOwner,
@@ -4241,6 +4247,35 @@ final class Worker
 
             return new ReplayResult($replay->commands, $replay->messageStreamCursors, $replay->messageStreamWaits);
         }
+    }
+
+    /**
+     * Record the local activities that ran in a task that now fails, with everything before them. The next try finds
+     * them in history and fails at the same place without running them again (.github#1052).
+     *
+     * @param array<string, mixed> $task
+     * @return bool whether that completed the task, so that the next one fails instead
+     */
+    private function recordBeforeFailure(array $task, ReplayResult $replay): bool
+    {
+        $taskId = (string) $task['task_id'];
+        $attempt = (int) ($task['workflow_task_attempt'] ?? 1);
+        try {
+            $end = $this->completionInsteadOf($task, [], $replay, fn (): array => $this->checkpointPrefix($task, self::prefix($replay), $replay->nextSequence ?? 1));
+            if ($end instanceof ReplayResult) {
+                $this->client->completeWorkflowTask($taskId, (string) ($task['lease_owner'] ?? $this->workerId), $attempt,
+                    $this->client->sealWorkflowCommands($this->withoutScopeReasons($end->commands)), $end->messageStreamCursors, $end->messageStreamWaits);
+
+                return true;
+            }
+        } catch (Throwable $refused) {
+            if (TransientFailure::is($refused) || $this->isTaskAuthorityLost('workflow', $taskId, $refused, $attempt)) {
+                throw $refused;
+            }
+            // The Server keeps the local activities of commands that it refuses, and the task still has to fail.
+        }
+
+        return false;
     }
 
     /** @param array<string, mixed> $task

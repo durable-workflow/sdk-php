@@ -485,6 +485,25 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.local-activity-before-a-failure') {
+            // .github#1052: the worker records the local activity before it reports the failure. Before, each new try ran it again.
+            $replayer = new Replayer(new AvroPayloadCodec());
+            $observed = [];
+            try {
+                $replayer->replay(static function (WorkflowContext $context): void {
+                    $context->localActivity('charge');
+                    $context->signals('go', ActivityResultKind::Long);
+                }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType],
+                    static fn (): array => ['outcome' => 'completed', 'result' => null, 'attempts' => []]);
+            } catch (HistoryPayloadTypeMismatch $failure) {
+                $unrecorded = $replayer->takeUnrecorded();
+                $observed = ['reason' => $failure::REASON, 'recorded' => array_column($unrecorded->commands ?? [], 'type'), 'next_sequence' => $unrecorded?->nextSequence];
+            }
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.undeclared-signal') {
             // .github#986: the recorded wait goes on. The new one is refused, because the Server may refuse the next signal.
             $workflowCode = static function (WorkflowContext $context): void {

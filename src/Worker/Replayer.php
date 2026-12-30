@@ -110,6 +110,8 @@ final class Replayer
     /** @var (Closure(): string)|null the current replay's durable progress */
     private ?Closure $durableProgress = null;
 
+    private ?ReplayResult $unrecorded = null;
+
     private mixed $lastSuspended = null;
 
     private ?ArgumentCheck $argumentCheck = null;
@@ -257,6 +259,7 @@ final class Replayer
         $this->stepsNotStarted = [];
         $this->workflowLogRecords = [];
         $this->durableProgress = null;
+        $this->unrecorded = null;
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
@@ -728,7 +731,7 @@ final class Replayer
                 // Not before a cancellation, which such a wait gets too.
                 $undeclared = $recordedStep !== null || $completedHistory ? null : $context->undeclaredSignal(...self::conditionsIn($suspended));
                 if ($undeclared !== null) {
-                    return $this->refuseUndeclaredSignal($undeclared, $commands, $context, $nextSequence);
+                    throw $undeclared;
                 }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'open_condition_wait' && !isset($cancelledCalls[$nextSequence])
                     && $recordedStep !== null && $recordedStep['shape'] === 'condition_wait' && !$recordedStep['resolved']
@@ -1278,8 +1281,7 @@ final class Replayer
                 }
                 if ($recordConditionEnds && $canBeLate && in_array($suspended->type, ['record_side_effect', 'record_local_activity'], true)) {
                     // The Server refuses the end of a condition whose race or time limit was decided meanwhile. This step would run again then.
-                    return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
-                        nextSequence: $nextSequence, recordFirst: true);
+                    return self::toRecordFirst($commands, $nextSequence, $context);
                 }
                 if ($suspended->type === 'record_side_effect') {
                     if (!$allowNewSideEffects) {
@@ -1308,6 +1310,7 @@ final class Replayer
                         return $encodingFailure;
                     }
                     ++$nextSequence;
+                    $this->unrecorded = self::toRecordFirst($commands, $nextSequence, $context);
                     try {
                         if ($suspended->localResult instanceof Throwable) {
                             $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $suspended->localResult);
@@ -1362,7 +1365,7 @@ final class Replayer
             $fault = self::historyPayloadFault($context);
             $undeclared = $fault === null ? $context?->undeclaredSignal() : null;
             if ($undeclared !== null) {
-                return $this->refuseUndeclaredSignal($undeclared, $commands, $context, $nextSequence);
+                throw $undeclared;
             }
             $fault ??= $this->forgottenStepBehind($failure, $execution, $context, $history);
             $first = $fault === null && $execution->isTerminated() && !$completedHistory && !isset($steps[$stepCursor]) && ($cancellation->request === null || $cancellationConsumed)
@@ -1410,7 +1413,7 @@ final class Replayer
         }
         $undeclared = $context->undeclaredSignal();
         if ($undeclared !== null) {
-            return $this->refuseUndeclaredSignal($undeclared, $commands, $context, $nextSequence);
+            throw $undeclared;
         }
         $this->assertNoForgottenSteps($context, $history);
         $result = $execution->getReturn();
@@ -1757,6 +1760,25 @@ final class Replayer
     }
 
     /**
+     * @internal What the last replay's workflow did up to its last local activity, if one ran. The worker records it before
+     * it reports a failure, because each new try of the task would run the local activity again (.github#1052). What came
+     * after it can be the mistake, so corrected code may do something else there.
+     */
+    public function takeUnrecorded(): ?ReplayResult
+    {
+        [$unrecorded, $this->unrecorded] = [$this->unrecorded, null];
+
+        return $unrecorded;
+    }
+
+    /** @param list<array<string, mixed>> $commands */
+    private static function toRecordFirst(array $commands, int $nextSequence, WorkflowContext $context): ReplayResult
+    {
+        return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
+            nextSequence: $nextSequence, recordFirst: true);
+    }
+
+    /**
      * A run that already ended with a forgotten step still replays.
      *
      * @param list<array<string, mixed>> $history
@@ -1765,21 +1787,6 @@ final class Replayer
     {
         return array_intersect(['WorkflowCompleted', 'WorkflowFailed', 'WorkflowCancelled', 'WorkflowContinuedAsNew'],
             array_map(static fn (array $event): mixed => $event['event_type'] ?? $event['type'] ?? null, $history)) !== [];
-    }
-
-    /**
-     * A local activity that has run is recorded first. Each new try of the task would run it again.
-     *
-     * @param list<array<string, mixed>> $commands
-     */
-    private function refuseUndeclaredSignal(UndeclaredSignal $refusal, array $commands, WorkflowContext $context, int $nextSequence): ReplayResult
-    {
-        if (!in_array('record_local_activity', array_column($commands, 'type'), true)) {
-            throw $refusal;
-        }
-
-        return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
-            nextSequence: $nextSequence, recordFirst: true);
     }
 
     /** @return list<WorkflowCommand> */
