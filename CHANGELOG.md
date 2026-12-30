@@ -6,17 +6,20 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- **Staged workflow patches, logical turns and SDK behavior flags** (durable-workflow/.github#1043). With staged patches, a run could stop for good, and
+  `patched()` could return `false` without a word.
+  - **What to do:** take `supportedPatchIds` out of your worker, or `supported_patch_ids` out of the Laravel or Symfony configuration.
+  - **Instead:** `patched()`, `deprecatePatch()` and `getVersion()` work without any option. To change the code of a workflow, stop the old workers first
+    and then start the new ones.
+  - The methods of `Client` that served these features and the exception `UnsupportedSdkBehaviorFlag` are gone, too.
+
 ### Changed
 
 - **A workflow has to declare the signals that it reads** (durable-workflow/.github#986). The Server accepts any other signal only for a run
   that started before a worker was there, so a run could wait forever, without a word. Now the workflow task fails with `undeclared_signal`, and the
   message names the signal. Declare it with a `#[Signal]` method or `declareSignal()` and deploy the worker again; then the run goes on.
-
-### Removed
-
-- **Staged workflow patches:** the worker option `supportedPatchIds`, `supported_patch_ids` in Laravel and Symfony, and the parts of `Client` that served
-  them (durable-workflow/.github#1043). With the option set, a run could stop for good, and `patched()` could return `false` without a word. `patched()`,
-  `deprecatePatch()` and `getVersion()` work as before. If you used the option, let the open runs of that task queue finish before you update.
 
 ### Fixed
 
