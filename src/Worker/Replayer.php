@@ -21,7 +21,6 @@ use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\StepNeverStarted;
-use DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
@@ -201,16 +200,6 @@ final class Replayer
     }
 
     private ?BusinessReplayClock $lastBusinessReplayClock = null;
-
-    /**
-     * @internal Whether an SDK behaviour flag applies to the logical turn the
-     * current replay is executing. Turns before and at the activating turn
-     * replay without it.
-     */
-    public function sdkBehaviorFlag(string $id): bool
-    {
-        return $this->patchReplay?->behaviorFlag($id) ?? false;
-    }
 
     /** @internal Whether the most recent replay asked for business time it could not have. */
     public function lastReplayReadUnavailableTime(): bool
@@ -1420,7 +1409,7 @@ final class Replayer
             if ($fault === null && $commands !== [] && $execution->isTerminated() && !$completedHistory && !isset($steps[$stepCursor])
                 && !$failure instanceof ActivityResultTypeMismatch && !$failure instanceof HistoryPayloadTypeMismatch
                 && !$failure instanceof ReplayClockUnavailable && !$failure instanceof StepNeverStarted
-                && !$failure instanceof UnsupportedSdkBehaviorFlag && !$failure instanceof WorkflowClaimAborted) {
+                && !$failure instanceof WorkflowClaimAborted) {
                 return $this->result($commands, $context, $failure); // What the workflow did in this task comes before its error.
             }
             throw $fault ?? $failure;
@@ -2680,14 +2669,6 @@ final class Replayer
         }
         foreach ($history as $resolutionOrder => $event) {
             $type = (string) ($event['event_type'] ?? $event['type'] ?? '');
-            if ($type === SdkBehaviorFlags::ACTIVATION_EVENT) {
-                // A flag activation is neither a command step nor an input application.
-                if ($this->patchReplay?->boundActivation($resolutionOrder) !== true) {
-                    throw new NonDeterministicWorkflow('An SDK behaviour flag activation has no validated logical turn.',
-                        reason: 'sdk_behavior_flag_history_invalid');
-                }
-                continue;
-            }
             $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
             $sequence = match ($type) {
                 'VersionMarkerRecorded' => $this->versionMarkerSequence($payload),

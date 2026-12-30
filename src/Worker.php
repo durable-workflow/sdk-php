@@ -26,7 +26,6 @@ use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\StepNeverStarted;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateArgumentDecodeFailed;
-use DurableWorkflow\Exception\UnsupportedSdkBehaviorFlag;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
@@ -102,7 +101,6 @@ use DurableWorkflow\Worker\WorkflowPollGrant;
 use DurableWorkflow\Worker\WorkflowEntryArguments;
 use DurableWorkflow\Worker\StickyWorkflowCache;
 use DurableWorkflow\Worker\TrackedWorkflowTaskHistory;
-use DurableWorkflow\Worker\SdkBehaviorFlags;
 use DurableWorkflow\Worker\WorkflowTaskTurnProjection;
 use DurableWorkflow\Worker\WorkflowPatchReplay;
 use DurableWorkflow\Worker\WorkerSession;
@@ -2954,9 +2952,6 @@ final class Worker
                 && $this->releaseUnsupportedTrackedPatch('workflow', $taskId, $leaseOwner, $attempt, $history)) {
                 return;
             }
-            if ($this->releaseUnsupportedBehaviorFlag($task, $taskId, $leaseOwner, $attempt, $history)) {
-                return;
-            }
             $traceScope = $this->telemetry?->enterTask('workflow', $task, $this->client->namespace, $this->taskQueue);
             $workflowType = (string) ($task['workflow_type'] ?? '');
             $commands = $this->interceptors->workflowTask(
@@ -3017,7 +3012,7 @@ final class Worker
                         } else {
                             $this->diagnoseWorkflowWait($task, $commands);
                         }
-                    } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|StepNeverStarted|WorkflowClaimAborted|UnsupportedSdkBehaviorFlag $exception) {
+                    } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|StepNeverStarted|WorkflowClaimAborted $exception) {
                         throw $exception;
                     } catch (Throwable $exception) {
                         if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {
@@ -3170,16 +3165,6 @@ final class Worker
                     'task_id' => $taskId, 'task_kind' => 'workflow',
                     'reason' => $exception->reason, 'message' => $exception->getMessage(),
                 ], 'warning');
-
-                return;
-            }
-            if ($exception instanceof UnsupportedSdkBehaviorFlag) {
-                // Admission releases these claims before replay. Never turn one into a task failure.
-                $this->diagnostic('worker.claim_aborted', [
-                    'task_id' => $taskId, 'task_kind' => 'workflow', 'workflow_task_attempt' => $attempt,
-                    'reason' => $exception->reason, 'message' => $exception->getMessage(),
-                ], 'warning');
-                $this->taskObservation?->outcome('aborted');
 
                 return;
             }
@@ -5176,83 +5161,6 @@ final class Worker
         }
     }
 
-    /**
-     * Check a workflow claim's SDK behaviour flags before any workflow code runs,
-     * and release the claim when an effective flag is one this SDK does not know.
-     * Invalid flag evidence abandons the claim the way invalid tracked history does.
-     *
-     * @param array<string, mixed> $task
-     * @param list<array<string, mixed>> $history
-     */
-    private function releaseUnsupportedBehaviorFlag(array $task, string $taskId, string $leaseOwner, int $attempt, array $history): bool
-    {
-        $tracked = $this->trackedWorkflowHistory;
-        if ($tracked === null) {
-            if (SdkBehaviorFlags::hasActivation($history) || SdkBehaviorFlags::effectiveMember($task) !== []) {
-                throw new WorkflowClaimAborted('SDK behaviour flag history requires a live logical workflow turn.');
-            }
-
-            return false;
-        }
-        try {
-            $flags = SdkBehaviorFlags::read($tracked->events, $tracked->turns);
-            $turn = $tracked->currentTurn['turn_sequence'];
-            if (!SdkBehaviorFlags::sameSet($tracked->effectiveSdkBehaviorFlags, $flags?->effectiveAt($turn) ?? [])) {
-                throw new \UnexpectedValueException('SDK behaviour flag history: the claim\'s effective set does not match its logical turn.');
-            }
-        } catch (\UnexpectedValueException $error) {
-            throw new WorkflowClaimAborted($error->getMessage(), previous: $error);
-        }
-        $unsupported = $flags?->firstUnsupported($turn);
-        if ($unsupported === null) {
-            return false;
-        }
-        if ($leaseOwner !== $this->workerId || !$this->client->sdkBehaviorFlagReaderNegotiated($this->workerId, $this->taskQueue)) {
-            throw new WorkflowClaimAborted('A claim with SDK behaviour flags reached a worker without an acknowledged flag reader.');
-        }
-        try {
-            $token = $this->registrationToken ?? throw new WorkflowClaimAborted('The flag reader registration was lost.');
-            $runId = is_string($task['run_id'] ?? null) ? $task['run_id'] : '';
-            $this->retryStorageAdmission('workflow_flag_release', fn (): array => $this->client->releaseUnsupportedSdkBehaviorFlag(
-                $taskId, $runId, $leaseOwner, $attempt, $token, $unsupported->flagId, $turn,
-            ), fencedTaskId: $taskId);
-            $this->diagnostic('worker.sdk_behavior_flag_released', [
-                'task_id' => $taskId, 'workflow_task_attempt' => $attempt, 'run_id' => $runId,
-                'flag_id' => $unsupported->flagId, 'turn_sequence' => $turn, 'reason' => $unsupported->reason,
-            ], 'info');
-            $this->taskObservation?->outcome('released');
-        } catch (ServerException|TransportException|WorkflowClaimAborted|\InvalidArgumentException $error) {
-            // An unconfirmed release must never turn into a normal task failure.
-            $this->diagnostic('worker.sdk_behavior_flag_release_unconfirmed', [
-                'task_id' => $taskId, 'workflow_task_attempt' => $attempt, 'flag_id' => $unsupported->flagId,
-                'message' => $error->getMessage(),
-            ], 'warning');
-            $this->taskObservation?->outcome('aborted');
-        }
-
-        return true;
-    }
-
-    /**
-     * An observation (query or update validation) whose snapshot makes an
-     * unknown flag effective is refused before any handler runs.
-     *
-     * @param list<array<string, mixed>> $history
-     * @param array<string, mixed> $task
-     * @throws \UnexpectedValueException when the flag evidence is invalid
-     */
-    private static function unsupportedObservedBehaviorFlag(array $history, array $task): ?UnsupportedSdkBehaviorFlag
-    {
-        if (!SdkBehaviorFlags::hasActivation($history)) {
-            return null;
-        }
-        $projection = WorkflowTaskTurnProjection::read($history, $task['workflow_task_turns'] ?? null,
-            $task['workflow_task_turn_inputs'] ?? null);
-        $tail = $projection->turns[array_key_last($projection->turns)];
-
-        return SdkBehaviorFlags::read($projection->events, $projection->turns)?->firstUnsupported($tail['turn_sequence']);
-    }
-
     /** @param list<array<string, mixed>> $history A complete, validated replay snapshot. */
     private function releaseUnsupportedTrackedPatch(string $taskKind, string $taskId, string $leaseOwner, int $attempt, array $history): bool
     {
@@ -5319,10 +5227,6 @@ final class Worker
                 && $this->releaseUnsupportedTrackedPatch('query', $taskId, $leaseOwner, $attempt, $history)) {
                 return;
             }
-            $unsupportedFlag = self::unsupportedObservedBehaviorFlag($history, $task);
-            if ($unsupportedFlag !== null) {
-                throw $unsupportedFlag;
-            }
             $rawArguments = $task['query_arguments'] ?? $task['arguments'] ?? null;
             $protected = $task['protected_query'] ?? null;
             $arguments = is_array($protected)
@@ -5367,7 +5271,6 @@ final class Worker
                         $taskId, $leaseOwner, $attempt,
                         $this->client->payloadProtection() === null ? $failure->getMessage() : 'Protected query failed.',
                         reason: match (true) {
-                            $failure instanceof UnsupportedSdkBehaviorFlag => $failure->reason,
                             $this->client->payloadProtection() !== null && $failure instanceof WorkflowEntryArgumentsMismatch
                                 => 'invalid_query_arguments',
                             default => 'query_rejected',
@@ -5439,19 +5342,10 @@ final class Worker
         }
         $context = null;
         $history = $this->historyFromTask($task);
-        if (($this->negotiatedStagedPatches() && array_key_exists('workflow_task_turns', $task))
-            || SdkBehaviorFlags::hasActivation($history)) {
+        if ($this->negotiatedStagedPatches() && array_key_exists('workflow_task_turns', $task)) {
             try {
                 $context = new QueryContext((string) ($task['workflow_id'] ?? ''), (string) ($task['run_id'] ?? ''), $history, $task);
                 if ($this->releaseUnsupportedTrackedPatch('update_validation', $taskId, $leaseOwner, $attempt, $history)) {
-                    return;
-                }
-                $unsupportedFlag = self::unsupportedObservedBehaviorFlag($history, $task);
-                if ($unsupportedFlag !== null) {
-                    // Refused before the validator runs. The update fails as a worker refusal, not a rejection.
-                    $this->finishUpdateValidation($taskId, $leaseOwner, $attempt, false, $unsupportedFlag->getMessage(),
-                        $unsupportedFlag->reason, UnsupportedSdkBehaviorFlag::class);
-
                     return;
                 }
             } catch (\UnexpectedValueException|NonDeterministicWorkflow $error) {
@@ -6299,7 +6193,6 @@ final class Worker
             'workflow_task_turns' => $history->turns,
             'workflow_task_turn_inputs' => $history->applications,
             'workflow_task_pending_input' => $history->pendingInput,
-            SdkBehaviorFlags::EFFECTIVE_MEMBER => $history->effectiveSdkBehaviorFlags,
         ]);
     }
 
