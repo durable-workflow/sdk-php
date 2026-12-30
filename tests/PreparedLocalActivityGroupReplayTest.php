@@ -135,20 +135,16 @@ final class PreparedLocalActivityGroupReplayTest extends TestCase
         self::assertSame([2, 3], array_map(static fn ($call) => $call->sequence, $result->preparedLocalActivityGroup->calls));
     }
 
-    public function test_selection_and_turn_closing_wait_groups_are_refused_before_application_code(): void
+    public function test_a_race_with_a_local_activity_is_refused_before_application_code(): void
     {
         foreach ([
             static fn (WorkflowContext $context) => $context->select([static fn () => $context->localActivity('first')]),
-            static fn (WorkflowContext $context) => $context->all([
-                static fn () => $context->localActivity('first'),
-                static fn () => $context->waitCondition(static fn (): bool => false, 'wait'),
-            ]),
         ] as $workflow) {
             try {
                 self::replay($workflow);
                 self::fail('Unsupported prepared group was admitted.');
             } catch (WorkflowClaimAborted $error) {
-                self::assertStringContainsString('admission_unavailable', $error->getMessage());
+                self::assertStringContainsString('local_activity_race_not_supported', $error->getMessage());
             }
         }
     }
@@ -198,8 +194,7 @@ final class PreparedLocalActivityGroupReplayTest extends TestCase
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'prepared',
             ['run_id' => 'regression-inline', 'workflow_id' => 'regression-workflow'],
-            static function (): never { self::fail('Replay invoked application code without durable admission.'); },
-            prepareLocalActivities: true, prepareLocalActivityGroups: true);
+            static function (): never { self::fail('Replay invoked application code without durable admission.'); });
     }
 
     private static function twoLocals(): \Closure

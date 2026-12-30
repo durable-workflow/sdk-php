@@ -475,9 +475,9 @@ execution identity supplied by an activity claim. `workflowId` and `runId`
 identify its owning workflow/run; `activityAttemptId` remains attempt-specific.
 Use a caller-owned business key when logical identity is unavailable. The SDK
 preserves received ID spelling and never manufactures an execution ID from a
-task, attempt or session ID. Prepared local callbacks expose the validated
-Server execution ID; inline local/Server-free callbacks without one report
-null. Session callbacks use the actual claim field when present. The same
+task, attempt or session ID. Local activities in a group, in a scope or with a
+`cancellation_policy` have the Server's execution ID; other local activities and
+callbacks without a Server report null. Session callbacks use the actual claim field when present. The same
 accessor is used with and without `activityProcesses`.
 
 ## Report activity failure causes

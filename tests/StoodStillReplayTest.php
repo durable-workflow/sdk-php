@@ -21,23 +21,23 @@ final class StoodStillReplayTest extends TestCase
 
     /** @param list<array<string, mixed>> $history */
     #[DataProvider('runs')]
-    public function testTheRecordedRunReplays(string $form, array $history, bool $prepared): void
+    public function testTheRecordedRunReplays(string $form, array $history): void
     {
         array_pop($history);
 
         $this->expectException(WorkflowCancelled::class);
-        self::replay($form, $history, $prepared);
+        self::replay($form, $history);
     }
 
     /** @param list<array<string, mixed>> $history */
     #[DataProvider('runs')]
-    public function testEveryTaskDeliversTheCancellationWhereItWasRecorded(string $form, array $history, bool $prepared): void
+    public function testEveryTaskDeliversTheCancellationWhereItWasRecorded(string $form, array $history): void
     {
         foreach ($history as $at => $event) {
             if (!in_array($event['event_type'], self::DELIVERIES, true)) {
                 continue;
             }
-            $asked = self::replay($form, array_slice($history, 0, $at), $prepared);
+            $asked = self::replay($form, array_slice($history, 0, $at));
             $delivery = $asked->cancellationDelivery ?? $asked->cancellationScopeDelivery?->boundary;
             self::assertSame([$event['payload']['call_kind'], $event['payload']['sequence']], [$delivery?->callKind, $delivery?->sequence]);
         }
@@ -45,8 +45,8 @@ final class StoodStillReplayTest extends TestCase
 
     public function testAStepThatThisTaskEndsNeedsNoDelivery(): void
     {
-        [$form, $history, $prepared] = iterator_to_array(self::runs())['condition-before-the-end-of-a-scope'];
-        $asked = self::replay($form, array_slice($history, 0, self::first($history, 'ConditionWaitSatisfied')), $prepared);
+        [$form, $history] = iterator_to_array(self::runs())['condition-before-the-end-of-a-scope'];
+        $asked = self::replay($form, array_slice($history, 0, self::first($history, 'ConditionWaitSatisfied')));
 
         self::assertNull($asked->cancellationScopeDelivery);
         self::assertSame(['resolve_condition_wait', 'record_side_effect', 'start_timer'], array_column($asked->commands, 'type'));
@@ -54,8 +54,8 @@ final class StoodStillReplayTest extends TestCase
 
     public function testTheRecordsOfThisTaskComeBeforeTheDeliveryToAnEarlierStep(): void
     {
-        [$form, $history, $prepared] = iterator_to_array(self::runs())['record-before-the-end-of-a-scope'];
-        $asked = self::replay($form, array_slice($history, 0, $at = self::first($history, 'SideEffectRecorded')), $prepared);
+        [$form, $history] = iterator_to_array(self::runs())['record-before-the-end-of-a-scope'];
+        $asked = self::replay($form, array_slice($history, 0, $at = self::first($history, 'SideEffectRecorded')));
 
         self::assertSame(['record_side_effect'], array_column($asked->commands, 'type'));
         self::assertSame($history[$at]['payload']['sequence'] + 1, $asked->nextSequence);
@@ -81,7 +81,7 @@ final class StoodStillReplayTest extends TestCase
             $step->await();
 
             return 'done';
-        }, 'x', $history, false);
+        }, 'x', $history);
 
         self::assertNull($result->cancellationScopeDelivery);
         self::assertNull($result->cancellationDelivery);
@@ -94,30 +94,30 @@ final class StoodStillReplayTest extends TestCase
         return (int) array_search($type, array_column($history, 'event_type'), true);
     }
 
-    /** @return iterable<string, array{string, list<array<string, mixed>>, bool}> */
+    /** @return iterable<string, array{string, list<array<string, mixed>>}> */
     public static function runs(): iterable
     {
         foreach (glob(__DIR__.'/fixtures/stood-still/*.json') ?: [] as $file) {
             $run = json_decode((string) file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
             // An export holds one run, so its events don't name their namespace.
             yield basename($file, '.json') => [$run['form'],
-                array_map(static fn (array $event): array => $event + ['event_type' => $event['type'], 'namespace' => 'default'], $run['history']), $run['prepared']];
+                array_map(static fn (array $event): array => $event + ['event_type' => $event['type'], 'namespace' => 'default'], $run['history'])];
         }
     }
 
     /** @param list<array<string, mixed>> $history */
-    private static function replay(string $form, array $history, bool $prepared): ReplayResult
+    private static function replay(string $form, array $history): ReplayResult
     {
-        return self::replayWith(StoodStillWorkflow::run(...), $form, $history, $prepared);
+        return self::replayWith(StoodStillWorkflow::run(...), $form, $history);
     }
 
     /** @param list<array<string, mixed>> $history */
-    private static function replayWith(\Closure $workflow, string $form, array $history, bool $prepared): ReplayResult
+    private static function replayWith(\Closure $workflow, string $form, array $history): ReplayResult
     {
         $start = $history[0]['payload'];
 
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [$form], 'queue',
             ['workflow_id' => $start['workflow_instance_id'], 'workflow_type' => 'stood still', 'run_id' => $start['workflow_run_id']],
-            static function (): never { throw new \LogicException('The history has every local activity.'); }, $prepared);
+            static function (): never { throw new \LogicException('The history has every local activity.'); });
     }
 }

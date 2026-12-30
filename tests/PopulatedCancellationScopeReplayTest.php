@@ -167,8 +167,7 @@ final class PopulatedCancellationScopeReplayTest extends TestCase
     private function replay(callable $workflow, array $fixture, bool $prepared = false): \DurableWorkflow\Worker\ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            localActivityExecutor: $prepared ? static function (): never { self::fail('Replay cannot execute an unadmitted cleanup callback.'); } : null,
-            prepareLocalActivities: $prepared);
+            localActivityExecutor: $prepared ? static function (): never { self::fail('Replay cannot execute an unadmitted cleanup callback.'); } : null);
     }
 
     private static function workflow(array $fixture, ?ScopedCancellationContext &$context, mixed &$prior, string $change = ''): callable

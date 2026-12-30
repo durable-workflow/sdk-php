@@ -479,12 +479,11 @@ final class ReplayRegressionFixture
             return [];
         }
 
-        if ($workflowType === 'golden.local-activity-kind') {
-            // sdk-php#942: a worker without enablePreparedLocalActivities goes on with a run whose local activities are prepared.
+        if ($workflowType === 'golden.local-activity-places') {
+            // sdk-php#951: local activities in a group in a scope, after one that ran at once.
             $codec = new AvroPayloadCodec();
-            $result = (new Replayer($codec))->replay(LocalActivityFormsWorkflow::run(...), $history, $workflow['input'], 'regression-corpus', $workflow['task'],
-                localActivityExecutor: static fn (): mixed => throw new RuntimeException('Every local activity is recorded.'),
-                prepareLocalActivities: false, argumentCheck: ArgumentCheck::test([]));
+            $result = (new Replayer($codec))->replay(LocalActivityPlacesWorkflow::run(...), $history, $workflow['input'], 'regression-corpus', $workflow['task'],
+                localActivityExecutor: static fn (): mixed => throw new RuntimeException('Every local activity is recorded.'), argumentCheck: ArgumentCheck::test([]));
             $commands = array_map(static fn (array $command): array => ['type' => $command['type'],
                 'result' => $codec->decodeEnvelope($command['result'])], $result->commands);
             self::assertMatches($fixture['expected'], ['command_sequence' => $commands], "{$identity}.expected");
@@ -1137,8 +1136,6 @@ final class ReplayRegressionFixture
                 'regression-corpus',
                 $task,
                 $localActivityExecutor,
-                in_array($workflowType, ['golden.prepared-local-cleanup', 'golden.prepared-local-group', 'golden.prepared-local-scoped-cleanup'], true),
-                $workflowType === 'golden.prepared-local-group',
             );
             $leaveTask = $workflowType === 'golden.telemetry-context'
                 ? (new \DurableWorkflow\Telemetry\ExecutionTelemetry())->enterTask('workflow', $task, 'default', 'regression-corpus')
@@ -2070,7 +2067,7 @@ final class ReplayRegressionFixture
                 try {
                     $context->sleep(10);
                 } catch (WorkflowCancelled $cancelled) {
-                    $context->cancellationShield(static fn () => $context->localActivity('golden.cleanup'));
+                    $context->cancellationShield(static fn () => $context->localActivity('golden.cleanup', options: ['cancellation_policy' => 'try_cancel']));
                     throw $cancelled;
                 }
             },

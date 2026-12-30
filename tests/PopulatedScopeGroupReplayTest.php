@@ -305,8 +305,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         $workflow = self::workflow($fixture, $context, $prior, 'cleanup');
         $replayer = new Replayer(new AvroPayloadCodec());
         $run = static fn () => $replayer->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            localActivityExecutor: static function (): never { self::fail('Unadmitted cleanup callback cannot run.'); },
-            prepareLocalActivities: true);
+            localActivityExecutor: static function (): never { self::fail('Unadmitted cleanup callback cannot run.'); });
         $result = $run();
         self::assertSame([], $result->commands);
         $call = $result->preparedLocalActivity;
@@ -321,8 +320,7 @@ final class PopulatedScopeGroupReplayTest extends TestCase
         self::assertSame($fixture['history'][array_key_last($fixture['history'])]['id'], $snapshot['delivery_history_event_id']);
         $fixture['task'] += ['workflow_task_attempt' => 23, 'lease_owner' => 'replacement'];
         $replacement = $replayer->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],
-            localActivityExecutor: static function (): never { self::fail('Replacement cannot execute an unadmitted cleanup callback.'); },
-            prepareLocalActivities: true);
+            localActivityExecutor: static function (): never { self::fail('Replacement cannot execute an unadmitted cleanup callback.'); });
         self::assertSame($snapshot, $replacement->preparedLocalActivity->cleanupSnapshot());
     }
 

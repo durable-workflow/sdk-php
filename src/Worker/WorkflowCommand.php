@@ -50,6 +50,7 @@ final class WorkflowCommand
         'cancellation_policy',
     ];
     private const LOCAL_ACTIVITY_OPTION_FIELDS = [
+        'cancellation_policy',
         'retry_policy',
         'start_to_close_timeout',
         'schedule_to_close_timeout',
@@ -473,7 +474,6 @@ final class WorkflowCommand
         array $arguments,
         array $options,
         callable $executor,
-        bool $prepared = false,
     ): self {
         $activityType = trim($activityType);
         if ($activityType === '') {
@@ -487,10 +487,19 @@ final class WorkflowCommand
                 'activity_type' => $activityType,
                 'arguments_value' => $arguments,
                 'execution_mode' => 'local',
-                ...self::canonicalLocalActivityOptions($options, $prepared),
+                ...self::canonicalLocalActivityOptions($options),
             ],
             localActivity: Closure::fromCallable($executor),
         );
+    }
+
+    /**
+     * Whether the Server records this local activity before it starts. In a group, it records every one of them so.
+     */
+    public function isPreparedLocalActivity(): bool
+    {
+        return $this->type === 'record_local_activity'
+            && (isset($this->attributes['cancellation_scope_id']) || isset($this->attributes['cancellation_policy']));
     }
 
     /**
@@ -499,14 +508,13 @@ final class WorkflowCommand
      * @param array<string, mixed> $options
      * @return array<string, mixed>
      */
-    public static function canonicalLocalActivityOptions(array $options, bool $prepared = false): array
+    public static function canonicalLocalActivityOptions(array $options): array
     {
         foreach ($options as $field => $_value) {
             if (in_array($field, self::LOCAL_ACTIVITY_IDENTITY_FIELDS, true)) {
                 throw new InvalidArgumentException("Local activity option {$field} is fixed by the SDK and cannot be overridden.");
             }
-            if (!in_array($field, self::LOCAL_ACTIVITY_OPTION_FIELDS, true)
-                && !($prepared && $field === 'cancellation_policy')) {
+            if (!in_array($field, self::LOCAL_ACTIVITY_OPTION_FIELDS, true)) {
                 throw new InvalidArgumentException("Local activities do not accept the {$field} option.");
             }
         }
@@ -516,7 +524,7 @@ final class WorkflowCommand
             $policy = $options['cancellation_policy'];
             $policy = $policy instanceof CancellationPolicy ? $policy->value : $policy;
             if (!in_array($policy, [CancellationPolicy::TryCancel->value, CancellationPolicy::WaitCancellationCompleted->value], true)) {
-                throw new InvalidArgumentException('Prepared local cancellation_policy must be TryCancel or WaitCancellationCompleted. Local Abandon and null are not supported.');
+                throw new InvalidArgumentException('The cancellation_policy of a local activity must be TryCancel or WaitCancellationCompleted.');
             }
             $canonical['cancellation_policy'] = $policy;
         }

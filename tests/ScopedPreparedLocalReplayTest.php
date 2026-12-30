@@ -133,17 +133,6 @@ final class ScopedPreparedLocalReplayTest extends TestCase
         } finally { self::assertSame([], $seen); }
     }
 
-    public function testUnqualifiedScopedGroupRefusesBeforeAdmittingAnyMember(): void
-    {
-        $fixture = self::fixture();
-        $this->expectException(WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('Use a normal activity');
-        self::replay(static fn (WorkflowContext $context) => $context->cancellationScope(static fn () =>
-            $context->all([static fn () => $context->localActivity('tests.first'),
-                static fn () => $context->localActivity('tests.second')])),
-            array_slice($fixture['history'], 0, $fixture['history_ranges']['opened']), $fixture['task']);
-    }
-
     private static function handler(array &$seen, string $activity = 'tests.scoped-work'): callable
     {
         return static function (WorkflowContext $context) use (&$seen, $activity): string {
@@ -152,14 +141,14 @@ final class ScopedPreparedLocalReplayTest extends TestCase
                 catch (WorkflowCancelled $error) {
                     self::assertInstanceOf(ScopedCancellationContext::class, $error->context);
                     $seen[] = $error->context;
-                    $context->cancellationShield(static fn () => $context->localActivity('tests.scoped-cleanup'));
+                    $context->cancellationShield(static fn () => $context->localActivity('tests.scoped-cleanup', options: ['cancellation_policy' => 'try_cancel']));
                 }
             });
             try { $context->sleep(10); } catch (WorkflowCancelled $error) {
                 self::assertInstanceOf(CancellationContext::class, $error->context);
                 self::assertNotInstanceOf(ScopedCancellationContext::class, $error->context);
                 $seen[] = $error->context;
-                $context->cancellationShield(static fn () => $context->localActivity('tests.root-cleanup'));
+                $context->cancellationShield(static fn () => $context->localActivity('tests.root-cleanup', options: ['cancellation_policy' => 'try_cancel']));
             }
             return 'finished';
         };
@@ -168,9 +157,7 @@ final class ScopedPreparedLocalReplayTest extends TestCase
     private static function replay(callable $handler, array $history, array $task): ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($handler, $history, [], 'workers', $task,
-            localActivityExecutor: static fn () => throw new \LogicException('Prepared or recorded callbacks never execute inline.'),
-            prepareLocalActivities: true, prepareLocalActivityGroups: true,
-            localActivityCancellationPolicies: ['wait_cancellation_completed']);
+            localActivityExecutor: static fn () => throw new \LogicException('Prepared or recorded callbacks never execute inline.'));
     }
 
     private static function fixture(): array

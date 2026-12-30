@@ -40,15 +40,15 @@ final class CancelledGroupTest extends TestCase
     /** @return iterable<string, array{bool, string}> */
     public static function settings(): iterable
     {
-        foreach ([true, false] as $prepared) {
+        foreach ([true, false] as $localCleanup) {
             foreach (['in a scope', 'in a shield', 'in a scope in a shield'] as $place) {
-                yield $place.($prepared ? ', prepared local activities' : '') => [$prepared, $place];
+                yield $place.($localCleanup ? ', cleanup with local activities' : '') => [$localCleanup, $place];
             }
         }
     }
 
     #[DataProvider('settings')]
-    public function testEachStepAndCleanupRunsOnce(bool $prepared, string $place): void
+    public function testEachStepAndCleanupRunsOnce(bool $localCleanup, string $place): void
     {
         $url = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
         if (!is_string($url) || !function_exists('pcntl_fork')) {
@@ -57,28 +57,27 @@ final class CancelledGroupTest extends TestCase
         self::$log = (string) tempnam(sys_get_temp_dir(), 'group');
         $queue = 'group-'.bin2hex(random_bytes(6));
         for ($process = 0; $process < 10; ++$process) {
-            $this->startWorker($url, $queue, $prepared);
+            $this->startWorker($url, $queue, $localCleanup);
         }
         $client = new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
         $waiting = $expected = $seen = $open = [];
         foreach (self::cases() as $name => $case) {
             $waiting[$name] = $case;
-            $expected[$name] = self::expected($prepared, $place, ...$case);
+            $expected[$name] = self::expected($place, ...$case);
         }
         $until = microtime(true) + 400;
         while (($waiting !== [] || $open !== []) && microtime(true) < $until) {
             while ($waiting !== [] && count($open) < 50) {
                 $name = array_key_first($waiting);
                 $id = $queue.'-'.count($seen).'-'.count($waiting);
-                $client->startWorkflow('group', $id, $queue, [$id, $prepared, $place, ...$waiting[$name]]);
+                $client->startWorkflow('group', $id, $queue, [$id, $localCleanup, $place, ...$waiting[$name]]);
                 $open[$name] = ['id' => $id, 'case' => $waiting[$name], 'cancelled' => false];
                 unset($waiting[$name]);
             }
             foreach ($open as $name => ['id' => $id, 'case' => [, , $by, $when], 'cancelled' => $cancelled]) {
                 $log = file(self::$log, FILE_IGNORE_NEW_LINES) ?: [];
                 $ready = array_values(preg_grep("/^{$id} ready /", $log) ?: [])[0] ?? null;
-                $refused = array_values(preg_grep("/^{$id} refused /", $log) ?: [])[0] ?? null;
-                if ($ready !== null && $refused === null && $by !== 'the workflow' && !$cancelled) {
+                if ($ready !== null && $by !== 'the workflow' && !$cancelled) {
                     [, , $scope, $at] = explode(' ', $ready);
                     if (microtime(true) - (float) $at > ($when === 'before it' ? 1 : 2)) {
                         $open[$name]['cancelled'] = true;
@@ -91,15 +90,10 @@ final class CancelledGroupTest extends TestCase
                     }
                 }
                 $run = $client->describeWorkflow($id);
-                if ($refused === null && !in_array($run->status, ['completed', 'failed', 'cancelled'], true)) {
+                if (!in_array($run->status, ['completed', 'failed', 'cancelled'], true)) {
                     continue;
                 }
-                $ended = in_array($run->status, ['completed', 'failed', 'cancelled'], true);
-                $seen[$name] = $refused !== null ? 'refused: '.explode(' ', $refused)[2].($ended ? " but {$run->status}".self::calls($id, file(self::$log, FILE_IGNORE_NEW_LINES) ?: []) : '')
-                    : $run->status.self::calls($id, file(self::$log, FILE_IGNORE_NEW_LINES) ?: []).', replayed: '.self::replay($client->exportPortableWorkflowHistory($id, (string) $run->runId));
-                if ($refused !== null && !$ended) {
-                    $client->terminateWorkflow($id, 'refused');
-                }
+                $seen[$name] = $run->status.self::calls($id, file(self::$log, FILE_IGNORE_NEW_LINES) ?: []).', replayed: '.self::replay($client->exportPortableWorkflowHistory($id, (string) $run->runId));
                 unset($open[$name]);
             }
             usleep(200_000);
@@ -136,19 +130,15 @@ final class CancelledGroupTest extends TestCase
      * @param array{string, int} $first
      * @param array{string, int} $second
      */
-    private static function expected(bool $prepared, string $place, array $first, array $second, string $by, string $when): string
+    private static function expected(string $place, array $first, array $second, string $by, string $when): string
     {
         $kinds = [$first[0], $second[0]];
-        if (in_array('local activity', $kinds, true) && (!$prepared || $place === 'in a scope')) {
-            return 'refused: cancellation_scope_local_activity_not_supported:';
-        }
-        if (in_array('local activity', $kinds, true) && in_array('condition', $kinds, true)) {
-            return 'refused: prepared_local_group_wait_admission_unavailable:';
-        }
         $ran = [];
         $shielded = $place === 'in a shield' || ($place === 'in a scope in a shield' && $by === 'a client');
         foreach ([$first, $second] as $i => [$kind]) {
-            if (in_array($kind, ['activity', 'local activity'], true) && ($shielded || $when !== 'before it')) {
+            if (in_array($kind, ['activity', 'local activity'], true) && ($shielded || $when !== 'before it')
+                // Local activities run one after the other, so the second one hasn't started yet.
+                && ($shielded || $when !== 'while both run' || $i === 0 || $kinds !== ['local activity', 'local activity'])) {
                 $ran[] = 'member '.($i + 1);
             }
         }
@@ -192,9 +182,9 @@ final class CancelledGroupTest extends TestCase
      * @param array{string, int} $first
      * @param array{string, int} $second
      */
-    public static function workflow(WorkflowContext $context, string $id, bool $prepared, string $place, array $first, array $second, string $by, string $when): string
+    public static function workflow(WorkflowContext $context, string $id, bool $localCleanup, string $place, array $first, array $second, string $by, string $when): string
     {
-        $mark = static fn (string $name): mixed => $prepared ? $context->localActivity('mark', ["{$id} ran {$name}", 0]) : $context->activity('mark', ["{$id} ran {$name}", 0]);
+        $mark = static fn (string $name): mixed => $localCleanup ? $context->localActivity('mark', ["{$id} ran {$name}", 0]) : $context->activity('mark', ["{$id} ran {$name}", 0]);
         $group = static function (CancellationScope $scope) use ($context, $id, $first, $second, $by, $when): void {
             $say = static fn (): mixed => self::say("{$id} ready {$scope->id} ".microtime(true));
             if ($by === 'the workflow') {
@@ -260,7 +250,7 @@ final class CancelledGroupTest extends TestCase
         file_put_contents(self::$log ?? '/dev/null', $line."\n", FILE_APPEND);
     }
 
-    private function startWorker(string $url, string $queue, bool $prepared): void
+    private function startWorker(string $url, string $queue, bool $processes): void
     {
         $process = pcntl_fork();
         self::assertGreaterThanOrEqual(0, $process);
@@ -278,9 +268,8 @@ final class CancelledGroupTest extends TestCase
                     }
                     $message = $error instanceof \Throwable ? $error->getMessage() : (string) ($context['message'] ?? '');
                     $id = $context['workflow_id'] ?? 'unknown';
-                    self::say(preg_match('/^(cancellation_scope_local_activity_not_supported|prepared_local_group_wait_admission_unavailable|local_activity_group_not_supported):/', $message) === 1
-                        ? "{$id} refused {$message}" : "{$id} failed {$message}");
-                }, activityProcesses: true, enablePreparedLocalActivities: $prepared);
+                    self::say("{$id} failed {$message}");
+                }, activityProcesses: $processes);
             $worker->registerWorkflow('group', self::workflow(...));
             $worker->registerWorkflow('sleeper', static fn (WorkflowContext $context, int $seconds): mixed => $seconds > 0 ? $context->sleep($seconds) : null);
             $worker->registerUpdate('group', 'stop', static fn (QueryContext $context, string $scope): mixed => $context->requestScopeCancellation($scope, 'by update'));

@@ -7,6 +7,7 @@ namespace DurableWorkflow\Worker;
 use Closure;
 use DateTimeImmutable;
 use DurableWorkflow\Client;
+use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Transport\RequestBudget;
@@ -44,16 +45,19 @@ final class PreparedLocalActivityRunner
 
     /**
      * @param Closure(Closure(array<array-key, mixed>): mixed): mixed $callback
+     * @param ?WorkflowLeaseHelper $lease Runs the callback in this process, while this helper renews the lease. Without it, the
+     *     callback gets a process of its own.
      * @return array<string, mixed> Canonical outcome receipt, never the callback's in-memory result.
      */
-    public function execute(Closure $callback): array
+    public function execute(Closure $callback, ?WorkflowLeaseHelper $lease = null): array
     {
         try {
-            $result = (new CooperativeActivityExecutor($this->client->payloadCodec()))->execute(
-                $callback,
-                $this->heartbeat(...),
-                $this->check(...), $this->started, $this->acknowledgeJoinedStop(...),
-            );
+            $result = $lease !== null ? $this->runInThisProcess($callback, $lease)
+                : (new CooperativeActivityExecutor($this->client->payloadCodec()))->execute(
+                    $callback,
+                    $this->heartbeat(...),
+                    $this->check(...), $this->started, $this->acknowledgeJoinedStop(...),
+                );
         } catch (CooperativeCancellationObserved|ScopedActivityCancellationObserved $error) {
             // A cancellation check may fence an admitted attempt before any
             // fork. No application code ran, or the executor already joined it.
@@ -71,58 +75,44 @@ final class PreparedLocalActivityRunner
         return $this->publishResult($result, null);
     }
 
-    /**
-     * @param list<array{runner: self, callback: Closure}> $members
-     * @return non-empty-array<int, array<string, mixed>> Receipts in settlement order.
-     */
-    public static function executeGroup(array $members): array
+    /** @param Closure(Closure(array<array-key, mixed>): mixed): mixed $callback */
+    private function runInThisProcess(Closure $callback, WorkflowLeaseHelper $lease): mixed
     {
-        if ($members === [] || count($members) > 100) {
-            throw new \InvalidArgumentException('Prepared local execution requires 1 to 100 admitted group members.');
-        }
-        $operations = [];
-        foreach ($members as $member) {
-            $runner = $member['runner'];
-            $operations[] = [
-                'callback' => $member['callback'], 'heartbeat' => $runner->heartbeat(...),
-                'check' => $runner->check(...), 'started' => $runner->started,
-                'stopped' => $runner->acknowledgeJoinedStop(...),
-            ];
-        }
-        $receipts = [];
+        $this->check(true);
+        /** @var ?Throwable $lost */
+        $lost = null;
+        $lease->hold($this->attempt->taskId, $this->attempt->leaseOwner, $this->attempt->workflowTaskAttempt, $this->attempt->attemptId);
         try {
-            (new CooperativeActivityExecutor($members[0]['runner']->client->payloadCodec()))->executeConcurrent($operations,
-                static function (int $index, mixed $value, ?ActivityExecutionFailure $failure) use ($members, &$receipts): void {
-                    $receipt = $members[$index]['runner']->publishResult($value, $failure);
-                    if ($receipt['claim_released']) {
-                        throw new WorkflowClaimDeferred('Native scheduled a group member retry and released this workflow claim.');
-                    }
-                    $receipts[$index] = $receipt;
-                });
-        } catch (CooperativeCancellationObserved $error) {
-            // The executor joined every process before returning this error.
-            // Members not yet forked also have admitted Native attempts.
-            $acknowledgmentError = null;
-            foreach ($members as $member) {
-                $runner = $member['runner'];
-                if ($runner->stopAcknowledged) {
-                    continue;
-                }
+            return $callback(function (array $progress) use (&$lost): array {
                 try {
-                    try { $runner->check(true); } catch (CooperativeCancellationObserved) {}
-                    $runner->acknowledgeJoinedStop();
-                } catch (Throwable $failure) { $acknowledgmentError ??= $failure; }
+                    $this->trustTheHelper();
+                    $this->check(false);
+
+                    return $this->heartbeat($progress);
+                } catch (Throwable $error) {
+                    $lost = $error;
+                    throw $error instanceof CooperativeCancellationObserved || $error instanceof ScopedActivityCancellationObserved
+                        ? new ActivityCancelled('The workflow requested local activity cancellation.', previous: $error) : $error;
+                }
+            });
+        } catch (Throwable $error) {
+            $failure = (new CooperativeActivityExecutor($this->client->payloadCodec()))->failureOf($error);
+        } finally {
+            $lease->release();
+            $this->trustTheHelper();
+            if ($lost !== null) {
+                // Whatever the activity made of it: this attempt has ended.
+                throw $lost;
             }
-            if ($acknowledgmentError !== null) {
-                throw $acknowledgmentError;
-            }
-            throw $error;
-        }
-        if ($receipts === []) {
-            throw new WorkflowClaimAborted('Prepared local group returned no canonical outcome receipts.');
         }
 
-        return $receipts;
+        throw $failure;
+    }
+
+    /** The helper renewed the lease meanwhile, and only the Server knows until when. Its next answer says so. */
+    private function trustTheHelper(): void
+    {
+        $this->authorityDeadline = max($this->authorityDeadline, hrtime(true) / 1e9 + 5);
     }
 
     /** @param array<array-key, mixed> $progress
@@ -138,24 +128,16 @@ final class PreparedLocalActivityRunner
         return $reply;
     }
 
-    /** @internal Only before execute/executeGroup has started any process. */
-    public function acknowledgeUnstartedCancellation(): void
-    {
-        try {
-            $this->check(true);
-        } catch (CooperativeCancellationObserved|ScopedActivityCancellationObserved) {
-            $this->acknowledgeJoinedStop();
-            return;
-        }
-        throw new WorkflowClaimAborted('An unstarted admitted group member lacks its canonical cancellation fence.');
-    }
-
     /** @return array<string, mixed> */
     private function publishResult(mixed $result, ?ActivityExecutionFailure $error): array
     {
+        try {
+            $value = $error === null ? $this->client->payloadCodec()->envelope($result) : null;
+        } catch (Throwable $encoding) {
+            $error = new ActivityExecutionFailure($encoding->getMessage(), InvalidLocalActivityReport::class, duringEncoding: true);
+        }
         if ($error === null) {
-            $report = ['outcome' => 'completed', 'result' => $this->client->payloadCodec()->envelope($result),
-                'payload_codec' => $this->client->payloadCodec()->name()];
+            $report = ['outcome' => 'completed', 'result' => $value, 'payload_codec' => $this->client->payloadCodec()->name()];
         } else {
             if ($error->storageAdmissionFailure) {
                 throw new WorkflowClaimAborted('The prepared callback received a storage admission refusal.', previous: $error);

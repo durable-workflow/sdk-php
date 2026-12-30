@@ -44,7 +44,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
         $worker = $this->worker($transport);
-        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect'));
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']));
         $worker->registerActivity('effect', static fn (ActivityContext $context): array => [
             'workflow_id' => $context->workflowId, 'run_id' => $context->runId,
             'activity_execution_id' => $context->activityExecutionId,
@@ -70,7 +70,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $worker->registerWorkflow('prepared', static function (WorkflowContext $context) use (&$prefixCalls): int {
             $prefix = $context->sideEffect(static function () use (&$prefixCalls): int { ++$prefixCalls; return 10; });
             $result = 0;
-            for ($i = 0; $i < 5; ++$i) { $result += $context->localActivity('effect', [$prefix + $i]); }
+            for ($i = 0; $i < 5; ++$i) { $result += $context->localActivity('effect', [$prefix + $i], ['cancellation_policy' => 'try_cancel']); }
             return $result;
         });
         $worker->registerActivity('effect', static function (ActivityContext $context, int $value) use ($calls): int {
@@ -107,7 +107,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $transport = new PreparedWorkerTransport();
         $worker = $this->worker($transport);
         $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) =>
-            $context->localActivity('effect', [], ['heartbeat_timeout' => 8]));
+            $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel', 'heartbeat_timeout' => 8]));
         $worker->registerActivity('effect', static function (ActivityContext $context): string {
             $context->heartbeat(['phase' => 'real application progress']);
             return 'done';
@@ -140,7 +140,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame(['complete_workflow'], array_column($transport->completions[0]['commands'], 'type'));
     }
 
-    public function test_managed_group_prepares_every_member_then_runs_callbacks_concurrently(): void
+    public function test_a_group_is_recorded_before_its_local_activities_run_one_after_the_other(): void
     {
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
@@ -156,12 +156,9 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         });
         $directory = $this->directory;
         $worker->registerActivity('effect', static function (ActivityContext $context, int $index) use ($directory, $transport): string {
-            if (count($transport->operations('prepare')) !== 2) { throw new \RuntimeException('A sibling was not admitted before callback start.'); }
+            $done = [count($transport->operations('checkpoint-group')), count($transport->operations('prepare')), is_file($transport->outcomeFile)];
+            if ($done !== [1, $index + 1, $index === 1]) { throw new \RuntimeException('Started too early: '.json_encode($done)); }
             file_put_contents($directory.'/entered-'.$index, (string) getmypid());
-            $deadline = microtime(true) + 2;
-            $waitFor = $index === 0 ? $directory.'/entered-1' : $transport->outcomeFile;
-            while (!is_file($waitFor) && microtime(true) < $deadline) { usleep(10_000); }
-            if (!is_file($waitFor)) { throw new \RuntimeException('Callbacks did not overlap or first settlement waited for all callbacks.'); }
             return 'result-'.$index;
         });
         $worker->run(0);
@@ -184,11 +181,11 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         foreach ([0, 1] as $index) { self::assertFalse(posix_kill((int) file_get_contents($directory.'/entered-'.$index), 0)); }
     }
 
-    public function test_group_cancellation_joins_both_callbacks_then_runs_one_shielded_cleanup_group(): void
+    public function test_a_cancelled_group_stops_the_running_member_starts_no_other_and_runs_a_cleanup_group(): void
     {
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
-        $transport->cancelAfterFiles = [$this->directory.'/entered-0', $this->directory.'/entered-1'];
+        $transport->cancelAfterFiles = [$this->directory.'/entered-0'];
         $worker = $this->worker($transport);
         $worker->registerWorkflow('prepared', static function (WorkflowContext $context): void {
             try { $context->all([
@@ -218,20 +215,21 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertLessThan(3, hrtime(true) / 1e9 - $started);
         self::assertSame([], $transport->failures);
         self::assertCount(2, $transport->operations('checkpoint-group'));
-        self::assertCount(4, $transport->operations('prepare'));
-        self::assertCount(2, $transport->operations('acknowledge-cancellation'));
+        self::assertCount(3, $transport->operations('prepare'));
+        self::assertCount(1, $transport->operations('acknowledge-cancellation'));
+        self::assertFileDoesNotExist($directory.'/entered-1');
         self::assertCount(0, $transport->operations('heartbeat'));
         self::assertCount(2, $transport->operations('outcome'));
-        self::assertSame([false, false], $transport->callbacksAliveAtStopAcknowledgment);
+        self::assertSame([false], $transport->callbacksAliveAtStopAcknowledgment);
         self::assertCount(1, array_filter($transport->history, static fn (array $event): bool => $event['event_type'] === 'CooperativeCancellationDelivered'));
         foreach ([0, 1] as $index) {
             self::assertFileDoesNotExist($directory.'/late-'.$index);
             self::assertFileExists($directory.'/cleaned-'.$index);
         }
-        foreach (array_slice($transport->operations('prepare'), 2) as $request) {
+        foreach (array_slice($transport->operations('prepare'), 1) as $request) {
             self::assertSame(['request_id' => 'root-request', 'delivery_history_event_id' => 'delivery'], $request['body']['descriptor']['cancellation_cleanup']);
         }
-        foreach (array_slice($transport->attempts, 2) as $attempt) {
+        foreach (array_slice($transport->attempts, 1) as $attempt) {
             self::assertSame('2026-10-02T00:00:30.000000Z', $attempt['cancellation_cleanup']['cleanup_deadline_at']);
         }
         self::assertSame(WorkflowCancelled::class, $transport->completions[0]['commands'][0]['exception_type']);
@@ -245,8 +243,8 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $worker = $this->worker($transport);
         $entered = $this->directory.'/unsafe';
         $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->all([
-            static fn () => $context->localActivity('effect'),
-            static fn () => $context->localActivity('effect'),
+            static fn () => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']),
+            static fn () => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']),
         ]));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
         $worker->run(0);
@@ -257,7 +255,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertContains('prepared_local_activity_groups', $transport->registration['capabilities']);
     }
 
-    public function test_cancellation_during_group_preparation_acknowledges_unstarted_attempt_before_cleanup(): void
+    public function test_a_cancellation_between_two_members_starts_no_other(): void
     {
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
@@ -265,26 +263,25 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $worker = $this->worker($transport);
         $worker->registerWorkflow('prepared', static function (WorkflowContext $context): void {
             try { $context->all([
-                static fn () => $context->localActivity('effect'),
-                static fn () => $context->localActivity('effect'),
+                static fn () => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']),
+                static fn () => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']),
             ]); } catch (WorkflowCancelled $cancelled) {
-                $context->cancellationShield(static fn () => $context->localActivity('cleanup'));
+                $context->cancellationShield(static fn () => $context->localActivity('cleanup', options: ['cancellation_policy' => 'try_cancel']));
                 throw $cancelled;
             }
         });
         $directory = $this->directory;
-        $worker->registerActivity('effect', static function (ActivityContext $context) use ($directory): void { file_put_contents($directory.'/unsafe', 'unadmitted group'); });
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($directory): void { file_put_contents($directory.'/effect', '.', FILE_APPEND); });
         $worker->registerActivity('cleanup', static function (ActivityContext $context) use ($directory): string {
             file_put_contents($directory.'/cleaned', 'done');
             return 'cleaned';
         });
         $worker->run(0);
         self::assertSame([], $transport->failures);
-        self::assertFileDoesNotExist($directory.'/unsafe');
+        self::assertSame('.', file_get_contents($directory.'/effect'));
         self::assertFileExists($directory.'/cleaned');
-        self::assertCount(1, $transport->operations('acknowledge-cancellation'));
-        self::assertCount(1, $transport->operations('outcome'));
-        self::assertSame([false], $transport->callbacksAliveAtStopAcknowledgment);
+        self::assertCount(0, $transport->operations('acknowledge-cancellation'));
+        self::assertCount(2, $transport->operations('outcome'));
         self::assertSame(WorkflowCancelled::class, $transport->completions[0]['commands'][0]['exception_type']);
     }
 
@@ -307,14 +304,13 @@ final class PreparedLocalActivityWorkerTest extends TestCase
                 static fn () => $context->localActivity($type), static fn () => $context->localActivity($type),
             ]);
             try { $two('effect'); } catch (WorkflowCancelled $cancelled) {
-                $context->cancellationShield(static fn () => $group ? $two('cleanup') : $context->localActivity('cleanup'));
+                $context->cancellationShield(static fn () => $group ? $two('cleanup') : $context->localActivity('cleanup', options: ['cancellation_policy' => 'try_cancel']));
                 throw $cancelled;
             }
         });
         $entered = $this->directory.'/unsafe';
-        foreach (['effect', 'cleanup'] as $type) {
-            $worker->registerActivity($type, static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
-        }
+        $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
+        $worker->registerActivity('cleanup', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
         $worker->run(0);
 
         self::assertCount(2, array_filter($transport->operations('prepare'), static fn (array $request): bool => isset($request['body']['descriptor']['cancellation_cleanup'])));
@@ -340,8 +336,8 @@ final class PreparedLocalActivityWorkerTest extends TestCase
             ...$path[0], 'parallel_group_path' => $path]);
         $worker = $this->worker($transport);
         $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->all([
-            static fn () => $context->localActivity('effect'),
-            static fn () => $context->localActivity('effect'),
+            static fn () => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']),
+            static fn () => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']),
         ]));
         $entered = $this->directory.'/unsafe';
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
@@ -355,11 +351,11 @@ final class PreparedLocalActivityWorkerTest extends TestCase
 
     public static function cancellationPolicies(): array
     {
-        return [[null], [CancellationPolicy::TryCancel], [CancellationPolicy::WaitCancellationCompleted]];
+        return [[CancellationPolicy::TryCancel], [CancellationPolicy::WaitCancellationCompleted]];
     }
 
     #[DataProvider('cancellationPolicies')]
-    public function test_blocked_callback_stops_without_heartbeats_then_shielded_cleanup_keeps_root_budget(?CancellationPolicy $policy): void
+    public function test_blocked_callback_stops_without_heartbeats_then_shielded_cleanup_keeps_root_budget(CancellationPolicy $policy): void
     {
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
@@ -368,9 +364,9 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $late = $this->directory.'/late';
         $cleaned = $this->directory.'/cleaned';
         $worker->registerWorkflow('prepared', static function (WorkflowContext $context) use ($policy): void {
-            try { $context->localActivity('effect', [], $policy === null ? [] : ['cancellation_policy' => $policy]); }
+            try { $context->localActivity('effect', [], ['cancellation_policy' => $policy]); }
             catch (WorkflowCancelled $cancelled) {
-                $context->cancellationShield(static fn () => $context->localActivity('cleanup'));
+                $context->cancellationShield(static fn () => $context->localActivity('cleanup', options: ['cancellation_policy' => 'try_cancel']));
                 throw $cancelled;
             }
         });
@@ -407,7 +403,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $transport->malformedAdmission = true;
         $worker = $this->worker($transport);
         $entered = $this->directory.'/entered';
-        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect'));
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
         $worker->tick(0);
         self::assertFileDoesNotExist($entered);
@@ -421,7 +417,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $transport->retryOutcome = true;
         $worker = $this->worker($transport);
         $calls = $this->directory.'/calls';
-        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect', [], [
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel', 
             'retry_policy' => ['max_attempts' => 3, 'backoff_seconds' => [60]],
         ]));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($calls): never {
@@ -444,7 +440,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $transport->loseOutcomeAck = true;
         $worker = $this->worker($transport);
         $calls = $this->directory.'/calls';
-        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect'));
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($calls): string {
             file_put_contents($calls, 'once', FILE_APPEND);
             return 'durable';
@@ -466,7 +462,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $transport->event('ActivityStarted', ['sequence' => 1, 'activity_execution_id' => 'old-execution', 'activity_attempt_id' => 'old-attempt']);
         $worker = $this->worker($transport);
         $entered = $this->directory.'/entered';
-        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect'));
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'unsafe'); });
         $worker->tick(0);
         self::assertFileDoesNotExist($entered);
@@ -491,27 +487,13 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         }
     }
 
-    public function test_prepared_mode_requires_activity_processes(): void
-    {
-        $transport = new PreparedWorkerTransport();
-        $client = new Client('https://server.example', transport: $transport);
-        try {
-            new Worker($client, 'queue', enablePreparedLocalActivities: true);
-            self::fail('Prepared execution cannot bypass cooperative ownership.');
-        } catch (\InvalidArgumentException $error) {
-            self::assertStringContainsString('activityProcesses', $error->getMessage());
-        }
-        self::assertSame([], $transport->registration);
-        self::assertSame([], $transport->localRequests);
-    }
-
     public function test_fixed_server_deadline_stops_a_blocked_callback_despite_repeated_live_controls(): void
     {
         $transport = new PreparedWorkerTransport();
         $worker = $this->worker($transport);
         $entered = $this->directory.'/entered';
         $late = $this->directory.'/late';
-        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect', [], ['start_to_close_timeout' => 2]));
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context) => $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel', 'start_to_close_timeout' => 2]));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered, $late): string {
             file_put_contents($entered, (string) getmypid());
             sleep(60);
@@ -533,7 +515,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     {
         return new Worker(new Client('https://server.example', transport: $transport),
             'queue', workerId: 'original', clock: static fn (): float => 0,
-            diagnosticListener: $listener, activityProcesses: true, enablePreparedLocalActivities: true);
+            diagnosticListener: $listener, activityProcesses: true);
     }
 }
 
@@ -617,7 +599,7 @@ final class PreparedWorkerTransport implements BoundedTransport
                 'call_kind' => $body['call_kind'], 'sequence_span' => $body['sequence_span'],
                 'operation_sequence' => null, 'operation_sequence_span' => 1];
         }
-        if (str_contains($uri, '/local-activities/')) {
+        if (str_contains($uri, '/local-activities/') || str_ends_with($uri, '/checkpoint')) {
             $this->localRequests[] = compact('uri', 'body');
             $cursor = ['history_refresh_page_token' => 'opaque-origin'];
             if (str_ends_with($uri, '/checkpoint-group')) {

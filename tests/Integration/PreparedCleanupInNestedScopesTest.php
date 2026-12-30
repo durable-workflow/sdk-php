@@ -222,7 +222,7 @@ final class PreparedCleanupInNestedScopesTest extends TestCase
         };
         try {
             $worker = new Worker(new Client((string) getenv('DURABLE_WORKFLOW_RUNTIME_URL'), workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'),
-                $this->id, logger: $logger, stickyCacheCapacity: $cached, activityProcesses: true, enablePreparedLocalActivities: true);
+                $this->id, logger: $logger, stickyCacheCapacity: $cached, activityProcesses: true);
             $worker->registerWorkflow('nested', self::workflow(...));
             $worker->registerWorkflow('shield', self::shield(...));
             $worker->registerWorkflow('kid', static fn (WorkflowContext $context, string $what): mixed => $context->activity('mark', [$what]));

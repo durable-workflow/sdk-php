@@ -19,25 +19,23 @@ use PHPUnit\Framework\TestCase;
 
 final class PreparedLocalActivityReplayTest extends TestCase
 {
-    public function test_parallel_local_calls_refuse_before_application_code_until_atomic_admission_exists(): void
+    /** Only a local activity in a group, in a scope or with a cancellation policy is recorded before it starts (sdk-php#951). */
+    public function test_a_local_activity_outside_a_scope_runs_at_once(): void
     {
-        $this->expectException(\DurableWorkflow\Worker\WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('prepared_local_parallel_admission_unavailable');
-        (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context) => $context->parallel([
-            static fn () => $context->childWorkflow('python.child'),
-            static fn () => $context->localActivity('php.local'),
-        ]), [], [], 'prepared', localActivityExecutor: static function (): never {
-            self::fail('Parallel callbacks must not fall through to legacy inline execution.');
-        }, prepareLocalActivities: true);
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): mixed {
+            $context->localActivity('first');
+
+            return $context->cancellationShield(static fn (): mixed => $context->localActivity('second'));
+        }, [], [], 'prepared', self::task(), static fn (string $type): array => ['outcome' => 'completed', 'result' => $type, 'attempts' => []]);
+        self::assertSame(['record_local_activity', 'record_local_activity', 'complete_workflow'], array_column($result->commands, 'type'));
     }
 
-    public function test_a_group_with_a_local_activity_and_a_condition_is_refused_with_a_way_out(): void
+    public function test_a_group_takes_a_condition_beside_a_local_activity(): void
     {
-        $this->expectException(\DurableWorkflow\Worker\WorkflowClaimAborted::class);
-        $this->expectExceptionMessage('Wait for the condition by itself, then start the group.');
-        (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context) => $context->all([
+        $result = (new Replayer(new AvroPayloadCodec()))->replay(static fn (WorkflowContext $context) => $context->all([
             static fn () => $context->localActivity('php.local'), $context->deferCondition(static fn (): bool => true),
-        ]), [], [], 'prepared', self::task(), static function (): never { self::fail('It ran.'); }, true, true);
+        ]), [], [], 'prepared', self::task(), static function (): never { self::fail('It ran.'); });
+        self::assertSame(['prepare_local_activity', 'open_condition_wait'], array_column($result->preparedLocalActivityGroup->commands ?? [], 'type'));
     }
 
     public function test_admission_preserves_prefix_without_starting_application_code(): void
@@ -50,14 +48,14 @@ final class PreparedLocalActivityReplayTest extends TestCase
                 ++$sideEffects;
                 return 'prefix';
             });
-            return $context->localActivity('local-write', [$value], ['retry_policy' => ['max_attempts' => 2]]);
+            return $context->localActivity('local-write', [$value], ['retry_policy' => ['max_attempts' => 2], 'cancellation_policy' => 'try_cancel']);
         };
         $local = static function () use (&$localCalls): array {
             ++$localCalls;
             return ['outcome' => 'completed', 'result' => 'unsafe'];
         };
         $replayer = new Replayer($codec);
-        $fresh = $replayer->replay($handler, [], [], 'prepared', localActivityExecutor: $local, prepareLocalActivities: true);
+        $fresh = $replayer->replay($handler, [], [], 'prepared', localActivityExecutor: $local);
         self::assertSame(['record_side_effect'], array_column($fresh->commands, 'type'));
         self::assertSame(2, $fresh->preparedLocalActivity->sequence);
         self::assertFalse($fresh->preparedLocalActivity->recover);
@@ -73,7 +71,7 @@ final class PreparedLocalActivityReplayTest extends TestCase
         $history = [['event_type' => 'SideEffectRecorded', 'payload' => [
             'sequence' => 1, 'result' => $codec->envelope('prefix'),
         ]]];
-        $checkpointed = $replayer->replay($handler, $history, [], 'prepared', localActivityExecutor: $local, prepareLocalActivities: true);
+        $checkpointed = $replayer->replay($handler, $history, [], 'prepared', localActivityExecutor: $local);
         self::assertSame([], $checkpointed->commands);
         self::assertSame($descriptor, $checkpointed->preparedLocalActivity->descriptor($codec));
         self::assertSame(1, $sideEffects, 'Refreshing committed history repeated the prefix side effect.');
@@ -82,7 +80,7 @@ final class PreparedLocalActivityReplayTest extends TestCase
             'sequence' => 2, 'activity_type' => 'local-write', 'execution_mode' => 'local',
         ]];
         $history[] = ['event_type' => 'ActivityStarted', 'payload' => ['sequence' => 2]];
-        $pending = $replayer->replay($handler, $history, [], 'prepared', localActivityExecutor: $local, prepareLocalActivities: true);
+        $pending = $replayer->replay($handler, $history, [], 'prepared', localActivityExecutor: $local);
         self::assertSame([], $pending->commands);
         self::assertTrue($pending->preparedLocalActivity->recover);
         self::assertSame(2, $pending->preparedLocalActivity->sequence);
@@ -91,7 +89,7 @@ final class PreparedLocalActivityReplayTest extends TestCase
         $history[] = ['event_type' => 'ActivityCompleted', 'payload' => [
             'sequence' => 2, 'result' => $codec->envelope('durable-result'),
         ]];
-        $finished = $replayer->replay($handler, $history, [], 'prepared', localActivityExecutor: $local, prepareLocalActivities: true);
+        $finished = $replayer->replay($handler, $history, [], 'prepared', localActivityExecutor: $local);
         self::assertNull($finished->preparedLocalActivity);
         self::assertSame(['complete_workflow'], array_column($finished->commands, 'type'));
         self::assertSame('durable-result', $codec->decodeEnvelope($finished->commands[0]['result']));
@@ -108,10 +106,10 @@ final class PreparedLocalActivityReplayTest extends TestCase
             ['event_type' => 'ActivityRetryScheduled', 'payload' => ['sequence' => 1]],
         ];
         $result = (new Replayer($codec))->replay(
-            static fn (WorkflowContext $context): mixed => $context->localActivity('local'),
+            static fn (WorkflowContext $context): mixed => $context->localActivity('local', options: ['cancellation_policy' => 'try_cancel']),
             $history, [], 'prepared', localActivityExecutor: static function (): never {
                 self::fail('Replay cannot run an unadmitted retry.');
-            }, prepareLocalActivities: true,
+            },
         );
         self::assertSame([], $result->commands);
         self::assertFalse($result->preparedLocalActivity->recover);
@@ -125,8 +123,8 @@ final class PreparedLocalActivityReplayTest extends TestCase
         $calls = 0;
         $replayer = new Replayer($codec);
         $local = static function () use (&$calls): array { ++$calls; return ['outcome' => 'completed', 'result' => 'unsafe']; };
-        $cold = $replayer->replay(self::cleanupWorkflow(), $history, [], 'prepared', self::task(), $local, true);
-        $fresh = $replayer->replay(self::cleanupWorkflow(), array_slice($history, 0, 2), [], 'prepared', self::task(), $local, true);
+        $cold = $replayer->replay(self::cleanupWorkflow(), $history, [], 'prepared', self::task(), $local);
+        $fresh = $replayer->replay(self::cleanupWorkflow(), array_slice($history, 0, 2), [], 'prepared', self::task(), $local);
         self::assertSame(0, $calls);
         self::assertTrue($cold->preparedLocalActivity->recover);
         self::assertFalse($fresh->preparedLocalActivity->recover);
@@ -159,25 +157,25 @@ final class PreparedLocalActivityReplayTest extends TestCase
             } catch (WorkflowCancelled $cancelled) {
                 $context->cancellationShield(static function () use ($context, &$prefixCalls): void {
                     $context->sideEffect(static function () use (&$prefixCalls): string { ++$prefixCalls; return 'once'; });
-                    $context->localActivity('golden.cleanup');
+                    $context->localActivity('golden.cleanup', options: ['cancellation_policy' => 'try_cancel']);
                 });
                 throw $cancelled;
             }
         };
         $replayer = new Replayer($codec);
         $local = static function (): never { self::fail('Application code ran without prepared admission.'); };
-        $first = $replayer->replay($workflow, $history, [], 'prepared', self::task(), $local, true);
+        $first = $replayer->replay($workflow, $history, [], 'prepared', self::task(), $local);
         self::assertSame(3, $first->preparedLocalActivity->sequence);
         self::assertSame(['record_side_effect'], array_column($first->commands, 'type'));
         $history[] = ['event_type' => 'SideEffectRecorded', 'payload' => ['sequence' => 2, 'result' => $codec->envelope('once')]];
-        $next = $replayer->replay($workflow, $history, [], 'prepared', self::task(), $local, true);
+        $next = $replayer->replay($workflow, $history, [], 'prepared', self::task(), $local);
         self::assertSame([], $next->commands);
         self::assertSame($first->preparedLocalActivity->cleanupSnapshot(), $next->preparedLocalActivity->cleanupSnapshot());
         self::assertSame(1, $prefixCalls);
         $history[] = ['event_type' => 'ActivityCompleted', 'payload' => ['sequence' => 3,
             'activity_type' => 'golden.cleanup', 'execution_mode' => 'local', 'result' => $codec->envelope('cleaned')]];
         try {
-            $replayer->replay($workflow, $history, [], 'prepared', self::task(), $local, true);
+            $replayer->replay($workflow, $history, [], 'prepared', self::task(), $local);
             self::fail('Cleanup completion lost the original cancellation outcome.');
         } catch (WorkflowCancelled $cancelled) {
             self::assertSame('child-request', $cancelled->requestId);
@@ -191,10 +189,10 @@ final class PreparedLocalActivityReplayTest extends TestCase
     {
         $steps = static fn (WorkflowContext $context): mixed => $group
             ? $context->all([static fn (): mixed => $context->localActivity('golden.cleanup'), static fn (): mixed => $context->localActivity('golden.cleanup')])
-            : $context->localActivity('golden.cleanup');
+            : $context->localActivity('golden.cleanup', options: ['cancellation_policy' => 'try_cancel']);
         $replay = static fn (array $history): ReplayResult => (new Replayer(new AvroPayloadCodec()))->replay(
             static fn (WorkflowContext $context): mixed => $context->cancellationShield(static fn (): mixed => $steps($context)),
-            $history, [], 'prepared', self::task(), static fn () => [], true, true);
+            $history, [], 'prepared', self::task(), static fn () => []);
         $event = ['namespace' => 'default', 'timestamp' => '2026-12-30T00:00:00.000000Z'];
         $history = $cancelled ? [['id' => 'requested', 'sequence' => 1] + $event + self::cleanupHistory()[0]] : [];
         $opening = $replay($history)->cancellationScopeOpening;
@@ -220,8 +218,8 @@ final class PreparedLocalActivityReplayTest extends TestCase
     public function test_a_local_activity_after_the_delivery_needs_no_shield(): void
     {
         $result = (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): void {
-            try { $context->sleep(10); } catch (WorkflowCancelled) { $context->localActivity('golden.cleanup'); }
-        }, self::cleanupHistory(), [], 'prepared', self::task(), static fn () => [], true);
+            try { $context->sleep(10); } catch (WorkflowCancelled) { $context->localActivity('golden.cleanup', options: ['cancellation_policy' => 'try_cancel']); }
+        }, self::cleanupHistory(), [], 'prepared', self::task(), static fn () => []);
 
         self::assertSame('golden.cleanup', $result->preparedLocalActivity?->command->attributes['activity_type']);
     }
@@ -265,7 +263,7 @@ final class PreparedLocalActivityReplayTest extends TestCase
                 $context->all([$context->deferActivity('a', ['all10-0']), static fn (): mixed => $context->localActivity('a', ['all10-1'])]);
             }));
         }, $history, [], 'prepared', ['run_id' => $start['workflow_run_id'], 'workflow_id' => $start['workflow_instance_id']],
-            static function (): never { self::fail('The cancellation comes before the group.'); }, prepareLocalActivities: true, prepareLocalActivityGroups: true);
+            static function (): never { self::fail('The cancellation comes before the group.'); });
 
         self::assertSame([], $result->commands);
         self::assertSame(['parallel', 4, 2], [$result->cancellationScopeDelivery?->boundary->callKind,
@@ -277,7 +275,7 @@ final class PreparedLocalActivityReplayTest extends TestCase
         $history = self::cleanupHistory();
         unset($history[1]['id']);
         $this->expectException(NonDeterministicWorkflow::class);
-        (new Replayer(new AvroPayloadCodec()))->replay(self::cleanupWorkflow(), $history, [], 'prepared', self::task(), static fn () => [], true);
+        (new Replayer(new AvroPayloadCodec()))->replay(self::cleanupWorkflow(), $history, [], 'prepared', self::task(), static fn () => []);
     }
 
     public function test_legacy_delivery_without_rich_context_cannot_invent_prepared_cleanup_authority(): void
@@ -285,7 +283,7 @@ final class PreparedLocalActivityReplayTest extends TestCase
         $history = self::cleanupHistory();
         unset($history[0]['payload']['cancellation'], $history[1]['payload']['cancellation']);
         $this->expectException(NonDeterministicWorkflow::class);
-        (new Replayer(new AvroPayloadCodec()))->replay(self::cleanupWorkflow(), $history, [], 'prepared', self::task(), static fn () => [], true);
+        (new Replayer(new AvroPayloadCodec()))->replay(self::cleanupWorkflow(), $history, [], 'prepared', self::task(), static fn () => []);
     }
 
     private static function cleanupHistory(): array
@@ -303,7 +301,7 @@ final class PreparedLocalActivityReplayTest extends TestCase
     {
         return static function (WorkflowContext $context): void {
             try { $context->sleep(10); } catch (WorkflowCancelled $cancelled) {
-                $context->cancellationShield(static fn () => $context->localActivity('golden.cleanup'));
+                $context->cancellationShield(static fn () => $context->localActivity('golden.cleanup', options: ['cancellation_policy' => 'try_cancel']));
                 throw $cancelled;
             }
         };

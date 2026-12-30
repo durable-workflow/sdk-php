@@ -103,12 +103,11 @@ name.
 
 Remote activities can attach any optional Avro Value as details. The worker omits details
 if they cannot be encoded or the namespace requires payload protection.
-Volatile local activities can also attach details. The worker selects one inline Avro envelope before workflow code catches
+Local activities can also attach details, except in a group, in a scope or with a `cancellation_policy`. The worker selects one inline Avro envelope before workflow code catches
 the failure and keeps it unchanged on replay. Inspect it through
 `$failure->failure['exception']['details']`, as for remote failures. An
 unencodable value or an envelope above 64 KiB is omitted. Version 1 also bounds the Avro structure at 16,384 Values
-and nesting depth 64, with the root at depth zero. Prepared local activities
-keep their existing report format.
+and nesting depth 64, with the root at depth zero.
 
 ### Say why an activity failed
 

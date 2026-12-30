@@ -1412,7 +1412,7 @@ final class CooperativeCancellationTest extends TestCase
                             : ($scopes ? new ScopeDeliveryObservationTransport($this->directory) : null))));
                 $failureReported = false;
                 $worker = new Worker($this->client($transport, $namespace), $queue,
-                    workerId: $queue.'-'.getmypid(), activityProcesses: true, enablePreparedLocalActivities: $preparedLocal,
+                    workerId: $queue.'-'.getmypid(), activityProcesses: true,
                     shutdownTimeoutSeconds: $shutdownTimeoutSeconds,
                     diagnosticListener: function (string $event, array $context) use ($notify, &$failureReported, $blockCleanup): void {
                         if (in_array($event, ['worker.claim_aborted', 'worker.claim_deferred',
@@ -1526,7 +1526,7 @@ final class CooperativeCancellationTest extends TestCase
                                     'parent_close_policy' => ParentClosePolicy::RequestCancellation,
                                 ]);
                             } elseif ($kind === 'local') {
-                                $context->localActivity('tests.php-cooperative-work', [], $localPolicy === null ? [] : ['cancellation_policy' => $localPolicy]);
+                                $context->localActivity('tests.php-cooperative-work', [], $localPolicy !== null || $preparedLocal ? ['cancellation_policy' => $localPolicy ?? CancellationPolicy::TryCancel] : []);
                             } elseif ($kind === 'local-group') {
                                 $context->all([
                                     static fn () => $context->localActivity('tests.php-cooperative-group-work-0'),
@@ -1557,7 +1557,7 @@ final class CooperativeCancellationTest extends TestCase
                             $context->cancellationShield(static fn () => $context->localActivity(
                                 in_array($kind, ['scoped-root', 'scoped-local-root', 'scoped-timer-root', 'scoped-group-root'], true) ? 'tests.php-scope-cleanup' : 'tests.php-cooperative-cleanup',
                                 [$error->requestId, $context->cancellationContext()?->toArray()],
-                                $preparedLocal ? ['retry_policy' => ['max_attempts' => 3]] : []));
+                                $preparedLocal ? ['retry_policy' => ['max_attempts' => 3], 'cancellation_policy' => CancellationPolicy::TryCancel] : []));
                             return (string) $error->requestId;
                         }
                         return 'not-cancelled';

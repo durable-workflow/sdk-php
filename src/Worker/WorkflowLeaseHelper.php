@@ -38,15 +38,18 @@ final class WorkflowLeaseHelper
         $this->parent = (int) getmypid();
     }
 
-    /** @throws WorkflowClaimAborted before the activity starts, if nothing could renew the lease */
-    public function hold(string $taskId, string $owner, int $attempt): void
+    /**
+     * @param ?string $preparedAttempt a local activity that the Server recorded before it started, which has a lease of its own
+     * @throws WorkflowClaimAborted before the activity starts, if nothing could renew the lease
+     */
+    public function hold(string $taskId, string $owner, int $attempt, ?string $preparedAttempt = null): void
     {
         $configuration = json_encode($this->client->activityLeaseProcessConfiguration(), JSON_THROW_ON_ERROR);
         if (!is_resource($this->process) || !proc_get_status($this->process)['running'] || $configuration !== $this->configuration) {
             $this->stop();
             $this->start($configuration);
         }
-        $this->send(['task_id' => $taskId, 'owner' => $owner, 'attempt' => $attempt]);
+        $this->send(['task_id' => $taskId, 'owner' => $owner, 'attempt' => $attempt, 'prepared' => $preparedAttempt]);
     }
 
     public function release(): void
@@ -134,6 +137,10 @@ final class WorkflowLeaseHelper
                 continue;
             }
             try {
+                if ($task['prepared'] !== null) {
+                    $client->preparedLocalActivityOperation($task['task_id'], $task['owner'], $task['attempt'], 'control',
+                        ['renew_lease' => true], $task['prepared'], new RequestBudget(5));
+                }
                 $client->heartbeatWorkflowTask($task['task_id'], $task['owner'], $task['attempt'], new RequestBudget(5));
                 if (microtime(true) >= $presence) {
                     $client->heartbeatWorker($task['owner'], ['workflow_available' => 0, 'activity_available' => 0,
