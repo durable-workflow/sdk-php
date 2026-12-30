@@ -1882,96 +1882,113 @@ final class Worker
      * @param \Closure(string, int): array<string, mixed> $poll
      * @return array<string, mixed>|null
      */
-    private function pollWithRetry(string $taskKind, \Closure $poll, int $requestedTimeoutSeconds, ?CarriedPoll $carried = null, int $previousAttempts = 0): ?array
+    private function pollWithRetry(string $taskKind, \Closure $poll, int $requestedTimeoutSeconds, ?CarriedPoll $carried = null): ?array
     {
-        $attempt = $previousAttempts;
-        $requestId = $carried === null ? 'php-'.$taskKind.'-poll-'.bin2hex(random_bytes(16))
-            : $carried->request['poll_request_id'];
+        $requestId = $carried === null ? self::newPollRequestId($taskKind) : $carried->request['poll_request_id'];
         $answer = $carried?->takeAnswer();
         if ($taskKind === 'activity') {
             $this->claimingActivityTask = null;
         }
-        while (!$this->shutdownRequested) {
+        for ($attempt = 1; !$this->shutdownRequested; ++$attempt) {
             try {
                 $this->claimBeingRead = null;
                 $timeoutSeconds = $this->preparePoll($requestedTimeoutSeconds);
                 if ($this->shutdownRequested) {
-                    return null;
+                    break;
                 }
-
                 if ($carried !== null && $answer !== null) {
-                    $currentAnswer = $answer;
-                    $answer = null;
-                    if ($taskKind === 'workflow') {
-                        $this->workflowPollGrant = null;
-                        $this->workflowPollStartedAt = $carried->startedAt;
+                    [$taken, $answer] = [$answer, null];
 
-                        return $this->client->carriedWorkflowPollResponse($currentAnswer, $carried->request);
-                    }
-                    $this->activityPollStartedAt = $carried->startedAt;
-
-                    return $this->client->carriedActivityPollResponse($currentAnswer, $carried->request);
+                    return $this->takeCarriedAnswer($taskKind, $carried, $taken);
                 }
 
                 return $this->observePoll($taskKind, fn (): array => $poll($requestId, $timeoutSeconds), $carried?->startedAt);
-            } catch (WorkflowClaimRevoked $exception) {
-                $claim = null;
-                if ($taskKind === 'activity') {
-                    $this->stopActivityLease();
-                    $claim = $this->claimingActivityTask;
-                    $this->claimingActivityTask = null;
-                }
-                if ($taskKind === 'query') {
-                    $this->queryTaskAuthority = null;
-                }
-                $cause = $exception->getPrevious();
-                $this->diagnostic('worker.claim_aborted', ['task_kind' => $taskKind, 'task_id' => $exception->taskId,
-                    'workflow_task_attempt' => $exception->taskAttempt, 'reason' => $exception->reason,
-                    'cause_reason' => $cause instanceof ServerException ? $cause->reason : null,
-                    'cause_type' => $cause === null ? null : $cause::class,
-                    'message' => $exception->getMessage()], 'warning');
-                if ($claim !== null) {
-                    // Its callback never started, so it is stopped. The Server
-                    // still holds the claim; never let its lease run out silently.
-                    $this->releaseAbandonedActivityClaim($claim, $exception->reason, $this->claimingActivityDeadline);
-                }
-
-                return ['task' => null, 'poll_status' => 'empty'];
-            } catch (ServerException $exception) {
-                if ($taskKind === 'activity') {
-                    $this->stopActivityLease();
-                }
-                if ($exception->status === 409 && $exception->reason === 'poll_cached_task_expired') {
-                    // This worker stood still for so long that the task of its lost answer has gone to another one.
-                    return ['task' => null, 'poll_status' => 'empty'];
-                }
-                $policy = $this->pollFailurePolicy($taskKind, $requestId, $exception);
-                if (!$policy['retry']) {
-                    if ($this->failUnreadableClaim($taskKind, $exception)) {
-                        return ['task' => null, 'poll_status' => 'empty'];
-                    }
-                    throw $exception;
-                }
-                if ($carried === null && !$policy['retain']) {
-                    $requestId = 'php-'.$taskKind.'-poll-'.bin2hex(random_bytes(16));
-                }
-
-                ++$attempt;
-                $this->waitForPollRetry($taskKind, $attempt, $exception);
-                if ($this->isPollCapacityRefusal($exception)) {
-                    // This explicit empty-task refusal acquired no lease. Give
-                    // other task kinds a turn instead of retrying only this one.
-                    return $this->shutdownRequested ? null : $exception->details;
-                }
             } catch (Throwable $exception) {
-                if ($taskKind === 'activity') {
-                    $this->stopActivityLease();
+                $response = $this->pollFailed($taskKind, $requestId, $attempt, $exception, $carried !== null);
+                if ($response !== null) {
+                    return $response;
                 }
-                throw $exception;
             }
         }
 
         return null;
+    }
+
+    private static function newPollRequestId(string $taskKind): string
+    {
+        return 'php-'.$taskKind.'-poll-'.bin2hex(random_bytes(16));
+    }
+
+    /**
+     * @param array<string, mixed> $answer
+     * @return array<string, mixed>
+     */
+    private function takeCarriedAnswer(string $taskKind, CarriedPoll $carried, array $answer): array
+    {
+        if ($taskKind === 'workflow') {
+            $this->workflowPollGrant = null;
+            $this->workflowPollStartedAt = $carried->startedAt;
+
+            return $this->client->carriedWorkflowPollResponse($answer, $carried->request);
+        }
+        $this->activityPollStartedAt = $carried->startedAt;
+
+        return $this->client->carriedActivityPollResponse($answer, $carried->request);
+    }
+
+    /**
+     * Wait for the next try of a poll that failed, or throw the error if another try can't help.
+     *
+     * @param string $requestId the next try gets a new one unless the Server may still hold a task for this one
+     * @return array<string, mixed>|null what the poll gives back instead, or null to try again
+     */
+    private function pollFailed(string $taskKind, string &$requestId, int $attempt, Throwable $exception, bool $carried): ?array
+    {
+        if ($taskKind === 'activity') {
+            $this->stopActivityLease();
+        }
+        if ($exception instanceof WorkflowClaimRevoked) {
+            $this->claimRevokedDuringPoll($taskKind, $exception);
+        } elseif (!$exception instanceof ServerException) {
+            throw $exception;
+        } elseif ($exception->status !== 409 || $exception->reason !== 'poll_cached_task_expired') {
+            $policy = $this->pollFailurePolicy($taskKind, $requestId, $exception);
+            if ($policy['retry']) {
+                $requestId = $carried || $policy['retain'] ? $requestId : self::newPollRequestId($taskKind);
+                $this->waitForPollRetry($taskKind, $attempt, $exception);
+
+                // This explicit empty-task refusal acquired no lease. Give other task kinds a turn instead of retrying only this one.
+                return $this->isPollCapacityRefusal($exception) && !$this->shutdownRequested ? $exception->details : null;
+            }
+            if (!$this->failUnreadableClaim($taskKind, $exception)) {
+                throw $exception;
+            }
+        } // Otherwise this worker stood still for so long that the task of its lost answer has gone to another one.
+
+        return ['task' => null, 'poll_status' => 'empty'];
+    }
+
+    private function claimRevokedDuringPoll(string $taskKind, WorkflowClaimRevoked $exception): void
+    {
+        $claim = null;
+        if ($taskKind === 'activity') {
+            $claim = $this->claimingActivityTask;
+            $this->claimingActivityTask = null;
+        }
+        if ($taskKind === 'query') {
+            $this->queryTaskAuthority = null;
+        }
+        $cause = $exception->getPrevious();
+        $this->diagnostic('worker.claim_aborted', ['task_kind' => $taskKind, 'task_id' => $exception->taskId,
+            'workflow_task_attempt' => $exception->taskAttempt, 'reason' => $exception->reason,
+            'cause_reason' => $cause instanceof ServerException ? $cause->reason : null,
+            'cause_type' => $cause === null ? null : $cause::class,
+            'message' => $exception->getMessage()], 'warning');
+        if ($claim !== null) {
+            // Its callback never started, so it is stopped. The Server
+            // still holds the claim; never let its lease run out silently.
+            $this->releaseAbandonedActivityClaim($claim, $exception->reason, $this->claimingActivityDeadline);
+        }
     }
 
     /**
