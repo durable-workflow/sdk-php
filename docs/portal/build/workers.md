@@ -295,8 +295,7 @@ When an activity ends, the worker sends its result and the next step of the work
 writes. In a benchmark of 200 workflows with five steps on MySQL, it took 27–29% less time.
 [Benchmark](https://github.com/durable-workflow/server/issues/1181#issuecomment-7236357754)
 
-The history is the same either way. To turn it off, set `enableActivityContinuation: false`, in Laravel
-`DURABLE_WORKFLOW_ACTIVITY_CONTINUATION=false`, in Symfony `activity_continuation: false` under `durable_workflow.worker`.
+The history is the same either way.
 
 ### Proxies and slow connections
 
@@ -464,8 +463,6 @@ A worker can lose its registration while it runs:
 `run()` then drops the tasks it held, registers again and goes on. It prints one line about it, logs `worker.reregistering` and `worker.reregistered`, and increments `durable_workflow_worker_reregistrations`. If that happens several times in a row, it waits longer each time, up to 60 seconds.
 
 An activity that is running at that moment finishes, and the worker sends its result. If the Server has no record of the activity anymore, the worker logs `worker.activity_unknown`, and the result isn't recorded. With `activityProcesses: true`, the worker stops such an activity early.
-
-With `stopOnStaleRegistration: true`, the worker stops after it stood still, and your supervisor starts it again. If the Server doesn't know the worker at all, it registers again in any case.
 
 ### When two processes have the same worker ID
 

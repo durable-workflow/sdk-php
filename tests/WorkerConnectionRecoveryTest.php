@@ -184,9 +184,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
     }
 
     /** The Server gave this worker's task away while it was silent, for example because its machine was asleep. */
-    #[TestWith([false, 2])]
-    #[TestWith([true, 1])]
-    public function testASupersededWorkerRegistersAgain(bool $stops, int $expectedRegistrations): void
+    public function testASupersededWorkerRegistersAgain(): void
     {
         $now = 0.0;
         $registrations = 0;
@@ -214,19 +212,13 @@ final class WorkerConnectionRecoveryTest extends TestCase
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
             'orders',
-            stopOnStaleRegistration: $stops,
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $us) use (&$now): void { $now += $us / 1_000_000; },
         );
 
-        try {
-            $worker->run(0);
-            self::assertFalse($stops);
-        } catch (ServerException $exception) {
-            self::assertTrue($stops);
-            self::assertSame('worker_registration_superseded', $exception->reason);
-        }
-        self::assertSame($expectedRegistrations, $registrations);
+        $worker->run(0);
+
+        self::assertSame(2, $registrations);
     }
 
     public function testPendingHeartbeatDoesNotDelayAnAlreadyAcquiredActivity(): void

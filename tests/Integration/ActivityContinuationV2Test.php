@@ -1214,8 +1214,7 @@ final class ActivityContinuationV2Test extends TestCase
             workerId: 'php-v2-'.$suffix, buildId: 'php-v2-build',
             diagnosticListener: function (string $event, array $context): void {
                 $this->diagnostics[] = [$event, $context];
-            },
-            enableActivityContinuation: true);
+            });
         $worker->declareSignal($type, 'note');
         if ($withUpdate) {
             $worker->registerUpdate($type, 'adjust', static fn (QueryContext $context, int $value): int => $value * 2);

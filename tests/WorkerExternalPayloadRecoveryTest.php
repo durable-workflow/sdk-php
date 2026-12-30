@@ -10,6 +10,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Transport\Psr18Transport;
+use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\PollResponse;
@@ -473,8 +474,18 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             public function __construct(private readonly Closure $handler) {}
             public function sendRequest(RequestInterface $request): ResponseInterface
             {
-                return str_ends_with($request->getUri()->getPath(), '/cluster/info')
-                    ? new Response(200, [], '{"version":"3.82.0"}') : ($this->handler)($request);
+                if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) {
+                    return new Response(200, [], '{"version":"3.82.0"}');
+                }
+                $response = ($this->handler)($request);
+                if (str_ends_with($request->getUri()->getPath(), '/query-tasks/poll')) {
+                    $answer = json_decode((string) $response->getBody(), true);
+                    if (is_array($answer['task'] ?? null)) {
+                        $answer['task'] += ['query_task_id' => 'task-1'] + FakeTransport::queryClaim('payload-workers', 'worker-1');
+                        return $response->withBody(\GuzzleHttp\Psr7\Utils::streamFor(json_encode($answer, JSON_THROW_ON_ERROR)));
+                    }
+                }
+                return $response;
             }
         };
         return new Client('https://server.example', transport: new Psr18Transport($http), workerToken: 'fixture-worker');

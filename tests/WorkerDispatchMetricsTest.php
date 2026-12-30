@@ -109,7 +109,7 @@ final class WorkerDispatchMetricsTest extends TestCase
     public function testQueryDispatchHasNoScheduleToStartObservation(): void
     {
         $recorder = new RecordingMetricsRecorder();
-        [$worker] = $this->worker($recorder, 'query', ['ready_age_ms' => 1500, 'query_name' => 'status']);
+        [$worker] = $this->worker($recorder, 'query', ['ready_age_ms' => 1500, 'query_task_id' => 'query-task', 'query_name' => 'status']);
         $called = 0;
         $worker->registerQuery('orders.simple', 'status', static function (QueryContext $context) use (&$called): string {
             ++$called;

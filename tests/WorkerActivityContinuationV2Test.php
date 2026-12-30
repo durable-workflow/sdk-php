@@ -105,6 +105,27 @@ final class WorkerActivityContinuationV2Test extends TestCase
         self::assertSame(0, $sideEffects);
     }
 
+    public function testALocalActivityNeverRunsAheadOfTheActivitysCompletion(): void
+    {
+        $transport = $this->transport();
+        $activities = [];
+        $local = 0;
+        $worker = $this->worker($transport, $activities, handler: static function (WorkflowContext $context): mixed {
+            $context->activity('test.activity');
+
+            return $context->localActivity('test.local');
+        });
+        $worker->registerActivity('test.local', static function (ActivityContext $context) use (&$local): int {
+            return ++$local;
+        });
+
+        self::assertTrue($worker->tick(0));
+        self::assertSame(['activity'], $activities);
+        self::assertSame([], self::requests($transport, '/continuation/complete'));
+        self::assertCount(1, self::requests($transport, '/act-1/complete'));
+        self::assertSame(0, $local);
+    }
+
     /** Only the Server can give the result's event its time. */
     #[DataProvider('clockReaders')]
     public function testReadingBusinessTimeAfterTheResultKeepsTheOrdinaryCompletion(\Closure $workflow): void
@@ -151,27 +172,16 @@ final class WorkerActivityContinuationV2Test extends TestCase
         self::assertNull($reserve->invoke($worker, 'someone-else'));
     }
 
-    /** server#1435: create() passes the option through; omitting it keeps the negotiated default. */
-    public function testCreatePassesTheContinuationOptionThrough(): void
-    {
-        $client = new Client('https://continuation.invalid', transport: $this->transport());
-        foreach ([[null, []], [false, ['enableActivityContinuation' => false]], [true, ['enableActivityContinuation' => true]]] as [$expected, $arguments]) {
-            $worker = Worker::create($client, 'queue', ...$arguments);
-            self::assertSame($expected, self::property($worker, 'enableActivityContinuation'));
-        }
-    }
-
     /**
      * server#1435: a continuation carries a plain result envelope, so a worker with payload
-     * protection keeps the ordinary completion and asks for no tail, whatever the option says.
+     * protection keeps the ordinary completion and asks for no tail.
      */
-    #[DataProvider('protectedWorkers')]
-    public function testAProtectedWorkerNeitherContinuesNorAsksForATail(?bool $option): void
+    public function testAProtectedWorkerNeitherContinuesNorAsksForATail(): void
     {
         $transport = $this->transport();
         $calls = [];
         $protection = new \DurableWorkflow\PayloadProtection(['unit' => str_repeat('k', 32)], 'unit', allowPlaintext: true);
-        $worker = $this->worker($transport, $calls, enabled: $option, protection: $protection);
+        $worker = $this->worker($transport, $calls, protection: $protection);
         self::assertTrue($worker->tick(0));
         $completed = self::requests($transport, '/workflow-tasks/wf-1/complete');
         self::assertCount(1, $completed);
@@ -183,41 +193,27 @@ final class WorkerActivityContinuationV2Test extends TestCase
         self::assertArrayNotHasKey('continuation', $ordinary[0]['body']);
     }
 
-    public static function protectedWorkers(): iterable
-    {
-        yield 'option omitted' => [null];
-        yield 'option true' => [true];
-    }
-
     /** server#1435: only a worker that runs activities can use a tail, so others never ask for one. */
     public function testAWorkerWithoutActivitiesAsksForNoTail(): void
     {
         $transport = $this->transport();
         $calls = [];
-        $worker = $this->worker($transport, $calls, enabled: null, activities: false);
+        $worker = $this->worker($transport, $calls, activities: false);
         self::assertTrue($worker->tick(0));
         $completed = self::requests($transport, '/workflow-tasks/wf-1/complete');
         self::assertCount(1, $completed);
         self::assertArrayNotHasKey('continuation_tail', $completed[0]['body']);
     }
 
-    #[DataProvider('workerConditions')]
-    public function testV2NeedsEveryWorkerCondition(?bool $enabled, bool $interceptors): void
+    public function testAWorkerWithInterceptorsNeitherContinuesNorAsksForATail(): void
     {
         $transport = $this->transport();
         $calls = [];
-        $worker = $this->worker($transport, $calls, enabled: $enabled, interceptors: $interceptors);
+        $worker = $this->worker($transport, $calls, interceptors: true);
         self::assertTrue($worker->tick(0));
         self::assertArrayNotHasKey('continuation_tail', self::requests($transport, '/workflow-tasks/wf-1/complete')[0]['body']);
         self::assertSame([], self::requests($transport, '/continuation/complete'));
         self::assertCount(1, self::requests($transport, '/act-1/complete'));
-    }
-
-    public static function workerConditions(): iterable
-    {
-        yield 'option off' => [false, false];
-        yield 'worker interceptors' => [true, true];
-        yield 'option omitted, worker interceptors' => [null, true];
     }
 
     #[DataProvider('unusableTails')]
@@ -593,7 +589,7 @@ final class WorkerActivityContinuationV2Test extends TestCase
     }
 
     /** @param list<string> $calls */
-    private function worker(FakeTransport $transport, array &$calls, ?bool $enabled = null,
+    private function worker(FakeTransport $transport, array &$calls,
         bool $interceptors = false, ?\DurableWorkflow\PayloadProtection $protection = null, bool $activities = true,
         ?\Closure $handler = null): Worker
     {
@@ -609,7 +605,6 @@ final class WorkerActivityContinuationV2Test extends TestCase
             diagnosticListener: function (string $event, array $context): void {
                 $this->diagnostics[] = [$event, $context];
             },
-            enableActivityContinuation: $enabled,
             interceptors: $interceptors ? [new \DurableWorkflow\Worker\Interceptor\PassthroughWorkerInterceptor()] : []);
         $worker->registerWorkflow('test.workflow', $handler ?? static fn (WorkflowContext $context): int
             => $context->activity('test.activity') + $context->activity('test.activity'));

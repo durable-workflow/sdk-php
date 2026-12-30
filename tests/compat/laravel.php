@@ -293,23 +293,6 @@ function assertInheritedConnectionsAreSetAside(): void
     unlink($file);
 }
 
-/** server#1435: worker.activity_continuation reaches the Worker; older SDKs have no such setting. */
-function activityContinuationSettingSupported(): bool
-{
-    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'activityContinuation');
-}
-
-function assertWorkerActivityContinuation(DurableWorkflow\Worker $worker, ?bool $expected, string $bridge): void
-{
-    if (!activityContinuationSettingSupported()) {
-        return;
-    }
-    $actual = (new ReflectionProperty($worker, 'enableActivityContinuation'))->getValue($worker);
-    if ($actual !== $expected) {
-        throw new RuntimeException($bridge.' worker.activity_continuation did not reach the worker.');
-    }
-}
-
 $values = [
     'runtime_url' => 'http://localhost:8080',
     'namespace' => 'default',
@@ -326,7 +309,6 @@ $values = [
     ],
     'poll_timeout_seconds' => 5,
     'worker' => ['sticky_cache' => ['capacity' => 1, 'ttl_seconds' => 37], 'interceptors' => [CompatAuditInterceptor::class]]
-        + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : [])
         + (sessionCapabilitySettingsSupported()
             ? ['session_capabilities' => ['gpu:nvidia-l4', 'fs:documents'], 'max_concurrent_worker_sessions' => 3] : []),
 ];
@@ -404,7 +386,6 @@ if (($clientAuthentication->headers(false)['Authorization'] ?? null) !== 'Bearer
     throw new RuntimeException('Laravel provider did not preserve role-specific client credentials.');
 }
 $worker = $factory->make();
-assertWorkerActivityContinuation($worker, false, 'Laravel');
 assertWorkerActivityProcesses($worker, false, 'Laravel default');
 if (activityProcessesSettingSupported()) {
     $cooperative = DurableWorkflow\Bridge\ServiceConfiguration::fromArray([
@@ -426,7 +407,6 @@ verifyFrameworkExecutionTelemetry(static function (Client $client, ?\DurableWork
         'framework-queue', [FrameworkTelemetryHandler::class]);
 
     $worker = (new WorkerFactory($app, $configuration, $client, new LaravelBridgeLogger(), telemetry: $telemetry))->make();
-    assertWorkerActivityContinuation($worker, null, 'Laravel default');
     assertWorkerSessionSettings($worker, [], null, 'Laravel default');
 
     return $worker;

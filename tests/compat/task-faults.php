@@ -79,6 +79,13 @@ final class TaskFaultTransport implements Transport
                 return ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
             }
 
+            if ($task !== null && $match[1] === 'query') {
+                // The Server says with each query who has it and for how long.
+                $time = static fn (int $offset): string => gmdate('Y-m-d\TH:i:s.000000\Z', time() + $offset);
+                $task += ['task_queue' => $body['task_queue'] ?? null, 'server_time' => $time(0), 'query_admitted_at' => $time(0),
+                    'query_deadline_at' => $time(30), 'lease_expires_at' => $time(30)];
+            }
+
             return ['task' => $task === null ? null : $task + ['lease_owner' => $body['worker_id'] ?? null],
                 'poll_status' => $task === null ? 'empty' : 'leased'];
         }

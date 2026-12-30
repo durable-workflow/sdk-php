@@ -141,7 +141,7 @@ final class ActivityContinuationV2Scenario
         $calls = 0;
         $sideEffects = 0;
         $worker = new Worker(new Client('https://replay.invalid', transport: $transport, codec: $codec), 'corpus-queue',
-            workerId: 'corpus-worker', buildId: 'corpus-build', enableActivityContinuation: true);
+            workerId: 'corpus-worker', buildId: 'corpus-build');
         $worker->registerWorkflow('golden.activity-continuation-v2', static function (WorkflowContext $context) use ($withSideEffect, &$sideEffects): int {
             $first = $context->activity('golden.continuation-step');
             if (!$withSideEffect) {

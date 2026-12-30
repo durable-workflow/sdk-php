@@ -112,7 +112,7 @@ final class QueryTaskAuthorityTest extends TestCase
                         transport: $transport), $namespace,
                         diagnosticListener: static function (string $event, array $details) use ($record): void {
                             if ($event === 'worker.claim_aborted') { $record('aborted', $details); }
-                        }, requireQueryTaskAuthority: true);
+                        });
                     $worker->registerWorkflow('tests.php-query-authority', static function (WorkflowContext $context, mixed $input = null): int {
                         $context->sleep(60);
                         return 7;

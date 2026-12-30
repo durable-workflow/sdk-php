@@ -142,7 +142,6 @@ function runWorker(Client $client, string $identifier, ?string $negativeResult):
                 fflush(STDOUT);
             }
         },
-        enableActivityContinuation: false,
     );
     foreach ([ECHO_ACTIVITY, SECOND_ACTIVITY, AFTER_CHECKPOINT] as $activity) {
         $worker->registerActivity($activity, static fn (ActivityContext $_, mixed $input): mixed => $input);

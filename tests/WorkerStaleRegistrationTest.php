@@ -153,7 +153,7 @@ final class WorkerStaleRegistrationTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('requestsOfAnUnknownWorker')]
-    public function testAWorkerThatTheServerNoLongerKnowsRegistersAgain(string $refused, int $status, bool $stopOnStale): void
+    public function testAWorkerThatTheServerNoLongerKnowsRegistersAgain(string $refused, int $status): void
     {
         $now = 0.0;
         $registrations = 0;
@@ -180,7 +180,6 @@ final class WorkerStaleRegistrationTest extends TestCase
             workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
             sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1_000_000; },
-            stopOnStaleRegistration: $stopOnStale,
             diagnosticListener: static function (string $event) use (&$events): void { $events[] = $event; },
         );
 
@@ -191,13 +190,12 @@ final class WorkerStaleRegistrationTest extends TestCase
         self::assertNotContains('worker.failed', $events);
     }
 
-    /** @return iterable<string, array{string, int, bool}> */
+    /** @return iterable<string, array{string, int}> */
     public static function requestsOfAnUnknownWorker(): iterable
     {
-        yield 'workflow poll' => ['/workflow-tasks/poll', 409, false];
-        yield 'activity poll' => ['/activity-tasks/poll', 409, false];
-        yield 'heartbeat' => ['/api/worker/heartbeat', 404, false];
-        yield 'nobody else holds the ID, so the stop option does not apply' => ['/workflow-tasks/poll', 409, true];
+        yield 'workflow poll' => ['/workflow-tasks/poll', 409];
+        yield 'activity poll' => ['/activity-tasks/poll', 409];
+        yield 'heartbeat' => ['/api/worker/heartbeat', 404];
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('registrationRefusals')]
@@ -487,50 +485,6 @@ final class WorkerStaleRegistrationTest extends TestCase
     private function sleep(int $microseconds): void
     {
         $this->now += $microseconds / 1_000_000;
-    }
-
-    public function testStopOnStaleRegistrationKeepsThePreviousStopBehavior(): void
-    {
-        $transport = FakeTransport::forWorker([
-            ['registered' => true, 'heartbeat_interval_seconds' => 30],
-            ['task' => null, 'poll_status' => 'stale_worker_registration'],
-        ]);
-        $worker = new Worker(
-            new Client('https://server.example', transport: $transport),
-            'queue',
-            workerId: 'worker-1',
-            clock: static fn (): float => 0.0,
-            stopOnStaleRegistration: true,
-        );
-
-        $worker->run(0);
-
-        self::assertCount(2, $transport->requests);
-    }
-
-    public function testStopOnStaleRegistrationStillFailsOnAFencedCompletion(): void
-    {
-        $transport = FakeTransport::forWorker([
-            ['registered' => true, 'heartbeat_interval_seconds' => 30],
-            self::EMPTY,
-            self::activityTask('fenced-task'),
-            self::stale(),
-        ]);
-        $worker = new Worker(
-            new Client('https://server.example', transport: $transport),
-            'queue',
-            workerId: 'worker-1',
-            clock: static fn (): float => 0.0,
-            stopOnStaleRegistration: true,
-        );
-        $worker->registerActivity('greet', static fn (ActivityContext $context): string => 'hello');
-
-        try {
-            $worker->run(0);
-            self::fail('The fenced completion must still fail the opted-out worker.');
-        } catch (ServerException $exception) {
-            self::assertSame('stale_worker_registration', $exception->reason);
-        }
     }
 
     public function testPublicTickNeverReregisters(): void

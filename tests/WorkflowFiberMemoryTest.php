@@ -241,8 +241,6 @@ final class WorkflowFiberMemoryTest extends TestCase
         ksort($found);
 
         self::assertSame([
-            // Carries nothing, so it can't lead back to its Fiber.
-            'CompletionRequestHandler.php' => ['new RequestBodySent())'],
             'WorkflowFiberSuspension.php' => ['new SuspendedCommand($command))'],
         ], $found, 'Suspend with WorkflowFiberSuspension::suspend(). PHP never frees a Fiber that its suspended value leads back to.');
     }

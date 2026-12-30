@@ -54,7 +54,6 @@ final class WorkerFactory
             shutdownTimeoutSeconds: $this->configuration->shutdownTimeoutSeconds,
             refusedTokenTimeout: $this->configuration->refusedTokenTimeout,
             changedArguments: $this->configuration->changedArguments,
-            enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: $this->interceptors,
             sessionCapabilities: $this->configuration->sessionCapabilities,
             maxConcurrentWorkerSessions: $this->configuration->maxConcurrentWorkerSessions,

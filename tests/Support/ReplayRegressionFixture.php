@@ -848,6 +848,13 @@ final class ReplayRegressionFixture
             return $observed['commands'];
         }
 
+        if ($workflowType === 'golden.query-without-its-claim') {
+            $observed = QueryWithoutItsClaimScenario::run();
+            self::assertMatches($fixture['command_sequence'], $observed, $identity.'.command_sequence');
+
+            return $observed;
+        }
+
         if ($workflowType === 'golden.continuation-empty-tail') {
             $observed = ContinuationEmptyTailScenario::run();
             self::assertMatches($fixture['command_sequence'], $observed['commands'], $identity.'.command_sequence');

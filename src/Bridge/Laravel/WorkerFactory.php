@@ -79,7 +79,6 @@ final class WorkerFactory
             shutdownTimeoutSeconds: $this->configuration->shutdownTimeoutSeconds,
             refusedTokenTimeout: $this->configuration->refusedTokenTimeout,
             changedArguments: $this->configuration->changedArguments,
-            enableActivityContinuation: $this->configuration->activityContinuation,
             interceptors: array_map(fn (string $interceptor): object => $this->container->make($interceptor),
                 $this->configuration->interceptors),
             sessionCapabilities: $this->configuration->sessionCapabilities,

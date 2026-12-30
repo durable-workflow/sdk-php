@@ -183,23 +183,6 @@ function assertWorkerActivityProcesses(DurableWorkflow\Worker $worker, bool $exp
     }
 }
 
-/** server#1435: worker.activity_continuation reaches the Worker; older SDKs have no such setting. */
-function activityContinuationSettingSupported(): bool
-{
-    return property_exists(DurableWorkflow\Bridge\ServiceConfiguration::class, 'activityContinuation');
-}
-
-function assertWorkerActivityContinuation(DurableWorkflow\Worker $worker, ?bool $expected, string $bridge): void
-{
-    if (!activityContinuationSettingSupported()) {
-        return;
-    }
-    $actual = (new ReflectionProperty($worker, 'enableActivityContinuation'))->getValue($worker);
-    if ($actual !== $expected) {
-        throw new RuntimeException($bridge.' worker.activity_continuation did not reach the worker.');
-    }
-}
-
 if (defined(\DurableWorkflow\Bridge\ServiceConfiguration::class.'::DEFAULT_TASK_QUEUE')) {
     $config = new \DurableWorkflow\Bridge\Symfony\DependencyInjection\Configuration();
     $processor = new \Symfony\Component\Config\Definition\Processor();
@@ -222,7 +205,6 @@ $extension->load([[
     'namespace' => 'default',
     'task_queue' => 'symfony-workers',
     'worker' => ['sticky_cache' => ['capacity' => 1, 'ttl_seconds' => 37], 'interceptors' => [CompatAuditInterceptor::class]]
-        + (activityContinuationSettingSupported() ? ['activity_continuation' => false] : [])
         + (activityProcessesSettingSupported() ? ['activity_processes' => true] : [])
         + (sessionCapabilitySettingsSupported()
             ? ['session_capabilities' => ['gpu:nvidia-l4', 'fs:documents'], 'max_concurrent_worker_sessions' => 3] : []),
@@ -273,7 +255,6 @@ if (($controlAuthentication->headers(false)['Authorization'] ?? null) !== 'Beare
     throw new RuntimeException('Symfony extension did not preserve role-specific client credentials.');
 }
 $worker = $factory->make();
-assertWorkerActivityContinuation($worker, false, 'Symfony');
 assertWorkerActivityProcesses($worker, true, 'Symfony');
 assertWorkerSessionSettings($worker, ['gpu:nvidia-l4', 'fs:documents'], 3, 'Symfony');
 verifyConfiguredInterceptors($worker, $container->get(CompatAuditSink::class));
@@ -282,7 +263,6 @@ verifyFrameworkExecutionTelemetry(static function (Client $client, ?\DurableWork
         'framework-queue', [FrameworkTelemetryHandler::class]);
 
     $worker = (new WorkerFactory($configuration, $client, [new FrameworkTelemetryHandler()], telemetry: $telemetry))->make();
-    assertWorkerActivityContinuation($worker, null, 'Symfony default');
     assertWorkerSessionSettings($worker, [], null, 'Symfony default');
 
     return $worker;
