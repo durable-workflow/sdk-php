@@ -3331,10 +3331,40 @@ raise SystemExit(0 if "$history = ['changed'];" in source else 1)
             self.assertNotEqual(0, result.returncode, result.stdout)
             self.assertIn("immutable fixture", result.stderr)
 
+    def test_a_case_that_no_release_has_may_go_and_one_of_the_last_release_stays(self) -> None:
+        (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
+        released = self.root / "tests/fixtures/replay-regressions/base.json"
+        self.write_json(str(released.relative_to(self.root)), self.replay_fixture("base-replay-case", ["php"]))
+        (self.root / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [1.5.0] - 2026-12-30\n")
+        self.commit_replay_base("record-a-case")
+        self.git("tag", "1.5.0")
+        unreleased = self.root / "tests/fixtures/replay-regressions/later.json"
+        self.write_json(str(unreleased.relative_to(self.root)), self.replay_fixture("later-replay-case", ["php"]))
+        self.commit_replay_base("record-another-case")
+
+        content = unreleased.read_text()
+        unreleased.write_text(content.replace("later-replay-case", "renamed-replay-case"))
+        self.assertIn("was changed, moved, or removed", self.validate().stderr)
+        unreleased.unlink()
+        result = self.validate()
+        self.assertEqual(0, result.returncode, result.stderr)
+
+        # Without the tag, or with only an older one, nothing tells whether a release has the case.
+        self.git("tag", "--delete", "1.5.0")
+        self.assertIn("the tag of the last release 1.5.0 is missing", self.validate().stderr)
+        self.git("tag", "1.4.0")
+        self.assertIn("the tag of the last release 1.5.0 is missing", self.validate().stderr)
+        self.git("tag", "--delete", "1.4.0")
+        self.git("tag", "1.5.0", "HEAD~1")
+        unreleased.write_text(content)
+        released.unlink()
+        self.assertIn("was changed, moved, or removed", self.validate().stderr)
+
     def test_a_case_goes_whole_once_the_release_that_recorded_it_is_older_than_the_previous_one(self) -> None:
         (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
         path = self.root / "tests/fixtures/replay-regressions/base.json"
         self.write_json(str(path.relative_to(self.root)), self.replay_fixture("base-replay-case", ["php"]))
+        (self.root / "CHANGELOG.md").write_text("## [1.5.0] - 2026-12-30\n")
         self.commit_replay_base("record-a-case")
         for tag in ("1.4.0", "1.4.1", "1.5.0"):
             self.git("tag", tag)
