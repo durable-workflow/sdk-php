@@ -12,7 +12,9 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\CapabilityManifest;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\StickyWorkflowCache;
+use DurableWorkflow\Worker\UnencodableStep;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\WorkflowCommand;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -180,7 +182,7 @@ final class PortableWorkerAffinityTest extends TestCase
                 },
             );
             self::fail('Unsupported local activity arguments must fail before handler execution.');
-        } catch (\DurableWorkflow\Exception\CodecException $exception) {
+        } catch (UnencodableStep $exception) {
             self::assertStringContainsString('unsupported_value_type', $exception->getMessage());
         }
 
@@ -555,6 +557,18 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertSame(1, $calls, 'Cold replay must not repeat a local activity with a recorded codec failure.');
     }
 
+    /** What the worker records before the task fails with the value that can't be encoded. */
+    private static function recordedBeforeFailure(AvroPayloadCodec $codec, mixed ...$arguments): ReplayResult
+    {
+        $replayer = new Replayer($codec);
+        try {
+            $replayer->replay(...$arguments);
+        } catch (UnencodableStep) {
+            return $replayer->takeUnrecorded() ?? self::fail('No local activity ran.');
+        }
+        self::fail('The value was accepted.');
+    }
+
     public function testLaterUnencodableCommandPreservesCompletedLocalActivityRecord(): void
     {
         $calls = 0;
@@ -564,7 +578,7 @@ final class PortableWorkerAffinityTest extends TestCase
             return $context->activity('unsupported-command', [new \stdClass()]);
         };
 
-        $result = (new Replayer(new AvroPayloadCodec()))->replay(
+        $result = self::recordedBeforeFailure(new AvroPayloadCodec(),
             $workflow,
             [],
             [],
@@ -587,7 +601,6 @@ final class PortableWorkerAffinityTest extends TestCase
 
         self::assertSame(1, $calls);
         self::assertSame(['record_local_activity'], array_column($result->commands, 'type'));
-        self::assertInstanceOf(\DurableWorkflow\Exception\CodecException::class, $result->terminalFailure);
         self::assertJson(json_encode($result->commands, JSON_THROW_ON_ERROR));
     }
 
@@ -614,7 +627,7 @@ final class PortableWorkerAffinityTest extends TestCase
             ];
         };
 
-        $result = (new Replayer($codec))->replay(
+        $result = self::recordedBeforeFailure($codec,
             $workflow,
             [],
             [],
@@ -625,7 +638,6 @@ final class PortableWorkerAffinityTest extends TestCase
 
         self::assertSame(['record-before-local-arguments'], $calls);
         self::assertSame(['record_local_activity'], array_column($result->commands, 'type'));
-        self::assertInstanceOf(\DurableWorkflow\Exception\CodecException::class, $result->terminalFailure);
         self::assertJson(json_encode($result->commands, JSON_THROW_ON_ERROR));
 
         $history = [
@@ -657,7 +669,7 @@ final class PortableWorkerAffinityTest extends TestCase
                 $executor,
             );
             self::fail('Cold replay must still reject the unencodable later command.');
-        } catch (\DurableWorkflow\Exception\CodecException) {
+        } catch (UnencodableStep) {
             self::assertSame(
                 ['record-before-local-arguments'],
                 $calls,
@@ -675,7 +687,7 @@ final class PortableWorkerAffinityTest extends TestCase
             return new \stdClass();
         };
 
-        $result = (new Replayer(new AvroPayloadCodec()))->replay(
+        $result = self::recordedBeforeFailure(new AvroPayloadCodec(),
             $workflow,
             [],
             [],
@@ -698,7 +710,6 @@ final class PortableWorkerAffinityTest extends TestCase
 
         self::assertSame(1, $calls);
         self::assertSame(['record_local_activity'], array_column($result->commands, 'type'));
-        self::assertInstanceOf(\DurableWorkflow\Exception\CodecException::class, $result->terminalFailure);
         self::assertJson(json_encode($result->commands, JSON_THROW_ON_ERROR));
     }
 

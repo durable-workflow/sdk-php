@@ -6,8 +6,8 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
-use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\UnencodableStep;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -53,7 +53,7 @@ final class ChangedAfterTheCallTest extends TestCase
     #[DataProvider('calls')]
     public function testTheSdkCodecRefusesAnObjectAtTheCall(\Closure $call): void
     {
-        $this->expectException(CodecException::class);
+        $this->expectException(UnencodableStep::class);
         $this->expectExceptionMessage('adapt ArrayObject before Avro encoding');
         (new Replayer(new AvroPayloadCodec()))->replay(
             static fn (WorkflowContext $context): mixed => $call($context, new \ArrayObject(['book'])), [], [], 'queue');

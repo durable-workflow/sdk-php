@@ -433,7 +433,8 @@ final class Replayer
         try {
             $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke($execution->start(...)));
         } catch (Throwable $failure) {
-            throw self::historyPayloadFault($context) ?? $context?->undeclaredSignal() ?? $this->forgottenStepBehind($failure, $execution, $context, $history) ?? $failure;
+            throw $context?->historyPayloadFault() ?? $context?->undeclaredSignal() ?? $this->forgottenStepBehind($failure, $execution, $context, $history)
+                ?? self::taskFault($context) ?? $failure;
         }
         $cancellationConsumed = false;
         try {
@@ -811,14 +812,7 @@ final class Replayer
                             } else {
                                 $pending = true;
                             }
-                            if (($encodingFailure = $this->appendWorkflowCommand(
-                                $commands,
-                                $command,
-                                $taskQueue,
-                                $context,
-                            )) !== null) {
-                                return $encodingFailure;
-                            }
+                            $this->appendWorkflowCommand($commands, $command, $taskQueue);
                             continue;
                         }
 
@@ -900,12 +894,11 @@ final class Replayer
                                 $call = $this->preparedLocalCall($command, $baseSequence + $offset, false,
                                     $history, $cancellation, $context, $cancellationConsumed);
                                 $preparedCalls[] = $call;
-                                $groupCommands[] = [...$call->descriptor($this->codec), 'type' => 'prepare_local_activity'];
+                                $groupCommands[] = self::encoded($command, fn (): array => [...$call->descriptor($this->codec), 'type' => 'prepare_local_activity']);
                             } else {
-                                $groupCommands[] = $command->toWire($this->codec, $taskQueue);
+                                $this->appendWorkflowCommand($groupCommands, $command, $taskQueue);
                             }
                         }
-                        json_encode($groupCommands, JSON_THROW_ON_ERROR);
 
                         return $this->result($commands, $context, preparedLocalActivityGroup: new PreparedLocalActivityGroup(
                             $baseSequence, count($descriptors), $groupCommands, $preparedCalls, false,
@@ -1116,14 +1109,7 @@ final class Replayer
                     if ($first !== null) {
                         return $first;
                     }
-                    if (($encodingFailure = $this->appendWorkflowCommand(
-                        $commands,
-                        $suspended,
-                        $taskQueue,
-                        $context,
-                    )) !== null) {
-                        return $encodingFailure;
-                    }
+                    $this->appendWorkflowCommand($commands, $suspended, $taskQueue);
 
                     return $this->result($commands, $context);
                 }
@@ -1161,9 +1147,7 @@ final class Replayer
                     $this->assertVersionSupported($changeId, $version, $min, $max, $step['sequence'] ?? null);
                     if ($record) {
                         $suspended = $suspended->withAttributes(['version' => $version]);
-                        if (($encodingFailure = $this->appendWorkflowCommand($commands, $suspended, $taskQueue, $context)) !== null) {
-                            return $encodingFailure;
-                        }
+                        $this->appendWorkflowCommand($commands, $suspended, $taskQueue);
                         ++$nextSequence;
                     }
                     $versionDecisions[$changeId] = ['version' => $version, 'sequence' => $step['sequence'] ?? null];
@@ -1299,16 +1283,15 @@ final class Replayer
                     try {
                         $suspended = $suspended->resolveLocalActivity($this->codec);
                     } catch (Throwable $failure) {
-                        return $this->payloadEncodingFailure($commands, $context, $failure);
+                        if ($failure instanceof CodecException || $failure instanceof \JsonException) {
+                            throw UnencodableStep::of($suspended, $failure);
+                        }
+                        if ($this->unrecorded !== null) {
+                            return $this->result($commands, $context, $failure); // An earlier local activity has run in this task.
+                        }
+                        throw $failure;
                     }
-                    if (($encodingFailure = $this->appendWorkflowCommand(
-                        $commands,
-                        $suspended,
-                        $taskQueue,
-                        $context,
-                    )) !== null) {
-                        return $encodingFailure;
-                    }
+                    $this->appendWorkflowCommand($commands, $suspended, $taskQueue);
                     ++$nextSequence;
                     $this->unrecorded = self::toRecordFirst($commands, $nextSequence, $context);
                     try {
@@ -1326,14 +1309,7 @@ final class Replayer
                     }
                     continue;
                 }
-                if (($encodingFailure = $this->appendWorkflowCommand(
-                    $commands,
-                    $suspended,
-                    $taskQueue,
-                    $context,
-                )) !== null) {
-                    return $encodingFailure;
-                }
+                $this->appendWorkflowCommand($commands, $suspended, $taskQueue);
                 ++$nextSequence;
                 if (in_array($suspended->type, ['record_side_effect', 'upsert_memo', 'upsert_search_attributes', 'request_scope_cancellation'], true)) {
                     $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->localResult);
@@ -1347,27 +1323,21 @@ final class Replayer
 
                 return $waits();
             }
-        } catch (CodecException $failure) {
-            $forgotten = $this->forgottenStepBehind($failure, $execution, $context, $history);
-            if ($forgotten !== null) {
-                throw $forgotten;
-            }
-
-            return $this->payloadEncodingFailure($commands, $context, $failure);
         } catch (NonDeterministicWorkflow $mismatch) {
             $source = WorkflowFiberSuspension::workflowSource($execution);
             if ($source !== null) {
                 $mismatch->recordWorkflowSource($source);
             }
 
-            throw self::historyPayloadFault($context) ?? $mismatch;
+            throw self::taskFault($context) ?? $mismatch;
         } catch (Throwable $failure) {
-            $fault = self::historyPayloadFault($context);
+            $fault = self::taskFault($context);
             $undeclared = $fault === null ? $context?->undeclaredSignal() : null;
             if ($undeclared !== null) {
                 throw $undeclared;
             }
-            $fault ??= $this->forgottenStepBehind($failure, $execution, $context, $history);
+            // The forgotten step can be the value that no payload holds.
+            $fault = $context?->historyPayloadFault() ?? $this->forgottenStepBehind($failure, $execution, $context, $history) ?? $fault;
             $first = $fault === null && $execution->isTerminated() && !$completedHistory && !isset($steps[$stepCursor]) && ($cancellation->request === null || $cancellationConsumed)
                 ? $this->beforeTheRunEnds($commands, $nextSequence, $context, $committedScopes, $scopes, self::openSteps(array_slice($steps, 0, $stepCursor), $commands, $history), $consumedScopeDeliveries) : null;
             if ($first !== null) {
@@ -1382,7 +1352,7 @@ final class Replayer
             throw $fault ?? $failure;
         }
         // Workflow code that caught the fault and then ended early must not look like a history mismatch.
-        $fault = self::historyPayloadFault($context);
+        $fault = self::taskFault($context);
         if ($fault !== null) {
             throw $fault;
         }
@@ -1422,9 +1392,7 @@ final class Replayer
                 'Workflow handlers must call WorkflowContext operations directly; Generator results are not supported.',
             );
         }
-        if (($encodingFailure = $this->appendCompleteCommand($commands, $result, $context)) !== null) {
-            return $encodingFailure;
-        }
+        $commands[] = self::encoded(null, fn (): array => $this->completeCommand($result));
 
         return $this->result($commands, $context);
     }
@@ -1739,7 +1707,7 @@ final class Replayer
     {
         $forgotten = $execution->isTerminated() && !self::endedInHistory($history) ? $context?->forgottenSteps($failure) : null;
         if ($failure instanceof \Error
-            || ($failure instanceof CodecException && str_starts_with($failure->getMessage(), 'avro_value_encode_failed'))) {
+            || $failure instanceof UnencodableStep) {
             return $forgotten;
         }
         $this->stepsNotStarted = $forgotten->steps ?? [];
@@ -2017,66 +1985,36 @@ final class Replayer
     }
 
     /**
-     * Materialize and JSON-validate a command before adding it to the task
-     * completion. Once a local activity has run, a later payload failure must
-     * return its durable record instead of discarding it on task redelivery.
+     * Add a command, once it's sure that it can be sent.
      *
      * @param list<array<string, mixed>> $commands
      */
-    private function appendWorkflowCommand(
-        array &$commands,
-        WorkflowCommand $command,
-        string $taskQueue,
-        ?WorkflowContext $context,
-    ): ?ReplayResult {
-        try {
-            $wire = $command->toWire($this->codec, $taskQueue);
-            json_encode($wire, JSON_THROW_ON_ERROR);
-        } catch (Throwable $failure) {
-            return $this->payloadEncodingFailure($commands, $context, $failure);
-        }
-
-        $commands[] = $wire;
-
-        return null;
+    private function appendWorkflowCommand(array &$commands, WorkflowCommand $command, string $taskQueue): void
+    {
+        $commands[] = self::encoded($command, fn (): array => $command->toWire($this->codec, $taskQueue));
     }
 
-    /** @param list<array<string, mixed>> $commands */
-    private function appendCompleteCommand(
-        array &$commands,
-        mixed $result,
-        ?WorkflowContext $context,
-    ): ?ReplayResult {
+    /**
+     * @template T of array
+     *
+     * @param Closure(): T $encode
+     * @return T
+     */
+    private static function encoded(?WorkflowCommand $step, Closure $encode): array
+    {
         try {
-            $wire = $this->completeCommand($result);
+            $wire = $encode();
             json_encode($wire, JSON_THROW_ON_ERROR);
+
+            return $wire;
         } catch (Throwable $failure) {
-            return $this->payloadEncodingFailure($commands, $context, $failure);
+            throw $step === null ? new UnencodableStep("The workflow's result", $failure) : UnencodableStep::of($step, $failure);
         }
-
-        $commands[] = $wire;
-
-        return null;
     }
 
     private function uncoveredStep(string $step): ?PayloadProtectionException
     {
         return $this->payloadProtection === null ? null : PayloadProtectionException::uncoveredStep($step);
-    }
-
-    /** @param list<array<string, mixed>> $commands */
-    private function payloadEncodingFailure(
-        array $commands,
-        ?WorkflowContext $context,
-        Throwable $failure,
-    ): ReplayResult {
-        foreach ($commands as $command) {
-            if (($command['type'] ?? null) === 'record_local_activity') {
-                return $this->result($commands, $context, $failure);
-            }
-        }
-
-        throw self::historyPayloadFault($context) ?? $failure;
     }
 
     /**
@@ -2094,7 +2032,7 @@ final class Replayer
         ?CancellationScopeOpening $cancellationScopeOpening = null,
         ?array $cancellationPoint = null,
     ): ReplayResult {
-        $fault = self::historyPayloadFault($context);
+        $fault = self::taskFault($context);
         if ($fault !== null) {
             throw $fault;
         }
@@ -2118,9 +2056,9 @@ final class Replayer
      * A committed signal or update payload this worker could not decode outranks
      * whatever workflow code did after reading it, including catching the fault.
      */
-    private static function historyPayloadFault(?WorkflowContext $context): ?HistoryPayloadTypeMismatch
+    private static function taskFault(?WorkflowContext $context): HistoryPayloadTypeMismatch|UnencodableStep|null
     {
-        return $context?->historyPayloadFault();
+        return $context?->taskFault();
     }
 
     /**

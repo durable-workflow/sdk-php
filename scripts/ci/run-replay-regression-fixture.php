@@ -562,7 +562,7 @@ final class ReplayRegressionConsumer
         }
 
         if (in_array($workflowType, ['golden.protected-side-effect',
-            'golden.undeclared-signal', 'golden.local-activity-before-a-failure', 'golden.exported-run-with-logical-turns',
+            'golden.undeclared-signal', 'golden.local-activity-before-a-failure', 'golden.unencodable-step', 'golden.exported-run-with-logical-turns',
             'golden.activity-that-has-not-stopped', 'golden.update-before-a-prepared-delivery', 'golden.local-activities-at-a-stop'], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';
             \DurableWorkflow\Tests\Support\ReplayRegressionFixture::execute($fixture);
@@ -573,7 +573,6 @@ final class ReplayRegressionConsumer
         if (in_array($workflowType, [
             'golden.selection-child-group-await',
             'golden.entry-avro-maps',
-            'golden.catchable-command-payload',
             'golden.activity-result-kind-mismatch',
             'golden.child-result-kind-mismatch',
             'golden.protected-activity-result-kind-mismatch',

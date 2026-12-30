@@ -1,0 +1,46 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DurableWorkflow\Worker;
+
+use DurableWorkflow\Exception\CodecException;
+use Throwable;
+
+/**
+ * @internal The workflow hands a step a value that no payload can hold, or ends with one.
+ *
+ * That is a mistake in its code, so the task fails, and the run goes on with corrected code. A workflow that catches the
+ * error can't hide it.
+ */
+final class UnencodableStep extends WorkflowClaimAborted
+{
+    private const PREFIX = 'avro_value_encode_failed: ';
+
+    public readonly string $reason;
+
+    public function __construct(string $step, Throwable $failure)
+    {
+        $this->reason = 'payload_encode_failed';
+        // Only these two describe the value without quoting it. Another codec's text could have the value in it.
+        $why = match (true) {
+            $failure instanceof CodecException && str_starts_with($failure->getMessage(), self::PREFIX) => substr($failure->getMessage(), strlen(self::PREFIX)),
+            $failure instanceof \JsonException => $failure->getMessage(),
+            default => $failure::class,
+        };
+        parent::__construct(sprintf("%s can't be sent, because a payload can't hold its value: %s. The run waits, and goes on with corrected code.",
+            $step, rtrim($why, '.')), previous: $failure);
+    }
+
+    public static function of(WorkflowCommand $step, Throwable $failure): self
+    {
+        $name = $step->attributes['activity_type'] ?? $step->attributes['workflow_type'] ?? $step->attributes['signal_name'] ?? $step->attributes['operation_name'] ?? null;
+
+        return new self('The '.match ($step->type) {
+            'schedule_activity' => 'activity',
+            'record_local_activity' => 'local activity',
+            'start_child_workflow' => 'child workflow',
+            default => 'step '.$step->type,
+        }.(is_string($name) && preg_match('//u', $name) === 1 ? " \"{$name}\"" : ''), $failure);
+    }
+}

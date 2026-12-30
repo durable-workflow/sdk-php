@@ -1102,7 +1102,7 @@ final class WorkflowCommand
         return strlen($bytes);
     }
 
-    /** @internal Materialize authored payloads while the workflow can still catch a codec failure. */
+    /** @internal Encode what the step takes, as it is at the call. */
     public function preparePayloads(PayloadCodec $codec): self
     {
         if ($this->preparedPayloadCodec !== $codec) {

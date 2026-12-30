@@ -22,6 +22,9 @@ project follows [Semantic Versioning](https://semver.org/).
 
 - **A local activity no longer runs again on each new try when its workflow task fails after it** (durable-workflow/.github#1052). The worker records it
   before it reports the failure.
+- **A value that no payload can hold no longer ends the run** (durable-workflow/.github#1052). Now only the workflow task fails, with
+  `payload_encode_failed` and the name of the step, and the run goes on with corrected code. A workflow can't catch this error any more. It holds for
+  an argument, a memo, the result of a side effect and the workflow's own result.
 
 ## [3.73.0] - 2026-12-30
 

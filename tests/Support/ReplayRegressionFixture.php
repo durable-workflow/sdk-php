@@ -504,6 +504,29 @@ final class ReplayRegressionFixture
             return [];
         }
 
+        if ($workflowType === 'golden.unencodable-step') {
+            // .github#1052: the mistake fails the task, even if the workflow catches the error. Before, it could end the run.
+            $replayer = new Replayer(new AvroPayloadCodec());
+            $observed = [];
+            try {
+                $replayer->replay(static function (WorkflowContext $context): string {
+                    $context->localActivity('charge');
+                    try {
+                        $context->activity('billing.render_invoice_pdf', [[1 => 'a']]);
+                    } catch (\Throwable) {
+                    }
+
+                    return 'caught';
+                }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType],
+                    static fn (): array => ['outcome' => 'completed', 'result' => null, 'attempts' => []]);
+            } catch (WorkflowClaimAborted $failure) {
+                $observed = ['reason' => $failure->reason ?? null, 'recorded' => array_column($replayer->takeUnrecorded()->commands ?? [], 'type')];
+            }
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.undeclared-signal') {
             // .github#986: the recorded wait goes on. The new one is refused, because the Server may refuse the next signal.
             $workflowCode = static function (WorkflowContext $context): void {
@@ -1494,15 +1517,6 @@ final class ReplayRegressionFixture
             'golden.entry-avro-maps' => static fn (WorkflowContext $context, array $empty, array $numeric): array => [
                 count($empty), $numeric[42],
             ],
-            'golden.catchable-command-payload' => static function (WorkflowContext $context): string {
-                try {
-                    $context->activity('billing.render_invoice_pdf', [[1 => 'a']]);
-                } catch (CodecException) {
-                    return 'caught';
-                }
-
-                return 'unexpected';
-            },
             'golden.typed-activity-timeout' => static function (WorkflowContext $context): ?string {
                 try {
                     $context->activity('work');

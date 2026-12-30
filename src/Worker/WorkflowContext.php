@@ -224,6 +224,8 @@ final class WorkflowContext
 
     private ?HistoryPayloadTypeMismatch $historyPayloadFault = null;
 
+    private ?UnencodableStep $unencodableStep = null;
+
     /**
      * Call a registered service through a durable workflow command, without HTTP in workflow code.
      * The default waits for completion. Set wait_for=accepted to receive the original acceptance.
@@ -648,7 +650,7 @@ final class WorkflowContext
         );
         $command = $this->withCancellationScope($command, $prepared);
         if ($this->isCapturing()) {
-            $operation = new DeferredWorkflowOperation($command->preparePayloads($this->codec));
+            $operation = new DeferredWorkflowOperation($this->encoded($command));
             $this->capture($operation);
 
             return $operation;
@@ -864,7 +866,7 @@ final class WorkflowContext
 
         $command = $this->withCancellationScope(WorkflowCommand::activity($activityType, $arguments, $options, $resultKind));
 
-        return $this->prepared(new DeferredWorkflowOperation($command->preparePayloads($this->codec)));
+        return $this->prepared(new DeferredWorkflowOperation($this->encoded($command)));
     }
 
     /**
@@ -902,7 +904,7 @@ final class WorkflowContext
 
         $command = $this->withCancellationScope(WorkflowCommand::childWorkflow($workflowType, $arguments, $options, $resultKind));
 
-        return $this->prepared(new DeferredWorkflowOperation($command->preparePayloads($this->codec)));
+        return $this->prepared(new DeferredWorkflowOperation($this->encoded($command)));
     }
 
     /**
@@ -1139,7 +1141,12 @@ final class WorkflowContext
      */
     public function upsertMemo(array $entries): void
     {
-        $this->suspend(WorkflowCommand::upsertMemo($entries));
+        try {
+            $command = WorkflowCommand::upsertMemo($entries);
+        } catch (CodecException $failure) {
+            throw $this->unencodableStep ??= new UnencodableStep('The memo', $failure);
+        }
+        $this->suspend($command);
     }
 
     public function isCancellationRequested(): bool
@@ -1583,6 +1590,12 @@ final class WorkflowContext
         return $this->historyPayloadFault;
     }
 
+    /** @internal What the task fails with, even if the workflow caught it. */
+    public function taskFault(): HistoryPayloadTypeMismatch|UnencodableStep|null
+    {
+        return $this->historyPayloadFault ?? $this->unencodableStep;
+    }
+
     /** @return list<MessageStreamMessage> the next messages of a stream that the workflow can read now */
     private function availableMessages(string $name, int $maxItems): array
     {
@@ -1654,6 +1667,16 @@ final class WorkflowContext
         throw new LogicException('A refused step cannot return to the workflow.');
     }
 
+    /** Encode what a step takes as it is at the call. The workflow may change it later. */
+    private function encoded(WorkflowCommand $command): WorkflowCommand
+    {
+        try {
+            return $command->preparePayloads($this->codec);
+        } catch (Throwable $failure) {
+            throw $this->unencodableStep ??= UnencodableStep::of($command, $failure);
+        }
+    }
+
     private function suspend(WorkflowCommand|ParallelWorkflowCommand $command): mixed
     {
         $this->assertActiveFiber();
@@ -1665,7 +1688,7 @@ final class WorkflowContext
         }
 
         if ($command instanceof WorkflowCommand) {
-            $command->preparePayloads($this->codec);
+            $this->encoded($command);
         }
 
         $this->cancellationScopeId = $scope ?? $author;
