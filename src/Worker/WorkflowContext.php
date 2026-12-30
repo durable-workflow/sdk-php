@@ -9,6 +9,8 @@ use DurableWorkflow\Codec\PayloadProtectionContext;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
+use DurableWorkflow\Exception\InvalidSignalArguments;
+use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
@@ -126,6 +128,56 @@ final class WorkflowContext
     {
         $this->declaredSignals = $declared;
         $this->workflowType = $workflowType;
+    }
+
+    /**
+     * @internal Open the signals that are new to the workflow and compare them with their declared signatures, before
+     * one of them ends a wait, decides a race or runs other code.
+     */
+    public function checkNewSignals(): void
+    {
+        foreach ($this->messages->newSignals() as $event) {
+            $raw = self::signalArguments($event['payload'] ?? []);
+            $name = (string) ($event['payload']['signal_name'] ?? '');
+            $signature = $this->declaredSignals[$name] ?? null;
+            if (RuntimePayloads::unreadableReason($raw) !== null) {
+                continue; // The stored object can be restored. Until then, reading the signal fails.
+            }
+            try {
+                $arguments = $this->openArguments($raw, 'signal_input');
+                if (is_callable($signature)) {
+                    WorkflowEntryArguments::validateSignal($signature, $arguments, $name);
+                }
+            } catch (WorkflowEntryArgumentsMismatch $mismatch) {
+                throw $this->historyPayloadFault = self::unfitSignal($event, $mismatch->bindingReason, $mismatch->parameter);
+            } catch (CodecException|PayloadProtectionException $failure) {
+                if (!$this->lacksKey($raw, $failure)) {
+                    throw $this->historyPayloadFault = self::unfitSignal($event,
+                        $failure instanceof PayloadProtectionException ? $failure->getMessage() : HistoryPayloadTypeMismatch::PAYLOAD_DECODE_FAILED);
+                }
+            }
+        }
+    }
+
+    /** Whether this worker can't say if a signal fits. The run waits for one that has the key. */
+    private function lacksKey(mixed $raw, CodecException|PayloadProtectionException $failure): bool
+    {
+        return $this->payloadProtection === null
+            ? is_array($raw) && is_string($raw['blob'] ?? null) && PayloadProtection::hasFrame($raw['blob'])
+            : $failure->getMessage() === 'payload_key_unavailable';
+    }
+
+    /** @param array<string, mixed> $payload */
+    private static function signalArguments(array $payload): mixed
+    {
+        return $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null;
+    }
+
+    /** @param array<string, mixed> $event */
+    private static function unfitSignal(array $event, string $detail, ?string $parameter = null): InvalidSignalArguments
+    {
+        return new InvalidSignalArguments((string) ($event['payload']['signal_name'] ?? ''), $event['payload']['signal_id'] ?? null,
+            is_int($event['sequence'] ?? null) ? $event['sequence'] : null, $detail, $parameter);
     }
 
     /**
@@ -1441,8 +1493,18 @@ final class WorkflowContext
                 }
             }
             if ($kind !== null) {
-                $this->assertArgumentKind($read['arguments'][$index], $kind, $read['events'][$index]);
+                if (!self::argumentMatches($read['arguments'][$index], $kind)) {
+                    // What the declaration leaves open, the first type that the workflow reads the signal with decides.
+                    $unfit = $boundary === 'signal_input' && $index >= ($read['fitted'] ?? 0) && is_callable($this->declaredSignals[$name] ?? null)
+                        && WorkflowEntryArguments::leavesOpen($this->declaredSignals[$name], $read['arguments'][$index], $kind)
+                        && $this->messages->isNew($read['positions'][$index]);
+                    $event = $read['events'][$index];
+                    throw $this->historyPayloadFault ??= $unfit ? self::unfitSignal($event, HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH)
+                        : new HistoryPayloadTypeMismatch((string) ($event['event_type'] ?? $event['type']),
+                            is_int($event['sequence'] ?? null) ? $event['sequence'] : null, HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
+                }
                 $read['checked'] = $index + 1;
+                $read['fitted'] = max($read['fitted'] ?? 0, $index + 1);
             }
         }
         $arguments = $count === count($read['arguments']) ? $read['arguments'] : array_slice($read['arguments'], 0, $count);
@@ -1463,8 +1525,7 @@ final class WorkflowContext
     {
         $payload = $event['payload'] ?? [];
 
-        return $this->committedArguments($boundary === 'signal_input' ? $payload['value'] ?? $payload['input'] ?? $payload['arguments'] ?? null
-            : $payload['arguments'] ?? null, $boundary, (string) ($event['event_type'] ?? $event['type']), is_int($event['sequence'] ?? null) ? $event['sequence'] : null);
+        return $this->committedArguments($boundary === 'signal_input' ? self::signalArguments($payload) : $payload['arguments'] ?? null, $boundary, (string) ($event['event_type'] ?? $event['type']), is_int($event['sequence'] ?? null) ? $event['sequence'] : null);
     }
 
     /** Whether a decoded value holds an object that workflow code can change. The Avro values can't be changed. */
@@ -1503,32 +1564,24 @@ final class WorkflowContext
         string $event,
         ?int $sequence,
     ): array {
-        if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
-            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence,
-                HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH);
+        if (($unreadable = RuntimePayloads::unreadableReason($raw)) !== null) {
+            throw $this->historyPayloadFault ??= HistoryPayloadTypeMismatch::external($unreadable, $event, $sequence);
         }
         try {
-            $decoded = $this->payloadProtection !== null
-                ? $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->payloadNamespace, $boundary))
-                : ((is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null);
+            return $this->openArguments($raw, $boundary);
         } catch (CodecException|PayloadProtectionException) {
             throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch($event, $sequence);
         }
-
-        return is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
     }
 
-    /**
-     * @param list<mixed> $arguments
-     * @param ActivityResultKind|non-empty-array<string, ActivityResultKind> $kind
-     * @param array<string, mixed> $event
-     */
-    private function assertArgumentKind(array $arguments, ActivityResultKind|array $kind, array $event): void
+    /** @return list<mixed> */
+    private function openArguments(mixed $raw, string $boundary): array
     {
-        if (!self::argumentMatches($arguments, $kind)) {
-            throw $this->historyPayloadFault ??= new HistoryPayloadTypeMismatch((string) ($event['event_type'] ?? $event['type']),
-                is_int($event['sequence'] ?? null) ? $event['sequence'] : null, HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
-        }
+        $decoded = $this->payloadProtection !== null
+            ? $this->payloadProtection->openEnvelope($raw, new PayloadProtectionContext($this->payloadNamespace, $boundary))
+            : ((is_array($raw) || is_string($raw)) ? $this->codec->decodeEnvelope($raw) : null);
+
+        return is_array($decoded) && array_is_list($decoded) ? $decoded : [$decoded];
     }
 
     /**

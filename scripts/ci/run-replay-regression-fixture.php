@@ -565,6 +565,7 @@ final class ReplayRegressionConsumer
             'golden.undeclared-signal', 'golden.local-activity-before-a-failure', 'golden.unencodable-step', 'golden.unencodable-service-call', 'golden.unencodable-stream-item',
             'golden.local-activity-result-too-large',
             'golden.step-too-large',
+            'golden.withdrawn-signal',
             'golden.exported-run-with-logical-turns',
             'golden.activity-that-has-not-stopped', 'golden.update-before-a-prepared-delivery', 'golden.local-activities-at-a-stop'], true)) {
             require_once __DIR__.'/../../tests/Support/ReplayRegressionFixture.php';

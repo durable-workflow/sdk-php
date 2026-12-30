@@ -19,6 +19,8 @@ final class AppliedMessages
     /** @var (Closure(): ?int)|null the history position of the next recorded step, null if none follows */
     private ?Closure $nextStep = null;
 
+    private ?int $lastStep = null;
+
     private bool $live = false;
 
     /**
@@ -65,10 +67,55 @@ final class AppliedMessages
         return new self(self::byName($signals, 'signal_name'), self::byName($updates, 'update_name'), $waiting);
     }
 
-    /** @param Closure(): ?int $nextStep the history position of the next recorded step, null if none follows */
-    public function bind(Closure $nextStep): void
+    /**
+     * The history without the events of withdrawn signals. The Server lists them when it rejects a signal that didn't
+     * fit the workflow, and the run goes on as if that signal hadn't come (server#2331).
+     *
+     * @param list<array<string, mixed>> $history
+     * @param int|null $end take only this many events of it
+     * @return list<array<string, mixed>>
+     */
+    public static function withoutWithdrawn(array $history, ?int $end = null): array
+    {
+        $withdrawn = [];
+        foreach ($history as $event) {
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'SignalRejected') {
+                $withdrawn += array_flip($event['payload']['withdrawn_history_sequences'] ?? []);
+            }
+        }
+
+        $history = array_slice($history, 0, $end);
+
+        return $withdrawn === [] ? $history
+            : array_values(array_filter($history, static fn (array $event): bool => !isset($withdrawn[$event['sequence'] ?? ''])));
+    }
+
+    /**
+     * @param Closure(): ?int $nextStep the history position of the next recorded step, null if none follows
+     * @param int|null $lastStep the history position of the last recorded step
+     */
+    public function bind(Closure $nextStep, ?int $lastStep = null): void
     {
         $this->nextStep = $nextStep;
+        $this->lastStep = $lastStep;
+    }
+
+    /** Whether the workflow can't have acted on this message yet, because it recorded no step after it. */
+    public function isNew(int $position): bool
+    {
+        return $this->lastStep === null || $position > $this->lastStep;
+    }
+
+    /** @return array<int, array<string, mixed>> the `SignalReceived` events of the new signals, by the history position of their application */
+    public function newSignals(): array
+    {
+        $new = [];
+        foreach ($this->signals as $signals) {
+            $new += array_filter($signals, $this->isNew(...), ARRAY_FILTER_USE_KEY);
+        }
+        ksort($new);
+
+        return $new;
     }
 
     /**

@@ -267,7 +267,7 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
-        $this->argumentHistory = $history;
+        $this->argumentHistory = $history = AppliedMessages::withoutWithdrawn($history);
         if ($argumentCheck === null) {
             // A replay test has no worker. It reads recorded local activities, and runs none.
             $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
@@ -406,6 +406,7 @@ final class Replayer
 
             if ($declaredSignals !== null) {
                 $context->refuseUndeclaredSignals((string) ($task['workflow_type'] ?? ''), $declaredSignals);
+                $context->checkNewSignals();
             }
             if (!$allowNewSideEffects) {
                 $context->runAheadOfTheTask();
@@ -430,7 +431,7 @@ final class Replayer
         $nextSequence = 1;
         $messages->bind(static function () use (&$stepCursor, &$steps): ?int {
             return $steps[$stepCursor]['recorded_order'] ?? null;
-        });
+        }, $steps === [] ? null : max(array_column($steps, 'recorded_order')));
         /** @var array<string, array{version: int, sequence: ?int}> $versionDecisions */
         $versionDecisions = [];
         $this->lastExecution = $execution;
@@ -4798,8 +4799,8 @@ final class Replayer
         ?int $sequence = null,
     ): mixed {
         $raw = $payload['result'] ?? $payload['output'] ?? null;
-        if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
-            throw new HistoryPayloadTypeMismatch($event, $sequence, HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH);
+        if (($unreadable = RuntimePayloads::unreadableReason($raw)) !== null) {
+            throw HistoryPayloadTypeMismatch::external($unreadable, $event, $sequence);
         }
         try {
             if ($this->payloadProtection !== null) {

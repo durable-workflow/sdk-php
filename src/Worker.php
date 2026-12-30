@@ -16,6 +16,7 @@ use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
+use DurableWorkflow\Exception\InvalidSignalArguments;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidWorkerDefinition;
 use DurableWorkflow\Exception\LocalActivityTimedOut;
@@ -136,7 +137,7 @@ final class Worker
      */
     private const RESERVED_SESSION_CAPABILITIES = [
         'query_tasks', 'workflow_updates', 'protected_query_tasks_v1', 'protected_update_tasks_v1',
-        'protected_signal_validation_v1', 'durable_history_replay', 'lease_registration_token', 'grouped_condition_wait_replay',
+        'durable_history_replay', 'lease_registration_token', 'grouped_condition_wait_replay',
         'graceful_shutdown', 'message_streams', 'memo_upserts', 'typed_search_attributes', 'durable_selection',
         'local_activities', 'sticky_execution', 'cross_kind_poll_wake', 'sticky_history_suffix',
         'parallel_group_policies', 'cooperative_cancellation',
@@ -166,7 +167,6 @@ final class Worker
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
     private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
     private const PROTECTED_UPDATE_TASKS_CAPABILITY = 'protected_update_tasks_v1';
-    private const PROTECTED_SIGNAL_VALIDATION_CAPABILITY = 'protected_signal_validation_v1';
     /** Typed Server fences: the validation already finished or the claim moved elsewhere. */
     private const UPDATE_VALIDATION_FENCES = [
         'update_validation_task_not_found',
@@ -1405,8 +1405,7 @@ final class Worker
         if ($protection !== null && !$protection->canWrite()) {
             throw new PayloadProtectionException('payload_key_unavailable');
         }
-        $protectedUpdates = $protection !== null && ($this->updates !== [] || $this->signals !== []);
-        $protectedSignals = $protection !== null && $this->signals !== [];
+        $protectedUpdates = $protection !== null && $this->updates !== [];
         $this->updateValidationTasksEnabled = $protectedUpdates || $this->hasUpdateValidators();
         $attempt = 0;
         while (!$this->shutdownRequested) {
@@ -1421,7 +1420,6 @@ final class Worker
                         'workflow_updates',
                         ...($protection !== null ? [self::PROTECTED_QUERY_TASKS_CAPABILITY] : []),
                         ...($protectedUpdates ? [self::PROTECTED_UPDATE_TASKS_CAPABILITY] : []),
-                        ...($protectedSignals ? [self::PROTECTED_SIGNAL_VALIDATION_CAPABILITY] : []),
                         'durable_history_replay',
                         'lease_registration_token',
                         'grouped_condition_wait_replay',
@@ -3182,6 +3180,10 @@ final class Worker
                 throw $exception;
             }
             $unrecorded = $this->replayer->takeUnrecorded();
+            if ($unrecorded !== null && $exception instanceof InvalidSignalArguments) {
+                // The local activities are recorded first and then follow the signal, so it can't be withdrawn any more.
+                $exception = new HistoryPayloadTypeMismatch($exception->event, $exception->sequence, HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
+            }
             $this->acknowledgeTaskFailure(
                 'workflow',
                 $taskId,
@@ -3206,7 +3208,7 @@ final class Worker
                             || $this->client->payloadProtection() !== null
                             ? null : $failure->getTraceAsString(),
                         codecError: $failure instanceof ActivityResultTypeMismatch || $failure instanceof HistoryPayloadTypeMismatch
-                            ? $failure->codecError : null,
+                            ? ($failure::REASON === HistoryPayloadTypeMismatch::REASON ? $failure->codecError : null) : null,
                     );
                 },
                 $attempt,
@@ -5369,11 +5371,6 @@ final class Worker
 
             return;
         }
-        if (array_key_exists('protected_signal', $task)) {
-            $this->executeProtectedSignalValidation($task, $taskId, $attempt);
-
-            return;
-        }
         $workflowType = (string) ($task['workflow_type'] ?? '');
         $updateName = (string) ($task['update_name'] ?? '');
         $validator = $this->updateValidators[$workflowType][$updateName] ?? null;
@@ -5461,41 +5458,6 @@ final class Worker
             $outcome->validationErrors);
     }
 
-    /** @param array<string, mixed> $task */
-    private function executeProtectedSignalValidation(array $task, string $taskId, int $attempt): void
-    {
-        try {
-            $workflowType = $task['workflow_type'] ?? null;
-            $name = $task['signal_name'] ?? null;
-            $signal = $task['protected_signal'];
-            if ($this->client->payloadProtection() === null
-                || ($task['namespace'] ?? null) !== $this->client->namespace
-                || ($task['lease_owner'] ?? null) !== $this->workerId
-                || array_key_exists('protected_update', $task) || array_key_exists('update_arguments', $task)
-                || !is_string($workflowType) || !is_string($name) || !is_array($signal)
-                || !is_array($signal['contract'] ?? null)
-                || !isset($this->signals[$workflowType][$name])) {
-                throw new PayloadProtectionException('payload_authentication_failed');
-            }
-            $this->protectedCommandArguments(
-                $this->signals[$workflowType][$name], $name, $signal['contract'], $task['signal_arguments'] ?? null,
-                'signal_input',
-            );
-        } catch (WorkflowEntryArgumentsMismatch) {
-            $this->finishUpdateValidation($taskId, $this->workerId, $attempt, false,
-                reason: 'invalid_signal_arguments');
-
-            return;
-        } catch (Throwable) {
-            $this->finishUpdateValidation($taskId, $this->workerId, $attempt, false,
-                reason: 'protected_signal_validation_failed');
-
-            return;
-        }
-
-        $this->finishUpdateValidation($taskId, $this->workerId, $attempt, true);
-    }
-
     /**
      * Invoke a validator in its own Fiber. Workflow operations suspend the
      * current Fiber to emit a command, so any suspension here is an attempt to
@@ -5559,11 +5521,7 @@ final class Worker
         array $validationErrors = [],
     ): void {
         if (!$approved && $this->client->payloadProtection() !== null) {
-            $message = match ($reason) {
-                'invalid_signal_arguments' => 'Protected signal argument validation failed.',
-                'protected_signal_validation_failed' => 'Protected signal validation failed.',
-                default => 'Protected update validation failed.',
-            };
+            $message = 'Protected update validation failed.';
             $type = null;
             $validationErrors = [];
         }
@@ -5578,7 +5536,7 @@ final class Worker
             }
             $this->taskObservation?->outcome(match (true) {
                 $approved => 'approved',
-                in_array($reason, ['update_validator_rejected', 'invalid_signal_arguments'], true) => 'rejected',
+                $reason === 'update_validator_rejected' => 'rejected',
                 default => 'failed',
             });
         } catch (ServerException $exception) {
@@ -6763,19 +6721,13 @@ final class Worker
             throw new PayloadProtectionException('payload_protection_required');
         }
         PayloadProtection::assertFrame($raw['blob']);
-        $hasContext = $boundary !== 'signal_input';
-        $local = $this->commandHandlerContracts([$name => $handler], $hasContext ? QueryContext::class : null)[0];
+        $local = $this->commandHandlerContracts([$name => $handler], QueryContext::class)[0];
         $values = $this->client->decodePayload($raw, $boundary);
         if (! is_array($values) || ! array_is_list($values)
             || ($recorded !== null && self::canonicalCommandContract($recorded) !== self::canonicalCommandContract($local))) {
             throw new WorkflowEntryArgumentsMismatch($name, 'argument_type_mismatch', 'arguments');
         }
-        $parameters = $local['parameters'];
-        $variadic = $parameters !== [] && $parameters[count($parameters) - 1]['variadic'];
-        if (!$variadic && count($values) > count($parameters)) {
-            throw new WorkflowEntryArgumentsMismatch($name, 'argument_count_mismatch', 'arguments');
-        }
-        WorkflowEntryArguments::validate($handler, $values, $name, $hasContext);
+        WorkflowEntryArguments::validateExactly($handler, $values, $name);
 
         return $values;
     }
@@ -7550,6 +7502,16 @@ final class Worker
 
     private function handlerFailure(string $kind, string $identity, Throwable $exception, ?string $message = null): void
     {
+        if ($exception instanceof InvalidSignalArguments) {
+            // Neither the workflow nor the worker did anything wrong. The Server withdraws the signal, and the run goes on.
+            $this->diagnostic('worker.signal_rejected', ['worker_id' => $this->workerId, 'signal_name' => $exception->signalName,
+                'signal_id' => $exception->signalId, 'reason' => $exception->detail,
+                'message' => "The signal \"{$exception->signalName}\" doesn't fit the workflow".($exception->parameter === null ? '' : ", parameter {$exception->parameter}")
+                    .'. The run goes on without it.']
+                + $this->taskContext($kind, $this->currentTask), 'warning');
+
+            return;
+        }
         ExecutionTelemetry::failure($exception);
         $context = [
             'worker_id' => $this->workerId,
@@ -7635,7 +7597,7 @@ final class Worker
             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted,
             $failure instanceof UndeclaredSignal, $failure instanceof UnencodableStep => $failure->reason,
             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
-            $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
+            $failure instanceof HistoryPayloadTypeMismatch => $failure::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
             $failure instanceof ServerException => TaskFaults::REFUSED,
             default => null,
@@ -7645,7 +7607,8 @@ final class Worker
     private function workflowTaskFailureMessage(Throwable $failure): string
     {
         // The name of a signal or a step is no protected value: history has it.
-        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep) {
+        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep
+            || $failure instanceof InvalidSignalArguments) {
             return 'PHP workflow task execution failed: '
                 .($failure instanceof ServerException ? TaskFaults::describe($failure) : $failure->getMessage());
         }
