@@ -2251,6 +2251,15 @@ def _ref_files(root: Path, ref: str) -> dict[str, bytes]:
     }
 
 
+# Released cases that go together with the option they test. Only a case without a
+# recorded history can be here, and _removable() checks that. A released case with
+# a history stays, whatever option it was recorded with.
+RETIRED_WITH_THEIR_OPTION = {
+    "tests/fixtures/replay-regressions/completion-pipeline-one-leased-task.json":
+        "enableCompletionPipelining is deleted. The case compared the order of requests with that option on.",
+}
+
+
 def _removable(root: Path, base_ref: str, paths: set[str]) -> set[str]:
     """The paths that a release before the previous one already had, or that no release has.
 
@@ -2258,10 +2267,12 @@ def _removable(root: Path, base_ref: str, paths: set[str]) -> set[str]:
     recorded case proves nothing after that, so it may go, whole. A case that is
     in no release protects nobody's history. Without the tags every case would
     look like that, so the tag of the last release in the changelog has to exist.
+    RETIRED_WITH_THEIR_OPTION names the only other cases that may go.
     """
     if not paths:
         return set()
-    changelog = _ref_files(root, base_ref).get("CHANGELOG.md", b"").decode("utf-8", errors="replace")
+    files = _ref_files(root, base_ref)
+    changelog = files.get("CHANGELOG.md", b"").decode("utf-8", errors="replace")
     released = re.search(r"^## \[(\d+\.\d+\.\d+)\]", changelog, re.MULTILINE)
     tags = [
         tuple(int(part) for part in tag.split("."))
@@ -2280,8 +2291,12 @@ def _removable(root: Path, base_ref: str, paths: set[str]) -> set[str]:
         return set(_run(["git", "ls-tree", "-r", "--name-only", "-z", name], root).split("\0"))
 
     older = [tag for tag in tags if tag[:2] < last[:2]]
+    listed = paths & set(RETIRED_WITH_THEIR_OPTION)
+    for path in sorted(listed):
+        if {"history", "workflow_tasks"} & set(_json(files[path], path)):
+            raise CorpusError(f"{path} has a recorded history, so it can't go together with an option")
 
-    return (paths - recorded(last)) | (paths & recorded(max(older)) if older else set())
+    return listed | (paths - recorded(last)) | (paths & recorded(max(older)) if older else set())
 
 
 def _matches(path: str, pattern: str) -> bool:

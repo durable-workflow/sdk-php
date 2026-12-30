@@ -3360,6 +3360,34 @@ raise SystemExit(0 if "$history = ['changed'];" in source else 1)
         released.unlink()
         self.assertIn("was changed, moved, or removed", self.validate().stderr)
 
+    def test_a_listed_case_goes_with_its_option_unless_it_has_a_recorded_history(self) -> None:
+        directory = self.root / "tests/fixtures/replay-regressions"
+        directory.mkdir(parents=True)
+        listed = directory / "completion-pipeline-one-leased-task.json"
+        other = directory / "other.json"
+
+        def release(version: str, *, history: bool) -> None:
+            for path in (listed, other):
+                fixture = self.replay_fixture(path.stem, ["php"])
+                if not history:
+                    del fixture["history"]
+                    fixture["command_sequence"] = [{"type": "complete_workflow", "result": "hello Ada"}]
+                self.write_json(str(path.relative_to(self.root)), fixture)
+            (self.root / "CHANGELOG.md").write_text(f"## [{version}] - 2026-12-30\n")
+            self.commit_replay_base(f"release-{version}")
+            self.git("tag", version)
+
+        release("1.5.0", history=False)
+        listed.unlink()
+        result = self.validate()
+        self.assertEqual(0, result.returncode, result.stderr)
+        other.unlink()
+        self.assertIn("was changed, moved, or removed", self.validate().stderr)
+
+        release("1.5.1", history=True)
+        listed.unlink()
+        self.assertIn("has a recorded history", self.validate().stderr)
+
     def test_a_case_goes_whole_once_the_release_that_recorded_it_is_older_than_the_previous_one(self) -> None:
         (self.root / "tests/fixtures/replay-regressions").mkdir(parents=True)
         path = self.root / "tests/fixtures/replay-regressions/base.json"
