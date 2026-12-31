@@ -256,6 +256,36 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertContains('prepared_local_activity_groups', $transport->registration['capabilities']);
     }
 
+    /** The run then shows the reason, and the next try comes with a growing pause (.github#1089). */
+    #[\PHPUnit\Framework\Attributes\DataProvider('requestsBeforeACallback')]
+    public function testARefusedRequestBeforeTheCallbackFailsTheTask(string $operation): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->refused = $operation;
+        $worker = $this->worker($transport);
+        $entered = $this->directory.'/entered';
+        $worker->registerWorkflow('prepared', static function (WorkflowContext $context) use ($operation): void {
+            $operation === 'checkpoint' && $context->sideEffect(static fn (): int => 1);
+            $call = static fn (): mixed => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']);
+            $operation === 'checkpoint-group' ? $context->all([$call, $call]) : $call();
+        });
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, 'x'); });
+        $worker->run(0);
+        self::assertFileDoesNotExist($entered);
+        self::assertSame([], $transport->completions);
+        self::assertCount(1, $transport->failures);
+        self::assertStringEndsWith('The Server answered '.PreparedWorkerTransport::REFUSALS[$operation][1].': Refused.', $transport->failures[0]['failure']['message']);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function requestsBeforeACallback(): iterable
+    {
+        foreach (array_keys(PreparedWorkerTransport::REFUSALS) as $operation) {
+            yield $operation => [$operation];
+        }
+    }
+
     public function test_a_cancellation_between_two_members_starts_no_other(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -563,6 +593,14 @@ final class PreparedWorkerTransport implements BoundedTransport
     public bool $loseOutcomeAck = false;
     public bool $stopAuxiliaryPolls = false;
     public bool $malformedGroupReceipt = false;
+    /** How Server 3.84.0 answers if something in the request is wrong. */
+    public const REFUSALS = [
+        'checkpoint' => [422, 'validation_failed'],
+        'checkpoint-group' => [409, 'invalid_local_activity_checkpoint_commands'],
+        'prepare' => [409, 'invalid_local_activity_preparation'],
+    ];
+
+    public ?string $refused = null;
     public bool $cancelOnSecondPreparation = false;
     public bool $refuseCleanup = false;
     public bool $cancelAtOutcome = false;
@@ -627,6 +665,9 @@ final class PreparedWorkerTransport implements BoundedTransport
         }
         if (str_contains($uri, '/local-activities/') || str_ends_with($uri, '/checkpoint')) {
             $this->localRequests[] = compact('uri', 'body');
+            if ($this->refused !== null && str_ends_with($uri, '/'.$this->refused)) {
+                throw new \DurableWorkflow\Exception\ServerException('Refused.', ...self::REFUSALS[$this->refused]);
+            }
             $cursor = ['history_refresh_page_token' => 'opaque-origin'];
             if (str_ends_with($uri, '/checkpoint-group')) {
                 $locals = [];

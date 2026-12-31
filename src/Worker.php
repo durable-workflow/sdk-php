@@ -3969,7 +3969,7 @@ final class Worker
                         return $this->executeLocalActivity($task, $activityType, $arguments, $options);
                     },
                     now: new \DateTimeImmutable(),
-                    argumentCheck: $this->argumentCheck($task), recordConditionEnds: true,
+                    argumentCheck: $this->argumentCheck($task), canRecord: true,
                     declaredSignals: $this->signals[(string) ($task['workflow_type'] ?? '')] ?? []);
             } catch (CooperativeCancellationObserved) {
                 if (++$cancellationPasses > 3) {
@@ -3989,10 +3989,11 @@ final class Worker
             if ($replay->terminalFailure instanceof WorkflowClaimAborted) {
                 throw $replay->terminalFailure;
             }
-            if ($replay->recordFirst) {
+            $localCalls = $replay->preparedLocalActivityGroup->calls ?? ($replay->preparedLocalActivity === null ? [] : [$replay->preparedLocalActivity]);
+            if ($replay->recordFirst || ($localCalls !== [] && self::prefix($replay) !== [])) {
                 try {
                     $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPrefix(
-                        $task, self::prefix($replay), $replay->nextSequence ?? 1));
+                        $task, self::prefix($replay), $replay->nextSequence ?? $replay->preparedLocalActivityGroup->baseSequence ?? $localCalls[0]->sequence));
                 } catch (WorkflowClaimAborted $error) {
                     throw $error;
                 } catch (Throwable $error) {
@@ -4093,7 +4094,6 @@ final class Worker
                 }
                 continue;
             }
-            $localCalls = $replay->preparedLocalActivityGroup->calls ?? ($replay->preparedLocalActivity === null ? [] : [$replay->preparedLocalActivity]);
             if ($localCalls !== []) {
                 if (!$this->canPrepareLocalActivities) {
                     throw new WorkflowClaimAborted("prepared_local_activities_unavailable: a local activity in a group, in a cancellation scope or with a cancellation_policy "
@@ -4286,6 +4286,12 @@ final class Worker
             nextSequence: ($replay->nextSequence ?? 1) - self::sequences(array_slice($replay->commands, $end)));
     }
 
+    /** Whether the Server says what is wrong with a local activity, or with a step beside it. Other answers mean a lost claim or an unknown outcome. */
+    private static function refusesTheContent(\DurableWorkflow\Exception\ServerException $error): bool
+    {
+        return $error->status === 422 || in_array($error->reason, ['invalid_local_activity_preparation', 'invalid_local_activity_checkpoint_commands'], true);
+    }
+
     /** @param array<string, mixed> $task
      * @param list<array<string, mixed>> $history
      * @return list<array<string, mixed>>
@@ -4298,9 +4304,6 @@ final class Worker
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
         try {
-            if (self::prefix($replay) !== []) {
-                return $this->checkpointPrefix($task, self::prefix($replay), $group->baseSequence);
-            }
             if (!$group->committed) {
                 $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $group->baseSequence, $group->commands);
                 $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint-group', [
@@ -4344,6 +4347,9 @@ final class Worker
             if ($error->status === 413) {
                 // The arguments fit alone, but not together with the rest of the request.
                 throw UnencodableStep::of($group->calls[0]->command, new CodecException(UnencodableStep::PREFIX.$error->getMessage()));
+            }
+            if (self::refusesTheContent($error)) {
+                throw new WorkflowClaimAborted(ScopeRefusal::message("The Server didn't accept the group, so none of its local activities ran.", $error), previous: $error);
             }
             throw new WorkflowClaimRevoked($error->reason ?? 'prepared_local_group_unknown',
                 'Prepared group authority or outcome is unknown. Leave the claim for durable recovery.', previous: $error);
@@ -4422,9 +4428,6 @@ final class Worker
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
         try {
-            if (self::prefix($replay) !== []) {
-                return $this->checkpointPrefix($task, self::prefix($replay), $call->sequence);
-            }
             $descriptor = $call->descriptor($this->client->payloadCodec());
             if ($call->recover) {
                 $original = null;
@@ -4501,6 +4504,9 @@ final class Worker
             if ($error->status === 413) {
                 // The arguments fit alone, but not together with the rest of the request.
                 throw UnencodableStep::of($call->command, new CodecException(UnencodableStep::PREFIX.$error->getMessage()));
+            }
+            if (!isset($member) && self::refusesTheContent($error)) {
+                throw new WorkflowClaimAborted(ScopeRefusal::message("The Server didn't accept the local activity, so it didn't run.", $error), previous: $error);
             }
             throw new WorkflowClaimRevoked($error->reason ?? 'prepared_local_outcome_unknown',
                 'Prepared local operation has an unknown or refused outcome. Leave its original claim for durable recovery.', previous: $error);
