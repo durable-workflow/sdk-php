@@ -594,6 +594,41 @@ final class ReplayRegressionFixture
             return [];
         }
 
+        if ($workflowType === 'golden.steps-too-large-together') {
+            // .github#1061: the worker sends no command that ends the run, so run() can fail the task. Before, it sent a second completion.
+            $task = ['task_id' => 'large', 'workflow_task_attempt' => 1, 'workflow_id' => 'large', 'run_id' => 'large', 'workflow_type' => $workflowType,
+                'lease_owner' => 'large', 'payload_codec' => 'avro', 'history_events' => $history];
+            $sent = [];
+            $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$task, &$sent): array {
+                if (str_ends_with($uri, '/workflow-tasks/poll')) {
+                    [$next, $task] = [$task, null];
+
+                    return ['task' => $next, 'poll_status' => $next === null ? 'empty' : 'leased'];
+                }
+                if (str_ends_with($uri, '/workflow-tasks/large/heartbeat')) {
+                    return ['task_id' => 'large', 'workflow_task_attempt' => 1, 'lease_owner' => 'large', 'renewed' => true];
+                }
+                if (str_ends_with($uri, '/workflow-tasks/large/complete')) {
+                    $sent[] = array_column($body['commands'], 'type');
+                    $refusal = ['reason' => 'payload_too_large', 'limit' => 64, 'limit_kind' => 'workflow_task_completion_bytes', 'message' => 'Too large.'];
+                    throw TransportException::fromResponse(413, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR));
+                }
+
+                return ['task' => null, 'poll_status' => 'empty'];
+            });
+            $worker = new Worker(new Client('https://replay.invalid', transport: $transport), 'regression-corpus', workerId: 'large');
+            $worker->registerWorkflow($workflowType, static fn (WorkflowContext $context): string => 'done');
+            $status = null;
+            try {
+                $worker->tick(0);
+            } catch (ServerException $refused) {
+                $status = $refused->status;
+            }
+            self::assertMatches($fixture['expected'], ['sent' => $sent, 'status' => $status], "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.many-steps-before-a-local-activity') {
             // .github#1061: the worker records the steps before the local activity runs. Before, the Server could refuse them later, and it ran again.
             $ran = 0;
