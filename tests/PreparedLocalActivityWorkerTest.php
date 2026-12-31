@@ -263,6 +263,10 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
         $transport->refused = $operation;
+        if ($operation === 'recover') {
+            $transport->event('ActivityScheduled', ['sequence' => 1, 'activity_type' => 'effect', 'execution_mode' => 'local']);
+            $transport->event('ActivityStarted', ['sequence' => 1, 'activity_execution_id' => 'old-execution', 'activity_attempt_id' => 'old-attempt']);
+        }
         $worker = $this->worker($transport);
         $entered = $this->directory.'/entered';
         $worker->registerWorkflow('prepared', static function (WorkflowContext $context) use ($operation): void {
@@ -276,6 +280,9 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame([], $transport->completions);
         self::assertCount(1, $transport->failures);
         self::assertStringEndsWith('The Server answered '.PreparedWorkerTransport::REFUSALS[$operation][1].': Refused.', $transport->failures[0]['failure']['message']);
+        // An earlier try may have run the one that has to be recovered.
+        self::assertSame(!in_array($operation, ['checkpoint', 'recover'], true), str_contains($transport->failures[0]['failure']['message'], ' ran.')
+            || str_contains($transport->failures[0]['failure']['message'], "didn't run."));
     }
 
     /** @return iterable<string, array{string}> */
@@ -598,6 +605,7 @@ final class PreparedWorkerTransport implements BoundedTransport
         'checkpoint' => [422, 'validation_failed'],
         'checkpoint-group' => [409, 'invalid_local_activity_checkpoint_commands'],
         'prepare' => [409, 'invalid_local_activity_preparation'],
+        'recover' => [422, 'validation_failed'],
     ];
 
     public ?string $refused = null;

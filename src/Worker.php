@@ -4506,7 +4506,9 @@ final class Worker
                 throw UnencodableStep::of($call->command, new CodecException(UnencodableStep::PREFIX.$error->getMessage()));
             }
             if (!isset($member) && self::refusesTheContent($error)) {
-                throw new WorkflowClaimAborted(ScopeRefusal::message("The Server didn't accept the local activity, so it didn't run.", $error), previous: $error);
+                // Before a recovery, an earlier try may have run it. Nobody knows how that ended.
+                throw new WorkflowClaimAborted(ScopeRefusal::message($call->recover ? "The Server didn't accept the recovery of the local activity."
+                    : "The Server didn't accept the local activity, so it didn't run.", $error), previous: $error);
             }
             throw new WorkflowClaimRevoked($error->reason ?? 'prepared_local_outcome_unknown',
                 'Prepared local operation has an unknown or refused outcome. Leave its original claim for durable recovery.', previous: $error);
