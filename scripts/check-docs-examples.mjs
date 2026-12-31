@@ -13,13 +13,8 @@ const contract = JSON.parse(
 const quickstart = JSON.parse(
   await readFile(new URL(contract.quickstartContract, repoRoot), 'utf8'),
 );
-// Published releases up to 3.65 have schema version 2. This tooling also builds their pages.
-const schemaVersion = quickstart.schema_version;
-if (schemaVersion !== 2 && schemaVersion !== 3) {
-  throw new Error(`quickstart contract has the unknown schema version ${schemaVersion}`);
-}
 const quickstartSchema = JSON.parse(
-  await readFile(new URL(`docs/quickstart-contract.schema.v${schemaVersion}.json`, repoRoot), 'utf8'),
+  await readFile(new URL('docs/quickstart-contract.schema.v3.json', repoRoot), 'utf8'),
 );
 
 const schemaValidator = new Ajv2020({allErrors: true});
@@ -128,7 +123,7 @@ function packageSourcePath(reference, context) {
 
 const composer = JSON.parse(await readFile(new URL('composer.json', repoRoot), 'utf8'));
 assert(quickstart.$schema === quickstartSchema.$id, 'quickstart contract must identify its deployed schema');
-assert(quickstartSchema.properties?.schema_version?.const === schemaVersion, 'quickstart schema must describe its own version');
+assert(quickstartSchema.properties?.schema_version?.const === 3, 'quickstart schema must describe its own version');
 assert(
   quickstart.reference_resolution?.version === 1,
   'quickstart contract must use reference resolution semantics version 1',

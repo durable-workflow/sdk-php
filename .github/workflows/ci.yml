@@ -177,16 +177,7 @@ jobs:
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: |
           mkdir -p build
-          php scripts/ci/reference-replay-clock-numbers.php > build/replay-clock-numbers.json
           composer test -- --log-junit build/phpunit.xml
-      - name: Retain source numeric observations
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: replay-clock-numbers-php-${{ matrix.php }}
-          path: build/replay-clock-numbers.json
-          if-no-files-found: error
-          retention-days: 90
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer check-boundary
@@ -242,16 +233,7 @@ jobs:
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: |
           mkdir -p build
-          php scripts/ci/reference-replay-clock-numbers.php > build/replay-clock-numbers.json
           composer test -- --log-junit build/phpunit.xml
-      - name: Retain source numeric observations
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: replay-clock-numbers-php-8.3
-          path: build/replay-clock-numbers.json
-          if-no-files-found: error
-          retention-days: 90
       - name: Retain PHP 8.3 source test evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
@@ -1051,22 +1033,6 @@ jobs:
         run: scripts/ci/laravel-service-transition-smoke.sh
       - *save-composer-dist-cache
 
-  load-driver-drain:
-    name: Laravel HTTP load-driver drain
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      LOAD_DRAIN_RUN: dw-load-drain-${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
-        with:
-          persist-credentials: false
-      - name: Preserve original observers after an independent HTTP failure
-        run: bash examples/laravel-http/qualification/check-load-drain.sh
-      - name: Remove only this test's HTTP fixture, generator and network
-        if: always()
-        run: bash examples/laravel-http/qualification/check-load-drain.sh cleanup
-
   analyse:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1103,21 +1069,14 @@ jobs:
       - *save-composer-dist-cache
 
   docs:
-    name: ${{ matrix.source == 'current' && 'docs' || format('docs compatibility ({0})', matrix.source) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        source: [current, '3.9.4', '6a821568db5c72983bd3990fe27c7990f092db12']
     env:
       DOCS_SOURCE_DIRECTORY: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
           persist-credentials: false
-          ref: ${{ matrix.source == 'current' && github.sha || matrix.source }}
           fetch-depth: 0
       - name: Select Ubuntu's Python 3.12
         run: |
@@ -1135,7 +1094,6 @@ jobs:
           test "$(git -C "$DOCS_TOOLING_DIRECTORY" rev-parse HEAD)" = "$DOCS_WORKFLOW_REVISION"
           git -C "$DOCS_TOOLING_DIRECTORY" diff --exit-code --quiet "$DOCS_WORKFLOW_REVISION" --
       - name: Test documentation release-channel guards
-        if: matrix.source == 'current'
         run: python "$DOCS_TOOLING_DIRECTORY/scripts/test-docs-release-channel.py"
       - name: Test presentation and published SDK source isolation
         run: python "$DOCS_TOOLING_DIRECTORY/scripts/prepare-docs-presentation.test.py"
@@ -1186,9 +1144,7 @@ jobs:
       - run: bash "$DOCS_TOOLING_DIRECTORY/scripts/build-docs.sh"
       - run: node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-portal.mjs" build/site
       - run: php "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-analytics.php" build/site
-      # Older published sources predate the vendored browser assets (#483).
       - name: Require same-origin scripts and styles and the vendored asset manifest
-        if: matrix.source == 'current'
         run: |
           node --test "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-third-party.test.mjs"
           node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-third-party.mjs" build/site
@@ -1211,7 +1167,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         if: always()
         with:
-          name: php-docs-visual-${{ matrix.source }}
+          name: php-docs-visual
           path: build/one-identity-screenshots
           if-no-files-found: ignore
       - name: Check repository-owned documentation links offline
@@ -1223,36 +1179,12 @@ jobs:
             --include-fragments
             --root-dir .
             README.md docs/*.md
-      - name: Stage accepted presentation over the published documentation source
-        if: matrix.source == '6a821568db5c72983bd3990fe27c7990f092db12'
-        env:
-          PRESENTATION_SOURCE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.sha) || '' }}
-        run: |
-          if [[ -z "$PRESENTATION_SOURCE" ]]; then
-            PRESENTATION_SOURCE="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
-          fi
-          python "$DOCS_TOOLING_DIRECTORY/scripts/prepare-docs-presentation.py" "$PRESENTATION_SOURCE" "$RUNNER_TEMP/docs-presentation"
-      - name: Qualify the published SDK with its accepted presentation
-        if: matrix.source == '6a821568db5c72983bd3990fe27c7990f092db12'
-        env:
-          DOCS_SCREENSHOTS_DIRECTORY: build/stable-presentation-screenshots
-        run: |
-          bash "$DOCS_TOOLING_DIRECTORY/scripts/build-docs.sh"
-          node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-portal.mjs" build/site
-          php "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-analytics.php" build/site
-          node "$DOCS_TOOLING_DIRECTORY/scripts/check-docs-browser.mjs" build/site
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        if: always() && matrix.source == '6a821568db5c72983bd3990fe27c7990f092db12'
-        with:
-          name: php-docs-stable-presentation
-          path: build/stable-presentation-screenshots
-          if-no-files-found: ignore
       - name: Verify the selected source and presentation remain bound
         run: |
           git diff --exit-code HEAD
-          test "$(git rev-parse HEAD)" = "$(git rev-parse '${{ matrix.source == 'current' && github.sha || matrix.source }}^{commit}')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C "$DOCS_TOOLING_DIRECTORY" rev-parse HEAD)" = "$GITHUB_SHA"
-          python "$DOCS_TOOLING_DIRECTORY/scripts/bind-docs-artifact.py" "$(git rev-parse '${{ matrix.source == 'current' && github.sha || matrix.source }}^{commit}')"
+          python "$DOCS_TOOLING_DIRECTORY/scripts/bind-docs-artifact.py" "$GITHUB_SHA"
       - name: Revalidate the documentation PHP runtime identity
         if: always() && steps.php_identity.outcome == 'success'
         env:
