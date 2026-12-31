@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.74.0] - 2026-12-31
+
 ### Removed
 
 - **Staged workflow patches, logical turns and SDK behavior flags** (durable-workflow/.github#1043). With staged patches, a run could stop for good, and
@@ -73,13 +75,10 @@ project follows [Semantic Versioning](https://semver.org/).
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 - **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
   same task.
-
 - **A cancellation of a scope that an update's handler asks for names its update in history,** so replay no longer has to guess from its place who asked.
   Update the SDK together with the Server.
-
 - **An update that cancels a scope no longer makes tasks fail while the cancellation of another scope waits** for a child or an activity to stop.
   The task goes back to the Server, the worker does other work, and the update is answered after the delivery. Other updates are answered at once.
-
 - **A run that waits for a cancelled activity to stop no longer holds up the worker's other runs.** The worker asks the Server once whether the
   activity has stopped, and gives the task back. Before, it asked for half a second in each task.
 
