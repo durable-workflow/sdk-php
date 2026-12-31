@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowLeaseHelper;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /** The lease of a workflow task while a local activity keeps the worker busy. */
@@ -85,13 +86,17 @@ final class WorkflowLeaseHelperTest extends TestCase
         self::assertLessThan(7.5, microtime(true) - $started);
     }
 
-    public function testManyShortActivitiesOfOneTaskKeepTheLeaseToo(): void
+    /** One that ends at once has begun and ended before the helper looks. */
+    #[TestWith([300_000, 0])]
+    #[TestWith([0, 300_000])]
+    public function testManyShortActivitiesOfOneTaskKeepTheLeaseToo(int $during, int $after): void
     {
         $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'), 1.0);
         for ($activity = 0; $activity < 10; ++$activity) {
             $helper->hold('task', 'owner', 3);
-            usleep(300_000);
+            usleep($during);
             $helper->release();
+            usleep($after);
         }
         $helper->stop();
         self::assertGreaterThanOrEqual(2, count($this->renewals()));

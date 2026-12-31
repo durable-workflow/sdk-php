@@ -287,7 +287,7 @@ final class CancellationScopeWaitTest extends TestCase
     /** @return array<string, mixed> */
     private static function fixture(string $name): array
     {
-        return json_decode((string) file_get_contents(__DIR__."/fixtures/replay-regressions/native-cancellation-scope-wait-{$name}.json"),
+        return json_decode((string) file_get_contents(glob(__DIR__."/fixtures/{replay-regressions,scope-requests-of-updates}/native-cancellation-scope-wait-{$name}.json", GLOB_BRACE)[0]),
             true, flags: JSON_THROW_ON_ERROR);
     }
 

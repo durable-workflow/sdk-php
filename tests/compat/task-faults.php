@@ -71,7 +71,7 @@ final class TaskFaultTransport implements Transport
     public function send(string $method, string $uri, array $headers, ?array $body = null): array
     {
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['version' => '3.82.0'];
+            return ['version' => '3.83.0'];
         }
         if (preg_match('~/(workflow|activity|query)-tasks/poll\z~', $uri, $match) === 1) {
             $task = array_shift($this->tasks[$match[1]]);

@@ -439,7 +439,7 @@ final class WorkflowCommand
      * The command takes the next authored sequence and replays against
      * ScopeCancellationRequested at that sequence.
      */
-    public static function requestScopeCancellation(string $scopeId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): self
+    public static function requestScopeCancellation(string $scopeId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null, ?string $updateId = null): self
     {
         if ($scopeId === '' || $scopeId === 'root') {
             throw new InvalidArgumentException('Scope cancellation names an opened scope, never root.');
@@ -456,6 +456,7 @@ final class WorkflowCommand
             'scope_id' => $scopeId,
             'reason' => $reason,
             'cleanup_timeout_seconds' => $cleanupTimeoutSeconds,
+            'update_id' => $updateId,
         ], static fn (mixed $value): bool => $value !== null));
     }
 
@@ -645,8 +646,12 @@ final class WorkflowCommand
         return $canonical;
     }
 
-    /** @internal Execute a local activity only after replay found no recorded terminal event. */
-    public function resolveLocalActivity(PayloadCodec $codec, ?PayloadLimits $limits = null): self
+    /**
+     * @internal Execute a local activity only after replay found no recorded terminal event.
+     *
+     * @param (Closure(array<string, mixed>): array<string, mixed>)|null $storeFirst stores arguments that don't fit inline
+     */
+    public function resolveLocalActivity(PayloadCodec $codec, ?PayloadLimits $limits = null, ?Closure $storeFirst = null): self
     {
         if ($this->type !== 'record_local_activity' || $this->localActivity === null) {
             throw new LogicException('Only a local-activity command has an in-process executor.');
@@ -674,6 +679,10 @@ final class WorkflowCommand
         $tooLarge = $limits?->refusal(strlen($argumentsEnvelope['blob']));
         if ($tooLarge !== null) {
             throw new CodecException(UnencodableStep::PREFIX.$tooLarge);
+        }
+        if ($limits !== null && $storeFirst !== null && strlen($argumentsEnvelope['blob']) > $limits->inline) {
+            $argumentsEnvelope = $storeFirst($argumentsEnvelope);
+            $preExecutionWire['arguments'] = $argumentsEnvelope;
         }
 
         try {

@@ -26,6 +26,7 @@ use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
 use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
+use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Transport\PayloadLimits;
 use DurableWorkflow\Transport\RuntimePayloads;
 use DurableWorkflow\Transport\RuntimePayloadUploads;
@@ -99,6 +100,9 @@ final class Replayer
 
     private const MAX_VERSION = 2_147_483_647;
 
+    /** So many history events are recorded together. The Server takes 5,000 at once by default. */
+    private const EVENTS_AT_ONCE = 1_000;
+
     private ?LoggerInterface $workflowLogger = null;
 
     private ?string $workflowLogNamespace = null;
@@ -127,12 +131,18 @@ final class Replayer
     /** @var ?\WeakReference<WorkflowContext> weak, so that a finished run doesn't stay in memory (sdk-php#795) */
     private ?\WeakReference $replayedContext = null;
 
-    /** @param (Closure(): ?PayloadLimits)|null $payloadLimits A replay test has no Server to ask. */
+    /**
+     * A replay test has no Server to ask.
+     *
+     * @param (Closure(): ?PayloadLimits)|null $payloadLimits
+     * @param (Closure(array<string, mixed>): array<string, mixed>)|null $storeFirst stores the arguments of a local activity before it runs
+     */
     public function __construct(
         private readonly PayloadCodec $codec,
         private readonly ?PayloadProtection $payloadProtection = null,
         private readonly string $namespace = 'default',
         private readonly ?Closure $payloadLimits = null,
+        private readonly ?Closure $storeFirst = null,
     ) {
     }
 
@@ -267,7 +277,7 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
-        $this->argumentHistory = $history;
+        $this->argumentHistory = $history = AppliedMessages::withoutWithdrawn($history);
         if ($argumentCheck === null) {
             // A replay test has no worker. It reads recorded local activities, and runs none.
             $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
@@ -406,6 +416,7 @@ final class Replayer
 
             if ($declaredSignals !== null) {
                 $context->refuseUndeclaredSignals((string) ($task['workflow_type'] ?? ''), $declaredSignals);
+                $context->checkNewSignals();
             }
             if (!$allowNewSideEffects) {
                 $context->runAheadOfTheTask();
@@ -421,6 +432,7 @@ final class Replayer
 
         $stepCursor = 0;
         $commands = [];
+        $size = [0, 0, 0]; // how many of the commands are counted, their bytes and their history events
         $waitsAt = [null, 0]; // The call that the workflow has come to, and its place.
         $waits = function () use (&$commands, &$context, &$waitsAt, $stepsBySequence, $cancellation, $committedScopes, $scopes): ReplayResult {
             return $this->result($commands, $context, cancellationPoint: $cancellation->request !== null ? null
@@ -430,7 +442,7 @@ final class Replayer
         $nextSequence = 1;
         $messages->bind(static function () use (&$stepCursor, &$steps): ?int {
             return $steps[$stepCursor]['recorded_order'] ?? null;
-        });
+        }, $steps === [] ? null : max(array_column($steps, 'recorded_order')));
         /** @var array<string, array{version: int, sequence: ?int}> $versionDecisions */
         $versionDecisions = [];
         $this->lastExecution = $execution;
@@ -1285,8 +1297,12 @@ final class Replayer
                         ));
                     }
                     $limits = $this->payloadLimits === null ? null : ($this->payloadLimits)();
+                    if (self::recordsFirst($commands, $size, $limits)) {
+                        // If the Server can't record it now, the task fails before the local activity has run.
+                        return self::toRecordFirst($commands, $nextSequence, $context);
+                    }
                     try {
-                        $suspended = $suspended->resolveLocalActivity($this->codec, $limits);
+                        $suspended = $suspended->resolveLocalActivity($this->codec, $limits, $this->storeFirst);
                     } catch (Throwable $failure) {
                         if ($failure instanceof CodecException || $failure instanceof \JsonException) {
                             throw UnencodableStep::of($suspended, $failure);
@@ -1742,6 +1758,34 @@ final class Replayer
         [$unrecorded, $this->unrecorded] = [$this->unrecorded, null];
 
         return $unrecorded;
+    }
+
+    /**
+     * Whether the Server should record the steps so far before the next local activity runs. Otherwise they could be too large for
+     * one completion, write too many events, or need a storage that is away, and the local activity would run again with each new try.
+     *
+     * @param list<array<string, mixed>> $commands
+     * @param array{int, int, int} $size
+     */
+    private static function recordsFirst(array $commands, array &$size, ?PayloadLimits $limits): bool
+    {
+        foreach (array_slice($commands, $size[0]) as $command) {
+            $size = [$size[0] + 1, $size[1] + JsonDocument::size($command), $size[2] + self::historyEvents($command)];
+        }
+
+        return $limits !== null && ($size[1] > $limits->inline || $size[2] > self::EVENTS_AT_ONCE);
+    }
+
+    /**
+     * How many events the Server writes for a step, at least.
+     *
+     * @param array<string, mixed> $command
+     */
+    private static function historyEvents(array $command): int
+    {
+        $attempts = $command['type'] === 'record_local_activity' ? $command['attempts'] ?? [] : [];
+
+        return 1 + array_sum(array_map(static fn (array $attempt): int => 2 + count($attempt['heartbeats'] ?? []), $attempts));
     }
 
     /** @internal It couldn't be sent. */
@@ -2455,29 +2499,19 @@ final class Replayer
     }
 
     /**
-     * sdk-php#704: the sequences of scope requests an update handler made. A
-     * task records them ahead of the handler's answer, and what the workflow
-     * does after all answers. The body never authors them: its sequence skips
-     * them.
+     * The sequences of the scope requests that update handlers made. They name their update, and the workflow's own don't.
      *
+     * @internal
      * @param list<array<string, mixed>> $history
      * @return array<int, true>
      */
     public static function updateScopeRequestSequences(array $history): array
     {
         $sequences = [];
-        $requests = [];
         foreach ($history as $event) {
-            $taskId = $event['workflow_task_id'] ?? null;
-            $sequence = $event['payload']['sequence'] ?? null;
-            $type = $event['event_type'] ?? $event['type'] ?? null;
-            if (!is_string($taskId) || $taskId === '') {
-                continue;
-            }
-            if ($type === 'ScopeCancellationRequested' && is_int($sequence)) {
-                $requests[$taskId][$sequence] = true;
-            } elseif ($type === 'UpdateCompleted') {
-                $sequences += $requests[$taskId] ?? [];
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'ScopeCancellationRequested'
+                && isset($event['payload']['update_id'], $event['payload']['sequence'])) {
+                $sequences[$event['payload']['sequence']] = true;
             }
         }
 
@@ -3181,8 +3215,7 @@ final class Replayer
             }
         }
         ksort($steps, SORT_NUMERIC);
-        // An update handler's scope request is not authored by the body either
-        // (sdk-php#704): the update's completion recorded it.
+        // The body didn't make an update handler's scope request either.
         $unauthored = self::updateScopeRequestSequences($history);
 
         return array_values(array_filter($steps, static fn (array $step): bool => !isset($unauthored[$step['sequence']])));
@@ -4798,8 +4831,8 @@ final class Replayer
         ?int $sequence = null,
     ): mixed {
         $raw = $payload['result'] ?? $payload['output'] ?? null;
-        if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
-            throw new HistoryPayloadTypeMismatch($event, $sequence, HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH);
+        if (($unreadable = RuntimePayloads::unreadableReason($raw)) !== null) {
+            throw HistoryPayloadTypeMismatch::external($unreadable, $event, $sequence);
         }
         try {
             if ($this->payloadProtection !== null) {

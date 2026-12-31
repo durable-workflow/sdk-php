@@ -15,7 +15,7 @@ for every release which Server it needs, what is gone and what to use instead.
 
 ## Update the Server and the workers
 
-Update PHP SDK 3.73.0 together with Server 3.82.0: stop the workers, update the Server, and start the new workers. If "How to upgrade" in the
+Update PHP SDK 3.74.0 together with Server 3.83.0: stop the workers, update the Server, and start the new workers. If "How to upgrade" in the
 changelog names changes to your workflow code, deploy them with the new workers.
 
 The new workers continue every run that began with PHP SDK 3.70.0 or later. **If you still use an earlier SDK,** upgrade to 3.70.0 first, and
@@ -26,7 +26,7 @@ A worker checks the Server once, when it starts. If the Server is too old, the w
 names both versions:
 
 ```text
-This SDK needs Durable Workflow Server 3.82.0 or later. The Server at http://localhost:8080 is 3.81.0.
+This SDK needs Durable Workflow Server 3.83.0 or later. The Server at http://localhost:8080 is 3.82.0.
 ```
 
 **Going back:** runs that the new workers continued may not replay on the earlier SDK. Take a

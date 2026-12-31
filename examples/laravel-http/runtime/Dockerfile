@@ -14,6 +14,6 @@ RUN /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /bin/sh /usr/local/lib/durable-w
     && apt-get install -y --no-install-recommends unzip \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=composer /usr/bin/composer /usr/bin/composer
-COPY opcache.ini /usr/local/etc/php/conf.d/99-qualification.ini
+COPY opcache.ini /usr/local/etc/php/conf.d/99-example.ini
 WORKDIR /app
 USER 1000:1000

@@ -120,14 +120,18 @@ final class WorkflowLeaseHelper
         $attempt = 0;
         $presence = 0.0;
         while (!feof(STDIN) && (!function_exists('posix_getppid') || posix_getppid() === $start['parent'])) {
+            $held = $task;
             while (($line = fgets(STDIN)) !== false) {
                 $task = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
                 if ($task !== null && $task !== $last) {
                     // The next activity of the same task doesn't start the time anew: many short ones take long too.
+                    // A prepared one does, because the worker has just renewed the lease (PreparedLocalActivityRunner::check()).
                     [$last, $due, $attempt, $presence] = [$task, microtime(true) + $start['interval'], 0, microtime(true) + self::PRESENCE_SECONDS];
                 }
+                // A very short activity has begun and ended before this process looks. It renews the lease too.
+                $held = $task ?? $held;
             }
-            if ($task === null || microtime(true) < $due) {
+            if ($held === null || microtime(true) < $due) {
                 $read = [STDIN];
                 $none = null;
                 $wait = $task === null ? 1_000_000 : (int) (min(1.0, max(0.0, $due - microtime(true))) * 1_000_000);
@@ -137,13 +141,13 @@ final class WorkflowLeaseHelper
                 continue;
             }
             try {
-                if ($task['prepared'] !== null) {
+                if (($task['prepared'] ?? null) !== null) {
                     $client->preparedLocalActivityOperation($task['task_id'], $task['owner'], $task['attempt'], 'control',
                         ['renew_lease' => true], $task['prepared'], new RequestBudget(5));
                 }
-                $client->heartbeatWorkflowTask($task['task_id'], $task['owner'], $task['attempt'], new RequestBudget(5));
+                $client->heartbeatWorkflowTask($held['task_id'], $held['owner'], $held['attempt'], new RequestBudget(5));
                 if (microtime(true) >= $presence) {
-                    $client->heartbeatWorker($task['owner'], ['workflow_available' => 0, 'activity_available' => 0,
+                    $client->heartbeatWorker($held['owner'], ['workflow_available' => 0, 'activity_available' => 0,
                         'session_available' => 0], new RequestBudget(5), $start['parent']);
                     $presence = microtime(true) + self::PRESENCE_SECONDS;
                 }

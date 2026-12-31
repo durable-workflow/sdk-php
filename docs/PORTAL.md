@@ -12,7 +12,6 @@ Use the repository's normal documentation commands and CI. The browser check
 covers the home, framework guides and generated API at desktop, tablet,
 mobile and short-height sizes. New presentation pages exercise both themes,
 keyboard SDK switching, default theme behavior and exact clipboard copying.
-Historical published pages retain their legacy compatibility checks.
 `DOCS_SCREENSHOTS_DIRECTORY` saves representative home/guide/API screenshots.
 
 ## Stable publication inputs
@@ -34,9 +33,7 @@ It never reads release facts from the presentation commit.
 
 The staged template keeps phpDocumentor's `.phpdoc/template` directory shape.
 The renderer runs from that staging root, so phpDocumentor's implicit overrides
-cannot select the published checkout's older layout. Normal CI retains the
-legacy render and also exercises the accepted presentation over the stable
-documentation source, including its full browser checks.
+cannot select the published checkout's older layout.
 
 Source code, Composer manifests, quickstart/adoption contracts, examples and
 runtime configuration cannot be overlaid. Generated API symbols still come

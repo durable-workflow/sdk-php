@@ -57,12 +57,6 @@ final class CancellationScopeDeliveryClaim
         return $this->preparation = $prepared;
     }
 
-    /** Gives the next deliver() its own time for requests, under the same authority. */
-    public function askAgain(): void
-    {
-        $this->budget = $this->budget->renewed(5);
-    }
-
     /** The prepared history must be replayed before dispatching its frozen operations. */
     public function deliver(CancellationScopeDeliveryIntent $replayed): CancellationScopeDeliveryReceipt
     {

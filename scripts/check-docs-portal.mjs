@@ -73,7 +73,6 @@ assert(
 const htmlFiles = filesUnder(siteDirectory, '.html');
 const rejectRetiredService = process.argv.includes('--reject-retired-service');
 const retiredService = /(?:cloud|status)\.durable-workflow\.com|durable\s+workflow\s+cloud|managed\s+cloud|cloud\s+namespaces?|server\s+or\s+cloud/i;
-const oneIdentity = fs.existsSync(path.join(siteDirectory, 'assets/identity.css'));
 // Ids are indexed from the enumerated pages, so fragment checks look up link
 // targets without reading a path taken from page content.
 const pageIds = new Map(htmlFiles.map((file) => [
@@ -87,11 +86,9 @@ for (const file of htmlFiles) {
   if (rejectRetiredService) {
     assert(!retiredService.test(html), `${relative} references the retired hosted service.`);
   }
-  if (oneIdentity) {
-    for (const control of ['site-header', 'theme-toggle', 'sdk-switcher', 'site-footer']) {
-      assert.equal(html.split(`class="${control}"`).length - 1, 1,
-        `${relative} must render one shared identity control: ${control}`);
-    }
+  for (const control of ['site-header', 'theme-toggle', 'sdk-switcher', 'site-footer']) {
+    assert.equal(html.split(`class="${control}"`).length - 1, 1,
+      `${relative} must render one shared identity control: ${control}`);
   }
   if (!relative.startsWith('api/')) {
     assert(
@@ -230,7 +227,7 @@ assert(
     || home.includes('<a class="button primary" href="/frameworks/laravel/">'),
   'Home must keep a primary entry to the first workflow or Laravel guide.',
 );
-assert([2, 3].includes(quickstartContract.schema_version), 'Quickstart contract must use a known schema version.');
+assert.equal(quickstartContract.schema_version, 3, 'Quickstart contract must use the known schema version.');
 assert.equal(quickstartContract.$schema, quickstartSchema.$id, 'Quickstart contract must identify its deployed schema.');
 assert.equal(quickstartContract.package.name, composer.name, 'Quickstart package must match Composer metadata.');
 assert.equal(quickstartContract.package.published_version, sdkVersion, 'Quickstart version must match Composer metadata.');

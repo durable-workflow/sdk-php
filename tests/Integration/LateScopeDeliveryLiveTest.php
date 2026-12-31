@@ -71,7 +71,7 @@ final class LateScopeDeliveryLiveTest extends TestCase
         }
     }
 
-    /** The worker asks for the delivery for 5 seconds. Then it leaves the task, and the confirmation wakes the run. */
+    /** The worker leaves the task, and the confirmation wakes the run. */
     public function testAnActivityNeedsLongerToStop(): void
     {
         $this->startWorker();
