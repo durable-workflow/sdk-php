@@ -4760,6 +4760,20 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return $this->payloadUploads->payloadLimits($this->requestHeaders(true, '/worker/workflow-tasks'));
     }
 
+    /**
+     * @internal Upload the arguments of a local activity.
+     *
+     * @param array<string, mixed> $envelope
+     * @return array<string, mixed> the envelope with a reference
+     */
+    public function storeLocalArguments(array $envelope): array
+    {
+        $path = '/worker/workflow-tasks/local/complete';
+
+        return $this->payloadUploads->request(['commands' => [['type' => 'record_local_activity', 'arguments' => $envelope]]],
+            'POST', $path, true, $this->requestHeaders(true, $path))['commands'][0]['arguments'];
+    }
+
     /** @internal */
     public function decodePayload(mixed $envelope, string $boundary): mixed
     {
