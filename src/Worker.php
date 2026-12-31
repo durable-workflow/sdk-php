@@ -4056,6 +4056,9 @@ final class Worker
                 if ($history instanceof ReplayResult) {
                     return $history;
                 }
+                // The replay before still holds all values of the run, in reference cycles.
+                unset($replay);
+                $this->freeFinishedTasks();
                 continue;
             }
             if ($replay->cancellationScopeDelivery !== null) {
