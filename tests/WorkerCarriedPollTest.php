@@ -14,6 +14,7 @@ use DurableWorkflow\Metrics\MetricsRecorder;
 use DurableWorkflow\Tests\Support\ActivityGrantScenario;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Tests\Support\RecordingMetricsRecorder;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Transport\PayloadTransport;
 use DurableWorkflow\Transport\Transport;
@@ -254,7 +255,7 @@ final class WorkerCarriedPollTest extends TestCase
             (new \ReflectionProperty($worker, 'registered'))->setValue($worker, true);
             (new \ReflectionProperty($worker, 'lastHeartbeatAt'))->setValue($worker, microtime(true));
             (new \ReflectionMethod($worker, 'captureRegistrationFence'))->invoke($worker,
-                ['server_capabilities' => ['activity_lease_renewal' => true]]);
+                Registration::accepted(['server_capabilities' => ['activity_lease_renewal' => true]]));
             $calls = 0;
             $helpers = [];
             $worker->registerWorkflow('carry', static fn (WorkflowContext $context): string => 'done');

@@ -276,8 +276,8 @@ final class WorkerPollFairnessTest extends TestCase
             if (str_ends_with($uri, '/query-tasks/poll')) {
                 return ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];
             }
-            if ($method === 'DELETE' && str_ends_with($uri, '/registrations/worker-1')) {
-                return ['deregistered' => true];
+            if (str_ends_with($uri, '/deregister')) {
+                return [];
             }
             self::fail("Unexpected request: {$method} {$uri}");
         });

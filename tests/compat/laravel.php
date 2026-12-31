@@ -601,7 +601,7 @@ $readinessFactory = new WorkerFactory(
     DurableWorkflow\Bridge\Laravel\ProcessCredentialResolver::workerClient(
         $app->make(DurableWorkflow\Bridge\ServiceConfiguration::class),
         new LaravelBridgeTransport([
-            ['registered' => true],
+            ['registered' => true, 'registration_token' => str_repeat('a', 32)],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]),
     ),
@@ -748,7 +748,7 @@ if ((new ReflectionMethod(WorkerFactory::class, 'make'))->getNumberOfParameters(
         ['durable-workflow:worker', ['--worker-id' => 'flag-worker', '--poll-timeout' => '9'], 'flag-worker', 9],
     ] as [$name, $flags, $workerId, $timeout]) {
         $transport = new LaravelBridgeTransport([
-            ['registered' => true],
+            ['registered' => true, 'registration_token' => str_repeat('a', 32)],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
         $consoleEvents = new Dispatcher($app);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Transport\RuntimePayloads;
 use DurableWorkflow\Worker;
@@ -103,7 +104,7 @@ final class WorkerStalePayloadPolicyTest extends TestCase
                 }
 
                 return self::json(200, match (true) {
-                    str_ends_with($path, '/worker/register') => ['registered' => true],
+                    str_ends_with($path, '/worker/register') => Registration::accepted(),
                     // Offered until it is completed (as after a lease expiry).
                     str_ends_with($path, '/activity-tasks/poll') && $this->completion === null && $this->failure === null
                         && ($this->redeliver || !in_array('/api/worker/activity-tasks/activity-1/complete', $this->paths, true)) => [

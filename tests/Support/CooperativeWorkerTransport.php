@@ -89,10 +89,10 @@ final class CooperativeWorkerTransport implements BoundedTransport
                 'server_capabilities' => ['cooperative_cancellation' => $this->serverCapability]]];
         }
         if (str_ends_with($uri, '/worker/register')) {
-            return ['registered' => true];
+            return Registration::accepted();
         }
-        if ($method === 'DELETE' && str_contains($uri, '/worker/registrations/')) {
-            return ['deregistered' => true];
+        if (str_ends_with($uri, '/deregister')) {
+            return Registration::ended($uri);
         }
         if (str_ends_with($uri, '/workflow-tasks/poll')) {
             return ['task' => ['task_id' => $this->taskId, 'workflow_task_attempt' => $this->workflowTaskAttempt, 'lease_owner' => $this->leaseOwner,

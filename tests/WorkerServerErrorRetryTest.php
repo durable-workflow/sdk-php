@@ -8,6 +8,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
@@ -80,7 +81,7 @@ final class WorkerServerErrorRetryTest extends TestCase
         $answers = [self::serverError(), self::unavailable('7')];
         $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($kind, &$polls, &$answers): ?array {
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true];
+                return Registration::accepted();
             }
             if (str_ends_with($uri, "/{$kind}-tasks/poll")) {
                 $polls[] = $body;
@@ -125,7 +126,7 @@ final class WorkerServerErrorRetryTest extends TestCase
         $answers = [self::serverError(), self::unavailable('3')];
         $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$completions, &$failures, &$answers): ?array {
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true];
+                return Registration::accepted();
             }
             if (str_ends_with($uri, '/activity-tasks/poll')) {
                 return $completions === [] ? ['poll_status' => 'leased', 'task' => ['task_id' => 'activity-1',
@@ -185,7 +186,7 @@ final class WorkerServerErrorRetryTest extends TestCase
         $answers = [self::serverError(), self::unavailable('2')];
         $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$completions, &$answers): ?array {
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true];
+                return Registration::accepted();
             }
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
                 return $completions === [] ? ['poll_status' => 'leased', 'task' => ['task_id' => 'workflow-task-1',
@@ -243,7 +244,7 @@ final class WorkerServerErrorRetryTest extends TestCase
         $activityHeartbeats = $workerHeartbeats = $completions = 0;
         $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use (&$now, &$activityHeartbeats, &$workerHeartbeats, &$completions): ?array {
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true, 'heartbeat_interval_seconds' => 1];
+                return Registration::accepted(['heartbeat_interval_seconds' => 1]);
             }
             if (str_ends_with($uri, '/worker/heartbeat')) {
                 if (++$workerHeartbeats === 1) {
@@ -306,7 +307,7 @@ final class WorkerServerErrorRetryTest extends TestCase
         $reports = [];
         $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$reports): ?array {
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true];
+                return Registration::accepted();
             }
             if (str_ends_with($uri, '/activity-tasks/poll')) {
                 return $reports === [] ? ['poll_status' => 'leased', 'task' => ['task_id' => 'activity-1',
@@ -363,13 +364,13 @@ final class WorkerServerErrorRetryTest extends TestCase
     {
         $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri) use ($refusal): ?array {
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true];
+                return Registration::accepted();
             }
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
                 throw $refusal;
             }
-            if (str_contains($uri, '/worker/registrations/worker-1')) {
-                return ['worker_id' => 'worker-1', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
+            if (str_ends_with($uri, '/deregister')) {
+                return [];
             }
             self::fail("Unexpected worker request: {$method} {$uri}");
         });

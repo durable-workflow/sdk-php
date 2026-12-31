@@ -10,6 +10,7 @@ use DurableWorkflow\Bridge\Symfony\InheritedConnections;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Worker\ChangedArguments;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -172,7 +173,7 @@ final class FrameworkBridgeTest extends TestCase
         $controlClient->health();
         $controlClient->deregisterWorker('operator-worker');
         $workerClient->registerWorker('worker-1', 'orders-php', [], []);
-        $deregistration = $workerClient->deregisterWorkerRegistration('worker-1');
+        $deregistration = $workerClient->deregisterWorkerRegistration('worker-1', Registration::TOKEN);
 
         self::assertSame('Bearer control-secret', $controlTransport->requests[0]['headers']['Authorization']);
         self::assertSame('Bearer control-secret', $controlTransport->requests[1]['headers']['Authorization']);
@@ -187,18 +188,14 @@ final class FrameworkBridgeTest extends TestCase
         self::assertSame('Bearer worker-secret', $workerTransport->requests[0]['headers']['Authorization']);
         self::assertSame('Bearer worker-secret', $workerTransport->requests[1]['headers']['Authorization']);
         self::assertSame(
-            'https://cloud.example/runtime/acme/api/worker/registrations/worker-1',
+            'https://cloud.example/runtime/acme/api/worker/registrations/worker-1/deregister',
             $workerTransport->requests[1]['uri'],
         );
         self::assertSame(
             '1.20',
             $workerTransport->requests[1]['headers']['X-Durable-Workflow-Protocol-Version'],
         );
-        self::assertSame([
-            'worker_id' => 'worker-1',
-            'outcome' => 'deregistered',
-            'recovered_workflow_task_count' => 0,
-        ], $deregistration);
+        self::assertEquals(Registration::ended('/worker/registrations/worker-1/deregister'), $deregistration);
 
         try {
             $controlClient->registerWorker('worker-2', 'orders-php', [], []);
@@ -213,7 +210,7 @@ final class FrameworkBridgeTest extends TestCase
             self::assertStringContainsString('control credential is required', $exception->getMessage());
         }
         try {
-            $controlClient->deregisterWorkerRegistration('worker-2');
+            $controlClient->deregisterWorkerRegistration('worker-2', Registration::TOKEN);
             self::fail('The control client accepted worker registration cleanup.');
         } catch (InvalidArgumentException $exception) {
             self::assertStringContainsString('worker credential is required', $exception->getMessage());

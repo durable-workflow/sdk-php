@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\TransientFailure;
@@ -79,7 +80,7 @@ final class WorkerClusterInfoOutageTest extends TestCase
                 $body = match (true) {
                     $path === '/api/cluster/info' => ['version' => '3.83.0', 'limits' => ['max_payload_bytes' => 2097152],
                         'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->capabilities]],
-                    str_ends_with($path, '/worker/register') => ['registered' => true],
+                    str_ends_with($path, '/worker/register') => Registration::accepted(),
                     // Until it is completed, the task is offered again (as after a lease expiry).
                     str_ends_with($path, '/workflow-tasks/poll') && !$this->completed => ['poll_status' => 'leased',
                         'protocol_version' => '1.20', 'task' => ['task_id' => 'workflow-task',

@@ -9,6 +9,7 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
@@ -362,10 +363,10 @@ final class ScopeWorkerTransport implements BoundedTransport
             return ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
         if ($phase === 'register') {
-            return ['registered' => true, ...($this->capabilities === [] ? [] : ['server_capabilities' => $this->capabilities])];
+            return Registration::accepted($this->capabilities === [] ? [] : ['server_capabilities' => $this->capabilities]);
         }
-        if (str_contains($uri, '/worker/registrations/')) {
-            return ['worker_id' => 'replacement-owner', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
+        if (str_ends_with($uri, '/deregister')) {
+            return Registration::ended($uri);
         }
         if (str_ends_with($uri, '/workflow-tasks/poll')) {
             $this->historyCount = $this->count;

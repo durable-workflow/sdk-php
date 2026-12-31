@@ -28,7 +28,7 @@ final class ActivityGrantScenario
         (new ReflectionProperty($worker, 'registered'))->setValue($worker, true);
         (new ReflectionProperty($worker, 'lastHeartbeatAt'))->setValue($worker, microtime(true));
         (new ReflectionMethod($worker, 'captureRegistrationFence'))->invoke($worker,
-            ['server_capabilities' => ['activity_lease_renewal' => true]]);
+            Registration::accepted(['server_capabilities' => ['activity_lease_renewal' => true]]));
         $calls = 0;
         $worker->registerActivity('slow', static function (ActivityContext $context) use (&$calls): int { return ++$calls; });
         try {
@@ -70,7 +70,7 @@ final class ActivityGrantScenario
         (new ReflectionProperty($worker, 'registered'))->setValue($worker, true);
         (new ReflectionProperty($worker, 'lastHeartbeatAt'))->setValue($worker, microtime(true));
         (new ReflectionMethod($worker, 'captureRegistrationFence'))->invoke($worker,
-            ['server_capabilities' => ['activity_lease_renewal' => true]]);
+            Registration::accepted(['server_capabilities' => ['activity_lease_renewal' => true]]));
         $calls = 0;
         $worker->registerActivity('slow', static function (ActivityContext $context) use (&$calls, $refused): int {
             if ($refused) {

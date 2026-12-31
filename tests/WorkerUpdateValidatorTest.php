@@ -12,6 +12,7 @@ use DurableWorkflow\Exception\InvalidWorkerDefinition;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -56,6 +57,7 @@ final class WorkerUpdateValidatorTest extends TestCase
                     'reason' => 'update_validator_rejected',
                     'type' => RuntimeException::class,
                 ],
+                'registration_token' => Registration::TOKEN,
             ],
         ]], $completions());
         self::assertSame([], $this->workflowCompletions(), 'A validation task never completes a workflow task.');
@@ -75,7 +77,7 @@ final class WorkerUpdateValidatorTest extends TestCase
 
         self::assertSame([[
             'uri' => '/api/worker/update-validation-tasks/v-2/approve',
-            'body' => ['lease_owner' => 'worker-1', 'update_validation_attempt' => 1],
+            'body' => ['lease_owner' => 'worker-1', 'update_validation_attempt' => 1, 'registration_token' => Registration::TOKEN],
         ]], $completions());
     }
 

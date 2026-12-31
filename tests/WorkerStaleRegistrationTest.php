@@ -88,7 +88,7 @@ final class WorkerStaleRegistrationTest extends TestCase
     public function testAStalePollReregistersInsteadOfStopping(): void
     {
         $transport = FakeTransport::forWorker([
-            ['registered' => true, 'heartbeat_interval_seconds' => 30, 'registration_token' => null],
+            ['registered' => true, 'heartbeat_interval_seconds' => 30],
             ['task' => null, 'poll_status' => 'stale_worker_registration', 'reason' => 'stale_worker_registration'],
             self::superseded(),
             ['registered' => true, 'heartbeat_interval_seconds' => 30],

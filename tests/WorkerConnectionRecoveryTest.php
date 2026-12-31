@@ -156,8 +156,8 @@ final class WorkerConnectionRecoveryTest extends TestCase
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'heartbeat_interval_seconds' => 10];
             }
-            if ($method === 'DELETE') {
-                return ['deregistered' => true];
+            if (str_ends_with($uri, '/deregister')) {
+                return [];
             }
             if (str_ends_with($uri, '/heartbeat')) {
                 throw self::disconnected();
@@ -180,7 +180,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
         $worker->run(0);
 
         self::assertCount(4, $transport->requests);
-        self::assertSame('DELETE', $transport->requests[3]['method']);
+        self::assertStringEndsWith('/deregister', $transport->requests[3]['uri']);
     }
 
     /** The Server gave this worker's task away while it was silent, for example because its machine was asleep. */
@@ -195,8 +195,8 @@ final class WorkerConnectionRecoveryTest extends TestCase
 
                 return ['registered' => true, 'heartbeat_interval_seconds' => 10];
             }
-            if ($method === 'DELETE') {
-                return ['deregistered' => true];
+            if (str_ends_with($uri, '/deregister')) {
+                return [];
             }
             if (str_ends_with($uri, '/heartbeat')) {
                 throw TransportException::fromResponse(409, ['reason' => 'worker_registration_superseded'], '');
@@ -292,7 +292,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
             ['registered' => true, 'heartbeat_interval_seconds' => 1],
             self::disconnected(),
             self::disconnected(),
-            ['deregistered' => true],
+            [],
         ]);
         $worker = new Worker(
             new Client('https://server.example', transport: $transport),
@@ -307,7 +307,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
         $worker->run(0);
 
         self::assertCount(4, $transport->requests);
-        self::assertSame('DELETE', $transport->requests[3]['method']);
+        self::assertStringEndsWith('/deregister', $transport->requests[3]['uri']);
         self::assertEqualsWithDelta(0.1, $now, 0.00001);
     }
 

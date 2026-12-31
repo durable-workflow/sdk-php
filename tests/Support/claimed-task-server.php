@@ -8,7 +8,9 @@ $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
 if ($server === false) {
     throw new RuntimeException($error);
 }
-file_put_contents($directory.'/address', stream_socket_get_name($server, false));
+// The test reads the file as soon as it exists.
+file_put_contents($directory.'/address.new', stream_socket_get_name($server, false));
+rename($directory.'/address.new', $directory.'/address');
 $state = ['requests' => [], 'outcomes' => []];
 $polls = ['workflow' => 0, 'activity' => 0];
 $failed = false;
@@ -64,7 +66,7 @@ while (microtime(true) < $until) {
             ? ['task_id' => basename(dirname($path)), ...$body, 'renewed' => true]
             : ['acknowledged' => true];
     } elseif (str_ends_with($path, '/register')) {
-        $reply = ['registered' => true];
+        $reply = ['registered' => true, 'registration_token' => str_repeat('a', 32)];
     } elseif (str_ends_with($path, '/cluster/info')) {
         $reply = ['version' => '3.83.0', 'limits' => ['max_payload_bytes' => 1048576]];
     } elseif (str_ends_with($path, '/'.$kind.'-tasks/poll')) {

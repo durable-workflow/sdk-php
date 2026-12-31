@@ -8,6 +8,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Transport\RequestBudget;
 use DurableWorkflow\Worker;
@@ -601,10 +602,8 @@ final class PreparedWorkerTransport implements BoundedTransport
         if (str_ends_with($uri, '/cluster/info')) {
             return ['version' => '3.83.0'];
         }
-        if (str_ends_with($uri, '/worker/register')) { $this->registration = $body; return ['registered' => true]; }
-        if ($method === 'DELETE' && str_ends_with($uri, '/worker/registrations/original')) {
-            return ['worker_id' => 'original', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
-        }
+        if (str_ends_with($uri, '/worker/register')) { $this->registration = $body; return Registration::accepted(); }
+        if (str_ends_with($uri, '/deregister')) { return Registration::ended($uri); }
         if (str_ends_with($uri, '/workflow-tasks/poll')) {
             return ['task' => ['task_id' => 'task', 'workflow_id' => 'workflow', 'run_id' => 'run',
                 'workflow_type' => 'prepared', 'lease_owner' => 'original', 'workflow_task_attempt' => $this->epoch,

@@ -240,6 +240,7 @@ function laravelCacheRunChild(string $basePath, string $role): void
 
         $transport = new LaravelCacheTransport([[
             'worker_id' => 'cache-worker',
+            'registration_token' => str_repeat('a', 32),
             'outcome' => 'deregistered',
             'recovered_workflow_task_count' => 0,
         ]]);
@@ -247,11 +248,10 @@ function laravelCacheRunChild(string $basePath, string $role): void
             $application->make(ServiceConfiguration::class),
             $transport,
         );
-        $deregistration = $runtimeClient->deregisterWorkerRegistration('cache-worker');
+        $deregistration = $runtimeClient->deregisterWorkerRegistration('cache-worker', str_repeat('a', 32));
         if ($deregistration['outcome'] !== 'deregistered'
             || count($transport->requests) !== 1
-            || $transport->requests[0]['method'] !== 'DELETE'
-            || !str_ends_with($transport->requests[0]['uri'], '/api/worker/registrations/cache-worker')
+            || !str_ends_with($transport->requests[0]['uri'], '/api/worker/registrations/cache-worker/deregister')
             || ($transport->requests[0]['headers']['Authorization'] ?? null)
                 !== 'Bearer '.LARAVEL_CACHE_WORKER_TOKEN
         ) {
