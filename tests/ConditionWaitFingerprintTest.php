@@ -34,7 +34,6 @@ final class ConditionWaitFingerprintTest extends TestCase
 
         self::assertStringStartsWith('dwphp2:sha256:', ConditionWaitDefinition::fingerprint($first));
         self::assertSame(ConditionWaitDefinition::fingerprint($first), ConditionWaitDefinition::fingerprint($second));
-        self::assertNotSame(ConditionWaitDefinition::legacyFingerprint($first), ConditionWaitDefinition::legacyFingerprint($second));
     }
 
     public function testNeighboringCallArgumentsAreOutsideTheFingerprint(): void
@@ -142,39 +141,8 @@ final class ConditionWaitFingerprintTest extends TestCase
         self::assertSame([], $this->replay($formatted, $fingerprint));
     }
 
-    public function testLegacyHistoryDoesNotGainFormattingToleranceRetroactively(): void
-    {
-        $first = $this->load('return static fn (): bool => false;');
-        $formatted = $this->load('return static fn ( ): bool => /* pending */ false ;');
-        $legacy = ConditionWaitDefinition::legacyFingerprint($first);
-
-        $this->expectException(NonDeterministicWorkflow::class);
-
-        $this->replay($formatted, $legacy);
-    }
-
-    public function testALaterAuthoredWaitWritesV2AfterAnEarlierLegacyWait(): void
-    {
-        $predicate = $this->load('return static fn (): bool => false;');
-        $history = [
-            ['event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => 1, 'condition_wait_id' => 'first',
-                'condition_key' => 'first', 'timeout_seconds' => 60,
-                'condition_definition_fingerprint' => ConditionWaitDefinition::legacyFingerprint($predicate)]],
-            ['event_type' => 'ConditionWaitTimedOut', 'payload' => ['sequence' => 1, 'condition_wait_id' => 'first']],
-        ];
-        $workflow = static function (WorkflowContext $context) use ($predicate): bool {
-            $context->waitCondition($predicate, 'first', 60);
-
-            return $context->waitCondition($predicate, 'second', 60);
-        };
-        $commands = (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'php-workers')->commands;
-
-        self::assertSame('second', $commands[0]['condition_key']);
-        self::assertSame(ConditionWaitDefinition::fingerprint($predicate), $commands[0]['condition_definition_fingerprint']);
-    }
-
     #[DataProvider('mismatchedFingerprints')]
-    public function testLegacyV2AndExplicitMismatchesRemainStrict(string $recorded): void
+    public function testAnyOtherFingerprintIsAChange(string $recorded): void
     {
         $this->expectException(NonDeterministicWorkflow::class);
 
@@ -183,7 +151,7 @@ final class ConditionWaitFingerprintTest extends TestCase
 
     public static function mismatchedFingerprints(): iterable
     {
-        yield 'legacy' => ['sha256:'.str_repeat('a', 64)];
+        yield 'of the source lines' => ['sha256:'.str_repeat('a', 64)];
         yield 'v2' => ['dwphp2:sha256:'.str_repeat('a', 64)];
         yield 'explicit' => ['sha256:different'];
         yield 'unknown version' => ['dwphp3:sha256:'.str_repeat('a', 64)];

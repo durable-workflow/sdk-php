@@ -1312,7 +1312,7 @@
                     "condition_key": "ready",
                     "timeout_seconds": 30,
                     "condition_wait_occurrence_id": "original-occurrence",
-                    "condition_definition_fingerprint": "sha256:3b2b1ad635030d842ab378e8bf021f4613ee6d221dafb4743565467800def433"
+                    "condition_definition_fingerprint": "dwphp2:sha256:1304cd9dbb59186b55d05b1086ec7776ed333606df4c8d17cb59f6a4d1489c22"
                 }
             },
             {
@@ -1698,7 +1698,7 @@
                                     "sequence": 11,
                                     "wait_id": "original-wait",
                                     "timer_id": "original-timeout",
-                                    "descriptor_hash": "c51fd1d0e85fb66892f7b623278b7c89da4bccb287ff4397494ac596adf8da84"
+                                    "descriptor_hash": "5895db2bbb4c3224e3f98b89c5638b8d2545027112445c50b79788b1bce70816"
                                 }
                             ],
                             "child_members": [

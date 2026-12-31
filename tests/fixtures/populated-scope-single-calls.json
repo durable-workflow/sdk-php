@@ -3107,7 +3107,7 @@
                     "condition_key": "ready",
                     "timeout_seconds": 30,
                     "condition_wait_occurrence_id": "original-occurrence",
-                    "condition_definition_fingerprint": "sha256:a1afc3faf0d393d76f4c4f2dfa825e189d8b8294ed8ac63b8a1d260b3076fdc5"
+                    "condition_definition_fingerprint": "dwphp2:sha256:e1dd0677f640b319fd0f3c3932add15a630e8d71087671aa832f5a6ab7b5da00"
                 }
             },
             {
@@ -3247,7 +3247,7 @@
                             "sequence": 4,
                             "wait_id": "original-wait",
                             "timer_id": "original-timeout",
-                            "descriptor_hash": "3b1c0ac20ee7b4b205a4c8d10959c5ef76721bef02e4fc7cf2ae8e1f35590ebe"
+                            "descriptor_hash": "efc6d07ef94f3684bbaa748c9c229a07687bb13c67de4a5da288eafbb3fe7045"
                         }
                     ],
                     "child_members": [],
@@ -3543,7 +3543,7 @@
                     "condition_key": "ready",
                     "timeout_seconds": null,
                     "condition_wait_occurrence_id": "original-occurrence",
-                    "condition_definition_fingerprint": "sha256:a1afc3faf0d393d76f4c4f2dfa825e189d8b8294ed8ac63b8a1d260b3076fdc5"
+                    "condition_definition_fingerprint": "dwphp2:sha256:e1dd0677f640b319fd0f3c3932add15a630e8d71087671aa832f5a6ab7b5da00"
                 }
             },
             {
@@ -3660,7 +3660,7 @@
                             "sequence": 4,
                             "wait_id": "original-wait",
                             "timer_id": null,
-                            "descriptor_hash": "cf5a40353f288f5d9a4eb75f7a922fc32224e665386b2f61db40e75c77d4cb4c"
+                            "descriptor_hash": "7bc4b1e1e068d188593e092f26cb9d5258b6ee8bf0c9120a3f54f331719b262a"
                         }
                     ],
                     "child_members": [],
