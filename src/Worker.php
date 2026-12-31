@@ -4387,8 +4387,7 @@ final class Worker
         ?RequestBudget $budget = null,
     ): array {
         foreach ($commands as $command) {
-            if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
-                'open_condition_wait', 'resolve_condition_wait', 'record_local_activity'], true)) {
+            if (!in_array($command['type'] ?? null, Replayer::RECORDED_IN_THE_TASK, true)) {
                 throw new WorkflowClaimAborted("A step before a scope or a prepared local activity can't be recorded on its own.");
             }
         }

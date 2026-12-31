@@ -556,6 +556,25 @@ final class ReplayRegressionFixture
             return [];
         }
 
+        if ($workflowType === 'golden.local-activities-too-large-together') {
+            // .github#1060: the worker records them before the next one runs. Before, the completion could be too large, and all ran again.
+            $ran = 0;
+            $replay = (new Replayer(new AvroPayloadCodec(), null, 'default', static fn (): PayloadLimits => new PayloadLimits(1200, 1200, 9600, false)))->replay(
+                static function (WorkflowContext $context): void {
+                    foreach (range(1, 3) as $ignored) {
+                        $context->localActivity('charge');
+                    }
+                }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType],
+                static function () use (&$ran): array {
+                    ++$ran;
+
+                    return ['outcome' => 'completed', 'result' => str_repeat('x', 600), 'attempts' => []];
+                });
+            self::assertMatches($fixture['expected'], ['ran' => $ran, 'record_first' => $replay->recordFirst, 'recorded' => array_column($replay->commands, 'type')], "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.undeclared-signal') {
             // .github#986: the recorded wait goes on. The new one is refused, because the Server may refuse the next signal.
             $workflowCode = static function (WorkflowContext $context): void {
