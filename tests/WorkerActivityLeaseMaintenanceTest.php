@@ -123,11 +123,11 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
             workerToken: 'fixture-worker');
         $tokens = (new \ReflectionProperty($client, 'activityDeliveryTokens'))->getValue($client);
         $tokens['owner'] = '0123456789abcdef0123456789abcdef';
-        $worker = $this->worker(['provisional' => true, 'provisional_seconds' => 5, 'lease_seconds' => 3,
+        $worker = $this->worker(['provisional' => true, 'provisional_seconds' => 5, 'lease_seconds' => 6,
             'heartbeat_seconds' => 10, 'admit_delay_micros' => 600000], $client);
         $captured = 0;
         $worker->registerActivity('slow', static function (ActivityContext $context) use (&$captured): int {
-            usleep(3500000);
+            usleep(6500000);
 
             return ++$captured;
         });
@@ -136,7 +136,7 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         $state = $this->state();
         self::assertSame(1, $state['admit_requests'] ?? 0);
         self::assertSame(0, $state['renewals_before_admission'], 'Nothing may maintain an unadmitted reservation.');
-        self::assertGreaterThanOrEqual(1, $state['renewals'] ?? 0);
+        self::assertGreaterThanOrEqual(2, $state['renewals'] ?? 0);
         self::assertCount(1, $state['outcomes'] ?? []);
         $admit = array_values(array_filter($state['requests'],
             static fn (array $request): bool => str_ends_with($request['path'], '/admit')));
