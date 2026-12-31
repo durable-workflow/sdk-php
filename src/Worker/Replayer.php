@@ -26,6 +26,7 @@ use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
 use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
+use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Transport\PayloadLimits;
 use DurableWorkflow\Transport\RuntimePayloads;
 use DurableWorkflow\Transport\RuntimePayloadUploads;
@@ -98,6 +99,10 @@ final class Replayer
     private const MIN_VERSION = -2_147_483_648;
 
     private const MAX_VERSION = 2_147_483_647;
+
+    /** The steps that the Server can record while the task goes on. */
+    public const RECORDED_IN_THE_TASK = ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
+        'open_condition_wait', 'resolve_condition_wait', 'record_local_activity'];
 
     private ?LoggerInterface $workflowLogger = null;
 
@@ -421,6 +426,7 @@ final class Replayer
 
         $stepCursor = 0;
         $commands = [];
+        $waiting = 0; // the bytes of the local activities among them
         $waitsAt = [null, 0]; // The call that the workflow has come to, and its place.
         $waits = function () use (&$commands, &$context, &$waitsAt, $stepsBySequence, $cancellation, $committedScopes, $scopes): ReplayResult {
             return $this->result($commands, $context, cancellationPoint: $cancellation->request !== null ? null
@@ -1299,6 +1305,11 @@ final class Replayer
                     $this->appendWorkflowCommand($commands, $suspended, $taskQueue);
                     ++$nextSequence;
                     $this->unrecorded = self::toRecordFirst($commands, $nextSequence, $context);
+                    $waiting += JsonDocument::size($commands[count($commands) - 1]);
+                    if ($limits !== null && $waiting > $limits->payload && array_diff(array_column($commands, 'type'), self::RECORDED_IN_THE_TASK) === []) {
+                        // Together with what comes next, they could be too large for one completion, and would run again.
+                        return $this->unrecorded;
+                    }
                     try {
                         if ($suspended->localResult instanceof Throwable) {
                             $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $suspended->localResult);

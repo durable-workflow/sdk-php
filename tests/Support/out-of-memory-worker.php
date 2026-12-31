@@ -26,7 +26,7 @@ $fill = static function () use ($case): string {
 $transport = new FakeTransport(handler: static function (string $method, string $uri) use ($case, &$offered): array {
     $capabilities = [DurableWorkflow\Worker\ActivityDelivery::CAPABILITY => ['supported' => true, 'version' => 1, 'receipt_retention_seconds' => 600]];
     if (str_ends_with($uri, '/cluster/info')) {
-        return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+        return ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
     }
     if (str_ends_with($uri, '/register')) {
         return ['registered' => true, 'worker_id' => 'worker-1', 'namespace' => 'default', 'task_queue' => 'orders',

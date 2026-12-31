@@ -162,7 +162,7 @@ final class Worker
     private const ACTIVITY_OBSERVATION_RETRY_SECONDS = 5.0;
     private const WORKFLOW_HISTORY_PAGE_SIZE = 500;
     /** The oldest Server that this SDK works with. */
-    private const MINIMUM_SERVER_VERSION = '3.82.0';
+    private const MINIMUM_SERVER_VERSION = '3.83.0';
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
     private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
     private const PROTECTED_UPDATE_TASKS_CAPABILITY = 'protected_update_tasks_v1';
@@ -4056,6 +4056,9 @@ final class Worker
                 if ($history instanceof ReplayResult) {
                     return $history;
                 }
+                // The replay before still holds all values of the run, in reference cycles.
+                unset($replay);
+                $this->freeFinishedTasks();
                 continue;
             }
             if ($replay->cancellationScopeDelivery !== null) {
@@ -4387,8 +4390,7 @@ final class Worker
         ?RequestBudget $budget = null,
     ): array {
         foreach ($commands as $command) {
-            if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
-                'open_condition_wait', 'resolve_condition_wait', 'record_local_activity'], true)) {
+            if (!in_array($command['type'] ?? null, Replayer::RECORDED_IN_THE_TASK, true)) {
                 throw new WorkflowClaimAborted("A step before a scope or a prepared local activity can't be recorded on its own.");
             }
         }

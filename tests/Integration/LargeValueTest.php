@@ -28,6 +28,9 @@ final class LargeValueTest extends TestCase
         'a local result' => [['local', 'result', 3_000_000]],
         'a local result just under the limit' => [['local', 'result', 1_572_700]],
         'local heartbeats that only fit alone' => [['local', 'heartbeats', 1_900_000]],
+        '20 local results that only fit alone' => [['20 local', 'result', 1_500_000]],
+        '25 local arguments that only fit alone' => [['25 local', 'arguments', 1_500_000]],
+        'arguments in a group that only fit alone' => [['two in a group', 'arguments', 1_500_000]],
         'a local result in a group' => [['group', 'result', 3_000_000]],
         'a local result that fits, before a failure' => [['local', 'result', 1_500_000], ['local', 'failure', 0]],
         'a local result that fits, after a failure' => [['local', 'failure', 0], ['local', 'result', 1_500_000]],
@@ -59,7 +62,7 @@ final class LargeValueTest extends TestCase
             pcntl_waitpid($this->worker, $status);
         }
         if ($this->log !== '') {
-            unlink($this->log);
+            array_map(unlink(...), glob($this->log.'*') ?: []);
         }
     }
 
@@ -72,6 +75,9 @@ final class LargeValueTest extends TestCase
             'a local result' => ['ActivityResultTooLarge'],
             'a local result just under the limit' => [md5(str_repeat('x', 1_572_700))],
             'local heartbeats that only fit alone' => ['ActivityCodecError'],
+            '20 local results that only fit alone' => array_fill(0, 20, $fits),
+            '25 local arguments that only fit alone' => array_fill(0, 25, md5('sent')),
+            'arguments in a group that only fit alone' => [md5('sent'), md5('sent')],
             'a local result in a group' => ['ActivityResultTooLarge'],
             'a local result that fits, before a failure' => [$fits, 'RuntimeException'],
             'a local result that fits, after a failure' => ['RuntimeException', $fits],
@@ -96,10 +102,17 @@ final class LargeValueTest extends TestCase
         $client = $this->client();
         $answer = $client->startWorkflow('caller', $this->id, $this->id, [$case])->result(90);
         self::assertSame($expected, $answer);
-        self::assertSame(range(0, count($expected) - 1), array_map(intval(...), file($this->log) ?: []), 'Each ran once.');
+        $ran = array_map(intval(...), file($this->log) ?: []);
+        sort($ran);
+        self::assertSame(range(0, count($expected) - 1), $ran, 'Each ran once.');
+        if (count($expected) >= 20) {
+            $held = array_map(intval(...), file($this->log.'.replays') ?: []);
+            self::assertGreaterThan(5, count($held), 'The worker records them in between and replays.');
+            self::assertLessThan(5, max($held), 'The worker holds the values of the replays before.');
+        }
 
-        if ($case === 'results, with storage') {
-            return; // A replay without a Server can't fetch what is in the storage.
+        if ($case === 'results, with storage' || count($expected) >= 20) {
+            return; // A replay without a Server can't fetch what is in the storage, and an export has at most 32 MB.
         }
         $export = $client->exportPortableWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId);
         $command = (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(self::workflow(...), $export, $this->id)->commands[0];
@@ -268,6 +281,17 @@ final class LargeValueTest extends TestCase
     {
         $seen = [];
         foreach (self::CASES[$case] as [$place, $what, $bytes]) {
+            if ($place === '20 local' || $place === '25 local') {
+                foreach (range(0, (int) $place - 1) as $number) {
+                    $seen[] = md5($context->localActivity('large', [$number, $what, $bytes, $what === 'arguments' ? str_repeat('x', $bytes) : '']));
+                }
+                continue;
+            }
+            if ($place === 'two in a group') {
+                array_push($seen, ...array_map(md5(...), $context->all(array_map(static fn (int $number): \Closure =>
+                    static fn () => $context->localActivity('large', [$number, $what, $bytes, str_repeat('x', $bytes)]), [0, 1]))));
+                continue;
+            }
             $arguments = [count($seen), $what, $bytes];
             try {
                 $seen[] = md5(match ($place) {
@@ -312,13 +336,19 @@ final class LargeValueTest extends TestCase
                     file_put_contents($file, 'failed: '.$details['exception']->getMessage()."\n", FILE_APPEND);
                 }
             });
-            $worker->registerWorkflow('caller', self::workflow(...));
+            $replays = [];
+            $worker->registerWorkflow('caller', static function (WorkflowContext $context, string $case) use (&$replays, $file): array {
+                file_put_contents($file.'.replays', count(array_filter($replays, static fn (\WeakReference $replay): bool => $replay->get() !== null))."\n", FILE_APPEND);
+                $replays[] = \WeakReference::create($context);
+
+                return self::workflow($context, $case);
+            });
             $worker->registerWorkflow('steps', self::stepWith(...));
             $worker->registerWorkflow('small', self::smallWorkflow(...));
             $worker->declareSignal('steps', 'go');
             $worker->registerUpdate('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
             $worker->registerQuery('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
-            $worker->registerActivity('large', static function (ActivityContext $context, int $number, string $what, int $bytes) use ($file): string {
+            $worker->registerActivity('large', static function (ActivityContext $context, int $number, string $what, int $bytes, string $text = '') use ($file): string {
                 file_put_contents($file, $number."\n", FILE_APPEND);
                 if ($what === 'failure') {
                     throw new \RuntimeException('no');
