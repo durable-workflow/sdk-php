@@ -2103,7 +2103,7 @@ final class Replayer
             $wire = $encode();
             json_encode($wire, JSON_THROW_ON_ERROR);
             $limits = $this->payloadLimits === null ? null : ($this->payloadLimits)();
-            $tooLarge = $limits === null ? null : RuntimePayloadUploads::refusal($wire, $limits, $this->payloadProtection !== null);
+            $tooLarge = $limits === null ? null : RuntimePayloadUploads::refusal($wire, $limits);
             if ($tooLarge !== null) {
                 throw new CodecException(UnencodableStep::PREFIX.$tooLarge);
             }

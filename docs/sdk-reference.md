@@ -982,7 +982,9 @@ used inside it. Worker interceptors wrap each validation task through
 (see [Worker interceptors](#worker-interceptors)). A validator worker doesn't
 use carried or prefetched workflow polls, so validation tasks keep their turn.
 
-`updateWorkflow()` throws `UpdateFailed` for a rejected update.
+`updateWorkflow()` throws `UpdateFailed` for a failed or rejected update.
+Its `failureType` is the type of the error in the handler or the validator,
+for example `DomainException`, and null if none was reported.
 `rejectedByValidator()` is true for a validator rejection, and
 `validationErrors()` returns its field errors. `validationFailed()` is true
 when the Server couldn't get a decision, for example because no capable worker

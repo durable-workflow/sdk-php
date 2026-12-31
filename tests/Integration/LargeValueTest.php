@@ -125,9 +125,7 @@ final class LargeValueTest extends TestCase
         foreach (['activity', 'local activity', 'child', 'signal', 'side effect', 'service', 'stream', 'continue as new', 'result'] as $step) {
             yield $step => [$step, 'can\'t be sent, because a payload can\'t hold its value: it has 40000', false];
         }
-        foreach (['child', 'signal', 'stream', 'continue as new'] as $step) {
-            yield $step.', with storage' => [$step, 'the limit is 2097152. Store the value elsewhere', true];
-        }
+        yield 'stream, with storage' => ['stream', 'the limit is 2097152. Store the value elsewhere', true];
         yield 'more steps than the Server takes, before a local activity' => ['many steps', "The Server didn't record the steps so far. The Server answered history_transaction_limit_exceeded", false];
     }
 
@@ -180,6 +178,7 @@ final class LargeValueTest extends TestCase
             $client->updateWorkflow($this->id, 'answer', [196_600], requestId: 'large');
             self::fail('The update has no answer.');
         } catch (UpdateFailed $failure) {
+            self::assertSame('UpdateResultTooLarge', $failure->failureType);
             self::assertStringContainsString("The update's result is too large: it has 262152 bytes when encoded, and the limit is 262144. Store", $failure->getMessage());
         }
         self::assertStringContainsString('"UpdateResultTooLarge"', $client->exportPortableWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId));
@@ -200,6 +199,53 @@ final class LargeValueTest extends TestCase
         $this->startWorker(false);
         self::assertSame($number, $this->client()->startWorkflow('many', $this->id, $this->id, [$number, $what])->result(90));
         self::assertSame(array_map(strval(...), range(1, $number)), file($this->log, FILE_IGNORE_NEW_LINES), 'Each ran once, and no task failed.');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function receivers(): iterable
+    {
+        yield 'a child' => ['child'];
+        yield 'the next run' => ['continue as new'];
+        yield 'a signal to another workflow' => ['signal'];
+    }
+
+    #[DataProvider('receivers')]
+    public function testAStoredValueReachesAnotherRun(string $how): void
+    {
+        $this->useStorage();
+        $this->startWorker(false);
+        $receiver = $how === 'signal' ? $this->client()->startWorkflow('receiver', $this->id.'-receiver', $this->id) : null;
+        $sender = $this->client()->startWorkflow('sender', $this->id, $this->id, [$how]);
+        self::assertSame(3_000_000, ($receiver ?? $sender)->result(90));
+        self::assertSame(['0', '1'], file($this->log, FILE_IGNORE_NEW_LINES), 'Each local activity ran once, and no task failed.');
+    }
+
+    private static function senderWorkflow(WorkflowContext $context, string $how, string $received = ''): int
+    {
+        if ($received !== '') {
+            $context->localActivity('large', [1, 'nothing', 0]);
+
+            return strlen($received);
+        }
+        $context->localActivity('large', [0, 'nothing', 0]);
+        $large = str_repeat('x', 3_000_000);
+        if ($how === 'child') {
+            return $context->childWorkflow('sender', [$how, $large]);
+        }
+        if ($how === 'continue as new') {
+            $context->continueAsNew([$how, $large]);
+        }
+        $context->signalExternalWorkflow($context->workflowId.'-receiver', 'value', [$large]);
+
+        return strlen($large);
+    }
+
+    private static function receiverWorkflow(WorkflowContext $context): int
+    {
+        $context->waitCondition(static fn (): bool => $context->signals('value') !== []);
+        $context->localActivity('large', [1, 'nothing', 0]);
+
+        return strlen($context->signals('value')[0][0]);
     }
 
     /** @return iterable<string, array{0: string, 1: bool, 2?: bool}> */
@@ -463,6 +509,9 @@ final class LargeValueTest extends TestCase
             $worker->registerWorkflow('small', self::smallWorkflow(...));
             $worker->registerWorkflow('many', static fn (WorkflowContext $context, int $number, string $what): int =>
                 count(array_map(static fn (int $each): mixed => $context->localActivity('large', [$each, $what, 0]), range(1, $number))));
+            $worker->registerWorkflow('sender', self::senderWorkflow(...));
+            $worker->registerWorkflow('receiver', self::receiverWorkflow(...));
+            $worker->declareSignal('receiver', 'value');
             $worker->declareSignal('steps', 'go');
             $worker->registerUpdate('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
             $worker->registerQuery('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));

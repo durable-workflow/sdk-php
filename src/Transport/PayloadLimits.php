@@ -7,7 +7,7 @@ namespace DurableWorkflow\Transport;
 /** @internal What the Server takes, as its discovery names it. */
 final class PayloadLimits
 {
-    /** What the Server takes as the encoded answer of an update or a query. Its discovery doesn't name it. */
+    /** What the Server takes as the encoded answer of an update or a query. It has no setting for it. */
     private const ANSWER = 262144;
 
     /** What the Server says of a namespace that has no storage. Any other status can be an outage. */
@@ -32,8 +32,7 @@ final class PayloadLimits
     }
 
     /**
-     * The same where the Server takes no reference to external storage, for example in a group's local activity
-     * (durable-workflow/server#2341).
+     * The same for a value that always goes inline, for example the item of a stream.
      */
     public function inlineRefusal(int $bytes): ?string
     {

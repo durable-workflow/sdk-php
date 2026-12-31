@@ -6,8 +6,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+This version needs Server 3.84.0. Update both together.
+
+### Added
+
+- `UpdateFailed::$failureType` is the type of the error in the update's handler or validator, for example `DomainException` (durable-workflow/server#2342).
+
 ### Changed
 
+- **With external payload storage, large values also reach another run** (durable-workflow/server#2341): the arguments of a child workflow, of
+  `continueAsNew()` and of a signal to another workflow. Before, they were limited to 2 MiB, also with storage.
 - **A replay test finds a workflow that ends in another way** (#941). `Replayer` now also fails when a run that completed, failed or continued as new in the
   history has another result now, fails with an error of another class, doesn't end, or takes a new step just before its end. Before, such a test passed.
   A change that `getVersion()` guards is no new step.

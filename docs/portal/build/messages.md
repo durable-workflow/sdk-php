@@ -195,6 +195,7 @@ try {
 }
 ```
 
+- `$refused->failureType` is the class of the exception, for example `DomainException`. An error in the handler gives it, too.
 - `$refused->validationErrors()` returns errors by field, if the exception has an `errors()` method, as Laravel's `ValidationException` does.
 - `$refused->validationFailed()` is true if the Server got no decision in time. Nothing was accepted, so try again with the same request ID.
 - The check reads the history that is committed when it runs. Two checks at the same time can both pass, so the handler or the workflow still has to deal with two updates that exclude each other.
