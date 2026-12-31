@@ -77,6 +77,7 @@ use DurableWorkflow\Worker\HandlerDefinition;
 use DurableWorkflow\Worker\WorkflowDefinitionFingerprint;
 use DurableWorkflow\Worker\HandlerResolver;
 use DurableWorkflow\Worker\PollResponse;
+use DurableWorkflow\Worker\HistoryPages;
 use DurableWorkflow\Worker\Interceptor\ActivityInterceptorContext;
 use DurableWorkflow\Worker\Interceptor\QueryTaskInterceptorContext;
 use DurableWorkflow\Worker\Interceptor\UpdateValidationInterceptorContext;
@@ -2952,7 +2953,8 @@ final class Worker
             if (array_key_exists('cancellation_request', $task) && $task['cancellation_request'] !== null) {
                 $this->observeClaimCancellation($task['cancellation_request']);
             }
-            $history = $this->completeHistory($task, $leaseOwner, $attempt);
+            $history = $this->taskHistory($task, $taskId, fn (?string $token): array =>
+                $this->client->workflowTaskHistory($taskId, $leaseOwner, $attempt, $token), keep: true);
             if (!$this->confirmWorkflowPollGrant($task, $taskId, $leaseOwner, $attempt)) {
                 return;
             }
@@ -3914,38 +3916,15 @@ final class Worker
         if (trim($token) === '') {
             throw new WorkflowClaimAborted('Claim history refresh needs a nonempty Server-issued cursor.');
         }
-        $seen = [];
-        $history = [];
-        $hasCanonicalRequest = false;
-        do {
-            if (isset($seen[$token])) {
-                throw new WorkflowClaimAborted('Cancellation history paging repeated its opaque token.');
-            }
-            $seen[$token] = true;
-            try {
-                $page = $this->readAgainAfterOutage((string) $task['task_id'], fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'],
-                    (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1), $token, $budget));
-            } catch (Throwable $error) {
-                throw new WorkflowClaimAborted('Canonical cancellation history could not be loaded on this claim.', previous: $error);
-            }
-            $events = $page['history_events'] ?? null;
-            if (!is_array($events) || !array_is_list($events)) {
-                throw new WorkflowClaimAborted('Cancellation history page is not a list of canonical events.');
-            }
-            foreach ($events as $event) {
-                if (!is_array($event) || array_is_list($event)) {
-                    throw new WorkflowClaimAborted('Cancellation history page contains a malformed event.');
-                }
-                $history[] = $event;
-                $hasCanonicalRequest = $hasCanonicalRequest
-                    || ($event['event_type'] ?? $event['type'] ?? null) === CancellationHistory::REQUEST_EVENT;
-            }
-            $next = $page['next_history_page_token'] ?? null;
-            if ($next !== null && !is_string($next)) {
-                throw new WorkflowClaimAborted('Cancellation history page has a malformed next token.');
-            }
-            $token = $next ?? '';
-        } while ($token !== '');
+        try {
+            $history = HistoryPages::from(fn (?string $token): array => $this->readAgainAfterOutage((string) $task['task_id'],
+                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
+                    (int) ($task['workflow_task_attempt'] ?? 1), $token, $budget)), $token);
+        } catch (Throwable $error) {
+            throw new WorkflowClaimAborted('Canonical cancellation history could not be loaded on this claim.', previous: $error);
+        }
+        $hasCanonicalRequest = in_array(CancellationHistory::REQUEST_EVENT,
+            array_map(static fn (array $event): mixed => $event['event_type'] ?? $event['type'] ?? null, $history), true);
         if (!StickyWorkflowCache::startsWithWorkflowStart($history) || ($requireCancellation && !$hasCanonicalRequest)) {
             throw new WorkflowClaimAborted('Claim refresh must contain the original start and any required canonical cancellation.');
         }
@@ -5282,7 +5261,8 @@ final class Worker
             if ($handler === null) {
                 throw new \RuntimeException("No query handler is registered for {$workflowType}.{$queryName}.");
             }
-            $history = $this->historyFromTask($task);
+            $history = $this->taskHistory($task, $taskId, fn (?string $token): array =>
+                $this->client->queryTaskHistory($taskId, $leaseOwner, $attempt, $token, $this->queryRequestBudget($authority)));
             $context = new QueryContext(
                 (string) ($task['workflow_id'] ?? ''),
                 (string) ($task['run_id'] ?? ''),
@@ -5435,7 +5415,8 @@ final class Worker
             $context = new QueryContext(
                 (string) ($task['workflow_id'] ?? ''),
                 (string) ($task['run_id'] ?? ''),
-                $this->historyFromTask($task),
+                $this->taskHistory($task, $taskId, fn (?string $token): array =>
+                    $this->client->updateValidationTaskHistory($taskId, $leaseOwner, $attempt, $token)),
                 $task,
             );
         } catch (WorkflowEntryArgumentsMismatch $exception) {
@@ -6080,83 +6061,36 @@ final class Worker
     }
 
     /**
-     * @param array<string, mixed> $task
-     * @return list<array<string, mixed>>
-     */
-    private function completeHistory(array $task, string $leaseOwner, int $attempt): array
-    {
-        $history = $this->historyFromTask($task);
-        $next = isset($task['next_history_page_token']) ? (string) $task['next_history_page_token'] : '';
-        while ($next !== '') {
-            $page = $this->readAgainAfterOutage((string) $task['task_id'],
-                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], $leaseOwner, $attempt, $next));
-            foreach (($page['history_events'] ?? []) as $event) {
-                if (is_array($event)) {
-                    $history[] = $event;
-                }
-            }
-            $newNext = isset($page['next_history_page_token']) ? (string) $page['next_history_page_token'] : '';
-            if ($newNext === $next) {
-                throw new \RuntimeException('Workflow history pagination returned the same page token twice.');
-            }
-            $next = $newNext;
-        }
-
-        $workflowId = (string) ($task['workflow_id'] ?? '');
-        $runId = (string) ($task['run_id'] ?? '');
-        if ($workflowId === '' || $runId === '') {
-            return $history;
-        }
-
-        $history = $this->stickyCache->history(
-            $workflowId,
-            $runId,
-            $this->effectiveBuildId(),
-            $history,
-            is_string($task['sticky_replay_mode'] ?? null) ? $task['sticky_replay_mode'] : null,
-            is_int($task['history_after_sequence'] ?? null) ? $task['history_after_sequence'] : null,
-            is_int($task['history_last_sequence'] ?? null) ? $task['history_last_sequence'] : null,
-        );
-        if ($history === null) {
-            $history = $this->authoritativeWorkflowTaskHistory($task, $leaseOwner, $attempt);
-        }
-        $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history);
-
-        return $history;
-    }
-
-    /**
-     * Fetch complete durable history after a sticky cache miss.
+     * The history that a task replays: the run's whole history up to the task's last event. A worker that still has the run
+     * reads only what is new. If anything is missing, the task fails, because an answer from a part could be wrong.
      *
      * @param array<string, mixed> $task
+     * @param \Closure(?string): array<string, mixed> $page
+     * @param bool $keep whether it is a workflow task, whose history stays in the cache. A query and a validation leave the cache as it is.
      * @return list<array<string, mixed>>
      */
-    private function authoritativeWorkflowTaskHistory(array $task, string $leaseOwner, int $attempt): array
+    private function taskHistory(array $task, string $taskId, \Closure $page, bool $keep = false): array
     {
-        $history = [];
-        $next = base64_encode('0');
-        $seenTokens = [];
-        do {
-            if (isset($seenTokens[$next])) {
-                throw new \RuntimeException('Authoritative workflow history pagination repeated a page token.');
-            }
-            $seenTokens[$next] = true;
-            $page = $this->readAgainAfterOutage((string) $task['task_id'],
-                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], $leaseOwner, $attempt, $next));
-            foreach (($page['history_events'] ?? []) as $event) {
-                if (is_array($event)) {
-                    $history[] = $event;
-                }
-            }
-            $next = isset($page['next_history_page_token'])
-                ? (string) $page['next_history_page_token']
-                : '';
-        } while ($next !== '');
+        $page = function (?string $token) use ($page, $taskId): array {
+            $this->heartbeatIfDue();
 
-        if (!StickyWorkflowCache::startsWithWorkflowStart($history)) {
-            throw new \RuntimeException(
-                'Authoritative workflow history must contain its start prefix after a sticky cache miss.',
-            );
+            return $this->readAgainAfterOutage($taskId, static fn (): array => $page($token));
+        };
+        $end = $task['history_last_sequence'] ?? $task['last_history_sequence'] ?? null;
+        $end = is_int($end) ? $end : null;
+        $after = is_int($task['history_after_sequence'] ?? null) ? $task['history_after_sequence'] : 0;
+        $history = HistoryPages::after($this->historyFromTask($task), $page, HistoryPages::nextToken($task), $end);
+        $run = [(string) ($task['workflow_id'] ?? ''), (string) ($task['run_id'] ?? ''), $this->effectiveBuildId()];
+        if ($after > 0) {
+            $history = $keep ? $this->stickyCache->history(...$run, suffix: $history, after: $after, last: $end)
+                : $this->stickyCache->continued(...$run, suffix: $history, after: $after, last: $end);
+            $history ??= HistoryPages::from($page, end: $end);
+        } elseif ($keep) {
+            $this->stickyCache->missed(($task['sticky_replay_mode'] ?? null) === 'forced_cold_replay');
+        }
+        HistoryPages::assertWhole($history, $end);
+        if ($keep && $run[0] !== '' && $run[1] !== '') {
+            $this->stickyCache->remember(...$run, durableHistory: $history);
         }
 
         return $history;

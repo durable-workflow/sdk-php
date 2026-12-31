@@ -156,7 +156,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                 if (++$polls > 1) return self::json(['task' => null, 'poll_status' => 'stopped']);
                 $task = self::task($blob);
                 $task['arguments'] = $phase === 'poll' ? $arguments : $codec->envelope(['portable']);
-                $task['next_history_page_token'] = $phase === 'history' ? 'page-1' : '';
+                $task['next_history_page_token'] = $phase === 'history' ? 'page-1' : null;
                 return self::json(['task' => $task, 'poll_status' => 'leased']);
             }
             if (str_ends_with($path, '/task-1/history')) {

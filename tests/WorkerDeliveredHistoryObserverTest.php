@@ -82,7 +82,7 @@ final class WorkerDeliveredHistoryObserverTest extends TestCase
                     'history_events' => [$signal(1, 'first')], 'next_history_page_token' => 'page-2']];
             }
             if (str_ends_with($uri, '/task-1/history')) {
-                return ['history_events' => [$signal(2, 'second')], 'next_history_page_token' => ''];
+                return ['history_events' => [$signal(2, 'second')], 'next_history_page_token' => null];
             }
             if (str_ends_with($uri, '/task-1/heartbeat')) {
                 return ['task_id' => 'task-1', 'workflow_task_attempt' => 3, 'lease_owner' => 'worker-1', 'renewed' => true];

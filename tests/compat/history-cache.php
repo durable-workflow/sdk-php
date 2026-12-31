@@ -16,7 +16,7 @@ final class ConfiguredHistoryCacheTransport implements Transport
     /** @return array<string, mixed> */
     public function send(string $method, string $uri, array $headers, ?array $body = null): array
     {
-        $history = [['event_type' => 'WorkflowStarted', 'payload' => ['sequence' => 0]]];
+        $history = [['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => ['sequence' => 0]]];
         if (str_ends_with($uri, '/worker/register')) {
             return ['registered' => true, 'heartbeat_interval_seconds' => 10];
         }
@@ -36,6 +36,8 @@ final class ConfiguredHistoryCacheTransport implements Transport
                 'workflow_type' => 'cache.configuration',
                 'payload_codec' => 'avro',
                 'history_events' => $this->polls === 3 ? [] : $history,
+                'history_after_sequence' => $this->polls === 3 ? 1 : 0,
+                'history_last_sequence' => 1,
                 'sticky_replay_mode' => $this->polls === 3 ? 'sticky_hit_expected' : 'cold_replay',
             ]];
         }

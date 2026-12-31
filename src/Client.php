@@ -102,6 +102,7 @@ use DurableWorkflow\Worker\ActivityLeaseProcess;
 use DurableWorkflow\Transport\JsonMaps;
 use DurableWorkflow\Transport\PollTransport;
 use DurableWorkflow\Exception\PaginationException;
+use DurableWorkflow\Worker\HistoryPages;
 use DurableWorkflow\Worker\TransientFailure;
 use InvalidArgumentException;
 use Psr\Log\LoggerInterface;
@@ -3051,19 +3052,57 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return isset($response['task']) && is_array($response['task']) ? $response['task'] : null;
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * One page of the history that a workflow task replays. Without a token, it starts with the run's first event.
+     *
+     * @return array<string, mixed>
+     */
     public function workflowTaskHistory(
         string $taskId,
         string $leaseOwner,
         int $attempt,
-        string $nextPageToken,
+        ?string $nextPageToken = null,
         ?RequestBudget $budget = null,
     ): array {
-        return $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
-            'lease_owner' => $leaseOwner,
-            'workflow_task_attempt' => $attempt,
-            'next_history_page_token' => $nextPageToken,
-        ], budget: $budget);
+        return $this->historyPage('/worker/workflow-tasks/'.$this->segment($taskId),
+            ['lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt], $nextPageToken, $budget);
+    }
+
+    /**
+     * One page of the history that a query reads. Without a token, it starts with the run's first event.
+     *
+     * @return array<string, mixed>
+     */
+    public function queryTaskHistory(
+        string $taskId,
+        string $leaseOwner,
+        int $attempt,
+        ?string $nextPageToken = null,
+        ?RequestBudget $budget = null,
+    ): array {
+        return $this->historyPage('/worker/query-tasks/'.$this->segment($taskId),
+            ['lease_owner' => $leaseOwner, 'query_task_attempt' => $attempt], $nextPageToken, $budget);
+    }
+
+    /**
+     * One page of the history that the validation of an update reads. Without a token, it starts with the run's first event.
+     *
+     * @return array<string, mixed>
+     */
+    public function updateValidationTaskHistory(string $taskId, string $leaseOwner, int $attempt, ?string $nextPageToken = null): array
+    {
+        return $this->historyPage('/worker/update-validation-tasks/'.$this->segment($taskId),
+            ['lease_owner' => $leaseOwner, 'update_validation_attempt' => $attempt], $nextPageToken);
+    }
+
+    /**
+     * @param array<string, int|string> $claim
+     * @return array<string, mixed>
+     */
+    private function historyPage(string $task, array $claim, ?string $token, ?RequestBudget $budget = null): array
+    {
+        return $this->within($budget)->request('POST', $task.'/history', true,
+            $claim + ($token === null ? [] : ['next_history_page_token' => $token]), budget: $budget);
     }
 
     /**
@@ -3272,31 +3311,18 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
     }
 
-    /** @return list<mixed> */
+    /** @return list<array<string, mixed>> */
     private function cancellationScopeClaimHistory(string $taskId, string $leaseOwner, int $attempt, string $token, RequestBudget $budget): array
     {
-        $seen = [];
-        $history = [];
-        do {
-            if (isset($seen[$token])) {
-                throw new WorkflowClaimAborted('Scope history repeated its opaque cursor.');
-            }
-            $seen[$token] = true;
-            $page = $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
-                'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'next_history_page_token' => $token,
-            ], budget: $budget);
+        return HistoryPages::from(function (?string $token) use ($taskId, $leaseOwner, $attempt, $budget): array {
+            $page = $this->workflowTaskHistory($taskId, $leaseOwner, $attempt, $token, $budget);
             if (($page['task_id'] ?? null) !== $taskId || ($page['workflow_task_attempt'] ?? null) !== $attempt
-                || !is_array($page['history_events'] ?? null) || !array_is_list($page['history_events'])
-                || !array_key_exists('next_history_page_token', $page)
-                || ($page['next_history_page_token'] !== null && (!is_string($page['next_history_page_token'])
-                    || trim($page['next_history_page_token']) === ''))) {
+                || !array_key_exists('next_history_page_token', $page)) {
                 throw new WorkflowClaimAborted('Scope history lacks its original claim or complete page shape.');
             }
-            array_push($history, ...$page['history_events']);
-            $token = $page['next_history_page_token'];
-        } while ($token !== null);
 
-        return $history;
+            return $page;
+        }, $token);
     }
 
     /**
