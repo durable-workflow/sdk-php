@@ -2595,7 +2595,8 @@ final class Replayer
      * }>
      * @param Closure(): DateTimeImmutable $scopeClock
      */
-    private function recordedSteps(array $history, CancellationScopeHistory $scopes, CommittedCancellationScopeHistory $committedScopes, Closure $scopeClock): array
+    private function recordedSteps(array $history, CancellationScopeHistory $scopes,
+        CommittedCancellationScopeHistory $committedScopes, Closure $scopeClock): array
     {
         $steps = [];
         $childPolicies = [];
@@ -3210,15 +3211,7 @@ final class Replayer
      */
     private function endedByTheirScopes(array $steps, array $stops, array $history, CommittedCancellationScopeHistory $committedScopes, Closure $clock): array
     {
-        $delivered = [];
-        foreach ($committedScopes->deliveries as $delivery) {
-            $payload = $delivery['event']['payload'];
-            foreach ($committedScopes->scopeStatesForDelivery($delivery) as $scopeId => $state) {
-                $ends = $payload['cleanup_ends_at'] ?? null;
-                $delivered[$scopeId] = ['order' => array_search($delivery['event'], $history, true), 'context' => $state['context']->withReplayClock(
-                    $clock, new DateTimeImmutable($state['authority_deadline_at']), $ends === null ? null : new DateTimeImmutable($ends))];
-            }
-        }
+        $delivered = $this->deliveredScopes($history, $committedScopes, $clock);
         foreach ($steps as $key => $step) {
             if (!in_array($step['shape'], ['activity', 'timer', 'child_workflow', 'condition_wait'], true)) {
                 continue;
@@ -3238,6 +3231,25 @@ final class Replayer
         }
 
         return $steps;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $history
+     * @param Closure(): DateTimeImmutable $clock
+     * @return array<string, array{order: int, context: ScopedCancellationContext}> by scope, where in history its cancellation was delivered
+     */
+    private function deliveredScopes(array $history, CommittedCancellationScopeHistory $committedScopes, Closure $clock): array
+    {
+        $delivered = [];
+        foreach ($committedScopes->deliveries as $delivery) {
+            $ends = $delivery['event']['payload']['cleanup_ends_at'] ?? null;
+            foreach ($committedScopes->scopeStatesForDelivery($delivery) as $scopeId => $state) {
+                $delivered[$scopeId] = ['order' => (int) array_search($delivery['event'], $history, true), 'context' => $state['context']->withReplayClock(
+                    $clock, new DateTimeImmutable($state['authority_deadline_at']), $ends === null ? null : new DateTimeImmutable($ends))];
+            }
+        }
+
+        return $delivered;
     }
 
     /**
