@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- `payloadReference` of `WorkflowStreamAppendItem` and `WorkflowStreamItem` (durable-workflow/server#2341). Server 3.84.0 refuses the field, and a workflow that
+  set it would stand still. Put a reference of your own into the item's `payload`. In the constructor of `WorkflowStreamAppendItem`, `itemType` is now the
+  second argument, and `payload` has no default any more.
+
 ## [3.76.0] - 2026-12-31
 
 ### Fixed

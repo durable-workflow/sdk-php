@@ -12,7 +12,6 @@ final class WorkflowStreamItem
         public readonly int $offset,
         public readonly mixed $payload,
         public readonly mixed $payloadEnvelope,
-        public readonly ?string $payloadReference,
         public readonly ?string $payloadCodec,
         public readonly ?string $idempotencyKey,
         public readonly ?string $origin,

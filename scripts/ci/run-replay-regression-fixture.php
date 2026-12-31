@@ -1385,7 +1385,7 @@ final class ReplayRegressionConsumer
             'golden.workflow-stream' => static function (WorkflowContext $context): string {
                 $context->appendWorkflowStream('tokens', [
                     new WorkflowStreamAppendItem(['token' => 'hello']),
-                    new WorkflowStreamAppendItem(payloadReference: 's3://payloads/token-2'),
+                    new WorkflowStreamAppendItem(['url' => 's3://payloads/token-2']),
                 ]);
                 $context->closeWorkflowStream('tokens');
 

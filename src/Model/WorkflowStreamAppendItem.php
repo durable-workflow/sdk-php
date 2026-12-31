@@ -10,8 +10,7 @@ use DurableWorkflow\Codec\PayloadCodec;
 final class WorkflowStreamAppendItem
 {
     public function __construct(
-        public readonly mixed $payload = null,
-        public readonly ?string $payloadReference = null,
+        public readonly mixed $payload,
         public readonly ?string $itemType = null,
         public readonly ?string $contentType = null,
         public readonly ?string $idempotencyKey = null,
@@ -22,9 +21,8 @@ final class WorkflowStreamAppendItem
     public function toWire(PayloadCodec $codec, ?string $derivedIdempotencyKey = null): array
     {
         return array_filter([
-            'payload' => $this->payload === null ? null : $codec->envelope($this->payload),
-            'payload_reference' => $this->payloadReference,
-            'payload_codec' => $this->payload === null ? null : $codec->name(),
+            'payload' => $codec->envelope($this->payload),
+            'payload_codec' => $codec->name(),
             'idempotency_key' => $this->idempotencyKey ?? $derivedIdempotencyKey,
             'item_type' => $this->itemType,
             'content_type' => $this->contentType,

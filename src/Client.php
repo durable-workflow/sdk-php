@@ -1060,7 +1060,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 (int) ($value['offset'] ?? 0),
                 $payload,
                 $payloadEnvelope,
-                isset($value['payload_reference']) ? (string) $value['payload_reference'] : null,
                 isset($value['payload_codec']) ? (string) $value['payload_codec'] : null,
                 isset($value['idempotency_key']) ? (string) $value['idempotency_key'] : null,
                 isset($value['origin']) ? (string) $value['origin'] : null,
