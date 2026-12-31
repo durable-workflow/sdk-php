@@ -134,6 +134,20 @@ final class WorkerTaskFaultTest extends TestCase
         self::assertStringContainsString(sprintf($message, JsonDocument::size($sent[0])), $failures[0]['failure']['message']);
     }
 
+    /** @param array<string, mixed>|null $answer */
+    #[TestWith([['reason' => 'payload_too_large', 'limit' => 64, 'message' => 'One value is too large.'], 'One value is too large.'])]
+    #[TestWith([null, 'HTTP 413'])]
+    public function testARefusalForAnotherSizeKeepsItsMessage(?array $answer, string $message): void
+    {
+        $this->tasks['workflow'] = [self::workflow('faulty')];
+        $this->answers['/workflow-tasks/faulty/complete'] = TransportException::fromResponse(413, $answer, $answer === null ? '<h1>413 Request Entity Too Large</h1>' : json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->runBesideAHealthyWorkflow();
+
+        $failure = $this->sent('/workflow-tasks/faulty/fail')[0]['failure']['message'];
+        self::assertStringContainsString($message, $failure);
+        self::assertStringNotContainsString('All steps of the workflow task together', $failure);
+    }
+
     #[DataProvider('refusals')]
     public function testARefusedActivityResultFailsTheAttempt(int $status, string $reason): void
     {

@@ -4481,7 +4481,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             if ($operation === 'signal-with-start') {
                 throw new SignalWithStartFailed($message, $status, $reason, $details, $exception, $requestId);
             }
-            if ($status === 413 && $body !== null && self::isWorkflowCommandCompletion($path)) {
+            if ($body !== null && ($details['limit_kind'] ?? null) === 'workflow_task_completion_bytes') {
                 $limit = $details['limit'] ?? null;
                 $message = sprintf('All steps of the workflow task together have %d bytes, and the limit is %s. Spread them over several tasks, '
                     .'for example by waiting for some of them first, or store large values elsewhere and pass references to them.',
@@ -4604,15 +4604,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $details = $refusal->response;
 
         return $refusal->status === 413 && is_array($details) && ($details['reason'] ?? null) === 'payload_too_large';
-    }
-
-    /**
-     * The Server bounds these requests by its workflow-task completion limit, and
-     * records each in one history transaction bounded by its history budget.
-     */
-    private static function isWorkflowCommandCompletion(string $path): bool
-    {
-        return preg_match('~\A/worker/(?:workflow-tasks/[^/]+/complete|activity-tasks/[^/]+/continuation/complete)\z~', $path) === 1;
     }
 
     /**
