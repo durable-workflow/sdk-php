@@ -260,8 +260,12 @@ final class LargeValueTest extends TestCase
         $this->namespace = $this->id;
         $this->startWorker(false);
         $handle = $this->client()->startWorkflow('stored result', $this->id, $this->id);
-        $this->waitFor('1');
-        sleep(3);
+        $run = (string) $this->client()->describeWorkflow($this->id)->runId;
+        $recorded = fn (): bool => in_array('ActivityCompleted',
+            array_column($this->client()->workflowHistory($this->id, $run)['events'], 'event_type'), true);
+        for ($until = time() + 60; !$recorded() && time() < $until;) {
+            usleep(200_000);
+        }
         $this->stopWorker(); // It may have the value already.
         rename($storage, $storage.'-gone');
         mkdir($storage);
