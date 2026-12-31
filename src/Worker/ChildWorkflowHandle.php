@@ -48,8 +48,7 @@ final class ChildWorkflowHandle
      *
      * The same durable command as WorkflowContext::signalExternalWorkflow()
      * for the child's workflow ID; it follows the child through
-     * continue-as-new. Requires a runtime that advertises
-     * signal_external_workflow.
+     * continue-as-new.
      *
      * @param list<mixed> $arguments
      * @throws \DurableWorkflow\Exception\InvalidSignalName before any command when the Server would refuse the name

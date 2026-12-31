@@ -40,24 +40,21 @@ final class LocalActivityFailureDetailsTest extends TestCase
     }
 
     #[DataProvider('omittedDetails')]
-    public function testUnadmittedDetailsAreAbsentAtBothCatches(array $details, ?int $version, int $maximum, ?int $requestLimit): void
+    public function testUnadmittedDetailsAreAbsentAtBothCatches(array $details, ?int $requestLimit): void
     {
-        $observed = LocalActivityFailureDetailsScenario::run($details, $version, $maximum, $requestLimit);
+        $observed = LocalActivityFailureDetailsScenario::run($details, $requestLimit);
         self::assertArrayNotHasKey('failure_details', $observed['commands'][0]);
         $caught = $this->assertFailureAndReplay($observed);
         self::assertNull($caught['codec']);
         self::assertNull($caught['details_hash']);
     }
 
-    /** @return iterable<string, array{array<string, mixed>, ?int, int, ?int}> */
+    /** @return iterable<string, array{array<string, mixed>, ?int}> */
     public static function omittedDetails(): iterable
     {
-        yield 'legacy' => [['text' => 'closed'], null, 65536, null];
-        yield 'unsupported version' => [['text' => 'closed'], 2, 65536, null];
-        yield 'smaller advertised limit' => [['text' => 'closed'], 1, 32, null];
-        yield 'oversized' => [['text' => str_repeat('ÿ', 24555)], 1, 65536, null];
-        yield 'invalid Avro value' => [['text' => new \stdClass()], 1, 65536, null];
-        yield 'pre-observation transport limit' => [['text' => str_repeat('ÿ', 24554)], 1, 65536, 32768];
+        yield 'oversized' => [['text' => str_repeat('ÿ', 24555)], null];
+        yield 'invalid Avro value' => [['text' => new \stdClass()], null];
+        yield 'pre-observation transport limit' => [['text' => str_repeat('ÿ', 24554)], 32768];
     }
 
     #[DataProvider('structuralLimits')]
