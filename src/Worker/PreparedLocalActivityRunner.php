@@ -155,7 +155,15 @@ final class PreparedLocalActivityRunner
         try {
             $this->check(true);
             // Encoding and external-payload upload share this original authority budget.
-            $reply = $this->operation('outcome', ['report' => $report]);
+            try {
+                $reply = $this->operation('outcome', ['report' => $report]);
+            } catch (WorkflowClaimAborted $refused) {
+                if ($refused->getPrevious() instanceof ServerException && $refused->getPrevious()->status === 409) {
+                    // A cancellation may have arrived since the check above. If so, a second check ends the attempt as cancelled.
+                    $this->check(true);
+                }
+                throw $refused;
+            }
             $this->attempt->validateOutcome($reply);
 
             return $reply;
