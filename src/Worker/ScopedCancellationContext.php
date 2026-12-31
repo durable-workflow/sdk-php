@@ -196,7 +196,7 @@ final class ScopedCancellationContext
     /**
      * @internal
      * @param Closure(): DateTimeImmutable $clock
-     * @param DateTimeImmutable|null $cleanupEndsAt From Server 3.79.0 on, the other deadlines only say how long the Server
+     * @param DateTimeImmutable|null $cleanupEndsAt The other deadlines only say how long the Server
      *     accepts the delivery, which can be a year (server#2054).
      */
     public function withReplayClock(Closure $clock, ?DateTimeImmutable $authorityDeadline = null, ?DateTimeImmutable $cleanupEndsAt = null): self

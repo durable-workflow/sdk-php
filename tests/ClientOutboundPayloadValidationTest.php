@@ -195,25 +195,9 @@ final class ClientOutboundPayloadValidationTest extends TestCase
             'blob' => $avro,
             'external_storage' => self::externalStorageReference($avro),
         ]];
-        yield 'external envelope with an extra wrapper key' => [[
+        yield 'a reference to storage of the application' => [[
             'codec' => 'avro',
             'external_storage' => self::externalStorageReference($avro),
-            'metadata' => [],
-        ]];
-        yield 'external envelope with a non-object reference' => [[
-            'codec' => 'avro',
-            'external_storage' => 'not-an-object',
-        ]];
-        yield 'external envelope with an incomplete reference' => [[
-            'codec' => 'avro',
-            'external_storage' => ['codec' => 'avro'],
-        ]];
-        yield 'external envelope with a mismatched reference codec' => [[
-            'codec' => 'avro',
-            'external_storage' => [
-                ...self::externalStorageReference($avro),
-                'codec' => 'json',
-            ],
         ]];
     }
 
@@ -226,10 +210,6 @@ final class ClientOutboundPayloadValidationTest extends TestCase
         yield 'inline Avro envelope' => [[
             'codec' => 'avro',
             'blob' => $avro,
-        ]];
-        yield 'external-storage Avro envelope' => [[
-            'codec' => 'avro',
-            'external_storage' => self::externalStorageReference($avro),
         ]];
     }
 

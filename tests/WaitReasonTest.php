@@ -47,7 +47,7 @@ final class WaitReasonTest extends TestCase
         yield 'another run is stuck' => [['workflow_type' => 'greeter'] + self::RUN, self::queue('workflow', 'greter', 'unsupported_type', [$active]), null];
         yield 'part of a name' => [['wait_reason' => 'Waiting for activity greta'] + self::ACTIVITY_RUN, self::queue('activity', 'gret', 'unsupported_type', [$active]), null];
         yield 'nothing is missing' => [self::RUN, self::queue('workflow', 'greter', '', [$active]), null];
-        yield 'older Server' => [['status' => 'pending'], [], null];
+        yield 'no reason in the run' => [['status' => 'pending'], [], null];
         yield 'unexpected answer' => [self::RUN, ['stats' => ['type_coverage' => ['by_type' => ['x', ['task_kind' => 'workflow']]]]], null];
     }
 

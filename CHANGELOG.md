@@ -17,6 +17,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - `payloadReference` of `WorkflowStreamAppendItem` and `WorkflowStreamItem` (durable-workflow/server#2341). Server 3.84.0 refuses the field, and a workflow that
   set it would stand still. Put a reference of your own into the item's `payload`. In the constructor of `WorkflowStreamAppendItem`, `itemType` is now the
   second argument, and `payload` has no default any more.
+- The low-level client methods no longer accept an `external_storage` envelope, a reference to a value in storage of your own. The Server refuses it in every
+  request, so a workflow task with one could never complete. For large values, set up external payload storage in the Server.
 
 ## [3.76.0] - 2026-12-31
 

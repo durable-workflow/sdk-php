@@ -132,7 +132,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /** What the Server and this client show instead of a protected value. */
     private const PROTECTED_VALUE = ['$type' => 'protected', 'version' => 1];
 
-    private const EXTERNAL_PAYLOAD_REFERENCE_SCHEMA = 'durable-workflow.v2.external-payload-reference.v1';
     private const WORKFLOW_TASK_WAITING_FOR_HISTORY_MESSAGE = 'Workflow task waiting for scheduled history.';
     private const WORKFLOW_TASK_WAITING_FOR_HISTORY_TYPE = 'WorkflowTaskWaitingForHistory';
     private const ACTIVITY_TASK_PATH = '/worker/activity-tasks/';
@@ -790,7 +789,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /**
      * Lazily enumerate workflow visibility results in the Server's order.
      * This is not a snapshot across concurrent changes.
-     * The task attention filter requires the Server's task_attention_workflow_list capability.
      *
      * @return \Generator<int, WorkflowExecution>
      */
@@ -2482,8 +2480,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * The Server returns at most 100 registrations per page
      * in worker id order and a `next_page_token` that is null on the last page.
      * Pass a non-null token back unchanged with the same namespace and filters
-     * to read the next page. Older Servers return every registration in one
-     * response without a `next_page_token`.
+     * to read the next page.
      *
      * @return array<string, mixed>
      */
@@ -2508,8 +2505,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * Returns the last page read with `workers` replaced by every registration
      * read, in the Server's order. `next_page_token` is null when the list is
      * complete, or the unread continuation when `$maxPages` stopped the read.
-     * A Server that does not page the worker list (no `next_page_token` in its
-     * response) is read with one request and its response is returned as is.
      *
      * @return array<string, mixed>
      * @throws PaginationException when a page is malformed or a token repeats
@@ -2525,10 +2520,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         $page = $this->listWorkers($taskQueue, $status, $pageSize);
-        if (!array_key_exists('next_page_token', $page)) {
-            return $page;
-        }
-
         $workers = $this->paginationItems($page, 'workers');
         $next = $this->continuationToken($page);
         $seen = [];
@@ -2641,8 +2632,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /**
      * Registers a low-level worker.
      *
-     * Workflow command contracts may omit `update_validators` for backward compatibility.
-     * When present, `update_validators` is a `list<string>` of declared update names. A
+     * `update_validators` of a workflow command contract is a `list<string>` of declared update names. A
      * non-empty list requires the `update_validation_tasks` capability, and the worker
      * must poll and answer update validation tasks.
      *
@@ -2878,7 +2868,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * The registration token, when the receipt advertises lease_registration_token.
+     * The registration token of a valid receipt.
      *
      * @param array<array-key, mixed> $registration
      */
@@ -3812,8 +3802,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * Observe an original query claim without renewing it. Requires advertised
-     * query_task_authority support and worker protocol 1.20.
+     * Observe an original query claim without renewing it.
      *
      * @return array<string, mixed>
      */
@@ -4044,7 +4033,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         mixed $declaredCodec = null,
     ): void {
         $message = sprintf(
-            'unsupported_payload_codec: %s must be fixed-schema Avro single-object bytes, an exact {codec: "avro", blob: "..."} envelope, or a structurally valid Avro external_payload or external_storage reference; create inline durable payloads with Client::payloadCodec()->envelope().',
+            'unsupported_payload_codec: %s must be fixed-schema Avro single-object bytes, an exact {codec: "avro", blob: "..."} envelope, or a structurally valid Avro external_payload reference; create inline durable payloads with Client::payloadCodec()->envelope().',
             $location,
         );
 
@@ -4062,15 +4051,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     throw new CodecException($message, $exception);
                 }
                 if ($payload['codec'] !== $this->codec->name()) {
-                    throw new CodecException($message);
-                }
-
-                return;
-            }
-            if (self::hasExactKeys($payload, ['codec', 'external_storage'])) {
-                if ($payload['codec'] !== $this->codec->name()
-                    || ! $this->isValidExternalPayloadReference($payload['external_storage'])
-                ) {
                     throw new CodecException($message);
                 }
 
@@ -4111,19 +4091,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         return true;
-    }
-
-    private function isValidExternalPayloadReference(mixed $value): bool
-    {
-        return is_array($value)
-            && ($value['schema'] ?? null) === self::EXTERNAL_PAYLOAD_REFERENCE_SCHEMA
-            && is_string($value['uri'] ?? null)
-            && $value['uri'] !== ''
-            && is_string($value['sha256'] ?? null)
-            && preg_match('/\A[a-f0-9]{64}\z/i', $value['sha256']) === 1
-            && is_int($value['size_bytes'] ?? null)
-            && $value['size_bytes'] >= 0
-            && ($value['codec'] ?? null) === $this->codec->name();
     }
 
     /**
@@ -4321,8 +4288,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * A lease owner and attempt are visible to other workers, so a server that advertises
-     * lease_registration_token also verifies the owner's registration token on lease requests.
+     * A lease owner and attempt are visible to other workers, so the Server
+     * also checks the owner's registration token on lease requests.
      *
      * @param array<string, mixed> $body
      * @return array<string, mixed>

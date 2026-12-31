@@ -77,10 +77,7 @@ final class NestedActivityFailureTest extends TestCase
             self::assertCount(1, $failures);
             self::assertSame($expected['non_retryable'] ? 1 : 3, $failures[0]['payload']['attempt_number']);
 
-            $capability = $client->clusterInfo()->raw['worker_protocol']['server_capabilities']
-                ['local_activities']['command']['failure_details'] ?? [];
-            $details = $local && ($capability['version'] ?? null) !== 1 ? null : $expected['details'];
-            self::assertEquals($details, $failures[0]['payload']['exception']['details'] ?? null);
+            self::assertEquals($expected['details'], $failures[0]['payload']['exception']['details'] ?? null);
         } finally {
             posix_kill($pid, SIGTERM);
             $until = hrtime(true) + 5_000_000_000;

@@ -58,7 +58,7 @@ final class WorkerWorkflowTaskLeaseRetryTest extends TestCase
     /** @return iterable<string, array{array<string, mixed>}> */
     public static function unqualifiedWorkflowPolls(): iterable
     {
-        yield 'older Server' => [self::leasedWorkflowTask()];
+        yield 'no Server clock' => [self::leasedWorkflowTask()];
         foreach ([null, 123, 'not-a-clock', '2026-07-18T00:00:00Z',
             '2026-02-30T00:00:00.000000Z', "2026-07-18T00:00:00.000000Z\n"] as $index => $clock) {
             yield 'invalid Server clock '.$index => [array_replace(self::freshWorkflowPoll(), ['server_time' => $clock])];
