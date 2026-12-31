@@ -4,70 +4,8 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "3710af598a07b8c1918e9894c15b0be1",
+    "content-hash": "935c0e3a0f8335758ddbf82cda072d7b",
     "packages": [
-        {
-            "name": "apache/avro",
-            "version": "1.12.2",
-            "source": {
-                "type": "git",
-                "url": "https://github.com/apache/avro.git",
-                "reference": "8fa2067f70e3012cb3fd9a8839cd97e8c7cc1772"
-            },
-            "dist": {
-                "type": "zip",
-                "url": "https://api.github.com/repos/apache/avro/zipball/8fa2067f70e3012cb3fd9a8839cd97e8c7cc1772",
-                "reference": "8fa2067f70e3012cb3fd9a8839cd97e8c7cc1772",
-                "shasum": ""
-            },
-            "require": {
-                "php": "^7.1 || ^8.0"
-            },
-            "require-dev": {
-                "ext-curl": "*",
-                "ext-json": "*",
-                "ext-pcntl": "*",
-                "ext-xml": "*",
-                "php-mock/php-mock-phpunit": "^2.10",
-                "phpunit/phpunit": "^7.5 || ^8.5 || ^9.5",
-                "squizlabs/php_codesniffer": "3.*"
-            },
-            "type": "library",
-            "extra": {
-                "branch-alias": {
-                    "dev-master": "1.0.x-dev"
-                }
-            },
-            "autoload": {
-                "psr-4": {
-                    "Apache\\Avro\\": "lang/php/lib/"
-                }
-            },
-            "notification-url": "https://packagist.org/downloads/",
-            "license": [
-                "Apache-2.0"
-            ],
-            "authors": [
-                {
-                    "name": "Apache Avro Developers",
-                    "email": "dev@avro.apache.org",
-                    "homepage": "http://avro.apache.org"
-                }
-            ],
-            "description": "Apache Avro™ is a data serialization system.",
-            "homepage": "http://avro.apache.org",
-            "keywords": [
-                "avro",
-                "data",
-                "serialization"
-            ],
-            "support": {
-                "email": "dev@avro.apache.org",
-                "issues": "https://issues.apache.org/jira/browse/AVRO",
-                "source": "https://github.com/apache/avro/tree/release-1.12.2"
-            },
-            "time": "2026-08-07T12:56:37+00:00"
-        },
         {
             "name": "brick/math",
             "version": "1.0.0",
@@ -588,26 +526,26 @@
         },
         {
             "name": "durable-workflow/sdk",
-            "version": "3.73.0",
+            "version": "3.75.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/durable-workflow/sdk-php.git",
-                "reference": "c8a9507d8db582ce232fa03f316dc2116fb59de9"
+                "reference": "2eb78c1ea7442361257ccd1c084027761b182d01"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/durable-workflow/sdk-php/zipball/c8a9507d8db582ce232fa03f316dc2116fb59de9",
-                "reference": "c8a9507d8db582ce232fa03f316dc2116fb59de9",
+                "url": "https://api.github.com/repos/durable-workflow/sdk-php/zipball/2eb78c1ea7442361257ccd1c084027761b182d01",
+                "reference": "2eb78c1ea7442361257ccd1c084027761b182d01",
                 "shasum": ""
             },
             "require": {
-                "apache/avro": "^1.12",
                 "composer-runtime-api": "^2.0",
                 "ext-json": "*",
                 "guzzlehttp/guzzle": "^7.8|^8.0",
                 "nesbot/carbon": "^3.15.2",
                 "pear/http_request2": "^2.8",
                 "php": "^8.1",
+                "php-64bit": "^8.1",
                 "psr/container": "^1.1|^2.0",
                 "psr/http-client": "^1.0",
                 "psr/http-factory": "^1.0",
@@ -620,6 +558,7 @@
                 "pear/pear_exception": "<1.0.2"
             },
             "require-dev": {
+                "apache/avro": "^1.12",
                 "monolog/monolog": "^2.9|^3.0",
                 "open-telemetry/api": "1.10.1",
                 "open-telemetry/sdk": "^1.15",
@@ -650,7 +589,7 @@
                         "laravel": "^12.77.0|^13.46.0",
                         "symfony": "^6.4|^7.0|^8.0"
                     },
-                    "product-train": "3.73.0",
+                    "product-train": "3.75.0",
                     "payload-codecs": [
                         "avro"
                     ],
@@ -670,7 +609,7 @@
                         "external-payload-references": "opaque-reference"
                     },
                     "control-plane-version": "2",
-                    "minimum-server-version": "3.82.0",
+                    "minimum-server-version": "3.83.0",
                     "version-marker-command": "record_version_marker",
                     "version-marker-helpers": [
                         "patched",
@@ -711,8 +650,8 @@
                 "issues": "https://github.com/durable-workflow/sdk-php/issues",
                 "source": "https://github.com/durable-workflow/sdk-php"
             },
-            "time": "2026-12-30T19:46:10+00:00",
-            "published-time": "2026-12-30T19:56:36+00:00"
+            "time": "2026-12-31T15:58:59+00:00",
+            "published-time": "2026-12-31T16:18:42+00:00"
         },
         {
             "name": "egulias/email-validator",
@@ -1084,7 +1023,8 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-12-17T00:46:46+00:00"
+            "time": "2026-12-17T00:46:46+00:00",
+            "published-time": "2026-12-17T00:48:01+00:00"
         },
         {
             "name": "guzzlehttp/promises",
@@ -1168,7 +1108,8 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-11-21T03:48:02+00:00"
+            "time": "2026-11-21T03:48:02+00:00",
+            "published-time": "2026-11-21T03:48:27+00:00"
         },
         {
             "name": "guzzlehttp/psr7",
@@ -1289,7 +1230,8 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-12-17T02:59:12+00:00"
+            "time": "2026-12-17T02:59:12+00:00",
+            "published-time": "2026-12-17T02:59:37+00:00"
         },
         {
             "name": "guzzlehttp/uri-template",
@@ -2971,7 +2913,8 @@
                 "issues": "https://github.com/pear/HTTP_Request2/issues",
                 "source": "https://github.com/pear/HTTP_Request2"
             },
-            "time": "2026-09-04T10:44:42+00:00"
+            "time": "2026-09-04T10:44:42+00:00",
+            "published-time": "2026-09-04T10:45:33+00:00"
         },
         {
             "name": "pear/net_url2",
@@ -3039,7 +2982,8 @@
                 "issues": "https://pear.php.net/bugs/search.php?cmd=display&package_name[]=Net_URL2",
                 "source": "https://github.com/pear/Net_URL2"
             },
-            "time": "2025-03-24T08:03:00+00:00"
+            "time": "2025-03-24T08:03:00+00:00",
+            "published-time": "2025-03-26T10:43:16+00:00"
         },
         {
             "name": "pear/pear_exception",
@@ -3098,7 +3042,8 @@
                 "issues": "http://pear.php.net/bugs/search.php?cmd=display&package_name[]=PEAR_Exception",
                 "source": "https://github.com/pear/PEAR_Exception"
             },
-            "time": "2021-03-21T15:43:46+00:00"
+            "time": "2021-03-21T15:43:46+00:00",
+            "published-time": "2021-03-21T15:44:58+00:00"
         },
         {
             "name": "phpoption/phpoption",
@@ -3379,7 +3324,8 @@
             "support": {
                 "source": "https://github.com/php-fig/http-client"
             },
-            "time": "2023-09-23T14:17:50+00:00"
+            "time": "2023-09-23T14:17:50+00:00",
+            "published-time": "2023-09-23T14:18:12+00:00"
         },
         {
             "name": "psr/http-factory",
@@ -3434,7 +3380,8 @@
             "support": {
                 "source": "https://github.com/php-fig/http-factory"
             },
-            "time": "2024-04-15T12:06:14+00:00"
+            "time": "2024-04-15T12:06:14+00:00",
+            "published-time": "2024-05-10T07:32:19+00:00"
         },
         {
             "name": "psr/http-message",
@@ -3487,7 +3434,8 @@
             "support": {
                 "source": "https://github.com/php-fig/http-message/tree/2.0"
             },
-            "time": "2023-04-04T09:54:51+00:00"
+            "time": "2023-04-04T09:54:51+00:00",
+            "published-time": "2023-04-04T09:55:35+00:00"
         },
         {
             "name": "psr/log",
@@ -3537,7 +3485,8 @@
             "support": {
                 "source": "https://github.com/php-fig/log/tree/3.0.2"
             },
-            "time": "2024-09-11T13:17:53+00:00"
+            "time": "2024-09-11T13:17:53+00:00",
+            "published-time": "2024-09-11T13:21:14+00:00"
         },
         {
             "name": "psr/simple-cache",
@@ -6493,7 +6442,8 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-09-25T15:50:05+00:00"
+            "time": "2026-09-25T15:50:05+00:00",
+            "published-time": "2026-09-30T10:23:32+00:00"
         },
         {
             "name": "symfony/polyfill-php83",
