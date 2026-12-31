@@ -1091,7 +1091,7 @@ final class CooperativeCancellationTest extends TestCase
         $client = $this->client();
         [$workflowPid, $workflowMessages] = $this->spawnWorker($queue);
         [$ownerPid, $ownerMessages] = $this->spawnWorker($queue, userHeartbeat: false,
-            remoteRole: true, remoteBlockSeconds: 360);
+            remoteRole: true, remoteBlockSeconds: 90);
         try {
             $this->awaitMessage($workflowMessages, 'registered');
             $this->awaitMessage($ownerMessages, 'registered');
@@ -1117,8 +1117,7 @@ final class CooperativeCancellationTest extends TestCase
 
             [$ownerPid, $ownerMessages] = $this->spawnWorker($queue, userHeartbeat: false, remoteRole: true);
             $this->awaitMessage($ownerMessages, 'registered');
-            // Wait for Native's real five-minute lease and the normal repair
-            // pass. No clock, database row or production lease is changed.
+            // The lease has to run out by itself. live-tests.sh sets it to 30 seconds.
             $this->awaitReclaimedActivity($ownerMessages);
             $replacement = json_decode((string) file_get_contents($this->directory.'/remote-fence'), true, flags: JSON_THROW_ON_ERROR);
             self::assertNotSame($original['task_id'], $replacement['task_id']);
@@ -1256,7 +1255,7 @@ final class CooperativeCancellationTest extends TestCase
         $client = $this->client();
         [$workflowPid, $workflowMessages] = $this->spawnWorker($queue, remotePolicy: CancellationPolicy::Abandon);
         [$ownerPid, $ownerMessages] = $this->spawnWorker($queue, userHeartbeat: false, remoteRole: true,
-            remoteBlockSeconds: 25, remotePolicy: CancellationPolicy::Abandon);
+            remotePolicy: CancellationPolicy::Abandon);
         try {
             $this->awaitMessage($workflowMessages, 'registered');
             $this->awaitMessage($ownerMessages, 'registered');
@@ -1281,6 +1280,7 @@ final class CooperativeCancellationTest extends TestCase
             self::assertIsString($totalDeadline);
             $status = $client->activityTaskStatus($fence['task_id'], $fence['activity_attempt_id'], $fence['lease_owner']);
             self::assertTrue($status['can_continue']);
+            file_put_contents($this->directory.'/remote-may-return', '');
             $until = microtime(true) + 35;
             do {
                 $events = $this->history($client, $handle);
@@ -1548,6 +1548,7 @@ final class CooperativeCancellationTest extends TestCase
                         $deadline = microtime(true) + $remoteBlockSeconds;
                         while (microtime(true) < $deadline) {
                             usleep(100_000);
+                            if (is_file($this->directory.'/remote-may-return')) { break; }
                             if ($userHeartbeat) { $context->heartbeat(['qualification' => 'remote-in-flight']); }
                         }
                         file_put_contents($this->directory.'/late', 'remote callback returned');
@@ -1660,7 +1661,7 @@ final class CooperativeCancellationTest extends TestCase
     /** @param resource $messages */
     private function awaitReclaimedActivity($messages): void
     {
-        $deadline = microtime(true) + 330;
+        $deadline = microtime(true) + 90;
         $registeredHeartbeat = false;
         while (microtime(true) < $deadline) {
             stream_set_timeout($messages, max(1, (int) ceil($deadline - microtime(true))));
@@ -1673,7 +1674,7 @@ final class CooperativeCancellationTest extends TestCase
             self::assertTrue($registeredHeartbeat, 'Replacement registration must remain alive while awaiting lease expiry.');
             return;
         }
-        self::fail('Actual activity lease and repair did not produce a replacement within 330 seconds.');
+        self::fail('Actual activity lease and repair did not produce a replacement within 90 seconds.');
     }
 
     private function awaitObservationFile(string $name): void
