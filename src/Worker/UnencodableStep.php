@@ -15,7 +15,7 @@ use Throwable;
  */
 final class UnencodableStep extends WorkflowClaimAborted
 {
-    private const PREFIX = 'avro_value_encode_failed: ';
+    public const PREFIX = 'avro_value_encode_failed: ';
 
     public readonly string $reason;
 

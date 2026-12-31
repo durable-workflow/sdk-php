@@ -12,7 +12,7 @@ use DurableWorkflow\Worker\TransientFailure;
 
 /** Namespace-scoped discovery and request-local, content-addressed uploads.
  * @phpstan-type PayloadSlot array{path: list<int|string>, blob: string}
- * @phpstan-type UploadPolicy array{threshold_bytes: int, max_bytes: int, request_bytes: int, timeout_seconds: int, status: string, completion_request_bytes?: mixed, completion_context?: bool, prepared_completion_context?: bool, scope_completion_context?: bool}
+ * @phpstan-type UploadPolicy array{threshold_bytes: int, max_bytes: int, value_bytes: int, request_bytes: int, timeout_seconds: int, status: string, completion_request_bytes?: mixed, completion_context?: bool, scope_completion_context?: bool}
  * @phpstan-type UploadRequest array{headers: array<string, string>, path: string, worker: bool, budget: RequestBudget|null}
  */
 final class RuntimePayloadUploads
@@ -44,6 +44,28 @@ final class RuntimePayloadUploads
     {
     }
 
+    /** @param array<string, string> $headers */
+    public function payloadLimits(array $headers): ?PayloadLimits
+    {
+        if (!$this->transport instanceof PayloadUploadTransport) {
+            return null;
+        }
+        try {
+            return self::limits($this->requestPolicy([], '', true, $headers, null));
+        } catch (TransportException|ExternalPayloadException) {
+            return null;
+        }
+    }
+
+    /** @param UploadPolicy $policy */
+    private static function limits(array $policy): PayloadLimits
+    {
+        $storage = !in_array($policy['status'], PayloadLimits::WITHOUT_STORAGE, true);
+        $completion = $policy['completion_request_bytes'] ?? null;
+
+        return new PayloadLimits($storage ? $policy['max_bytes'] : $policy['value_bytes'], $policy['value_bytes'], is_int($completion) ? $completion : $policy['request_bytes'], $storage);
+    }
+
     /**
      * @param array<string, mixed> $body
      * @param array<string, string> $headers
@@ -61,7 +83,7 @@ final class RuntimePayloadUploads
             $body = $this->failureMetadata($body, $payloads, $path, $failureReports);
             $payloads = $this->payloads($body, $slots);
         }
-        $commandCompletion = $worker && preg_match('~\A/worker/(?:workflow-tasks/[^/]+/complete|activity-tasks/[^/]+/continuation/complete)\z~', $path) === 1;
+        $commandCompletion = $worker && preg_match('~\A/worker/(?:workflow-tasks/[^/]+/(?:complete|cancellation-scopes/checkpoint)|activity-tasks/[^/]+/continuation/complete)\z~', $path) === 1;
         if ($payloads === [] && !$commandCompletion) {
             return $body;
         }
@@ -111,7 +133,7 @@ final class RuntimePayloadUploads
         // Individually valid values need no unavailable external storage. The
         // Server settles an oversized aggregate through its typed refusal.
         return $completion && $reportLimit === null && array_key_exists('completion_request_bytes', $policy)
-            && in_array($policy['status'], ['unconfigured', 'disabled', 'unsupported'], true)
+            && in_array($policy['status'], PayloadLimits::WITHOUT_STORAGE, true)
             && array_filter($payloads, static fn (array $payload): bool => strlen($payload['blob']) > $inlineLimit) === [];
     }
 
@@ -224,15 +246,17 @@ final class RuntimePayloadUploads
      */
     private function plan(array &$body, array &$payloads, array $policy): array
     {
+        $wholeRequest = $this->jsonSize($body);
+        $withoutStorage = in_array($policy['status'], PayloadLimits::WITHOUT_STORAGE, true);
         // Plan the entire request before uploading anything. Several individually
         // inline values can still exceed the ordinary JSON request limit.
         $selected = [];
         usort($payloads, static fn (array $a, array $b): int => strlen($b['blob']) <=> strlen($a['blob']));
         foreach ($payloads as $index => $payload) {
-            if (strlen($payload['blob']) > $policy['max_bytes']) {
-                throw new ExternalPayloadException('Encoded payload exceeds the runtime upload limit.', 413, 'external_payload_oversized');
+            if (strlen($payload['blob']) > ($withoutStorage ? $policy['value_bytes'] : $policy['max_bytes'])) {
+                throw new ExternalPayloadException('The value is too large: '.self::limits($policy)->refusal(strlen($payload['blob'])), 413, 'external_payload_oversized');
             }
-            if (strlen($payload['blob']) > $policy['threshold_bytes']) {
+            if (!$withoutStorage && strlen($payload['blob']) > $policy['threshold_bytes']) {
                 $selected[$index] = $this->placeholder($body, $payload);
             }
         }
@@ -243,6 +267,10 @@ final class RuntimePayloadUploads
             if (!isset($selected[$index])) {
                 $selected[$index] = $this->placeholder($body, $payload);
             }
+        }
+        if ($selected !== [] && $withoutStorage) {
+            $bytes = max(strlen($payloads[0]['blob']), $wholeRequest);
+            throw new ExternalPayloadException('The value is too large: '.self::limits($policy)->refusal($bytes), 413, 'external_payload_oversized');
         }
         if ($this->jsonSize($body) > $policy['request_bytes']) {
             throw new ExternalPayloadException('Request metadata exceeds the ordinary API limit even with external payloads.', 413, 'payload_too_large');
@@ -358,7 +386,6 @@ final class RuntimePayloadUploads
             $cooperative = ($headers['X-Durable-Workflow-Protocol-Version'] ?? null) === Version::WORKER_PROTOCOL;
             $context = $request['worker'] && ($policy['completion_context'] ?? false)
                 ? $this->completionContext($body, $request['path'], $payload['path'],
-                    ($policy['prepared_completion_context'] ?? false) && $cooperative,
                     ($policy['scope_completion_context'] ?? false) && $cooperative) : null;
             if ($context === null || $refusal->status !== 503
                 || ($refusal->response['reason'] ?? null) !== 'storage_pressure'
@@ -417,7 +444,7 @@ final class RuntimePayloadUploads
             throw new ExternalPayloadException('Invalid ordinary request limit in runtime discovery.', 422, 'external_payload_unsupported');
         }
         if ($manifest === null) {
-            $policy = ['threshold_bytes' => $requestLimit, 'max_bytes' => $requestLimit,
+            $policy = ['threshold_bytes' => $requestLimit, 'max_bytes' => $requestLimit, 'value_bytes' => $requestLimit,
                 'request_bytes' => $requestLimit, 'timeout_seconds' => 30, 'status' => 'unsupported'];
         } else {
             $threshold = $storage['threshold_bytes'] ?? null;
@@ -432,11 +459,10 @@ final class RuntimePayloadUploads
                 || !is_int($timeout) || $timeout < 1) {
                 throw new ExternalPayloadException('Unsupported namespace runtime payload transport discovery.', 422, 'external_payload_unsupported');
             }
-            $policy = ['threshold_bytes' => $threshold, 'max_bytes' => $max, 'request_bytes' => $requestLimit,
+            $policy = ['threshold_bytes' => $threshold, 'max_bytes' => $max, 'value_bytes' => $requestLimit, 'request_bytes' => $requestLimit,
                 'timeout_seconds' => $timeout, 'status' => is_string($storage['status'] ?? null) ? $storage['status'] : 'unavailable',
                 'completion_context' => ($manifest['upload']['completion_context']['schema'] ?? null) === self::COMPLETION_SCHEMA
                     && ($manifest['upload']['completion_context']['header'] ?? null) === self::COMPLETION_HEADER,
-                'prepared_completion_context' => ($manifest['upload']['completion_context']['prepared_schema'] ?? null) === self::PREPARED_COMPLETION_SCHEMA,
                 'scope_completion_context' => ($manifest['upload']['completion_context']['scope_schema'] ?? null) === self::PREPARED_COMPLETION_SCHEMA];
         }
         if (is_array($info['limits'] ?? null) && array_key_exists('max_workflow_task_completion_bytes', $info['limits'])) {
@@ -457,7 +483,7 @@ final class RuntimePayloadUploads
         $paths = [];
         if ($worker) {
             $continuation = preg_match('~\A/worker/activity-tasks/[^/]+/continuation/complete\z~', $path) === 1;
-            if ($continuation || preg_match('~\A/worker/workflow-tasks/[^/]+/(?:complete|local-activities/checkpoint(?:-group)?|cancellation-scopes/checkpoint)\z~', $path)) {
+            if ($continuation || preg_match('~\A/worker/workflow-tasks/[^/]+/(?:complete|cancellation-scopes/checkpoint)\z~', $path)) {
                 $prefix = $continuation ? ['continuation', 'commands'] : ['commands'];
                 $commands = $continuation ? ($body['continuation']['commands'] ?? []) : ($body['commands'] ?? []);
                 if ($continuation) {
@@ -477,10 +503,6 @@ final class RuntimePayloadUploads
                         $paths[] = [...$prefix, $index, 'workflow_stream', 'items', $item, 'payload'];
                     }
                 }
-            } elseif (preg_match('~\A/worker/workflow-tasks/[^/]+/local-activities/(?:prepare|recover)\z~', $path)) {
-                $paths[] = ['descriptor', 'arguments'];
-            } elseif (preg_match('~\A/worker/workflow-tasks/[^/]+/local-activities/[^/]+/outcome\z~', $path)) {
-                $paths[] = ['report', 'result'];
             } elseif (preg_match('~\A/worker/activity-tasks/[^/]+/(complete|fail)\z~', $path, $match)) {
                 $paths[] = $match[1] === 'complete' ? ['result'] : ['failure', 'details'];
             } elseif (preg_match('~\A/worker/query-tasks/[^/]+/complete\z~', $path)) {
@@ -510,7 +532,7 @@ final class RuntimePayloadUploads
     /** @param array<string, mixed> $body
      * @param list<int|string> $slot
      */
-    private function completionContext(array $body, string $path, array $slot, bool $prepared, bool $scope): ?string
+    private function completionContext(array $body, string $path, array $slot, bool $scope): ?string
     {
         $path = explode('?', $path)[0];
         if ($scope && preg_match('~\A/worker/workflow-tasks/([^/]+)/cancellation-scopes/checkpoint\z~', $path, $match)) {
@@ -525,30 +547,6 @@ final class RuntimePayloadUploads
             $context = json_encode(['schema' => self::PREPARED_COMPLETION_SCHEMA, 'kind' => 'workflow',
                 'task_id' => $task, 'attempt' => $attempt, 'lease_owner' => $owner,
                 'operation' => 'cancellation_scope_checkpoint', 'slot' => $slot, 'checkpoint_id' => $checkpoint], JSON_THROW_ON_ERROR);
-
-            return strlen($context) <= 4096 ? $context : null;
-        }
-        if ($prepared && preg_match('~\A/worker/workflow-tasks/([^/]+)/local-activities/(?:(checkpoint(?:-group)?|prepare|recover)|([^/]+)/outcome)\z~', $path, $match)) {
-            $attempt = $body['workflow_task_attempt'] ?? null;
-            $owner = $body['lease_owner'] ?? null;
-            $task = rawurldecode($match[1]);
-            $operation = ($match[2] ?? '') !== '' ? $match[2] : 'outcome';
-            $identity = match ($operation) {
-                'checkpoint', 'checkpoint-group' => ['checkpoint_id' => $body['checkpoint_id'] ?? null],
-                'outcome' => ['activity_attempt_id' => rawurldecode($match[3])],
-                default => ['sequence' => $body['sequence'] ?? null],
-            };
-            $value = reset($identity);
-            if (!self::contextIdentifier($owner) || !self::contextIdentifier($task)
-                || !is_int($attempt) || $attempt < 1
-                || ($operation === 'prepare' || $operation === 'recover'
-                    ? !is_int($value) || $value < 1 : !self::contextIdentifier($value))) {
-                return null;
-            }
-            $context = json_encode(['schema' => self::PREPARED_COMPLETION_SCHEMA, 'kind' => 'workflow',
-                'task_id' => $task, 'attempt' => $attempt, 'lease_owner' => $owner,
-                'operation' => $operation === 'checkpoint-group' ? 'local_activity_group_checkpoint' : 'local_activity_'.$operation,
-                'slot' => $slot, ...$identity], JSON_THROW_ON_ERROR);
 
             return strlen($context) <= 4096 ? $context : null;
         }

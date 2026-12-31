@@ -26,6 +26,7 @@ use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
 use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
+use DurableWorkflow\Transport\PayloadLimits;
 use DurableWorkflow\Transport\RuntimePayloads;
 use Closure;
 use Fiber;
@@ -125,10 +126,12 @@ final class Replayer
     /** @var ?\WeakReference<WorkflowContext> weak, so that a finished run doesn't stay in memory (sdk-php#795) */
     private ?\WeakReference $replayedContext = null;
 
+    /** @param (Closure(): ?PayloadLimits)|null $payloadLimits A replay test has no Server to ask. */
     public function __construct(
         private readonly PayloadCodec $codec,
         private readonly ?PayloadProtection $payloadProtection = null,
         private readonly string $namespace = 'default',
+        private readonly ?Closure $payloadLimits = null,
     ) {
     }
 
@@ -1280,8 +1283,9 @@ final class Replayer
                             $suspended, $nextSequence, false, $history, $cancellation, $context, $cancellationConsumed,
                         ));
                     }
+                    $limits = $this->payloadLimits === null ? null : ($this->payloadLimits)();
                     try {
-                        $suspended = $suspended->resolveLocalActivity($this->codec);
+                        $suspended = $suspended->resolveLocalActivity($this->codec, $limits);
                     } catch (Throwable $failure) {
                         if ($failure instanceof CodecException || $failure instanceof \JsonException) {
                             throw UnencodableStep::of($suspended, $failure);
@@ -1919,6 +1923,11 @@ final class Replayer
         WorkflowContext $context,
         bool $cancellationConsumed,
     ): PreparedLocalActivityCall {
+        $tooLarge = $recover || $this->payloadLimits === null ? null
+            : ($this->payloadLimits)()?->inlineRefusal(strlen($this->codec->envelope($command->attributes['arguments_value'])['blob']));
+        if ($tooLarge !== null) {
+            throw UnencodableStep::of($command, new CodecException(UnencodableStep::PREFIX.$tooLarge));
+        }
         $command = self::withRecordedLocalTimeouts($command, $sequence, $history);
         // A group waits in the nearest open scope, but its local activities clean up in the cancelled one.
         $scopeId = $command->attributes['cancellation_scope_id'] ?? 'root';

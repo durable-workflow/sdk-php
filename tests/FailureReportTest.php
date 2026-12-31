@@ -192,7 +192,7 @@ final class FailureReportTest extends TestCase
         self::assertCount(1, $transport->requests);
     }
 
-    public function testAggregateCompletionBudgetIncludesEveryCommandAndFixedBusinessContent(): void
+    public function testOnlyAnApplicationsOwnLimitCountsForTheWholeCompletion(): void
     {
         $limiter = new FailureReportLimiter(new FailureReportLimits(), new FakeTransport());
         $command = ['type' => 'fail_workflow', 'message' => str_repeat("\0", 3000000), 'exception_type' => 'Original'];
@@ -201,8 +201,11 @@ final class FailureReportTest extends TestCase
         self::assertLessThanOrEqual(1048576, JsonDocument::size($result));
         self::assertCount(8, $result['commands']);
         $body['commands'][] = ['type' => 'record_marker', 'name' => 'business', 'details' => str_repeat('x', 1100000)];
+        self::assertSame($body['commands'][8], $limiter->request('/worker/workflow-tasks/task/complete', $body)['commands'][8],
+            'What is no report has the limit of the Server.');
+
         $this->expectException(FailureReportRefused::class);
-        $limiter->request('/worker/workflow-tasks/task/complete', $body);
+        (new FailureReportLimiter(new FailureReportLimits(1048575), new FakeTransport()))->request('/worker/workflow-tasks/task/complete', $body);
     }
 
     public function testSuccessfulLocalRecordKeepsItsOrdinaryBusinessPayloadBudget(): void

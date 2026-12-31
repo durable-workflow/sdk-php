@@ -34,6 +34,7 @@ use DurableWorkflow\Failure\ActivityFailureClassification;
 use DurableWorkflow\Failure\FailureText;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Failure\ReportedMessage;
+use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityHeartbeatResume;
@@ -448,7 +449,7 @@ final class Worker
         $this->sleeper = $sleeper ?? static function (int $microseconds): void {
             usleep($microseconds);
         };
-        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace);
+        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace, $client->payloadLimits(...));
         $this->handlerDiscovery = new HandlerDiscovery(new HandlerResolver($container));
         $this->interceptors = WorkerInterceptorChain::resolve($interceptors, new HandlerResolver($container));
         $this->replayer->useWorkflowLogger($this->logger, $client->namespace);
@@ -4042,8 +4043,15 @@ final class Worker
                 throw $replay->terminalFailure;
             }
             if ($replay->recordFirst) {
-                $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPrefix(
-                    $task, self::prefix($replay), $replay->nextSequence ?? 1));
+                try {
+                    $history = $this->completionInsteadOf($task, $history, $replay, fn (): array => $this->checkpointPrefix(
+                        $task, self::prefix($replay), $replay->nextSequence ?? 1));
+                } catch (WorkflowClaimAborted $error) {
+                    throw $error;
+                } catch (Throwable $error) {
+                    // Not an error of the workflow's code, which would end the run.
+                    throw new WorkflowClaimAborted(ScopeRefusal::message("The Server didn't record the steps so far.", $error), previous: $error);
+                }
                 if ($history instanceof ReplayResult) {
                     return $history;
                 }
@@ -4335,6 +4343,10 @@ final class Worker
                 }
                 throw new CooperativeCancellationObserved('Cancellation was accepted before the whole group could start.');
             }
+            if ($error->status === 413) {
+                // The arguments fit alone, but not together with the rest of the request.
+                throw UnencodableStep::of($group->calls[0]->command, new CodecException(UnencodableStep::PREFIX.$error->getMessage()));
+            }
             throw new WorkflowClaimRevoked($error->reason ?? 'prepared_local_group_unknown',
                 'Prepared group authority or outcome is unknown. Leave the claim for durable recovery.', previous: $error);
         } catch (WorkflowClaimAborted $error) {
@@ -4373,13 +4385,9 @@ final class Worker
         // The Server keeps the local activities even of a checkpoint that it refuses.
         $this->replayer->takeUnrecorded();
         // A local activity that has run is only recorded by this request.
-        try {
-            $receipt = $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
-                $taskId, $owner, $epoch, 'checkpoint', $body, $budget->renewed(5)),
-                ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch]);
-        } catch (ServerException $error) {
-            throw $error;
-        }
+        $receipt = $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
+            $taskId, $owner, $epoch, 'checkpoint', $body, $budget->renewed(5)),
+            ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch]);
         if (($receipt['checkpointed'] ?? null) !== true || !is_bool($receipt['duplicate'] ?? null)
             || ($receipt['checkpoint_id'] ?? null) !== $checkpointId
             || ($receipt['task_id'] ?? null) !== $taskId || ($receipt['workflow_run_id'] ?? null) !== (string) $task['run_id']
@@ -4502,6 +4510,10 @@ final class Worker
                     throw new WorkflowClaimRevoked('local_admission_cancelled', 'Local admission was cancelled without a current workflow observation.');
                 }
                 throw new CooperativeCancellationObserved('Cancellation was accepted before the local callback was admitted.');
+            }
+            if ($error->status === 413) {
+                // The arguments fit alone, but not together with the rest of the request.
+                throw UnencodableStep::of($call->command, new CodecException(UnencodableStep::PREFIX.$error->getMessage()));
             }
             throw new WorkflowClaimRevoked($error->reason ?? 'prepared_local_outcome_unknown',
                 'Prepared local operation has an unknown or refused outcome. Leave its original claim for durable recovery.', previous: $error);
@@ -4846,7 +4858,7 @@ final class Worker
                 // The Server cannot accept this result even under the payload
                 // policy read again after its refusal. That is this attempt's
                 // failure, not the Worker's: report it and keep running.
-                $exception = new ActivityResultTooLarge($exception);
+                $exception = ActivityResultTooLarge::refused($exception);
             }
             if ($exception instanceof ActivityExecutionFailure && $exception->duringEncoding) {
                 $exception = new ActivityCodecError($exception->getMessage());
@@ -4896,8 +4908,7 @@ final class Worker
                 $taskId,
                 $exception,
                 function (Throwable $failure) use ($taskId, $attemptId, $leaseOwner): void {
-                    $classification = $failure instanceof ActivityExecutionFailure
-                        || $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
+                    $classification = $failure instanceof ActivityExecutionFailure || $failure instanceof ActivityCancelled
                         ? null : ActivityFailureClassification::fromThrowable($failure);
                     $details = $failure instanceof ActivityExecutionFailure
                         ? $failure->details : $classification?->cause->details;
@@ -4915,7 +4926,7 @@ final class Worker
                         }
                     }
                     $causes = match (true) {
-                        $protected, $failure instanceof ActivityCancelled, $failure instanceof ActivityResultTooLarge => [],
+                        $protected, $failure instanceof ActivityCancelled => [],
                         $failure instanceof ActivityExecutionFailure => $failure->causes,
                         default => ActivityFailureCauses::chain($classification->cause ?? $failure),
                     };
@@ -4929,17 +4940,15 @@ final class Worker
                         match (true) {
                             $failure instanceof ActivityExecutionFailure => $failure->originalType,
                             $classification !== null => $classification->cause->failureType,
-                            $failure instanceof ActivityResultTooLarge => ActivityResultTooLarge::FAILURE_TYPE,
                             default => $failure::class,
                         },
-                        $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
+                        $failure instanceof ActivityCancelled
                             || ($classification->nonRetryable ?? false)
                             || ($failure instanceof ActivityExecutionFailure && ($failure->cancelled || $failure->nonRetryable)),
                         details: $details,
                         stackTrace: $protected ? null
                             : ($failure instanceof ActivityExecutionFailure ? $failure->originalStackTrace : $failure->getTraceAsString()),
                         diagnostics: !$protected && $failure instanceof ActivityExecutionFailure ? $failure->originalDiagnostics : null,
-                        failureClass: $failure instanceof ActivityResultTooLarge ? ActivityResultTooLarge::FAILURE_TYPE : null,
                         causes: $causes,
                     );
                 },
@@ -6205,6 +6214,8 @@ final class Worker
         $attempts = [];
         $localFailureSizes = [];
         $totalHeartbeatCount = 0;
+        $totalHeartbeatBytes = 0;
+        $limits = $this->client->payloadLimits();
 
         for ($attemptNumber = 1; $attemptNumber <= $maxAttempts; ++$attemptNumber) {
             $attemptId = $this->localActivityAttemptId($task, $activityType, $arguments, $attemptNumber);
@@ -6255,7 +6266,9 @@ final class Worker
                     &$heartbeats,
                     &$heartbeatCount,
                     &$totalHeartbeatCount,
-                ): void {
+                    &$totalHeartbeatBytes,
+                    $limits,
+                ): ?array {
                     $now = $this->now();
                     $this->assertLocalActivityMayFinish();
                     if ($heartbeatTimeout !== null && $now - $lastHeartbeatAt > $heartbeatTimeout) {
@@ -6300,6 +6313,16 @@ final class Worker
                     }
                     $this->assertLocalWorkflowClaimActive($task, renew: false);
                     $lastHeartbeatAt = $now;
+                    $bytes = JsonDocument::size($details);
+                    if ($limits !== null && $bytes > $limits->payload) {
+                        return ['details_refused' => sprintf("The heartbeat's details are too large: they have %d bytes, and the limit is %d.", $bytes, $limits->payload)];
+                    }
+                    if ($limits !== null && $totalHeartbeatBytes + $bytes > intdiv($limits->completion, 2)) {
+                        // They are only sent with the task's completion, which also has to hold the rest.
+                        return ['details_refused' => sprintf("The heartbeat's details are too large: with them, the heartbeats of this local activity have %d bytes, and the limit is %d.",
+                            $totalHeartbeatBytes + $bytes, intdiv($limits->completion, 2))];
+                    }
+                    $totalHeartbeatBytes += $bytes;
                     ++$heartbeatCount;
                     ++$totalHeartbeatCount;
                     $previousElapsed = $heartbeats === []
@@ -6312,6 +6335,8 @@ final class Worker
                             max(0, (int) round(($now - $attemptStartedAt) * 1000)),
                         ),
                     ];
+
+                    return null;
                 };
                 $callback = fn (\Closure $heartbeat): mixed => $this->invokeActivity($handler, new ActivityContext(
                     $this->client, (string) ($task['task_id'] ?? ''), $attemptId,
@@ -6348,10 +6373,7 @@ final class Worker
                         $this->client->payloadCodec(), localFailureDetailsMaxBytes: $failureDetailsMaxBytes,
                     ))->execute(
                         $callback,
-                        static function (array $details) use ($localHeartbeat): mixed {
-                            $localHeartbeat($details);
-                            return null;
-                        },
+                        $localHeartbeat,
                         $check,
                         function (int $relay, int $callback) use ($task, $attemptId, $activityType): void {
                             $this->diagnostic('worker.activity_process_started', [
@@ -6424,6 +6446,7 @@ final class Worker
                 $classification = $exception instanceof ActivityExecutionFailure || $exception instanceof InvalidLocalActivityReport
                     || $timedOut || $cancelled ? null : ActivityFailureClassification::fromThrowable($exception);
                 $type = match (true) {
+                    $exception instanceof ActivityExecutionFailure && $exception->duringEncoding => ActivityCodecError::FAILURE_TYPE,
                     $invalidExecutionReport => InvalidLocalActivityReport::class,
                     $exception instanceof ActivityExecutionFailure => $exception->originalType,
                     $classification !== null => $classification->cause->failureType,

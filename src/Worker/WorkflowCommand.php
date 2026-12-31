@@ -9,14 +9,19 @@ use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadCodec;
+use DurableWorkflow\Exception\ActivityCodecError;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\ActivityTimedOut;
+use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidSignalName;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Failure\LocalFailureReports;
 use DurableWorkflow\Failure\ReportedMessage;
+use DurableWorkflow\Transport\PayloadLimits;
 use InvalidArgumentException;
 use LogicException;
 use Throwable;
@@ -641,7 +646,7 @@ final class WorkflowCommand
     }
 
     /** @internal Execute a local activity only after replay found no recorded terminal event. */
-    public function resolveLocalActivity(PayloadCodec $codec): self
+    public function resolveLocalActivity(PayloadCodec $codec, ?PayloadLimits $limits = null): self
     {
         if ($this->type !== 'record_local_activity' || $this->localActivity === null) {
             throw new LogicException('Only a local-activity command has an in-process executor.');
@@ -666,6 +671,10 @@ final class WorkflowCommand
             ['arguments' => $argumentsEnvelope],
         );
         json_encode($preExecutionWire, JSON_THROW_ON_ERROR);
+        $tooLarge = $limits?->refusal(strlen($argumentsEnvelope['blob']));
+        if ($tooLarge !== null) {
+            throw new CodecException(UnencodableStep::PREFIX.$tooLarge);
+        }
 
         try {
             $outcome = ($this->localActivity)($activityType, $arguments, $options);
@@ -699,8 +708,14 @@ final class WorkflowCommand
             try {
                 $resultEnvelope = $codec->envelope($outcome['result'] ?? null);
             } catch (Throwable $exception) {
-                $outcome = self::unencodableLocalActivityResult($outcome, $exception);
+                $outcome = self::failedByItsResult($outcome, new ActivityCodecError(UnencodableStep::ofResult($exception)));
                 $status = 'failed';
+            }
+            $tooLarge = $resultEnvelope === null ? null : $limits?->refusal(strlen($resultEnvelope['blob']));
+            if ($tooLarge !== null) {
+                $outcome = self::failedByItsResult($outcome, new ActivityResultTooLarge($tooLarge));
+                $status = 'failed';
+                $resultEnvelope = null;
             }
         }
         if ($status !== 'completed' && self::hasOverlongLocalActivityExceptionType($outcome)) {
@@ -770,11 +785,8 @@ final class WorkflowCommand
      * @param array<string, mixed> $outcome
      * @return array<string, mixed>
      */
-    private static function unencodableLocalActivityResult(
-        array $outcome,
-        Throwable $exception,
-    ): array {
-        $message = UnencodableStep::ofResult($exception);
+    private static function failedByItsResult(array $outcome, ActivityFailure $failure): array
+    {
         $attempts = is_array($outcome['attempts'] ?? null) && array_is_list($outcome['attempts'])
             ? $outcome['attempts']
             : [];
@@ -787,8 +799,8 @@ final class WorkflowCommand
             ? $attempt['attempt_number']
             : $lastPosition + 1;
         $attempt['outcome'] = 'failed';
-        $attempt['message'] = $message;
-        $attempt['exception_type'] = $exception::class;
+        $attempt['message'] = $failure->getMessage();
+        $attempt['exception_type'] = $failure->failureType;
         $attempt['non_retryable'] = true;
         $attempt['heartbeats'] = is_array($attempt['heartbeats'] ?? null)
             && array_is_list($attempt['heartbeats'])
@@ -800,8 +812,8 @@ final class WorkflowCommand
 
         return array_merge($outcome, [
             'outcome' => 'failed',
-            'message' => $message,
-            'exception_type' => $exception::class,
+            'message' => $failure->getMessage(),
+            'exception_type' => $failure->failureType,
             'non_retryable' => true,
             'attempts' => array_values($attempts),
         ]);

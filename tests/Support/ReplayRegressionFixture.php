@@ -24,6 +24,7 @@ use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Testing\WorkerTestHarness;
 use DurableWorkflow\Transport\Transport;
+use DurableWorkflow\Transport\PayloadLimits;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\AppliedMessages;
 use DurableWorkflow\Worker\ArgumentCheck;
@@ -527,6 +528,16 @@ final class ReplayRegressionFixture
                 $observed = ['reason' => $failure->reason ?? null, 'recorded' => array_column($replayer->takeUnrecorded()->commands ?? [], 'type')];
             }
             self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
+        if ($workflowType === 'golden.local-activity-result-too-large') {
+            // .github#1060: the activity fails once. Before, the Server refused the whole task, and the activity ran again and again.
+            $replay = (new Replayer(new AvroPayloadCodec(), null, 'default', static fn (): PayloadLimits => new PayloadLimits(1200, 1200, 9600, false)))->replay(
+                static fn (WorkflowContext $context): mixed => $context->localActivity('charge'), $history, [], 'regression-corpus', ['workflow_type' => $workflowType],
+                static fn (): array => ['outcome' => 'completed', 'result' => str_repeat('x', 3000), 'attempts' => []]);
+            self::assertMatches($fixture['expected'], array_intersect_key($replay->commands[0], $fixture['expected']), "{$identity}.expected");
 
             return [];
         }

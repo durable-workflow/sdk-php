@@ -775,4 +775,16 @@ final class PreparedWorkerTransport implements BoundedTransport
 
         return $deadline->format('Y-m-d\TH:i:s.u\Z');
     }
+
+    public function testArgumentsThatOnlyFitIntoStorageFailTheTask(): void
+    {
+        $limits = static fn (): \DurableWorkflow\Transport\PayloadLimits => new \DurableWorkflow\Transport\PayloadLimits(100000, 1000, 100000, true);
+        $workflow = static fn (\DurableWorkflow\Worker\WorkflowContext $context, int $bytes): array => $context->all([
+            static fn () => $context->localActivity('effect', [str_repeat('x', $bytes)])]);
+        $replayer = new \DurableWorkflow\Worker\Replayer(new \DurableWorkflow\Codec\AvroPayloadCodec(), null, 'default', $limits);
+        self::assertNotNull($replayer->replay($workflow, [], [500], 'queue')->preparedLocalActivityGroup);
+
+        $this->expectExceptionMessageMatches('/^The local activity "effect" can\'t be sent, .* the limit is 1000\. Store the value elsewhere/');
+        $replayer->replay($workflow, [], [2000], 'queue');
+    }
 }

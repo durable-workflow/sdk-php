@@ -8,6 +8,8 @@ use Closure;
 use DateTimeImmutable;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ActivityCancelled;
+use DurableWorkflow\Exception\ActivityCodecError;
+use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Transport\RequestBudget;
@@ -136,10 +138,16 @@ final class PreparedLocalActivityRunner
     /** @return array<string, mixed> */
     private function publishResult(mixed $result, ?ActivityExecutionFailure $error): array
     {
+        $value = null;
         try {
             $value = $error === null ? $this->client->payloadCodec()->envelope($result) : null;
         } catch (Throwable $encoding) {
             $error = new ActivityExecutionFailure(UnencodableStep::ofResult($encoding), InvalidLocalActivityReport::class, duringEncoding: true);
+        }
+        $why = $value === null ? null : $this->client->payloadLimits()?->inlineRefusal(strlen($value['blob']));
+        if ($why !== null) {
+            $tooLarge = new ActivityResultTooLarge($why);
+            $error = new ActivityExecutionFailure($tooLarge->getMessage(), $tooLarge->failureType, nonRetryable: true);
         }
         if ($error === null) {
             $report = ['outcome' => 'completed', 'result' => $value, 'payload_codec' => $this->client->payloadCodec()->name()];
@@ -149,7 +157,11 @@ final class PreparedLocalActivityRunner
             }
             $invalid = $error->duringEncoding || $error->invalidReport || $error->cancelled || $error->timeoutKind !== null;
             $report = ['outcome' => 'failed', 'message' => $error->getMessage(),
-                'exception_type' => $invalid ? InvalidLocalActivityReport::class : $error->originalType,
+                'exception_type' => match (true) {
+                    $error->duringEncoding => ActivityCodecError::FAILURE_TYPE,
+                    $invalid => InvalidLocalActivityReport::class,
+                    default => $error->originalType,
+                },
                 'non_retryable' => $invalid || $error->nonRetryable];
         }
         try {
@@ -158,11 +170,18 @@ final class PreparedLocalActivityRunner
             try {
                 $reply = $this->operation('outcome', ['report' => $report]);
             } catch (WorkflowClaimAborted $refused) {
-                if ($refused->getPrevious() instanceof ServerException && $refused->getPrevious()->status === 409) {
+                $cause = $refused->getPrevious();
+                if ($cause instanceof ServerException && $cause->status === 409) {
                     // A cancellation may have arrived since the check above. If so, a second check ends the attempt as cancelled.
                     $this->check(true);
                 }
-                throw $refused;
+                if ($error !== null || !$cause instanceof ServerException || !ActivityResultTooLarge::matches($cause)) {
+                    throw $refused;
+                }
+
+                $tooLarge = ActivityResultTooLarge::refused($cause);
+
+                return $this->publishResult(null, new ActivityExecutionFailure($tooLarge->getMessage(), $tooLarge->failureType, nonRetryable: true));
             }
             $this->attempt->validateOutcome($reply);
 
