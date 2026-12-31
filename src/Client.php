@@ -91,7 +91,6 @@ use DurableWorkflow\Worker\CancellationScopeDeliveryReceipt;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\PromotedBuildUnavailable;
 use DurableWorkflow\Worker\ScopeRefusal;
-use DurableWorkflow\Worker\SearchAttributeTypes;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\ActivityDelivery;
@@ -686,7 +685,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'run_timeout_seconds' => $runTimeoutSeconds,
             'duplicate_policy' => $duplicatePolicy,
             'memo' => $memo,
-            'search_attributes' => SearchAttributeTypes::toSend($searchAttributes),
+            'search_attributes' => $searchAttributes,
             'priority' => $priority,
             'fairness_key' => $fairnessKey,
             'fairness_weight' => $fairnessWeight,
@@ -1406,7 +1405,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'execution_timeout_seconds' => $executionTimeoutSeconds,
             'run_timeout_seconds' => $runTimeoutSeconds,
             'memo' => $memo,
-            'search_attributes' => SearchAttributeTypes::toSend($searchAttributes),
+            'search_attributes' => $searchAttributes,
             'business_key' => $businessKey,
             'priority' => $priority,
             'fairness_key' => $fairnessKey,
@@ -2138,7 +2137,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'jitter_seconds' => $jitterSeconds,
                 'max_runs' => $maxRuns,
                 'memo' => $memo,
-                'search_attributes' => SearchAttributeTypes::toSend($searchAttributes),
+                'search_attributes' => $searchAttributes,
                 'paused' => $paused ?: null,
                 'note' => $note,
             ]));
