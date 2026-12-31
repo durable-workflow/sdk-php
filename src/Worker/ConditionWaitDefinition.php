@@ -14,15 +14,9 @@ final class ConditionWaitDefinition
     public static function fingerprint(Closure $predicate): ?string
     {
         $tokens = ConditionPredicateSource::canonical($predicate);
-
-        return $tokens === null
-            ? self::legacyFingerprint($predicate)
-            : 'dwphp2:sha256:'.hash('sha256', $tokens);
-    }
-
-    /** The published v1 computation remains exact for histories opened by older workers. */
-    public static function legacyFingerprint(Closure $predicate): ?string
-    {
+        if ($tokens !== null) {
+            return 'dwphp2:sha256:'.hash('sha256', $tokens);
+        }
         $source = self::source($predicate);
 
         return $source === null
