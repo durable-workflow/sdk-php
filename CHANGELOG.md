@@ -23,6 +23,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **One signal with wrong arguments no longer stops a run** (durable-workflow/server#2331). The worker opens each new signal and checks it against its
+  declaration before the workflow goes on. If it doesn't fit, the Server withdraws it, the worker logs `worker.signal_rejected`, and the run goes on.
 - **A local activity no longer runs again on each new try when its workflow task fails after it** (durable-workflow/.github#1052). The worker records it
   before it reports the failure.
 - **A value that no payload can hold no longer ends the run** (durable-workflow/.github#1052). Now only the workflow task fails, with
@@ -71,6 +73,15 @@ project follows [Semantic Versioning](https://semver.org/).
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 - **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
   same task.
+
+- **A cancellation of a scope that an update's handler asks for names its update in history,** so replay no longer has to guess from its place who asked.
+  Update the SDK together with the Server.
+
+- **An update that cancels a scope no longer makes tasks fail while the cancellation of another scope waits** for a child or an activity to stop.
+  The task goes back to the Server, the worker does other work, and the update is answered after the delivery. Other updates are answered at once.
+
+- **A run that waits for a cancelled activity to stop no longer holds up the worker's other runs.** The worker asks the Server once whether the
+  activity has stopped, and gives the task back. Before, it asked for half a second in each task.
 
 ## [3.73.0] - 2026-12-30
 

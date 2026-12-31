@@ -277,7 +277,7 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
-        $this->argumentHistory = $history;
+        $this->argumentHistory = $history = AppliedMessages::withoutWithdrawn($history);
         if ($argumentCheck === null) {
             // A replay test has no worker. It reads recorded local activities, and runs none.
             $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
@@ -416,6 +416,7 @@ final class Replayer
 
             if ($declaredSignals !== null) {
                 $context->refuseUndeclaredSignals((string) ($task['workflow_type'] ?? ''), $declaredSignals);
+                $context->checkNewSignals();
             }
             if (!$allowNewSideEffects) {
                 $context->runAheadOfTheTask();
@@ -441,7 +442,7 @@ final class Replayer
         $nextSequence = 1;
         $messages->bind(static function () use (&$stepCursor, &$steps): ?int {
             return $steps[$stepCursor]['recorded_order'] ?? null;
-        });
+        }, $steps === [] ? null : max(array_column($steps, 'recorded_order')));
         /** @var array<string, array{version: int, sequence: ?int}> $versionDecisions */
         $versionDecisions = [];
         $this->lastExecution = $execution;
@@ -2498,29 +2499,19 @@ final class Replayer
     }
 
     /**
-     * sdk-php#704: the sequences of scope requests an update handler made. A
-     * task records them ahead of the handler's answer, and what the workflow
-     * does after all answers. The body never authors them: its sequence skips
-     * them.
+     * The sequences of the scope requests that update handlers made. They name their update, and the workflow's own don't.
      *
+     * @internal
      * @param list<array<string, mixed>> $history
      * @return array<int, true>
      */
     public static function updateScopeRequestSequences(array $history): array
     {
         $sequences = [];
-        $requests = [];
         foreach ($history as $event) {
-            $taskId = $event['workflow_task_id'] ?? null;
-            $sequence = $event['payload']['sequence'] ?? null;
-            $type = $event['event_type'] ?? $event['type'] ?? null;
-            if (!is_string($taskId) || $taskId === '') {
-                continue;
-            }
-            if ($type === 'ScopeCancellationRequested' && is_int($sequence)) {
-                $requests[$taskId][$sequence] = true;
-            } elseif ($type === 'UpdateCompleted') {
-                $sequences += $requests[$taskId] ?? [];
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'ScopeCancellationRequested'
+                && isset($event['payload']['update_id'], $event['payload']['sequence'])) {
+                $sequences[$event['payload']['sequence']] = true;
             }
         }
 
@@ -3224,8 +3215,7 @@ final class Replayer
             }
         }
         ksort($steps, SORT_NUMERIC);
-        // An update handler's scope request is not authored by the body either
-        // (sdk-php#704): the update's completion recorded it.
+        // The body didn't make an update handler's scope request either.
         $unauthored = self::updateScopeRequestSequences($history);
 
         return array_values(array_filter($steps, static fn (array $step): bool => !isset($unauthored[$step['sequence']])));
@@ -4841,8 +4831,8 @@ final class Replayer
         ?int $sequence = null,
     ): mixed {
         $raw = $payload['result'] ?? $payload['output'] ?? null;
-        if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
-            throw new HistoryPayloadTypeMismatch($event, $sequence, HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH);
+        if (($unreadable = RuntimePayloads::unreadableReason($raw)) !== null) {
+            throw HistoryPayloadTypeMismatch::external($unreadable, $event, $sequence);
         }
         try {
             if ($this->payloadProtection !== null) {

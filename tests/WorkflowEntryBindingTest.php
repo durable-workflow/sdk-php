@@ -59,6 +59,8 @@ final class WorkflowEntryBindingTest extends TestCase
     /** @return iterable<string, array{callable, list<mixed>, mixed}> */
     public static function compatibleEntries(): iterable
     {
+        yield 'a map with a year as its key, to an array or text' => [static fn (WorkflowContext $ctx, array|string $value): mixed => is_array($value) ? $value[2024] : $value,
+            [AvroMapValue::fromPairs([['2024', 7]])], 7];
         yield 'optional addition' => [static fn (WorkflowContext $ctx, int $amount, ?int $extra = null): int => $amount, [7], 7];
         yield 'nullable value' => [static fn (WorkflowContext $ctx, ?int $amount): ?int => $amount, [null], null];
         yield 'int accepted for float' => [static fn (WorkflowContext $ctx, float $amount): float => $amount, [7], 7.0];
