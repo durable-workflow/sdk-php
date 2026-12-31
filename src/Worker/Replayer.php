@@ -28,6 +28,7 @@ use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
 use DurableWorkflow\Transport\PayloadLimits;
 use DurableWorkflow\Transport\RuntimePayloads;
+use DurableWorkflow\Transport\RuntimePayloadUploads;
 use Closure;
 use Fiber;
 use LogicException;
@@ -897,7 +898,7 @@ final class Replayer
                                 $call = $this->preparedLocalCall($command, $baseSequence + $offset, false,
                                     $history, $cancellation, $context, $cancellationConsumed);
                                 $preparedCalls[] = $call;
-                                $groupCommands[] = self::encoded($command, fn (): array => [...$call->descriptor($this->codec), 'type' => 'prepare_local_activity']);
+                                $groupCommands[] = $this->encoded($command, fn (): array => [...$call->descriptor($this->codec), 'type' => 'prepare_local_activity']);
                             } else {
                                 $this->appendWorkflowCommand($groupCommands, $command, $taskQueue);
                             }
@@ -1396,7 +1397,7 @@ final class Replayer
                 'Workflow handlers must call WorkflowContext operations directly; Generator results are not supported.',
             );
         }
-        $commands[] = self::encoded(null, fn (): array => $this->completeCommand($result));
+        $commands[] = $this->encoded(null, fn (): array => $this->completeCommand($result));
 
         return $this->result($commands, $context);
     }
@@ -2000,7 +2001,7 @@ final class Replayer
      */
     private function appendWorkflowCommand(array &$commands, WorkflowCommand $command, string $taskQueue): void
     {
-        $commands[] = self::encoded($command, fn (): array => $command->toWire($this->codec, $taskQueue));
+        $commands[] = $this->encoded($command, fn (): array => $command->toWire($this->codec, $taskQueue));
     }
 
     /**
@@ -2009,11 +2010,16 @@ final class Replayer
      * @param Closure(): T $encode
      * @return T
      */
-    private static function encoded(?WorkflowCommand $step, Closure $encode): array
+    private function encoded(?WorkflowCommand $step, Closure $encode): array
     {
         try {
             $wire = $encode();
             json_encode($wire, JSON_THROW_ON_ERROR);
+            $limits = $this->payloadLimits === null ? null : ($this->payloadLimits)();
+            $tooLarge = $limits === null ? null : RuntimePayloadUploads::refusal($wire, $limits, $this->payloadProtection !== null);
+            if ($tooLarge !== null) {
+                throw new CodecException(UnencodableStep::PREFIX.$tooLarge);
+            }
 
             return $wire;
         } catch (Throwable $failure) {

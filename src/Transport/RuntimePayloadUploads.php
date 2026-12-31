@@ -35,13 +35,46 @@ final class RuntimePayloadUploads
         'prepare_local_activity' => ['arguments'],
         'start_service_operation' => ['request_payload'],
         'upsert_memo' => ['entries'],
+        'signal_external_workflow' => ['arguments'],
     ];
+
+    /**
+     * The Server takes no reference to external storage in these commands, or only one below the limit for an inline value
+     * (durable-workflow/server#2341). A child's input and continue-as-new are only affected without payload protection.
+     */
+    private const INLINE_COMMANDS = ['signal_external_workflow', 'complete_update', 'prepare_local_activity'];
+
+    private static function isInline(mixed $type, bool $protected): bool
+    {
+        return in_array($type, self::INLINE_COMMANDS, true) || (!$protected && in_array($type, ['start_child_workflow', 'continue_as_new'], true));
+    }
 
     /** @var array<int, array{expires: int, policy: array<string, mixed>}> */
     private array $policies = [];
 
     public function __construct(private readonly Transport $transport, private readonly string $baseUri)
     {
+    }
+
+    /**
+     * Null if each value of the command fits, or else what to tell the user.
+     *
+     * @param array<array-key, mixed> $command
+     */
+    public static function refusal(array $command, PayloadLimits $limits, bool $protected): ?string
+    {
+        $bytes = array_map(static fn (string $field): int => self::bytes($command[$field] ?? null), self::COMMAND_FIELDS[$command['type'] ?? ''] ?? []);
+        $items = array_map(static fn (mixed $item): int => self::bytes(is_array($item) ? $item['payload'] ?? null : null), $command['workflow_stream']['items'] ?? []);
+
+        return $limits->inlineRefusal(max([0, ...$items])) ?? (self::isInline($command['type'] ?? null, $protected)
+            ? $limits->inlineRefusal(max([0, ...$bytes])) : $limits->refusal(max([0, ...$bytes])));
+    }
+
+    private static function bytes(mixed $value): int
+    {
+        $blob = is_array($value) ? $value['blob'] ?? null : $value;
+
+        return is_string($blob) ? strlen($blob) : 0;
     }
 
     /** @param array<string, string> $headers */
@@ -493,24 +526,19 @@ final class RuntimePayloadUploads
                     if (!is_array($command)) {
                         continue;
                     }
-                    foreach (self::COMMAND_FIELDS[$command['type'] ?? ''] ?? [] as $field) {
+                    foreach (self::isInline($command['type'] ?? null, $protectPayloads) ? [] : self::COMMAND_FIELDS[$command['type'] ?? ''] ?? [] as $field) {
                         $paths[] = [...$prefix, $index, $field];
                     }
                     if (($command['type'] ?? null) === 'fail_workflow') {
                         $paths[] = [...$prefix, $index, 'exception', 'details'];
                     }
-                    foreach ($command['workflow_stream']['items'] ?? [] as $item => $_) {
-                        $paths[] = [...$prefix, $index, 'workflow_stream', 'items', $item, 'payload'];
-                    }
                 }
             } elseif (preg_match('~\A/worker/activity-tasks/[^/]+/(complete|fail)\z~', $path, $match)) {
                 $paths[] = $match[1] === 'complete' ? ['result'] : ['failure', 'details'];
-            } elseif (preg_match('~\A/worker/query-tasks/[^/]+/complete\z~', $path)) {
-                $paths[] = ['result_envelope'];
             }
         } else {
             if (in_array($path, ['/workflows', '/activities'], true)
-                || preg_match('~\A/workflows/[^/]+(?:/runs/[^/]+)?/(?:signal|query|update)/[^/]+\z~', $path)
+                || preg_match('~\A/workflows/[^/]+(?:/runs/[^/]+)?/signal/[^/]+\z~', $path)
                 || preg_match('~\A/workflows/[^/]+/message-streams/[^/]+/messages\z~', $path)) {
                 $paths[] = ['input'];
             } elseif ($protectPayloads && preg_match('~\A/workflows/[^/]+/signal-with-start/[^/]+\z~', $path)) {
@@ -519,10 +547,6 @@ final class RuntimePayloadUploads
                 $paths[] = ['action', 'input'];
             } elseif (preg_match('~\A/service-endpoints/[^/]+/services/[^/]+/operations/[^/]+/execute\z~', $path)) {
                 $paths[] = ['arguments'];
-            } elseif (preg_match('~\A/workflows/[^/]+/runs/[^/]+/streams/[^/]+/items\z~', $path)) {
-                foreach ($body['items'] ?? [] as $index => $_) {
-                    $paths[] = ['items', $index, 'payload'];
-                }
             }
         }
 
@@ -678,16 +702,7 @@ final class RuntimePayloadUploads
         foreach ($segments as $key) {
             $value = &$value[$key];
         }
-        if ($last === 'payload') {
-            unset($value['payload']);
-            $value['payload_reference'] = $reference;
-            $value['payload_codec'] = 'avro';
-        } else {
-            $value[$last] = ['codec' => 'avro', 'external_payload' => $reference];
-            if ($last === 'result_envelope') {
-                $value['result'] = null;
-            }
-        }
+        $value[$last] = ['codec' => 'avro', 'external_payload' => $reference];
     }
 
     /** @param list<int|string> $segments */

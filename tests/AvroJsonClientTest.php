@@ -217,10 +217,6 @@ final class AvroJsonClientTest extends TestCase
         if ($member === AvroJsonPayloads::SIGNAL_WITH_START_INPUT) {
             self::assertBinary($body['input']);
         }
-        if ($slot === ['result_envelope']) {
-            // The plain display projection stays plain JSON.
-            self::assertSame(['b' => [1, 2.5], 'a' => null], $body['result']);
-        }
         if ($path === '/worker/activity-tasks/at-1/continuation/complete') {
             // Its speculative replay already read the SDK's own bytes.
             self::assertBinary($body['result']);

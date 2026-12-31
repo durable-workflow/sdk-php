@@ -48,6 +48,14 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A run no longer stands still if a local activity in a group, in a scope or with a `cancellation_policy` has values above the threshold of the external
   payload storage.** The Server takes no reference there, so the worker sends them inline. A result above 2 MB fails the activity once with
   `ActivityResultTooLarge`, and with larger arguments the workflow task fails with a message that names the limit.
+- **A step with a value that is too large, or a workflow's result, fails the workflow task with a message that names the size and the limit**
+  (durable-workflow/.github#1060). The run goes on with corrected code, and local activities that have run aren't run again.
+- **An update whose answer is too large fails, with the type `UpdateResultTooLarge`, and the workflow goes on.** Before, the run stood still. The Server's
+  limit for an answer is 256 KB, for a query's answer too.
+- **A query's answer may use that limit in full.** Before, the worker sent a second, readable copy that counted too. The Server makes that copy itself.
+- **A client call with a value that is too large fails with status 413 instead of 503,** because trying it again doesn't help.
+- **With external payload storage, runs no longer stand still at the input of a child workflow, at continue-as-new or at a stream item.** The Server takes no
+  reference there, so the values go inline.
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 - **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
   same task.

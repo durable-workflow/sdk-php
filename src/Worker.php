@@ -27,6 +27,7 @@ use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\StepNeverStarted;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateArgumentDecodeFailed;
+use DurableWorkflow\Exception\UpdateResultTooLarge;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
 use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
@@ -35,6 +36,7 @@ use DurableWorkflow\Failure\FailureText;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
 use DurableWorkflow\Failure\ReportedMessage;
 use DurableWorkflow\Transport\JsonDocument;
+use DurableWorkflow\Transport\PayloadLimits;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityHeartbeatResume;
@@ -5944,6 +5946,10 @@ final class Worker
                 'update_id' => $updateId,
                 'result' => $this->client->payloadCodec()->envelope($handler($context, ...$arguments)),
             ];
+            $tooLarge = PayloadLimits::answerRefusal(strlen($outcome['result']['blob']));
+            if ($tooLarge !== null) {
+                throw new UpdateResultTooLarge($tooLarge);
+            }
             // Scope requests precede the outcome: the Server records each at
             // the next authored sequence and the update outcome after them.
             $requests = array_map(
@@ -5964,11 +5970,15 @@ final class Worker
                 'update_id' => $updateId,
                 'message' => match (true) {
                     $exception instanceof UpdateArgumentDecodeFailed => UpdateArgumentDecodeFailed::MESSAGE,
+                    $exception instanceof UpdateResultTooLarge => $exception->getMessage(),
                     $this->client->payloadProtection() === null => ReportedMessage::of($exception->getMessage(), $exception::class),
                     default => 'Protected update failed.',
                 },
-                'exception_type' => $exception instanceof UpdateArgumentDecodeFailed
-                    ? UpdateArgumentDecodeFailed::REASON : $exception::class,
+                'exception_type' => match (true) {
+                    $exception instanceof UpdateArgumentDecodeFailed => UpdateArgumentDecodeFailed::REASON,
+                    $exception instanceof UpdateResultTooLarge => UpdateResultTooLarge::FAILURE_TYPE,
+                    default => $exception::class,
+                },
                 'non_retryable' => true,
             ]];
         }

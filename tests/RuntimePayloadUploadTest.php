@@ -28,6 +28,9 @@ use Psr\Http\Message\RequestInterface;
 
 final class RuntimePayloadUploadTest extends TestCase
 {
+    /** Without payload protection. */
+    private const INLINE = ['start_child_workflow', 'continue_as_new', 'signal_external_workflow', 'complete_update', 'prepare_local_activity'];
+
     public function testDiscoveryRetryClassificationRequiresAnExactPreSubmissionBackendEnvelope(): void
     {
         $cases = [
@@ -140,7 +143,7 @@ final class RuntimePayloadUploadTest extends TestCase
         [$client, $http] = $this->client(workerOnly: true);
         $blob = $client->payloadCodec()->encode([str_repeat('large', 100)]);
         $commands = [];
-        foreach (RuntimePayloadUploads::COMMAND_FIELDS as $type => $fields) {
+        foreach (array_diff_key(RuntimePayloadUploads::COMMAND_FIELDS, array_flip(self::INLINE)) as $type => $fields) {
             foreach ($fields as $field) {
                 $commands[] = ['type' => $type, $field => ['codec' => 'avro', 'blob' => $blob]];
             }
@@ -713,7 +716,7 @@ final class RuntimePayloadUploadTest extends TestCase
     public static function payloadRequestProvider(): iterable
     {
         $value = (new AvroPayloadCodec())->envelope([str_repeat('x', 300)]);
-        foreach (['/workflows/id/signal/event', '/workflows/id/runs/run/query/value', '/workflows/id/update/change',
+        foreach (['/workflows/id/signal/event',
             '/workflows/id/message-streams/inbox/messages', '/activities'] as $path) {
             yield $path => ['POST', $path, ['input' => $value], false];
         }
@@ -738,22 +741,19 @@ final class RuntimePayloadUploadTest extends TestCase
         }
     }
 
-    public function testExternalQueryResultDoesNotSendDuplicateRawProjection(): void
+    public function testValuesGoInlineWhereTheServerTakesNoReference(): void
     {
-        [$client, $http] = $this->client();
-        $client->completeQueryTask('task', 'worker', 1, str_repeat('large', 100));
-        self::assertNull($this->body($http->requests[2])['result']);
-        self::assertArrayHasKey('external_payload', $this->body($http->requests[2])['result_envelope']);
-    }
-
-    public function testStreamPayloadBecomesReferenceFieldNotNestedEnvelope(): void
-    {
-        [$client, $http] = $this->client();
-        $client->appendWorkflowStream('wf', 'run', 'stream', [new WorkflowStreamAppendItem(str_repeat('x', 200), idempotencyKey: 'one')]);
-        $item = $this->body($http->requests[2])['items'][0];
-        self::assertArrayNotHasKey('payload', $item);
-        self::assertSame('one', $item['idempotency_key']);
-        self::assertSame(RuntimePayloads::SCHEMA, $item['payload_reference']['schema']);
+        $value = (new AvroPayloadCodec())->envelope([str_repeat('x', 300)]);
+        $task = '/worker/workflow-tasks/task/complete';
+        foreach ([['/worker/query-tasks/task/complete', ['result_envelope' => $value]],
+            ['/workflows/wf/runs/run/streams/stream/items', ['items' => [['payload' => $value]]]],
+            ['/workflows/id/runs/run/query/value', ['input' => $value]], ['/workflows/id/update/change', ['input' => $value]],
+            [$task, ['commands' => [['type' => 'record_side_effect', 'workflow_stream' => ['items' => [['payload' => $value]]]]]]],
+            ...array_map(static fn (string $type): array => [$task, ['commands' => [['type' => $type, 'arguments' => $value, 'result' => $value]]]], self::INLINE),
+        ] as [$path, $body]) {
+            [, , $transport] = $this->client();
+            self::assertSame($body, (new RuntimePayloadUploads($transport, 'https://runtime.test'))->request($body, 'POST', $path, str_starts_with($path, '/worker'), []));
+        }
     }
 
     public function testRuntimeOwnedLowLevelEnvelopeIsAcceptedAndStrictlyValidated(): void
@@ -918,10 +918,8 @@ final class RuntimePayloadUploadTest extends TestCase
         $activity = ['lease_owner' => 'worker', 'activity_attempt_id' => 'attempt'];
         yield 'activity result' => ['/worker/activity-tasks/task/complete', $activity + ['result' => $envelope], 'activity', ['result']];
         yield 'activity failure' => ['/worker/activity-tasks/task/fail', $activity + ['failure' => ['details' => $envelope]], 'activity', ['failure', 'details']];
-        yield 'query result' => ['/worker/query-tasks/task/complete', ['lease_owner' => 'worker', 'query_task_attempt' => 2,
-            'result_envelope' => $envelope], 'query', ['result_envelope']];
         $workflow = ['lease_owner' => 'worker', 'workflow_task_attempt' => 2];
-        foreach (RuntimePayloadUploads::COMMAND_FIELDS as $type => $fields) {
+        foreach (array_diff_key(RuntimePayloadUploads::COMMAND_FIELDS, array_flip(self::INLINE)) as $type => $fields) {
             foreach ($fields as $field) {
                 yield $type.'.'.$field => ['/worker/workflow-tasks/task/complete',
                     $workflow + ['commands' => [['type' => $type, $field => $envelope]]], 'workflow', ['commands', 0, $field]];
@@ -930,9 +928,6 @@ final class RuntimePayloadUploadTest extends TestCase
         yield 'workflow failure' => ['/worker/workflow-tasks/task/complete',
             $workflow + ['commands' => [['type' => 'fail_workflow', 'exception' => ['details' => $envelope]]]],
             'workflow', ['commands', 0, 'exception', 'details']];
-        yield 'workflow stream' => ['/worker/workflow-tasks/task/complete',
-            $workflow + ['commands' => [['type' => 'complete_workflow', 'workflow_stream' => ['items' => [['payload' => $envelope]]]]]],
-            'workflow', ['commands', 0, 'workflow_stream', 'items', 0, 'payload']];
     }
 
     public function testScopePrefixDrainingRetryUsesScopeDiscovery(): void

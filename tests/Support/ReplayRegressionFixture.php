@@ -542,6 +542,20 @@ final class ReplayRegressionFixture
             return [];
         }
 
+        if ($workflowType === 'golden.step-too-large') {
+            // .github#1060: the task fails with the size and the limit. Before, the Server refused it without a reason that helps.
+            try {
+                (new Replayer(new AvroPayloadCodec(), null, 'default', static fn (): PayloadLimits => new PayloadLimits(1200, 1200, 9600, false)))->replay(
+                    static fn (WorkflowContext $context): mixed => $context->activity('charge', [str_repeat('x', 3000)]), $history, [], 'regression-corpus', ['workflow_type' => $workflowType]);
+                $seen = ['refused' => false];
+            } catch (\DurableWorkflow\Worker\UnencodableStep $refusal) {
+                $seen = ['refused' => true, 'names_the_limit' => str_contains($refusal->getMessage(), 'the limit is 1200')];
+            }
+            self::assertMatches($fixture['expected'], $seen, "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.undeclared-signal') {
             // .github#986: the recorded wait goes on. The new one is refused, because the Server may refuse the next signal.
             $workflowCode = static function (WorkflowContext $context): void {
