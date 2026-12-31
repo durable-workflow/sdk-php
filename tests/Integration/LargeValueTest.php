@@ -7,9 +7,14 @@ namespace DurableWorkflow\Tests\Integration;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\QueryFailed;
+use DurableWorkflow\Exception\UpdateFailed;
+use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\UnencodableStep;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -85,8 +90,7 @@ final class LargeValueTest extends TestCase
     public function testEachActivityRunsOnceAndTheRunEnds(string $case, bool $processes, array $expected): void
     {
         if (str_ends_with($case, 'with storage')) {
-            $this->client()->createNamespace($this->namespace = $this->id);
-            $this->client()->setNamespaceExternalStorage($this->namespace, 'local', config: ['uri' => 'file://'.getenv('DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT')]);
+            $this->useStorage();
         }
         $this->startWorker($processes);
         $client = $this->client();
@@ -100,6 +104,163 @@ final class LargeValueTest extends TestCase
         $export = $client->exportPortableWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId);
         $command = (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(self::workflow(...), $export, $this->id)->commands[0];
         self::assertSame($expected, (new AvroPayloadCodec())->decodeEnvelope($command['result']), 'A replay gets the same results.');
+    }
+
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function steps(): iterable
+    {
+        foreach (['activity', 'local activity', 'child', 'signal', 'side effect', 'service', 'stream', 'continue as new', 'result'] as $step) {
+            yield $step => [$step, 'can\'t be sent, because a payload can\'t hold its value: it has 40000', false];
+        }
+        foreach (['child', 'signal', 'stream', 'continue as new'] as $step) {
+            yield $step.', with storage' => [$step, 'the limit is 2097152. Store the value elsewhere', true];
+        }
+    }
+
+    #[DataProvider('steps')]
+    public function testAStepWithATooLargeValueFailsTheTaskAndKeepsWhatHasRun(string $step, string $message, bool $storage): void
+    {
+        if ($storage) {
+            $this->useStorage();
+        }
+        $this->startWorker(false);
+        $this->client()->startWorkflow('steps', $this->id, $this->id, [$step]);
+        for ($until = time() + 60; count(preg_grep('/^failed/', file($this->log) ?: []) ?: []) < 2 && time() < $until;) {
+            usleep(200_000);
+        }
+        $lines = file($this->log, FILE_IGNORE_NEW_LINES) ?: [];
+        self::assertGreaterThanOrEqual(2, count(preg_grep('/^failed/', $lines) ?: []), 'The task is tried again, for corrected code.');
+        self::assertStringContainsString($message, implode("\n", $lines));
+        self::assertSame(['0'], array_values(preg_grep('/^\d+$/', $lines) ?: []), 'The local activity before it ran once.');
+        self::assertFalse($this->client()->describeWorkflow($this->id)->isTerminal);
+    }
+
+    /** 196,592 characters are 262,144 bytes when encoded, which is the Server's limit for an answer. */
+    public function testATooLargeAnswerFailsTheUpdateOrTheQueryAndTheWorkflowGoesOn(): void
+    {
+        $this->startWorker(false);
+        $handle = $this->client()->startWorkflow('steps', $this->id, $this->id, ['wait']);
+        $this->waitFor('0');
+        // From 112,336 characters on, the encoded value and a readable copy together are over the limit. Only the encoded one is sent.
+        foreach ([112_300, 112_400, 196_592] as $bytes) {
+            self::assertSame($bytes, strlen($handle->query('answer', [$bytes])));
+        }
+        try {
+            $handle->query('answer', [196_600]);
+            self::fail('The query has no answer.');
+        } catch (QueryFailed $failure) {
+            self::assertStringContainsString("The query's result is too large", $failure->getMessage());
+        }
+        self::assertSame(196_592, strlen($handle->update('answer', [196_592], waitTimeoutSeconds: 30)));
+
+        // The next task answers the update and runs a local activity.
+        posix_kill((int) $this->worker, SIGKILL);
+        pcntl_waitpid((int) $this->worker, $status);
+        $client = $this->client();
+        $client->updateWorkflow($this->id, 'answer', [196_600], waitFor: 'accepted', requestId: 'large');
+        $handle->signal('go');
+        $this->startWorker(false);
+        self::assertSame('went on', $handle->result(90));
+        self::assertSame(['0', '1'], file($this->log, FILE_IGNORE_NEW_LINES), 'Each local activity ran once.');
+        try {
+            $client->updateWorkflow($this->id, 'answer', [196_600], requestId: 'large');
+            self::fail('The update has no answer.');
+        } catch (UpdateFailed $failure) {
+            self::assertStringContainsString("The update's result is too large: it has 262152 bytes when encoded, and the limit is 262144. Store", $failure->getMessage());
+        }
+        self::assertStringContainsString('"UpdateResultTooLarge"', $client->exportPortableWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId));
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function storedSteps(): iterable
+    {
+        foreach (['before', 'before, in a group', 'arguments', 'result', 'after', 'answer'] as $place) {
+            yield "5 KB, $place" => [$place, false];
+        }
+        yield '3 MB, after' => ['activity', true];
+        yield '3 MB, after, and then a scope' => ['scope', true];
+    }
+
+    /** What fits goes inline, so the run ends without the storage. A larger value waits for it. */
+    #[DataProvider('storedSteps')]
+    public function testALocalActivityRunsOnceWhileTheStorageIsAway(string $step, bool $needsStorage): void
+    {
+        $storage = getenv('DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT').'/'.$this->id;
+        mkdir($storage);
+        $this->client()->createNamespace($this->id);
+        $this->client()->setNamespaceExternalStorage($this->id, 'local', thresholdBytes: 1024, config: ['uri' => 'file://'.$storage]);
+        $this->namespace = $this->id;
+        rmdir($storage);
+        touch($storage);
+        $this->startWorker(false);
+        $handle = $this->client()->startWorkflow($needsStorage ? 'steps' : 'small', $this->id, $this->id, [$step]);
+        if ($needsStorage) {
+            $this->waitFor('0');
+            sleep(15);
+            self::assertFalse($this->client()->describeWorkflow($this->id)->isTerminal);
+            unlink($storage);
+            mkdir($storage);
+        }
+        self::assertStringStartsWith('went on', $handle->result(90));
+        $runs = array_count_values(file($this->log, FILE_IGNORE_NEW_LINES) ?: []);
+        self::assertSame(1, $runs['0'], 'The local activity ran once.');
+        self::assertSame(1, $runs['1'] ?? 1, 'The activity ran once.');
+    }
+
+    /** A small local activity, with 5 KB in one place. */
+    private static function smallWorkflow(WorkflowContext $context, string $place): string
+    {
+        $text = str_repeat('x', 5_000);
+        if ($place === 'before') {
+            $context->sideEffect(static fn (): string => $text);
+        }
+        if ($place === 'before, in a group') {
+            $context->all([$context->deferActivity('large', [1, $text, 0]), static fn () => $context->localActivity('large', [0, 'nothing', 0])]);
+
+            return 'went on';
+        }
+        $context->localActivity('large', match ($place) {
+            'arguments' => [0, $text, 0],
+            'result' => [0, 'result', 5_000],
+            default => [0, 'nothing', 0],
+        });
+        if ($place === 'after') {
+            $context->activity('large', [1, $text, 0]);
+        }
+
+        return 'went on'.($place === 'answer' ? $text : '');
+    }
+
+    private function waitFor(string $line): void
+    {
+        for ($until = time() + 60; !in_array($line, file($this->log, FILE_IGNORE_NEW_LINES) ?: [], true) && time() < $until;) {
+            usleep(100_000);
+        }
+    }
+
+    private static function stepWith(WorkflowContext $context, string $step): string
+    {
+        $context->localActivity('large', [0, 'nothing', 0]);
+        $large = str_repeat('x', 3_000_000);
+        match ($step) {
+            'activity' => $context->activity('large', [1, $large, 0]),
+            'local activity' => $context->localActivity('large', [1, $large, 0]),
+            'child' => $context->childWorkflow('steps', [$large]),
+            'signal' => $context->signalExternalWorkflow('nobody', 'go', [$large]),
+            'side effect' => $context->sideEffect(static fn (): string => $large),
+            'scope' => [$context->sideEffect(static fn (): string => $large), $context->cancellationScope(static fn () => $context->activity('large', [1, 'nothing', 0]))],
+            'service' => $context->serviceOperation('nowhere', 'nothing', 'none', $large),
+            'stream' => $context->appendWorkflowStream('stream', [new WorkflowStreamAppendItem($large)]),
+            'continue as new' => $context->continueAsNew([$large]),
+            'wait' => $context->waitCondition(static fn (): bool => $context->signals('go') !== []),
+            'result' => null,
+        };
+
+        if ($step === 'wait') {
+            $context->localActivity('large', [1, 'nothing', 0]);
+        }
+
+        return $step === 'result' ? $large : 'went on';
     }
 
     /** @return list<string> */
@@ -122,6 +283,13 @@ final class LargeValueTest extends TestCase
         return $seen;
     }
 
+    private function useStorage(): void
+    {
+        $this->client()->createNamespace($this->id);
+        $this->client()->setNamespaceExternalStorage($this->id, 'local', config: ['uri' => 'file://'.getenv('DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT')]);
+        $this->namespace = $this->id;
+    }
+
     private function client(): Client
     {
         return new Client((string) getenv('DURABLE_WORKFLOW_RUNTIME_URL'), namespace: $this->namespace, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client',
@@ -139,8 +307,17 @@ final class LargeValueTest extends TestCase
             return;
         }
         try {
-            $worker = new Worker($this->client(), $this->id, activityProcesses: $processes);
+            $worker = new Worker($this->client(), $this->id, activityProcesses: $processes, diagnosticListener: static function (string $event, array $details) use ($file): void {
+                if ($event === 'worker.handler_failed' && ($details['exception'] ?? null) instanceof UnencodableStep) {
+                    file_put_contents($file, 'failed: '.$details['exception']->getMessage()."\n", FILE_APPEND);
+                }
+            });
             $worker->registerWorkflow('caller', self::workflow(...));
+            $worker->registerWorkflow('steps', self::stepWith(...));
+            $worker->registerWorkflow('small', self::smallWorkflow(...));
+            $worker->declareSignal('steps', 'go');
+            $worker->registerUpdate('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
+            $worker->registerQuery('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
             $worker->registerActivity('large', static function (ActivityContext $context, int $number, string $what, int $bytes) use ($file): string {
                 file_put_contents($file, $number."\n", FILE_APPEND);
                 if ($what === 'failure') {

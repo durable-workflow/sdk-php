@@ -263,7 +263,7 @@ final class CodecRegressionFixture
         } catch (\JsonException $error) {
             throw new CodecRegressionAssertionFailed('Plain JSON projection blocked a valid Avro query result.', 0, $error);
         }
-        self::assertSame(2, count($http->paths));
+        self::assertSame(1, count($http->paths));
         self::assertSame(1, count($http->completions));
         self::assertSame([
             'lease_owner' => 'query-worker', 'query_task_attempt' => 3,

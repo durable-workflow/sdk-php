@@ -26,24 +26,20 @@ final class QueryResultProjectionTest extends TestCase
     }
 
     #[DataProvider('plainResults')]
-    public function testJsonDisplayProjectionIsPreserved(mixed $result): void
+    public function testTheAnswerIsOnlySentEncoded(mixed $result): void
     {
         $http = self::http();
         $client = new Client('https://query.invalid', transport: new Psr18Transport($http));
         $client->completeQueryTask('query-json', 'worker-json', 2, $result);
 
-        self::assertCount(2, $http->requests);
-        $request = $http->requests[1];
+        self::assertCount(1, $http->requests);
+        $request = $http->requests[0];
         self::assertSame('/api/worker/query-tasks/query-json/complete', $request->getUri()->getPath());
         $body = json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR);
-        self::assertArrayHasKey('result', $body);
-        self::assertSame($result, $body['result']);
+        self::assertArrayNotHasKey('result', $body, 'The Server makes the readable copy itself.');
         self::assertSame('worker-json', $body['lease_owner']);
         self::assertSame(2, $body['query_task_attempt']);
         self::assertSame((new AvroPayloadCodec())->envelope($result), $body['result_envelope']);
-        if ($result === -0.0) {
-            self::assertSame(pack('E', $result), pack('E', $body['result']));
-        }
     }
 
     public static function plainResults(): iterable

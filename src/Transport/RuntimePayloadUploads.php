@@ -13,12 +13,18 @@ use DurableWorkflow\Worker\TransientFailure;
 /** Namespace-scoped discovery and request-local, content-addressed uploads.
  * @phpstan-type PayloadSlot array{path: list<int|string>, blob: string}
  * @phpstan-type UploadPolicy array{threshold_bytes: int, max_bytes: int, value_bytes: int, request_bytes: int, timeout_seconds: int, status: string, completion_request_bytes?: mixed, completion_context?: bool, scope_completion_context?: bool}
- * @phpstan-type UploadRequest array{headers: array<string, string>, path: string, worker: bool, budget: RequestBudget|null}
+ * @phpstan-type UploadRequest array{headers: array<string, string>, path: string, worker: bool, budget: RequestBudget|null, until: float|null}
  */
 final class RuntimePayloadUploads
 {
     /** How long a policy kept through a discovery outage is used before discovery is tried again. */
     private const STALE_POLICY_RETRY_SECONDS = 10;
+
+    /**
+     * How long the uploads of a request may take together if all of its values also fit inline. A task's lease can be as short as
+     * 10 seconds, and it was renewed up to 3 seconds ago.
+     */
+    private const OPTIONAL_UPLOAD_SECONDS = 5;
 
     private const COMPLETION_SCHEMA = 'durable-workflow.v2.payload-completion-context.v1';
     private const PREPARED_COMPLETION_SCHEMA = 'durable-workflow.v2.payload-completion-context.v2';
@@ -35,13 +41,46 @@ final class RuntimePayloadUploads
         'prepare_local_activity' => ['arguments'],
         'start_service_operation' => ['request_payload'],
         'upsert_memo' => ['entries'],
+        'signal_external_workflow' => ['arguments'],
     ];
+
+    /**
+     * The Server takes no reference to external storage in these commands, or only one below the limit for an inline value
+     * (durable-workflow/server#2341). A child's input and continue-as-new are only affected without payload protection.
+     */
+    private const INLINE_COMMANDS = ['signal_external_workflow', 'complete_update', 'prepare_local_activity'];
+
+    private static function isInline(mixed $type, bool $protected): bool
+    {
+        return in_array($type, self::INLINE_COMMANDS, true) || (!$protected && in_array($type, ['start_child_workflow', 'continue_as_new'], true));
+    }
 
     /** @var array<int, array{expires: int, policy: array<string, mixed>}> */
     private array $policies = [];
 
     public function __construct(private readonly Transport $transport, private readonly string $baseUri)
     {
+    }
+
+    /**
+     * Null if each value of the command fits, or else what to tell the user.
+     *
+     * @param array<array-key, mixed> $command
+     */
+    public static function refusal(array $command, PayloadLimits $limits, bool $protected): ?string
+    {
+        $bytes = array_map(static fn (string $field): int => self::bytes($command[$field] ?? null), self::COMMAND_FIELDS[$command['type'] ?? ''] ?? []);
+        $items = array_map(static fn (mixed $item): int => self::bytes(is_array($item) ? $item['payload'] ?? null : null), $command['workflow_stream']['items'] ?? []);
+
+        return $limits->inlineRefusal(max([0, ...$items])) ?? (self::isInline($command['type'] ?? null, $protected)
+            ? $limits->inlineRefusal(max([0, ...$bytes])) : $limits->refusal(max([0, ...$bytes])));
+    }
+
+    private static function bytes(mixed $value): int
+    {
+        $blob = is_array($value) ? $value['blob'] ?? null : $value;
+
+        return is_string($blob) ? strlen($blob) : 0;
     }
 
     /** @param array<string, string> $headers */
@@ -103,9 +142,26 @@ final class RuntimePayloadUploads
                 return $body;
             }
         }
+        $inline = $body;
         $selected = $this->plan($body, $payloads, $policy);
-        return $this->uploadSelected($body, $payloads, $selected, $policy,
-            ['headers' => $headers, 'path' => $path, 'worker' => $worker, 'budget' => $budget]);
+        if ($selected === []) {
+            return $inline;
+        }
+        // The threshold only says what goes to the storage while it takes something. If an upload fails, every value that fits
+        // goes inline. Otherwise the task would fail, and its local activities would run again.
+        $fits = strlen($payloads[0]['blob']) <= $policy['value_bytes'] && $this->jsonSize($inline) <= $policy['request_bytes'];
+        $until = $fits ? hrtime(true) / 1e9 + min(self::OPTIONAL_UPLOAD_SECONDS, ($budget?->remainingSeconds() ?? INF) / 2) : null;
+        try {
+            return $this->uploadSelected($body, $payloads, $selected, $policy,
+                ['headers' => $headers, 'path' => $path, 'worker' => $worker, 'budget' => $budget, 'until' => $until]);
+        } catch (ExternalPayloadException $exception) {
+            if ($fits) {
+                $budget?->remainingSeconds();
+
+                return $inline;
+            }
+            throw $exception;
+        }
     }
 
     /** @param UploadPolicy $policy
@@ -248,6 +304,7 @@ final class RuntimePayloadUploads
     {
         $wholeRequest = $this->jsonSize($body);
         $withoutStorage = in_array($policy['status'], PayloadLimits::WITHOUT_STORAGE, true);
+        $threshold = $policy['status'] === 'available' ? $policy['threshold_bytes'] : $policy['value_bytes'];
         // Plan the entire request before uploading anything. Several individually
         // inline values can still exceed the ordinary JSON request limit.
         $selected = [];
@@ -256,7 +313,7 @@ final class RuntimePayloadUploads
             if (strlen($payload['blob']) > ($withoutStorage ? $policy['value_bytes'] : $policy['max_bytes'])) {
                 throw new ExternalPayloadException('The value is too large: '.self::limits($policy)->refusal(strlen($payload['blob'])), 413, 'external_payload_oversized');
             }
-            if (!$withoutStorage && strlen($payload['blob']) > $policy['threshold_bytes']) {
+            if (strlen($payload['blob']) > $threshold) {
                 $selected[$index] = $this->placeholder($body, $payload);
             }
         }
@@ -286,7 +343,7 @@ final class RuntimePayloadUploads
      * @param UploadPolicy $policy
      * @return array<string, mixed>
      */
-    private function uploadBlob(array $uploadHeaders, string $blob, array $policy, ?RequestBudget $budget): array
+    private function uploadBlob(array $uploadHeaders, string $blob, array $policy, ?RequestBudget $budget, ?float $until): array
     {
         $transport = $this->transport;
         if (!$transport instanceof PayloadUploadTransport) {
@@ -298,6 +355,12 @@ final class RuntimePayloadUploads
         }
         $deadline = hrtime(true) / 1e9 + $policy['timeout_seconds'];
         $timeout = $policy['timeout_seconds'];
+        if ($until !== null) {
+            $timeout = min($timeout, (int) ceil($until - hrtime(true) / 1e9));
+            if ($timeout < 1) {
+                throw new TransportException('The uploads took too long.', transientConnectionFailure: true);
+            }
+        }
         for ($attempt = 0; ; ++$attempt) {
             try {
                 if ($budget === null) {
@@ -312,7 +375,7 @@ final class RuntimePayloadUploads
                 // Retry only the upload, with identical bytes and completion
                 // context, once within the original upload/request budget.
                 $timeout = (int) floor($deadline - hrtime(true) / 1e9);
-                if ($attempt !== 0 || $exception->status !== 503
+                if ($until !== null || $attempt !== 0 || $exception->status !== 503
                     || ($exception->response['schema'] ?? null) !== 'durable-workflow.v2.runtime-external-payload-error.v1'
                     || ($exception->response['reason'] ?? null) !== 'external_payload_unavailable'
                     || ($exception->response['retryable'] ?? null) !== true
@@ -381,7 +444,7 @@ final class RuntimePayloadUploads
     private function sendWithCompletionFallback(array $body, array $payload, array $headers, array $policy, array $request): array
     {
         try {
-            return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget']);
+            return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget'], $request['until']);
         } catch (TransportException $refusal) {
             $cooperative = ($headers['X-Durable-Workflow-Protocol-Version'] ?? null) === Version::WORKER_PROTOCOL;
             $context = $request['worker'] && ($policy['completion_context'] ?? false)
@@ -395,7 +458,7 @@ final class RuntimePayloadUploads
             }
             // Bind only the original completion after this exact refusal.
             $headers[self::COMPLETION_HEADER] = $context;
-            return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget']);
+            return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget'], $request['until']);
         }
     }
 
@@ -493,24 +556,19 @@ final class RuntimePayloadUploads
                     if (!is_array($command)) {
                         continue;
                     }
-                    foreach (self::COMMAND_FIELDS[$command['type'] ?? ''] ?? [] as $field) {
+                    foreach (self::isInline($command['type'] ?? null, $protectPayloads) ? [] : self::COMMAND_FIELDS[$command['type'] ?? ''] ?? [] as $field) {
                         $paths[] = [...$prefix, $index, $field];
                     }
                     if (($command['type'] ?? null) === 'fail_workflow') {
                         $paths[] = [...$prefix, $index, 'exception', 'details'];
                     }
-                    foreach ($command['workflow_stream']['items'] ?? [] as $item => $_) {
-                        $paths[] = [...$prefix, $index, 'workflow_stream', 'items', $item, 'payload'];
-                    }
                 }
             } elseif (preg_match('~\A/worker/activity-tasks/[^/]+/(complete|fail)\z~', $path, $match)) {
                 $paths[] = $match[1] === 'complete' ? ['result'] : ['failure', 'details'];
-            } elseif (preg_match('~\A/worker/query-tasks/[^/]+/complete\z~', $path)) {
-                $paths[] = ['result_envelope'];
             }
         } else {
             if (in_array($path, ['/workflows', '/activities'], true)
-                || preg_match('~\A/workflows/[^/]+(?:/runs/[^/]+)?/(?:signal|query|update)/[^/]+\z~', $path)
+                || preg_match('~\A/workflows/[^/]+(?:/runs/[^/]+)?/signal/[^/]+\z~', $path)
                 || preg_match('~\A/workflows/[^/]+/message-streams/[^/]+/messages\z~', $path)) {
                 $paths[] = ['input'];
             } elseif ($protectPayloads && preg_match('~\A/workflows/[^/]+/signal-with-start/[^/]+\z~', $path)) {
@@ -519,10 +577,6 @@ final class RuntimePayloadUploads
                 $paths[] = ['action', 'input'];
             } elseif (preg_match('~\A/service-endpoints/[^/]+/services/[^/]+/operations/[^/]+/execute\z~', $path)) {
                 $paths[] = ['arguments'];
-            } elseif (preg_match('~\A/workflows/[^/]+/runs/[^/]+/streams/[^/]+/items\z~', $path)) {
-                foreach ($body['items'] ?? [] as $index => $_) {
-                    $paths[] = ['items', $index, 'payload'];
-                }
             }
         }
 
@@ -678,16 +732,7 @@ final class RuntimePayloadUploads
         foreach ($segments as $key) {
             $value = &$value[$key];
         }
-        if ($last === 'payload') {
-            unset($value['payload']);
-            $value['payload_reference'] = $reference;
-            $value['payload_codec'] = 'avro';
-        } else {
-            $value[$last] = ['codec' => 'avro', 'external_payload' => $reference];
-            if ($last === 'result_envelope') {
-                $value['result'] = null;
-            }
-        }
+        $value[$last] = ['codec' => 'avro', 'external_payload' => $reference];
     }
 
     /** @param list<int|string> $segments */

@@ -335,7 +335,7 @@ final class WorkerInterceptorTest extends TestCase
         self::assertSame([2], $context->arguments);
         self::assertSame('orders', $context->namespace);
         self::assertStringEndsWith('/query-1/complete', $transport->requests[0]['uri']);
-        self::assertSame(42, $transport->requests[0]['body']['result']);
+        self::assertSame(42, (new AvroPayloadCodec())->decodeEnvelope($transport->requests[0]['body']['result_envelope']));
     }
 
     public function testUpdateValidationInterceptorsRunInOrderAndObserveTheDecision(): void

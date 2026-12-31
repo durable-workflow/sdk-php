@@ -140,7 +140,8 @@ Symfony, set `session_capabilities` and `max_concurrent_worker_sessions` under
 - **An activity runs during an outage.** It goes on. If the outage lasts longer than its lease of 5 minutes, the Server
   starts another attempt, and both can run side by side. With
   [`activityProcesses: true`](#run-each-activity-in-its-own-process), the worker stops the old one first. **Make every
-  activity safe to run twice, or give it only one attempt.**
+  activity safe to run twice, or give it only one attempt.** A local activity whose result only fits into the external payload
+  storage also runs again on each new try while that storage is away or full.
 - **A result is too large.** The attempt fails with `ActivityResultTooLarge` and isn't tried again. The Server takes 2 MB for one
   encoded value by default, and text or binary data grows by a third when it's encoded. For more, set up external payload storage
   for the namespace, or store the value elsewhere and return a reference to it. A local activity in a group, in a scope or with a

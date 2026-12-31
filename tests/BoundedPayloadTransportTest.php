@@ -136,12 +136,75 @@ final class BoundedPayloadTransportTest extends TestCase
         yield 'upload' => [false];
     }
 
+    /** @return iterable<string, array{?int, int, float, list<int>}> */
+    public static function slowStorages(): iterable
+    {
+        // The Server allows 45 seconds, and the shortest lease of a task has 10.
+        yield 'it hangs' => [null, CURLE_OPERATION_TIMEOUTED, 0.0, [42, 5]];
+        yield 'it hangs, and the request has a time limit' => [5, CURLE_OPERATION_TIMEOUTED, 0.0, [5, 3]];
+        yield 'it is slow' => [2, CURLE_OK, 1.05, [2, 1]];
+    }
+
+    /**
+     * The first upload that fails, or the end of the time for all of them, ends the rest too.
+     *
+     * @param list<int> $expected the time limits of the requests: the namespace's policy, then one upload
+     */
+    #[DataProvider('slowStorages')]
+    public function testASlowStorageLeavesTimeToSendAllValuesInline(?int $limit, int $error, float $seconds, array $expected): void
+    {
+        $timeouts = [];
+        $http = new GuzzleClient(['timeout' => 42, 'handler' => static function (RequestInterface $request, array $options) use (&$timeouts, $error, $seconds) {
+            $timeouts[] = $options['timeout'];
+            if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) {
+                return Create::promiseFor(new Response(200, [], json_encode(self::discovery())));
+            }
+            usleep((int) ($seconds * 1e6));
+            if ($error === CURLE_OK) {
+                return Create::promiseFor(new Response(200, [], json_encode(['schema' => 'durable-workflow.v2.runtime-external-payload-upload.v1',
+                    'transport_version' => 1, 'reference' => RuntimePayloadUploadTest::reference((string) $request->getBody())])));
+            }
+            ($options['on_stats'])(new \GuzzleHttp\TransferStats($request, null, 0.0, $error));
+
+            return Create::rejectionFor(new \GuzzleHttp\Exception\ConnectException('Operation timed out', $request));
+        }]);
+        $codec = new AvroPayloadCodec();
+        $body = ['commands' => array_map(static fn (int $size): array => ['type' => 'schedule_activity', 'arguments' => $codec->envelope([str_repeat('x', $size)])],
+            [2000, 3000, 4000])];
+        self::assertSame($body, (new RuntimePayloadUploads(new Psr18Transport($http), 'https://runtime.test'))->request(
+            $body, 'POST', '/worker/workflow-tasks/task/complete', true, [], $limit === null ? null : new RequestBudget($limit)));
+        self::assertSame($expected, $timeouts);
+    }
+
+    /** Such a value has no other way, so a slow connection has as long as the storage allows. */
+    public function testAValueThatIsTooLargeForInlineHasTheTimeOfTheStorage(): void
+    {
+        $timeouts = [];
+        $http = new GuzzleClient(['timeout' => 42, 'handler' => static function (RequestInterface $request, array $options) use (&$timeouts) {
+            $timeouts[] = $options['timeout'];
+            if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) {
+                return Create::promiseFor(new Response(200, [], json_encode(['limits' => ['max_payload_bytes' => 4096]] + self::discovery())));
+            }
+            usleep($request->getHeaderLine('X-Durable-Workflow-Payload-Size') > 4096 ? 8_000_000 : 0);
+
+            return Create::promiseFor(new Response(200, [], json_encode(['schema' => 'durable-workflow.v2.runtime-external-payload-upload.v1',
+                'transport_version' => 1, 'reference' => RuntimePayloadUploadTest::reference((string) $request->getBody())])));
+        }]);
+        $codec = new AvroPayloadCodec();
+        $sent = (new RuntimePayloadUploads(new Psr18Transport($http), 'https://runtime.test'))->request(
+            ['commands' => array_map(static fn (int $size): array => ['type' => 'schedule_activity', 'arguments' => $codec->envelope([str_repeat('x', $size)])],
+                [300, 4000])], 'POST', '/worker/workflow-tasks/task/complete', true, []);
+        self::assertSame([42, 45, 45], $timeouts);
+        self::assertSame([true, true], array_map(static fn (array $command): bool => isset($command['arguments']['external_payload']), $sent['commands']));
+    }
+
     #[DataProvider('uploadRetryBudgets')]
     public function testRetryableUploadCannotRestartTheOriginalBudget(bool $cooperative): void
     {
         $requests = 0;
         $discovery = self::discovery();
         $discovery['namespace']['external_payload_storage']['transport']['limits']['request_timeout_seconds'] = 1;
+        $discovery['limits'] = ['max_payload_bytes' => 4096]; // The value doesn't fit inline.
         $http = new GuzzleClient(['handler' => static function (RequestInterface $request, array $options) use (&$requests, $discovery) {
             ++$requests;
             if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) {

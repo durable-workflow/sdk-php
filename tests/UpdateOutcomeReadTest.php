@@ -105,6 +105,7 @@ final class UpdateOutcomeReadTest extends TestCase
         } catch (UpdateFailed $error) {
             self::assertSame($status, $error->status);
             self::assertSame($body['reason'], $error->reason);
+            self::assertSame($body['failure_message'] ?? $body['message'], $error->getMessage());
         }
     }
 }

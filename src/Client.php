@@ -3843,15 +3843,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'query_task_attempt' => $attempt,
             'result_envelope' => $preparedPayload ?? $this->encodePayload($result, 'query_result'),
         ];
-        try {
-            // The plain result is an optional display projection. Binary Avro
-            // values remain authoritative through the encoded envelope.
-            if ($this->payloadProtection === null) {
-                JsonDocument::encode($result);
-                $body['result'] = $result;
-            }
-        } catch (\JsonException) {
-            // A valid Avro result need not have a JSON representation.
+        $tooLarge = PayloadLimits::answerRefusal(strlen($body['result_envelope']['blob']));
+        if ($tooLarge !== null) {
+            throw new Exception\ExternalPayloadException("The query's result is too large: ".$tooLarge, 413, 'external_payload_oversized');
         }
 
         return $client->worker('POST', '/worker/query-tasks/'.$this->segment($taskId).self::TASK_COMPLETION_SUFFIX, $body, $budget);
@@ -4480,6 +4474,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 throw new QueryFailed($message, $status, $reason, $details, $exception);
             }
             if ($operation === 'update') {
+                $message = is_string($details['failure_message'] ?? null) ? $details['failure_message'] : $message;
                 throw new UpdateFailed($message, $status, $reason, $details, $exception, $requestId);
             }
             if ($operation === 'signal') {

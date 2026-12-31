@@ -16,7 +16,8 @@ once a night passes. To check the report itself, start it by hand with the `run_
 | `LateScopeDeliveryLiveTest` | How much of its cleanup time a cancelled scope has left, after a delivery in time and after one that was interrupted for longer than that. A Server before 3.79.0 refuses the late one. Also an activity with `wait_cancellation_completed` that confirms its stop late or never. |
 | `LocalActivityBeforeAFailureTest` | A local activity runs once, however often its workflow task fails after it, and corrected code goes on. |
 | `ActivityCodecErrorTest` | An activity whose result or heartbeat details can't be encoded runs once, and the workflow gets the error. If the activity catches the error of `heartbeat()`, it goes on. A codec error of its own code is tried again. |
-| `LargeValueTest` | Results and heartbeats that are too large for the Server, alone or together: each activity runs once, the run ends, and a replay gets the same results. |
+| `LargeValueTest` | Values that are too large for the Server. Results and heartbeats: each activity runs once, the run ends, and a replay gets the same results. Steps: the task fails with a clear message, and what has run isn't run again. Answers: the update or the query fails, and the workflow goes on. |
+| `UpdateFailureTest` | The message of an error in an update's handler reaches the caller. |
 | `LocalActivityInCleanupTest` | A local activity in the cleanup of a cancelled scope, also for longer than the cleanup time. It runs again if the worker is killed, and is refused if the enclosing scope is still open. |
 | `NativeCancellationScopeTest` | A workflow or an update cancels a scope, with each cancellation policy of a child. The parent goes on. |
 | `NativeCancellationScopeWaitTest` | A scope is cancelled while it waits for a condition or a selected step (sdk-php#729). |

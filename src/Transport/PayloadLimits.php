@@ -7,6 +7,9 @@ namespace DurableWorkflow\Transport;
 /** @internal What the Server takes, as its discovery names it. */
 final class PayloadLimits
 {
+    /** What the Server takes as the encoded answer of an update or a query. Its discovery doesn't name it. */
+    private const ANSWER = 262144;
+
     /** What the Server says of a namespace that has no storage. Any other status can be an outage. */
     public const WITHOUT_STORAGE = ['unconfigured', 'disabled', 'unsupported'];
 
@@ -29,12 +32,18 @@ final class PayloadLimits
     }
 
     /**
-     * The same for a local activity in a group, in a scope or with a cancellation_policy: the Server takes no reference
-     * to external storage there (durable-workflow/server#2341).
+     * The same where the Server takes no reference to external storage, for example in a group's local activity
+     * (durable-workflow/server#2341).
      */
     public function inlineRefusal(int $bytes): ?string
     {
         return $bytes <= $this->inline ? null : self::message($bytes, $this->inline, '');
+    }
+
+    /** The same for the answer of an update or a query. */
+    public static function answerRefusal(int $bytes): ?string
+    {
+        return $bytes <= self::ANSWER ? null : self::message($bytes, self::ANSWER, '');
     }
 
     private static function message(int $bytes, int $limit, string $storage): string
