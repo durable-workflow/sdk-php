@@ -62,7 +62,7 @@ final class LargeValueTest extends TestCase
             pcntl_waitpid($this->worker, $status);
         }
         if ($this->log !== '') {
-            unlink($this->log);
+            array_map(unlink(...), glob($this->log.'*') ?: []);
         }
     }
 
@@ -105,6 +105,11 @@ final class LargeValueTest extends TestCase
         $ran = array_map(intval(...), file($this->log) ?: []);
         sort($ran);
         self::assertSame(range(0, count($expected) - 1), $ran, 'Each ran once.');
+        if (count($expected) >= 20) {
+            $held = array_map(intval(...), file($this->log.'.replays') ?: []);
+            self::assertGreaterThan(5, count($held), 'The worker records them in between and replays.');
+            self::assertLessThan(5, max($held), 'The worker holds the values of the replays before.');
+        }
 
         if ($case === 'results, with storage' || count($expected) >= 20) {
             return; // A replay without a Server can't fetch what is in the storage, and an export has at most 32 MB.
@@ -331,7 +336,13 @@ final class LargeValueTest extends TestCase
                     file_put_contents($file, 'failed: '.$details['exception']->getMessage()."\n", FILE_APPEND);
                 }
             });
-            $worker->registerWorkflow('caller', self::workflow(...));
+            $replays = [];
+            $worker->registerWorkflow('caller', static function (WorkflowContext $context, string $case) use (&$replays, $file): array {
+                file_put_contents($file.'.replays', count(array_filter($replays, static fn (\WeakReference $replay): bool => $replay->get() !== null))."\n", FILE_APPEND);
+                $replays[] = \WeakReference::create($context);
+
+                return self::workflow($context, $case);
+            });
             $worker->registerWorkflow('steps', self::stepWith(...));
             $worker->registerWorkflow('small', self::smallWorkflow(...));
             $worker->declareSignal('steps', 'go');
