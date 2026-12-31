@@ -82,13 +82,7 @@ module.exports = function configure(eleventyConfig) {
   eleventyConfig.addPassthroughCopy({'docs/CNAME': 'CNAME'});
   eleventyConfig.addPassthroughCopy({[path.join(portalDirectory, 'assets')]: 'assets'});
   eleventyConfig.addPassthroughCopy({'docs/quickstart-contract.json': 'quickstart-contract.json'});
-  // Published packages name their schema by URL, so version 2 stays online too.
-  for (const version of [2, 3]) {
-    const schema = `quickstart-contract.schema.v${version}.json`;
-    if (fs.existsSync(path.join(sourceDirectory, 'docs', schema))) {
-      eleventyConfig.addPassthroughCopy({[`docs/${schema}`]: schema});
-    }
-  }
+  eleventyConfig.addPassthroughCopy({'docs/quickstart-contract.schema.v3.json': 'quickstart-contract.schema.v3.json'});
   eleventyConfig.addPassthroughCopy({'docs/laravel-adoption-contract.json': 'laravel-adoption-contract.json'});
   eleventyConfig.addPassthroughCopy({'docs/laravel-adoption-contract.schema.json': 'laravel-adoption-contract.schema.json'});
   eleventyConfig.addPassthroughCopy({[path.join(templateDirectory, 'analytics')]: 'analytics'});

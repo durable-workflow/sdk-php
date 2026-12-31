@@ -439,7 +439,7 @@ final class WorkflowCommand
      * The command takes the next authored sequence and replays against
      * ScopeCancellationRequested at that sequence.
      */
-    public static function requestScopeCancellation(string $scopeId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): self
+    public static function requestScopeCancellation(string $scopeId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null, ?string $updateId = null): self
     {
         if ($scopeId === '' || $scopeId === 'root') {
             throw new InvalidArgumentException('Scope cancellation names an opened scope, never root.');
@@ -456,6 +456,7 @@ final class WorkflowCommand
             'scope_id' => $scopeId,
             'reason' => $reason,
             'cleanup_timeout_seconds' => $cleanupTimeoutSeconds,
+            'update_id' => $updateId,
         ], static fn (mixed $value): bool => $value !== null));
     }
 

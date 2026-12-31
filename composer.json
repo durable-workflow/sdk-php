@@ -17,7 +17,7 @@
     ],
     "require": {
         "php": "^8.1",
-        "apache/avro": "^1.12",
+        "php-64bit": "^8.1",
         "composer-runtime-api": "^2.0",
         "ext-json": "*",
         "guzzlehttp/guzzle": "^7.8|^8.0",
@@ -30,6 +30,7 @@
         "psr/log": "^1.1|^2.0|^3.0"
     },
     "require-dev": {
+        "apache/avro": "^1.12",
         "monolog/monolog": "^2.9|^3.0",
         "open-telemetry/api": "1.10.1",
         "open-telemetry/sdk": "^1.15",
@@ -96,8 +97,8 @@
             }
         },
         "durable-workflow": {
-            "product-train": "3.73.0",
-            "minimum-server-version": "3.82.0",
+            "product-train": "3.74.0",
+            "minimum-server-version": "3.83.0",
             "worker-protocol-version": "1.20",
             "control-plane-version": "2",
             "payload-codecs": ["avro"],

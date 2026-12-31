@@ -156,7 +156,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                 if (++$polls > 1) return self::json(['task' => null, 'poll_status' => 'stopped']);
                 $task = self::task($blob);
                 $task['arguments'] = $phase === 'poll' ? $arguments : $codec->envelope(['portable']);
-                $task['next_history_page_token'] = $phase === 'history' ? 'page-1' : '';
+                $task['next_history_page_token'] = $phase === 'history' ? 'page-1' : null;
                 return self::json(['task' => $task, 'poll_status' => 'leased']);
             }
             if (str_ends_with($path, '/task-1/history')) {
@@ -196,7 +196,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             return self::json(['task' => null, 'poll_status' => 'empty']);
         };
         $http = new GuzzleClient(['handler' => static fn (RequestInterface $request, array $options): FulfilledPromise => new FulfilledPromise(
-            str_ends_with($request->getUri()->getPath(), '/cluster/info') ? self::json(['version' => '3.82.0']) : $handler($request))]);
+            str_ends_with($request->getUri()->getPath(), '/cluster/info') ? self::json(['version' => '3.83.0']) : $handler($request))]);
         $client = new Client('http://server.example', transport: new Psr18Transport($http));
         $diagnostics = [];
         $worker = new Worker($client, 'payload-workers', workerId: 'worker-1', clock: static function () use (&$now): float { return $now; },
@@ -475,7 +475,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             public function sendRequest(RequestInterface $request): ResponseInterface
             {
                 if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) {
-                    return new Response(200, [], '{"version":"3.82.0"}');
+                    return new Response(200, [], '{"version":"3.83.0"}');
                 }
                 $response = ($this->handler)($request);
                 if (str_ends_with($request->getUri()->getPath(), '/query-tasks/poll')) {

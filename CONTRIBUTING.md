@@ -49,12 +49,10 @@ A replay fix adds one minimal history or command-sequence JSON fixture under
 under `tests/fixtures/codec-regressions/` and to every other applicable
 official binding.
 
-Fixtures preserve the value and type, framing, and stable failure policy.
-Existing evidence is append-only; protocol evolution adds a new fixture with a
-`supersedes` identity. Every new replay fixture added with a replay fix is
-executed through the official PHP replayer at both revisions: it must fail on
-the target revision and pass with the candidate fix. Install Composer
-dependencies, then run:
+A recorded case is never changed: a new one names it in `supersedes` instead.
+A fix brings a case that fails without it and passes with it; a cleanup of the
+same code says in the pull request why nothing changes for recorded runs.
+Install Composer dependencies, then run:
 
 ```bash
 python scripts/ci/validate-regression-corpus.py --base-ref <target>

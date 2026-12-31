@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Transport;
 
 use DurableWorkflow\Exception\ExternalPayloadException;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 
 /** Resolve only protocol envelope fields, never arbitrary application projections. */
 final class RuntimePayloads
@@ -12,14 +13,14 @@ final class RuntimePayloads
     public const SCHEMA = 'durable-workflow.v2.runtime-external-payload-reference.v1';
 
     /**
-     * Marks a committed worker-history argument or result whose external bytes
-     * differ from the recorded reference. Replay faults the workflow task at that
-     * event instead of failing the whole poll; the marker carries no value.
+     * Marks a recorded argument or result whose external object is gone or has
+     * other bytes than its reference says. The workflow task fails only when the
+     * workflow reads it. The marker carries the reason and no value.
      */
-    private const UNVERIFIED_FIELD = 'external_payload_unverified';
+    private const UNREADABLE_FIELD = 'external_payload_unreadable';
 
     /** @var list<string> */
-    private const VERIFIED_LATER_FIELDS = ['arguments', 'result'];
+    private const READ_LATER_FIELDS = ['arguments', 'result'];
 
     /** @var array<string, string> */
     private array $fetched = [];
@@ -53,12 +54,11 @@ final class RuntimePayloads
                 $paths[] = ['task', $field];
             }
             foreach ([['task', 'history_events'], ['history_events']] as $prefix) {
-                foreach (self::VERIFIED_LATER_FIELDS as $field) {
+                foreach (self::READ_LATER_FIELDS as $field) {
                     $deferred[] = [...$prefix, '*', 'payload', $field];
                 }
             }
-            $paths = [...$paths, ...$this->historyPaths(['task', 'history_events']), ...$this->historyPaths(['history_events']),
-                ...$this->exportPaths(['task', 'history_export'])];
+            $paths = [...$paths, ...$this->historyPaths(['task', 'history_events']), ...$this->historyPaths(['history_events'])];
         } else {
             $catalogCall = preg_match('~\A/service-catalog/calls/[^/]+\z~', $path) === 1;
             $catalogOutputAllowed = ($response['payloads_in_observer_namespace'] ?? null) === true;
@@ -86,7 +86,7 @@ final class RuntimePayloads
                 $paths = [...$paths, ...$this->historyPaths(['events'])];
             }
             if (str_ends_with($path, '/export')) {
-                $paths = [...$paths, ...$this->exportPaths([])];
+                $paths = [...$paths, ...$this->exportPaths()];
             }
         }
         foreach ($payloadPaths ?? $paths as $segments) {
@@ -96,11 +96,12 @@ final class RuntimePayloads
         return $response;
     }
 
-    /** @internal True for a committed history payload whose external bytes failed verification. */
-    public static function isUnverifiedHistoryPayload(mixed $value): bool
+    /** @internal Why the external object of a recorded payload couldn't be read, or null. */
+    public static function unreadableReason(mixed $value): ?string
     {
-        return is_array($value) && count($value) === 2 && ($value['codec'] ?? null) === 'avro'
-            && ($value[self::UNVERIFIED_FIELD] ?? null) === true;
+        $reason = is_array($value) ? $value[self::UNREADABLE_FIELD] ?? null : null;
+
+        return is_string($reason) ? $reason : null;
     }
 
     /**
@@ -120,40 +121,29 @@ final class RuntimePayloads
         return $paths;
     }
 
-    /**
-     * @param list<string> $prefix
-     * @return list<list<string>>
-     */
-    private function exportPaths(array $prefix): array
+    /** @return list<list<string>> */
+    private function exportPaths(): array
     {
-        $paths = $this->historyPaths([...$prefix, 'history_events']);
-        foreach ([['activities', '*', 'arguments'], ['activities', '*', 'result'], ['commands', '*', 'payload'],
+        return [...$this->historyPaths(['history_events']), ['activities', '*', 'arguments'], ['activities', '*', 'result'], ['commands', '*', 'payload'],
             ['payloads', 'arguments', 'data'], ['payloads', 'output', 'data'], ['signals', '*', 'arguments'],
-            ['timeline', '*', 'command', 'payload'], ['updates', '*', 'arguments'], ['updates', '*', 'result']] as $field) {
-            $paths[] = [...$prefix, ...$field];
-        }
-
-        return $paths;
+            ['timeline', '*', 'command', 'payload'], ['updates', '*', 'arguments'], ['updates', '*', 'result']];
     }
 
     /** @param list<int|string> $segments */
-    private function at(mixed $value, array $segments, bool $deferIntegrity = false): mixed
+    private function at(mixed $value, array $segments, bool $defer = false): mixed
     {
         if ($segments === []) {
-            if (!$deferIntegrity) {
+            if (!$defer) {
                 return $this->envelope($value);
             }
             try {
                 return $this->envelope($value);
             } catch (ExternalPayloadException $exception) {
-                // Only the bytes disagree with the committed reference. Replay
-                // reports that event's sequence on the claimed task, so the run
-                // stays open until the original object is restored.
-                if ($exception->reason !== 'external_payload_integrity_mismatch') {
-                    throw $exception;
-                }
-
-                return ['codec' => 'avro', self::UNVERIFIED_FIELD => true];
+                return ['codec' => 'avro', self::UNREADABLE_FIELD => match ($exception->reason) {
+                    'external_payload_integrity_mismatch' => HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH,
+                    'external_payload_not_found', 'external_payload_expired' => $exception->reason,
+                    default => throw $exception,
+                }];
             }
         }
         if (!is_array($value)) {
@@ -162,10 +152,10 @@ final class RuntimePayloads
         $key = array_shift($segments);
         if ($key === '*') {
             foreach ($value as $index => $item) {
-                $value[$index] = $this->at($item, $segments, $deferIntegrity);
+                $value[$index] = $this->at($item, $segments, $defer);
             }
         } elseif (array_key_exists($key, $value)) {
-            $value[$key] = $this->at($value[$key], $segments, $deferIntegrity);
+            $value[$key] = $this->at($value[$key], $segments, $defer);
         }
 
         return $value;

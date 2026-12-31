@@ -94,12 +94,10 @@ final class RuntimeExternalPayloadTest extends TestCase
             [$client, $observed] = $this->fixture(['task' => [
                 'arguments' => $envelope, 'workflow_arguments' => $envelope, 'query_arguments' => $envelope,
                 'history_events' => [['payload' => ['activity' => ['result' => $envelope]]]],
-                'history_export' => ['payloads' => ['arguments' => ['data' => $envelope]]],
             ]], $blob);
             $result = $client->$method('worker', 'queue', 0);
             self::assertSame(['portable'], $client->payloadCodec()->decodeEnvelope($result['task']['arguments']));
             self::assertSame(['codec' => 'avro', 'blob' => $blob], $result['task']['history_events'][0]['payload']['activity']['result']);
-            self::assertSame(['codec' => 'avro', 'blob' => $blob], $result['task']['history_export']['payloads']['arguments']['data']);
             self::assertCount(2, $observed->requests, 'Repeated references in one response should fetch once.');
             self::assertSame('Bearer fixture-worker', $observed->requests[1]->getHeaderLine('Authorization'));
             self::assertSame('1.20', $observed->requests[1]->getHeaderLine('X-Durable-Workflow-Protocol-Version'));

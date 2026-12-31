@@ -100,6 +100,7 @@ use DurableWorkflow\Worker\ActivityLeaseProcess;
 use DurableWorkflow\Transport\JsonMaps;
 use DurableWorkflow\Transport\PollTransport;
 use DurableWorkflow\Exception\PaginationException;
+use DurableWorkflow\Worker\HistoryPages;
 use DurableWorkflow\Worker\TransientFailure;
 use InvalidArgumentException;
 use Psr\Log\LoggerInterface;
@@ -3049,19 +3050,57 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return isset($response['task']) && is_array($response['task']) ? $response['task'] : null;
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * One page of the history that a workflow task replays. Without a token, it starts with the run's first event.
+     *
+     * @return array<string, mixed>
+     */
     public function workflowTaskHistory(
         string $taskId,
         string $leaseOwner,
         int $attempt,
-        string $nextPageToken,
+        ?string $nextPageToken = null,
         ?RequestBudget $budget = null,
     ): array {
-        return $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
-            'lease_owner' => $leaseOwner,
-            'workflow_task_attempt' => $attempt,
-            'next_history_page_token' => $nextPageToken,
-        ], budget: $budget);
+        return $this->historyPage('/worker/workflow-tasks/'.$this->segment($taskId),
+            ['lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt], $nextPageToken, $budget);
+    }
+
+    /**
+     * One page of the history that a query reads. Without a token, it starts with the run's first event.
+     *
+     * @return array<string, mixed>
+     */
+    public function queryTaskHistory(
+        string $taskId,
+        string $leaseOwner,
+        int $attempt,
+        ?string $nextPageToken = null,
+        ?RequestBudget $budget = null,
+    ): array {
+        return $this->historyPage('/worker/query-tasks/'.$this->segment($taskId),
+            ['lease_owner' => $leaseOwner, 'query_task_attempt' => $attempt], $nextPageToken, $budget);
+    }
+
+    /**
+     * One page of the history that the validation of an update reads. Without a token, it starts with the run's first event.
+     *
+     * @return array<string, mixed>
+     */
+    public function updateValidationTaskHistory(string $taskId, string $leaseOwner, int $attempt, ?string $nextPageToken = null): array
+    {
+        return $this->historyPage('/worker/update-validation-tasks/'.$this->segment($taskId),
+            ['lease_owner' => $leaseOwner, 'update_validation_attempt' => $attempt], $nextPageToken);
+    }
+
+    /**
+     * @param array<string, int|string> $claim
+     * @return array<string, mixed>
+     */
+    private function historyPage(string $task, array $claim, ?string $token, ?RequestBudget $budget = null): array
+    {
+        return $this->within($budget)->request('POST', $task.'/history', true,
+            $claim + ($token === null ? [] : ['next_history_page_token' => $token]), budget: $budget);
     }
 
     /**
@@ -3235,52 +3274,30 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $expected = ['task_id' => $taskId, 'workflow_run_id' => $runId, 'workflow_instance_id' => $workflowId,
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'namespace' => $this->namespace, ...$body];
         $body['accepts_cleanup_ends_at'] = true;
-        $wait = $budget;
-        $asked = hrtime(true);
         try {
-            do {
-                $budget->remainingSeconds();
-                try {
-                    $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
-                } catch (ServerException $error) {
-                    if (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure()) {
-                        throw $error;
-                    }
-                    $budget->remainingSeconds();
-                    $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
-                }
-                $pending = $delivering && ($receipt['reason'] ?? null) === CancellationScopeDeliveryPending::ACTIVITY;
-                if ($pending) {
-                    if (array_key_exists('history_event_id', $receipt)) {
-                        throw new WorkflowClaimAborted('Pending scope stop cannot claim a committed delivery.');
-                    }
-                    // Prove only the retained preparation until the callback stops.
-                    // This internal frame grants no delivery or cleanup authority.
-                    $receipt['reason'] = null;
-                    $receipt['history_event_id'] = $preparation->preparationHistoryEventId;
-                }
-                $committed = $delivering && !$pending;
-                $token = CancellationScopeDeliveryReceipt::assertAcknowledgement($receipt, $expected, $committed);
-                $history = $this->cancellationScopeClaimHistory($taskId, $leaseOwner, $attempt, $token, $budget);
-                $proved = CancellationScopeDeliveryReceipt::fromCanonicalHistory($receipt, $history, $expected, $committed);
-                if ($preparation !== null) {
-                    $proved->assertOriginalPreparation($preparation);
+            $budget->remainingSeconds();
+            try {
+                $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
+            } catch (ServerException $error) {
+                if (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure()) {
+                    throw $error;
                 }
                 $budget->remainingSeconds();
+                $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
+            }
+            if ($delivering && ($receipt['reason'] ?? null) === CancellationScopeDeliveryPending::ACTIVITY) {
+                // The activity's stop wakes the run, and until then this worker does other work.
+                throw CancellationScopeDeliveryPending::activity();
+            }
+            $token = CancellationScopeDeliveryReceipt::assertAcknowledgement($receipt, $expected, $delivering);
+            $history = $this->cancellationScopeClaimHistory($taskId, $leaseOwner, $attempt, $token, $budget);
+            $proved = CancellationScopeDeliveryReceipt::fromCanonicalHistory($receipt, $history, $expected, $delivering);
+            if ($preparation !== null) {
+                $proved->assertOriginalPreparation($preparation);
+            }
+            $budget->remainingSeconds();
 
-                if (!$pending) {
-                    return $proved;
-                }
-                // An activity that stops at once is worth a short wait. A later stop wakes the run, and until then
-                // this worker does other work.
-                // Only a known answer ends the wait, so each request has its own time: the Server doesn't wake
-                // a run whose delivery it recorded, and the worker would leave it without having seen that.
-                usleep(100000);
-                if (hrtime(true) - $asked >= 500_000_000) {
-                    throw CancellationScopeDeliveryPending::activity();
-                }
-                $budget = $wait->renewed(5);
-            } while (true);
+            return $proved;
         } catch (WorkflowClaimAborted|CancellationScopeDeliveryPending $error) {
             throw $error;
         } catch (\Throwable $error) {
@@ -3292,31 +3309,18 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
     }
 
-    /** @return list<mixed> */
+    /** @return list<array<string, mixed>> */
     private function cancellationScopeClaimHistory(string $taskId, string $leaseOwner, int $attempt, string $token, RequestBudget $budget): array
     {
-        $seen = [];
-        $history = [];
-        do {
-            if (isset($seen[$token])) {
-                throw new WorkflowClaimAborted('Scope history repeated its opaque cursor.');
-            }
-            $seen[$token] = true;
-            $page = $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/history', true, [
-                'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, 'next_history_page_token' => $token,
-            ], budget: $budget);
+        return HistoryPages::from(function (?string $token) use ($taskId, $leaseOwner, $attempt, $budget): array {
+            $page = $this->workflowTaskHistory($taskId, $leaseOwner, $attempt, $token, $budget);
             if (($page['task_id'] ?? null) !== $taskId || ($page['workflow_task_attempt'] ?? null) !== $attempt
-                || !is_array($page['history_events'] ?? null) || !array_is_list($page['history_events'])
-                || !array_key_exists('next_history_page_token', $page)
-                || ($page['next_history_page_token'] !== null && (!is_string($page['next_history_page_token'])
-                    || trim($page['next_history_page_token']) === ''))) {
+                || !array_key_exists('next_history_page_token', $page)) {
                 throw new WorkflowClaimAborted('Scope history lacks its original claim or complete page shape.');
             }
-            array_push($history, ...$page['history_events']);
-            $token = $page['next_history_page_token'];
-        } while ($token !== null);
 
-        return $history;
+            return $page;
+        }, $token);
     }
 
     /**

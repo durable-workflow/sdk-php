@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Worker;
 
+use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 
@@ -28,7 +29,7 @@ final class ArgumentComparison
     public static function between(string $recorded, string $current): self
     {
         $found = [];
-        self::compare(AvroPayloadCodec::decodeValueDatum($recorded, PHP_INT_MAX), AvroPayloadCodec::decodeValueDatum($current, PHP_INT_MAX), '', $found);
+        self::compare(AvroPayloadCodec::read($recorded, PHP_INT_MAX), AvroPayloadCodec::read($current, PHP_INT_MAX), '', $found);
 
         return new self($found);
     }
@@ -59,11 +60,10 @@ final class ArgumentComparison
     /** @param list<array{path: string, recorded: string, current: string}> $found */
     private static function compare(mixed $recorded, mixed $current, string $path, array &$found): void
     {
-        [$kind, $old] = self::branch($recorded);
-        [$otherKind, $new] = self::branch($current);
-        if ($kind === 'entries' && $otherKind === 'entries') {
-            $old = self::fields($old);
-            $new = self::fields($new);
+        $kind = self::kind($recorded);
+        if ($kind === 'entries' && self::kind($current) === 'entries') {
+            $old = self::fields($recorded);
+            $new = self::fields($current);
             $names = array_map(strval(...), array_keys($old + $new));
             sort($names, SORT_STRING);
             foreach ($names as $name) {
@@ -72,43 +72,48 @@ final class ArgumentComparison
 
             return;
         }
-        if ($kind === 'items' && $otherKind === 'items' && is_array($old) && is_array($new)) {
+        if ($kind === 'items' && self::kind($current) === 'items') {
+            $old = (array) $recorded;
+            $new = (array) $current;
             for ($index = 0, $count = max(count($old), count($new)); $index < $count; ++$index) {
                 $here = "{$path}[{$index}]";
-                if (isset($old[$index], $new[$index])) {
+                if ($index < count($old) && $index < count($new)) {
                     self::compare($old[$index], $new[$index], $here, $found);
                 } else {
                     $found[] = ['path' => $here,
-                        'recorded' => isset($old[$index]) ? self::shown($old[$index]) : 'nothing',
-                        'current' => isset($new[$index]) ? self::shown($new[$index]) : 'nothing'];
+                        'recorded' => $index < count($old) ? self::shown($old[$index]) : 'nothing',
+                        'current' => $index < count($new) ? self::shown($new[$index]) : 'nothing'];
                 }
             }
 
             return;
         }
         $same = match (true) {
-            is_int($old) && is_float($new) => self::sameNumber($old, $new),
-            is_float($old) && is_int($new) => self::sameNumber($new, $old),
-            is_float($old) && is_float($new) => $old == $new,
-            default => $kind === $otherKind && $old === $new,
+            is_int($recorded) && is_float($current) => self::sameNumber($recorded, $current),
+            is_float($recorded) && is_int($current) => self::sameNumber($current, $recorded),
+            is_float($recorded) && is_float($current) => $recorded == $current,
+            $recorded instanceof AvroBinaryValue && $current instanceof AvroBinaryValue => $recorded->bytes === $current->bytes,
+            default => $recorded === $current,
         };
         if (!$same) {
             $found[] = ['path' => $path, 'recorded' => self::shown($recorded), 'current' => self::shown($current)];
         }
     }
 
-    /** @return array{string, mixed} the kind of a decoded Avro Value, and its content */
-    private static function branch(mixed $datum): array
+    /** Whether a value is a list ('items'), a map ('entries') or neither. */
+    private static function kind(mixed $value): string
     {
-        $value = is_array($datum) ? $datum['value'] ?? null : null;
-
-        return is_array($value) ? [(string) array_key_first($value), reset($value)] : ['null', null];
+        return match (true) {
+            $value instanceof AvroMapValue => 'entries',
+            is_array($value) => array_is_list($value) ? 'items' : 'entries',
+            default => 'neither',
+        };
     }
 
     /** @return array<array-key, mixed> */
     private static function fields(mixed $entries): array
     {
-        return $entries instanceof AvroMapValue ? array_column($entries->pairs, 1, 0) : (array) $entries;
+        return $entries instanceof AvroMapValue ? $entries->toArray() : (array) $entries;
     }
 
     /** An integer above 2^53 can differ from the nearest float, so a cast to float isn't enough. */
@@ -125,22 +130,20 @@ final class ArgumentComparison
             : '['.json_encode($name, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR).']';
     }
 
-    private static function shown(mixed $datum): string
+    private static function shown(mixed $value): string
     {
-        $text = (string) json_encode(self::readable($datum),
+        $text = (string) json_encode(self::readable($value),
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
 
         return mb_strlen($text) <= self::SHOWN_VALUE ? $text : mb_substr($text, 0, self::SHOWN_VALUE).'…';
     }
 
-    private static function readable(mixed $datum): mixed
+    private static function readable(mixed $value): mixed
     {
-        [$kind, $value] = self::branch($datum);
-
-        return match ($kind) {
-            'items' => array_map(self::readable(...), (array) $value),
-            'entries' => (object) array_map(self::readable(...), self::fields($value)),
-            'bytes' => (object) ['bytes' => bin2hex(is_string($value) ? $value : '')],
+        return match (true) {
+            $value instanceof AvroBinaryValue => (object) ['bytes' => bin2hex($value->bytes)],
+            self::kind($value) === 'items' => array_map(self::readable(...), (array) $value),
+            self::kind($value) === 'entries' => (object) array_map(self::readable(...), self::fields($value)),
             default => $value,
         };
     }

@@ -31,6 +31,7 @@ use DurableWorkflow\Worker\ArgumentCheck;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
+use DurableWorkflow\Worker\CancellationScopeDeliveryPending;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\QueryContext;
@@ -467,6 +468,24 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.open-update-beside-a-delivery') {
+            // The delivery waits for a child, and the first update cancels the outer scope. Only the second one is answered.
+            $commands = self::claimAPreparedDelivery($fixture, $history, static function (WorkflowContext $context): void {
+                $context->cancellationScope(static fn (): mixed => $context->cancellationScope(static function (CancellationScope $inner) use ($context): void {
+                    $slow = $context->select(['slow' => $context->deferChildWorkflow('slow', [], ['cancellation_policy' => 'wait_cancellation_completed']),
+                        'began' => $context->deferTimer(2)])->handles['slow'];
+                    $inner->cancel('enough');
+                    $slow->await();
+                }));
+            }, [
+                'stop' => static fn (QueryContext $context, string $scopeId): mixed => $context->requestScopeCancellation($scopeId, 'stop'),
+                'ping' => static fn (QueryContext $context): string => 'pong',
+            ]);
+            self::assertMatches($fixture['expected'], ['command_sequence' => $commands], $workflowType.'.expected');
+
+            return $commands;
+        }
+
         // The run asked for a staged patch that wasn't on. One update came during its last task and one after its end, and that made
         // SDK 3.73.0 refuse the replay.
         if ($workflowType === 'golden.exported-run-with-logical-turns') {
@@ -484,6 +503,50 @@ final class ReplayRegressionFixture
             self::assertMatches($fixture['expected'], $commands[0] ?? [], "{$identity}.expected");
 
             return $commands;
+        }
+
+        if ($workflowType === 'golden.scope-request-before-an-answer') {
+            // The workflow cancels its scope, and the task answers an update after that. The request is the workflow's own, because it
+            // names no update. Before, it counted as the update's, and nobody noticed when the code no longer had it.
+            $replay = static fn (bool $cancels): array => array_column((new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use ($cancels): void {
+                $context->cancellationScope(static function (CancellationScope $scope) use ($context, $cancels): void {
+                    $context->sleep(1);
+                    $cancels && $scope->cancel('stop');
+                });
+                $context->sleep(2);
+            }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, 'workflow_id' => 'request-before-an-answer', 'run_id' => (string) $input[0]])->commands, 'type');
+            $observed = ['commands' => $replay(true)];
+            try {
+                $observed['without_the_request'] = $replay(false);
+            } catch (NonDeterministicWorkflow $changed) {
+                $observed['without_the_request'] = $changed->reason;
+            }
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
+        if ($workflowType === 'golden.withdrawn-signal') {
+            // server#2331: the first signal has a wrong field. The worker reports it, the Server withdraws it, and the wait takes the next one.
+            $codec = new AvroPayloadCodec();
+            $replay = static fn (int $events): array => (new Replayer($codec))->replay(static function (WorkflowContext $context): array {
+                $record = ['count' => ActivityResultKind::Long];
+                $context->waitCondition(static fn (): bool => $context->signals('go', $record) !== [], 'go', timeout: 600);
+
+                return $context->signals('go', $record);
+            }, array_slice($history, 0, $events), [], 'regression-corpus', ['workflow_type' => $workflowType],
+                declaredSignals: ['go' => static function (array $order): void {}])->commands;
+            $observed = ['refused' => null];
+            try {
+                $replay(7);
+            } catch (HistoryPayloadTypeMismatch $failure) {
+                $observed['refused'] = [$failure::REASON, $failure->sequence];
+            }
+            $observed['after_the_withdrawal'] = $replay(8);
+            $observed['result'] = $codec->decodeEnvelope(array_column($replay(count($history) - 1), 'result')[0] ?? null);
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
         }
 
         if ($workflowType === 'golden.local-activity-before-a-failure') {
@@ -1284,7 +1347,7 @@ final class ReplayRegressionFixture
      * @param int $renewals how often the worker renews its task before the activity has stopped
      * @return list<array<string, mixed>>
      */
-    public static function answerAnUpdateAfterADelivery(array $fixture, array $history, int $renewals = 0): array
+    public static function answerAnUpdateAfterADelivery(array $fixture, array $history): array
     {
         return self::claimAPreparedDelivery($fixture, $history, static function (WorkflowContext $context): void {
             $context->cancellationScope(static function (CancellationScope $outer) use ($context): void {
@@ -1305,7 +1368,7 @@ final class ReplayRegressionFixture
         }, [
             'stop' => static fn (QueryContext $context, string $scopeId) => $context->requestScopeCancellation($scopeId, 'enough', 30),
             'ping' => static fn (QueryContext $context): string => 'pong',
-        ], $renewals);
+        ]);
     }
 
     /**
@@ -1318,7 +1381,7 @@ final class ReplayRegressionFixture
      * @param int $renewals how often the worker renews its task before the activity has stopped
      * @return list<array<string, mixed>> the commands; none if the worker says that the run waits
      */
-    private static function claimAPreparedDelivery(array $fixture, array $history, callable $workflow, array $updates = [], int $renewals = 0): array
+    private static function claimAPreparedDelivery(array $fixture, array $history, callable $workflow, array $updates = []): array
     {
         $workflowType = $fixture['workflow']['type'];
         $delivered = $history[array_key_last($history)]['event_type'] === 'CancellationScopeDelivered' ? array_pop($history) : null;
@@ -1330,9 +1393,9 @@ final class ReplayRegressionFixture
         ];
         $commands = null;
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($fixture, $workflowType, &$history, &$delivered, $claim, $receipt, &$commands, &$renewals): array {
+            use ($fixture, $workflowType, &$history, &$delivered, $claim, $receipt, &$commands): array {
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => []]];
+                return ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => []]];
             }
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default', 'server_capabilities' => []];
@@ -1350,12 +1413,16 @@ final class ReplayRegressionFixture
                 return $receipt + ['reason' => null];
             }
             if (str_ends_with($uri, '/cancellation-scopes/deliver')) {
-                if ($delivered !== null && $renewals === 0) {
+                if ($delivered !== null) {
                     $history[] = $delivered;
                     $id = $delivered['id'];
                     $delivered = null;
 
                     return ['delivered' => true, 'history_event_id' => $id, 'reason' => null, 'wait_cancellations' => []] + $receipt;
+                }
+                if (in_array('ChildWorkflowScheduled', array_column($history, 'event_type'), true)) {
+                    $refusal = ['reason' => CancellationScopeDeliveryPending::CHILD];
+                    throw TransportException::fromResponse(409, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR));
                 }
                 unset($receipt['history_event_id']);
 
@@ -1365,11 +1432,11 @@ final class ReplayRegressionFixture
                 return $claim + ['last_history_sequence' => count($history), 'history_events' => $history, 'next_history_page_token' => null];
             }
             if (str_ends_with($uri, '/heartbeat')) {
-                $renewals = max(0, $renewals - 1);
-
                 return $claim + ['lease_owner' => 'worker', 'renewed' => true, 'reason' => null];
             }
-            if (str_ends_with($uri, '/complete') || str_ends_with($uri, '/fail')) {
+            // While the delivery waits, a task may leave an update open (server#2337).
+            $waits = !in_array('CancellationScopeDelivered', array_column($history, 'event_type'), true);
+            if (!$waits && (str_ends_with($uri, '/complete') || str_ends_with($uri, '/fail'))) {
                 $answered = array_column($body['commands'] ?? [], 'update_id');
                 foreach (AppliedMessages::unanswered($history) as $update) {
                     if (!in_array($update['update_id'], $answered, true)) {
@@ -1378,7 +1445,7 @@ final class ReplayRegressionFixture
                 }
             }
             if (str_ends_with($uri, '/workflow-tasks/pending/complete')) {
-                if ($delivered !== null) {
+                if ($waits && array_diff(array_column($body['commands'], 'type'), ['complete_update', 'fail_update']) !== []) {
                     throw new RuntimeException('Server returned HTTP 409: operation_cancellation_delivery_reserved.');
                 }
                 $commands = $body['commands'];

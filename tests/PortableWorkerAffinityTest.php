@@ -892,45 +892,6 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertJson(json_encode($replay->commands, JSON_THROW_ON_ERROR));
     }
 
-    public function testStickyCacheIsExactBoundedAndFallsBackCold(): void
-    {
-        $cache = new StickyWorkflowCache(capacity: 1, ttlSeconds: 300);
-        $historyA = [['event_type' => 'WorkflowStarted', 'payload' => ['sequence' => 0]]];
-        $historyB = [['event_type' => 'WorkflowStarted', 'payload' => ['sequence' => 0, 'run' => 'b']]];
-
-        $cache->remember('workflow', 'run-a', 'build-a', $historyA);
-        self::assertSame($historyA, $cache->history(
-            'workflow',
-            'run-a',
-            'build-a',
-            [],
-            'sticky_hit_expected',
-        ));
-        self::assertNull($cache->history(
-            'workflow',
-            'run-a',
-            'build-b',
-            [],
-            'sticky_hit_expected',
-        ));
-
-        $cache->remember('workflow', 'run-b', 'build-a', $historyB);
-        self::assertNull($cache->history(
-            'workflow',
-            'run-a',
-            'build-a',
-            [],
-            'forced_cold_replay',
-        ));
-
-        self::assertSame([
-            'hit' => 1,
-            'miss' => 2,
-            'eviction' => 1,
-            'forced_cold_replay' => 2,
-        ], $cache->metrics());
-    }
-
     public function testStickyCacheTtlMatchesThePublishedClaimBoundary(): void
     {
         $cache = new StickyWorkflowCache(capacity: 1, ttlSeconds: 3600);
@@ -1012,29 +973,6 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertSame(['worker_id', 'task_queue', 'sticky_cache'], array_keys($diagnostics['worker.stopped']));
     }
 
-    public function testStickyCacheNeverPromotesAnUnreplayableRuntimeSuffix(): void
-    {
-        $cache = new StickyWorkflowCache(capacity: 1, ttlSeconds: 300);
-        $suffix = [[
-            'event_type' => 'ActivityCompleted',
-            'payload' => ['sequence' => 1, 'activity_type' => 'sticky.activity'],
-        ]];
-
-        self::assertNull($cache->history(
-            'workflow',
-            'run-a',
-            'build-a',
-            $suffix,
-            'sticky_hit_expected',
-        ));
-        self::assertSame([
-            'hit' => 0,
-            'miss' => 1,
-            'eviction' => 0,
-            'forced_cold_replay' => 1,
-        ], $cache->metrics());
-    }
-
     public function testWorkerRejectsEmptyAuthoritativeHistoryWithoutCompletionOrCachePromotion(): void
     {
         $handlerCalls = 0;
@@ -1056,7 +994,10 @@ final class PortableWorkerAffinityTest extends TestCase
                         'workflow_type' => 'sticky.workflow',
                         'payload_codec' => 'avro',
                         'sticky_replay_mode' => 'sticky_hit_expected',
+                        'history_after_sequence' => 1,
+                        'history_last_sequence' => 2,
                         'history_events' => [[
+                            'sequence' => 2,
                             'event_type' => 'ActivityCompleted',
                             'payload' => ['sequence' => 1, 'activity_type' => 'sticky.activity'],
                         ]],
@@ -1098,7 +1039,7 @@ final class PortableWorkerAffinityTest extends TestCase
         ));
         self::assertCount(1, $failureRequests);
         self::assertStringContainsString(
-            'Authoritative workflow history must contain its start prefix',
+            'The history of this run is incomplete: it ends with event 0 instead of 2.',
             (string) ($failureRequests[0]['body']['failure']['message'] ?? ''),
         );
         self::assertSame([], array_values(array_filter(
@@ -1163,29 +1104,6 @@ final class PortableWorkerAffinityTest extends TestCase
             'eviction' => 0,
             'forced_cold_replay' => 1,
         ], $mismatch['metrics']);
-    }
-
-    public function testStickyMetricsDescribeTheHistoryPathActuallySelected(): void
-    {
-        $cache = new StickyWorkflowCache(capacity: 1, ttlSeconds: 300);
-        $cached = [['event_type' => 'WorkflowStarted', 'payload' => ['source' => 'cache']]];
-        $authoritative = [['event_type' => 'WorkflowStarted', 'payload' => ['source' => 'runtime']]];
-
-        $cache->remember('workflow', 'run-a', 'build-a', $cached);
-
-        self::assertSame($authoritative, $cache->history(
-            'workflow',
-            'run-a',
-            'build-a',
-            $authoritative,
-            'sticky_hit_expected',
-        ));
-        self::assertSame([
-            'hit' => 0,
-            'miss' => 1,
-            'eviction' => 0,
-            'forced_cold_replay' => 1,
-        ], $cache->metrics());
     }
 
     public function testLocalActivityRetriesAreBoundedAndRecorded(): void
@@ -1573,6 +1491,8 @@ final class PortableWorkerAffinityTest extends TestCase
         array $arguments,
         array $options,
     ): array {
+        // As right after the poll, which confirms the worker's claim.
+        (new \ReflectionProperty($worker, 'askedBetweenLocalActivities'))->setValue($worker, hrtime(true) / 1e9);
         $method = new \ReflectionMethod($worker, 'executeLocalActivity');
         $outcome = $method->invoke($worker, $task, $activityType, $arguments, $options);
         self::assertIsArray($outcome);
@@ -1752,14 +1672,21 @@ final class PortableWorkerAffinityTest extends TestCase
         if ($acceptedStart) {
             array_unshift($fullHistory, ['event_type' => 'StartAccepted', 'payload' => []]);
         }
-        $suffix = array_slice($fullHistory, $acceptedStart ? 2 : 1);
+        foreach ($fullHistory as $index => $event) {
+            $fullHistory[$index] = ['sequence' => $index + 1] + $event;
+        }
+        $started = $acceptedStart ? 2 : 1;
+        $suffix = array_slice($fullHistory, $started);
         $task = static fn (
             string $taskId,
             string $workflowId,
             string $runId,
             array $history,
             string $replayMode,
+            int $after = 0,
         ): array => [
+            'history_after_sequence' => $after,
+            'history_last_sequence' => count($fullHistory),
             'task_id' => $taskId,
             'workflow_task_attempt' => 1,
             'lease_owner' => 'sticky-worker',
@@ -1773,21 +1700,21 @@ final class PortableWorkerAffinityTest extends TestCase
         $tasks = match ($scenario) {
             'diagnostics' => [
                 $task('target-initial', 'target-workflow', 'target-run', $fullHistory, 'cold_replay'),
-                $task('target-hit', 'target-workflow', 'target-run', [], 'sticky_hit_expected'),
+                $task('target-hit', 'target-workflow', 'target-run', [], 'sticky_hit_expected', count($fullHistory)),
                 $task('other-initial', 'other-workflow', 'other-run', $fullHistory, 'cold_replay'),
-                $task('target-fallback', 'target-workflow', 'target-run', [], 'sticky_hit_expected'),
+                $task('target-fallback', 'target-workflow', 'target-run', [], 'sticky_hit_expected', count($fullHistory)),
             ],
             'eviction' => [
                 $task('target-initial', 'target-workflow', 'target-run', $fullHistory, 'cold_replay'),
                 $task('other-initial', 'other-workflow', 'other-run', $fullHistory, 'cold_replay'),
-                $task('target-fallback', 'target-workflow', 'target-run', $suffix, 'sticky_hit_expected'),
+                $task('target-fallback', 'target-workflow', 'target-run', $suffix, 'sticky_hit_expected', $started),
             ],
             'expiry' => [
                 $task('target-initial', 'target-workflow', 'target-run', $fullHistory, 'cold_replay'),
-                $task('target-fallback', 'target-workflow', 'target-run', $suffix, 'sticky_hit_expected'),
+                $task('target-fallback', 'target-workflow', 'target-run', $suffix, 'sticky_hit_expected', $started),
             ],
             'build_mismatch' => [
-                $task('target-fallback', 'target-workflow', 'target-run', $suffix, 'sticky_hit_expected'),
+                $task('target-fallback', 'target-workflow', 'target-run', $suffix, 'sticky_hit_expected', $started),
             ],
             default => throw new \LogicException("Unknown sticky fallback scenario {$scenario}."),
         };
@@ -1813,7 +1740,7 @@ final class PortableWorkerAffinityTest extends TestCase
             }
             if (str_ends_with($uri, '/history')) {
                 ++$historyFetches;
-                self::assertSame(base64_encode('0'), $body['next_history_page_token'] ?? null);
+                self::assertArrayNotHasKey('next_history_page_token', $body ?? []);
 
                 return [
                     'history_events' => $fullHistory,

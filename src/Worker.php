@@ -16,6 +16,7 @@ use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
+use DurableWorkflow\Exception\InvalidSignalArguments;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidWorkerDefinition;
 use DurableWorkflow\Exception\LocalActivityTimedOut;
@@ -74,6 +75,7 @@ use DurableWorkflow\Worker\HandlerDefinition;
 use DurableWorkflow\Worker\WorkflowDefinitionFingerprint;
 use DurableWorkflow\Worker\HandlerResolver;
 use DurableWorkflow\Worker\PollResponse;
+use DurableWorkflow\Worker\HistoryPages;
 use DurableWorkflow\Worker\Interceptor\ActivityInterceptorContext;
 use DurableWorkflow\Worker\Interceptor\QueryTaskInterceptorContext;
 use DurableWorkflow\Worker\Interceptor\UpdateValidationInterceptorContext;
@@ -134,7 +136,7 @@ final class Worker
      */
     private const RESERVED_SESSION_CAPABILITIES = [
         'query_tasks', 'workflow_updates', 'protected_query_tasks_v1', 'protected_update_tasks_v1',
-        'protected_signal_validation_v1', 'durable_history_replay', 'lease_registration_token', 'grouped_condition_wait_replay',
+        'durable_history_replay', 'lease_registration_token', 'grouped_condition_wait_replay',
         'graceful_shutdown', 'message_streams', 'memo_upserts', 'typed_search_attributes', 'durable_selection',
         'local_activities', 'sticky_execution', 'cross_kind_poll_wake', 'sticky_history_suffix',
         'parallel_group_policies', 'cooperative_cancellation',
@@ -160,11 +162,10 @@ final class Worker
     private const ACTIVITY_OBSERVATION_RETRY_SECONDS = 5.0;
     private const WORKFLOW_HISTORY_PAGE_SIZE = 500;
     /** The oldest Server that this SDK works with. */
-    private const MINIMUM_SERVER_VERSION = '3.82.0';
+    private const MINIMUM_SERVER_VERSION = '3.83.0';
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
     private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
     private const PROTECTED_UPDATE_TASKS_CAPABILITY = 'protected_update_tasks_v1';
-    private const PROTECTED_SIGNAL_VALIDATION_CAPABILITY = 'protected_signal_validation_v1';
     /** Typed Server fences: the validation already finished or the claim moved elsewhere. */
     private const UPDATE_VALIDATION_FENCES = [
         'update_validation_task_not_found',
@@ -297,6 +298,7 @@ final class Worker
     private ?ActivityLeaseProcess $activityLeaseProcess = null;
     private ?ActivityLeaseProcess $activityLeaseHelper = null;
     private ?WorkflowLeaseHelper $workflowLeaseHelper = null;
+    private float $askedBetweenLocalActivities = 0.0;
     /** @var array<string, mixed>|null The activity claim whose lease maintenance is starting. */
     private ?array $claimingActivityTask = null;
     /** @var array<string, float> When each tracked outage began, by tracker. */
@@ -1410,8 +1412,7 @@ final class Worker
         if ($protection !== null && !$protection->canWrite()) {
             throw new PayloadProtectionException('payload_key_unavailable');
         }
-        $protectedUpdates = $protection !== null && ($this->updates !== [] || $this->signals !== []);
-        $protectedSignals = $protection !== null && $this->signals !== [];
+        $protectedUpdates = $protection !== null && $this->updates !== [];
         $this->updateValidationTasksEnabled = $protectedUpdates || $this->hasUpdateValidators();
         $attempt = 0;
         while (!$this->shutdownRequested) {
@@ -1426,7 +1427,6 @@ final class Worker
                         'workflow_updates',
                         ...($protection !== null ? [self::PROTECTED_QUERY_TASKS_CAPABILITY] : []),
                         ...($protectedUpdates ? [self::PROTECTED_UPDATE_TASKS_CAPABILITY] : []),
-                        ...($protectedSignals ? [self::PROTECTED_SIGNAL_VALIDATION_CAPABILITY] : []),
                         'durable_history_replay',
                         'lease_registration_token',
                         'grouped_condition_wait_replay',
@@ -2951,10 +2951,12 @@ final class Worker
             if (array_key_exists('cancellation_request', $task) && $task['cancellation_request'] !== null) {
                 $this->observeClaimCancellation($task['cancellation_request']);
             }
-            $history = $this->completeHistory($task, $leaseOwner, $attempt);
+            $history = $this->taskHistory($task, $taskId, fn (?string $token): array =>
+                $this->client->workflowTaskHistory($taskId, $leaseOwner, $attempt, $token), keep: true);
             if (!$this->confirmWorkflowPollGrant($task, $taskId, $leaseOwner, $attempt)) {
                 return;
             }
+            $this->askedBetweenLocalActivities = hrtime(true) / 1e9;
             $traceScope = $this->telemetry?->enterTask('workflow', $task, $this->client->namespace, $this->taskQueue);
             $workflowType = (string) ($task['workflow_type'] ?? '');
             $commands = $this->interceptors->workflowTask(
@@ -3027,8 +3029,8 @@ final class Worker
                     }
 
                     if ($answers === null) {
-                        // The delivery still waits, for a child to close for example.
-                        [$answers] = $this->answerUpdates($workflowType, $history, $task);
+                        // The delivery still waits, for a child to close for example. The next task delivers and then answers what stays open.
+                        [$answers] = $this->answerUpdates($workflowType, $history, $task, besideADelivery: true);
                     }
 
                     return [...$answers, ...$commands];
@@ -3158,6 +3160,10 @@ final class Worker
                 throw $exception;
             }
             $unrecorded = $this->replayer->takeUnrecorded();
+            if ($unrecorded !== null && $exception instanceof InvalidSignalArguments) {
+                // The local activities are recorded first and then follow the signal, so it can't be withdrawn any more.
+                $exception = new HistoryPayloadTypeMismatch($exception->event, $exception->sequence, HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
+            }
             $this->acknowledgeTaskFailure(
                 'workflow',
                 $taskId,
@@ -3182,7 +3188,7 @@ final class Worker
                             || $this->client->payloadProtection() !== null
                             ? null : $failure->getTraceAsString(),
                         codecError: $failure instanceof ActivityResultTypeMismatch || $failure instanceof HistoryPayloadTypeMismatch
-                            ? $failure->codecError : null,
+                            ? ($failure::REASON === HistoryPayloadTypeMismatch::REASON ? $failure->codecError : null) : null,
                     );
                 },
                 $attempt,
@@ -3879,38 +3885,15 @@ final class Worker
         if (trim($token) === '') {
             throw new WorkflowClaimAborted('Claim history refresh needs a nonempty Server-issued cursor.');
         }
-        $seen = [];
-        $history = [];
-        $hasCanonicalRequest = false;
-        do {
-            if (isset($seen[$token])) {
-                throw new WorkflowClaimAborted('Cancellation history paging repeated its opaque token.');
-            }
-            $seen[$token] = true;
-            try {
-                $page = $this->readAgainAfterOutage((string) $task['task_id'], fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'],
-                    (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1), $token, $budget));
-            } catch (Throwable $error) {
-                throw new WorkflowClaimAborted('Canonical cancellation history could not be loaded on this claim.', previous: $error);
-            }
-            $events = $page['history_events'] ?? null;
-            if (!is_array($events) || !array_is_list($events)) {
-                throw new WorkflowClaimAborted('Cancellation history page is not a list of canonical events.');
-            }
-            foreach ($events as $event) {
-                if (!is_array($event) || array_is_list($event)) {
-                    throw new WorkflowClaimAborted('Cancellation history page contains a malformed event.');
-                }
-                $history[] = $event;
-                $hasCanonicalRequest = $hasCanonicalRequest
-                    || ($event['event_type'] ?? $event['type'] ?? null) === CancellationHistory::REQUEST_EVENT;
-            }
-            $next = $page['next_history_page_token'] ?? null;
-            if ($next !== null && !is_string($next)) {
-                throw new WorkflowClaimAborted('Cancellation history page has a malformed next token.');
-            }
-            $token = $next ?? '';
-        } while ($token !== '');
+        try {
+            $history = HistoryPages::from(fn (?string $token): array => $this->readAgainAfterOutage((string) $task['task_id'],
+                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
+                    (int) ($task['workflow_task_attempt'] ?? 1), $token, $budget)), $token);
+        } catch (Throwable $error) {
+            throw new WorkflowClaimAborted('Canonical cancellation history could not be loaded on this claim.', previous: $error);
+        }
+        $hasCanonicalRequest = in_array(CancellationHistory::REQUEST_EVENT,
+            array_map(static fn (array $event): mixed => $event['event_type'] ?? $event['type'] ?? null, $history), true);
         if (!StickyWorkflowCache::startsWithWorkflowStart($history) || ($requireCancellation && !$hasCanonicalRequest)) {
             throw new WorkflowClaimAborted('Claim refresh must contain the original start and any required canonical cancellation.');
         }
@@ -4070,7 +4053,7 @@ final class Worker
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
-                        $receipt = $this->deliverScopeCancellation($task, $history, $claim['claim'], $intent);
+                        $receipt = $claim['claim']->deliver($intent);
                         $history = $receipt->history;
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
@@ -5249,7 +5232,8 @@ final class Worker
             if ($handler === null) {
                 throw new \RuntimeException("No query handler is registered for {$workflowType}.{$queryName}.");
             }
-            $history = $this->historyFromTask($task);
+            $history = $this->taskHistory($task, $taskId, fn (?string $token): array =>
+                $this->client->queryTaskHistory($taskId, $leaseOwner, $attempt, $token, $this->queryRequestBudget($authority)));
             $context = new QueryContext(
                 (string) ($task['workflow_id'] ?? ''),
                 (string) ($task['run_id'] ?? ''),
@@ -5369,11 +5353,6 @@ final class Worker
 
             return;
         }
-        if (array_key_exists('protected_signal', $task)) {
-            $this->executeProtectedSignalValidation($task, $taskId, $attempt);
-
-            return;
-        }
         $workflowType = (string) ($task['workflow_type'] ?? '');
         $updateName = (string) ($task['update_name'] ?? '');
         $validator = $this->updateValidators[$workflowType][$updateName] ?? null;
@@ -5407,7 +5386,8 @@ final class Worker
             $context = new QueryContext(
                 (string) ($task['workflow_id'] ?? ''),
                 (string) ($task['run_id'] ?? ''),
-                $this->historyFromTask($task),
+                $this->taskHistory($task, $taskId, fn (?string $token): array =>
+                    $this->client->updateValidationTaskHistory($taskId, $leaseOwner, $attempt, $token)),
                 $task,
             );
         } catch (WorkflowEntryArgumentsMismatch $exception) {
@@ -5459,41 +5439,6 @@ final class Worker
         $this->finishUpdateValidation($taskId, $leaseOwner, $attempt, $outcome->approved,
             (string) $outcome->message, $outcome->reason ?? 'update_validator_rejected', $outcome->failureType,
             $outcome->validationErrors);
-    }
-
-    /** @param array<string, mixed> $task */
-    private function executeProtectedSignalValidation(array $task, string $taskId, int $attempt): void
-    {
-        try {
-            $workflowType = $task['workflow_type'] ?? null;
-            $name = $task['signal_name'] ?? null;
-            $signal = $task['protected_signal'];
-            if ($this->client->payloadProtection() === null
-                || ($task['namespace'] ?? null) !== $this->client->namespace
-                || ($task['lease_owner'] ?? null) !== $this->workerId
-                || array_key_exists('protected_update', $task) || array_key_exists('update_arguments', $task)
-                || !is_string($workflowType) || !is_string($name) || !is_array($signal)
-                || !is_array($signal['contract'] ?? null)
-                || !isset($this->signals[$workflowType][$name])) {
-                throw new PayloadProtectionException('payload_authentication_failed');
-            }
-            $this->protectedCommandArguments(
-                $this->signals[$workflowType][$name], $name, $signal['contract'], $task['signal_arguments'] ?? null,
-                'signal_input',
-            );
-        } catch (WorkflowEntryArgumentsMismatch) {
-            $this->finishUpdateValidation($taskId, $this->workerId, $attempt, false,
-                reason: 'invalid_signal_arguments');
-
-            return;
-        } catch (Throwable) {
-            $this->finishUpdateValidation($taskId, $this->workerId, $attempt, false,
-                reason: 'protected_signal_validation_failed');
-
-            return;
-        }
-
-        $this->finishUpdateValidation($taskId, $this->workerId, $attempt, true);
     }
 
     /**
@@ -5559,11 +5504,7 @@ final class Worker
         array $validationErrors = [],
     ): void {
         if (!$approved && $this->client->payloadProtection() !== null) {
-            $message = match ($reason) {
-                'invalid_signal_arguments' => 'Protected signal argument validation failed.',
-                'protected_signal_validation_failed' => 'Protected signal validation failed.',
-                default => 'Protected update validation failed.',
-            };
+            $message = 'Protected update validation failed.';
             $type = null;
             $validationErrors = [];
         }
@@ -5578,7 +5519,7 @@ final class Worker
             }
             $this->taskObservation?->outcome(match (true) {
                 $approved => 'approved',
-                in_array($reason, ['update_validator_rejected', 'invalid_signal_arguments'], true) => 'rejected',
+                $reason === 'update_validator_rejected' => 'rejected',
                 default => 'failed',
             });
         } catch (ServerException $exception) {
@@ -5637,6 +5578,12 @@ final class Worker
                 && ($taskFailure->details['task_status'] ?? null) === 'ready') {
                 $this->diagnostic('worker.claim_aborted', ['task_id' => $taskId, 'task_kind' => $taskKind,
                     'workflow_task_attempt' => $workflowTaskAttempt, 'reason' => $taskFailure->reason], 'warning');
+            } elseif ($taskKind === 'workflow' && $taskFailure instanceof ServerException && $taskFailure->reason === 'lease_expired') {
+                $this->diagnostic('worker.claim_aborted', ['task_id' => $taskId, 'task_kind' => $taskKind,
+                    'workflow_id' => $this->currentTask['workflow_id'] ?? null, 'run_id' => $this->currentTask['run_id'] ?? null,
+                    'workflow_task_attempt' => $workflowTaskAttempt, 'reason' => $taskFailure->reason,
+                    'message' => 'This workflow task took longer than its lease. The Server recorded nothing and hands it out again. '
+                        .'If that repeats, the run stands still: raise DW_WORKFLOW_TASK_TIMEOUT on the Server, or let the run continue as new earlier.'], 'warning');
             }
             return;
         }
@@ -5824,31 +5771,6 @@ final class Worker
     }
 
     /**
-     * Delivers a scope's cancellation. While a step of the scope still stops, the task goes back to the Server, which wakes the run
-     * afterwards. Only a task with an unanswered update can't go back: the Server takes no answer before this delivery, and no task
-     * without the answer. So the worker keeps it while an activity stops. It doesn't wait for a child, which may need this worker.
-     *
-     * @param array<string, mixed> $task
-     * @param list<array<string, mixed>> $history
-     */
-    private function deliverScopeCancellation(array $task, array $history, CancellationScopeDeliveryClaim $claim, CancellationScopeDeliveryIntent $intent): CancellationScopeDeliveryReceipt
-    {
-        while (true) {
-            try {
-                return $claim->deliver($intent);
-            } catch (CancellationScopeDeliveryPending $pending) {
-                if ($pending->reason !== CancellationScopeDeliveryPending::ACTIVITY || AppliedMessages::unanswered($history) === []
-                    || !$this->renewWorkflowTaskLease((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
-                        (int) ($task['workflow_task_attempt'] ?? 1))) {
-                    throw $pending;
-                }
-                usleep(500_000);
-                $claim->askAgain();
-            }
-        }
-    }
-
-    /**
      * Whether a scope's cancellation is prepared and not delivered yet.
      *
      * @param list<array<string, mixed>> $history
@@ -5873,9 +5795,10 @@ final class Worker
      *
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
+     * @param bool $besideADelivery whether a prepared delivery waits; the Server takes no scope request then, so an update that makes one stays open
      * @return array{list<array<string, mixed>>, bool} the answers, and whether a handler cancelled a scope
      */
-    private function answerUpdates(string $workflowType, array $history, array $task): array
+    private function answerUpdates(string $workflowType, array $history, array $task, bool $besideADelivery = false): array
     {
         $answers = [];
         $requested = [];
@@ -5888,6 +5811,9 @@ final class Worker
         foreach (AppliedMessages::unanswered($history) as $position => $update) {
             [$commands, $scopes] = $this->withoutRepeatedRequests(
                 $this->answerUpdate($workflowType, $update, $position, $history, $task), $requested);
+            if ($besideADelivery && $scopes !== []) {
+                continue;
+            }
             $requested += $scopes;
             array_push($answers, ...$commands);
         }
@@ -5948,7 +5874,7 @@ final class Worker
             $position,
         );
         // sdk-php#704: an update handler may cancel a scope in its completion.
-        $context->allowScopeRequests();
+        $context->allowScopeRequests($updateId);
         $bound = false;
         try {
             $arguments = $this->bindUpdateArguments(
@@ -6106,83 +6032,36 @@ final class Worker
     }
 
     /**
-     * @param array<string, mixed> $task
-     * @return list<array<string, mixed>>
-     */
-    private function completeHistory(array $task, string $leaseOwner, int $attempt): array
-    {
-        $history = $this->historyFromTask($task);
-        $next = isset($task['next_history_page_token']) ? (string) $task['next_history_page_token'] : '';
-        while ($next !== '') {
-            $page = $this->readAgainAfterOutage((string) $task['task_id'],
-                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], $leaseOwner, $attempt, $next));
-            foreach (($page['history_events'] ?? []) as $event) {
-                if (is_array($event)) {
-                    $history[] = $event;
-                }
-            }
-            $newNext = isset($page['next_history_page_token']) ? (string) $page['next_history_page_token'] : '';
-            if ($newNext === $next) {
-                throw new \RuntimeException('Workflow history pagination returned the same page token twice.');
-            }
-            $next = $newNext;
-        }
-
-        $workflowId = (string) ($task['workflow_id'] ?? '');
-        $runId = (string) ($task['run_id'] ?? '');
-        if ($workflowId === '' || $runId === '') {
-            return $history;
-        }
-
-        $history = $this->stickyCache->history(
-            $workflowId,
-            $runId,
-            $this->effectiveBuildId(),
-            $history,
-            is_string($task['sticky_replay_mode'] ?? null) ? $task['sticky_replay_mode'] : null,
-            is_int($task['history_after_sequence'] ?? null) ? $task['history_after_sequence'] : null,
-            is_int($task['history_last_sequence'] ?? null) ? $task['history_last_sequence'] : null,
-        );
-        if ($history === null) {
-            $history = $this->authoritativeWorkflowTaskHistory($task, $leaseOwner, $attempt);
-        }
-        $this->stickyCache->remember($workflowId, $runId, $this->effectiveBuildId(), $history);
-
-        return $history;
-    }
-
-    /**
-     * Fetch complete durable history after a sticky cache miss.
+     * The history that a task replays: the run's whole history up to the task's last event. A worker that still has the run
+     * reads only what is new. If anything is missing, the task fails, because an answer from a part could be wrong.
      *
      * @param array<string, mixed> $task
+     * @param \Closure(?string): array<string, mixed> $page
+     * @param bool $keep whether it is a workflow task, whose history stays in the cache. A query and a validation leave the cache as it is.
      * @return list<array<string, mixed>>
      */
-    private function authoritativeWorkflowTaskHistory(array $task, string $leaseOwner, int $attempt): array
+    private function taskHistory(array $task, string $taskId, \Closure $page, bool $keep = false): array
     {
-        $history = [];
-        $next = base64_encode('0');
-        $seenTokens = [];
-        do {
-            if (isset($seenTokens[$next])) {
-                throw new \RuntimeException('Authoritative workflow history pagination repeated a page token.');
-            }
-            $seenTokens[$next] = true;
-            $page = $this->readAgainAfterOutage((string) $task['task_id'],
-                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], $leaseOwner, $attempt, $next));
-            foreach (($page['history_events'] ?? []) as $event) {
-                if (is_array($event)) {
-                    $history[] = $event;
-                }
-            }
-            $next = isset($page['next_history_page_token'])
-                ? (string) $page['next_history_page_token']
-                : '';
-        } while ($next !== '');
+        $page = function (?string $token) use ($page, $taskId): array {
+            $this->heartbeatIfDue();
 
-        if (!StickyWorkflowCache::startsWithWorkflowStart($history)) {
-            throw new \RuntimeException(
-                'Authoritative workflow history must contain its start prefix after a sticky cache miss.',
-            );
+            return $this->readAgainAfterOutage($taskId, static fn (): array => $page($token));
+        };
+        $end = $task['history_last_sequence'] ?? $task['last_history_sequence'] ?? null;
+        $end = is_int($end) ? $end : null;
+        $after = is_int($task['history_after_sequence'] ?? null) ? $task['history_after_sequence'] : 0;
+        $history = HistoryPages::after($this->historyFromTask($task), $page, HistoryPages::nextToken($task), $end);
+        $run = [(string) ($task['workflow_id'] ?? ''), (string) ($task['run_id'] ?? ''), $this->effectiveBuildId()];
+        if ($after > 0) {
+            $history = $keep ? $this->stickyCache->history(...$run, suffix: $history, after: $after, last: $end)
+                : $this->stickyCache->continued(...$run, suffix: $history, after: $after, last: $end);
+            $history ??= HistoryPages::from($page, end: $end);
+        } elseif ($keep) {
+            $this->stickyCache->missed(($task['sticky_replay_mode'] ?? null) === 'forced_cold_replay');
+        }
+        HistoryPages::assertWhole($history, $end);
+        if ($keep && $run[0] !== '' && $run[1] !== '') {
+            $this->stickyCache->remember(...$run, durableHistory: $history);
         }
 
         return $history;
@@ -6271,10 +6150,7 @@ final class Worker
             $lastHeartbeatAt = $attemptStartedAt;
             $heartbeats = [];
             try {
-                if ($this->activityProcesses) {
-                    $this->assertLocalWorkflowClaimActive($task);
-                }
-                $this->assertNoCancellationToDeliver();
+                $this->askBetweenLocalActivities($task);
                 $this->assertLocalActivityMayFinish();
                 if ($this->claimCancellation === null && (bool) ($task['cancel_requested'] ?? false)) {
                     throw new ActivityCancelled('The workflow requested local activity cancellation.');
@@ -6365,10 +6241,10 @@ final class Worker
                     taskMetadata: ['workflow_instance_id' => $task['workflow_id'] ?? null, 'workflow_run_id' => $task['run_id'] ?? null],
                 ), $arguments, ['activity_id' => null] + ExecutionTelemetry::taskFields($task, $this->client->namespace, $this->taskQueue), true);
                 if ($this->activityProcesses) {
-                    $nextRenewal = 0.0;
-                    $check = function (bool $force) use ($task, &$nextRenewal, $attemptStartedAt,
+                    $nextRenewal = $this->askedBetweenLocalActivities + 1;
+                    $check = function () use ($task, &$nextRenewal, $attemptStartedAt,
                         $executionStartedAt, $startToClose, $scheduleToClose, $heartbeatTimeout, &$lastHeartbeatAt): void {
-                        $renew = $force || hrtime(true) / 1e9 >= $nextRenewal;
+                        $renew = hrtime(true) / 1e9 >= $nextRenewal;
                         $this->assertLocalWorkflowClaimActive($task, renew: $renew);
                         if ($renew) {
                             $nextRenewal = hrtime(true) / 1e9 + 1;
@@ -6413,13 +6289,15 @@ final class Worker
                         $lease?->release();
                     }
                 }
-                if ($this->activityProcesses) {
-                    // Check the lease before the result can be encoded or reported.
-                    try {
-                        $this->assertLocalWorkflowClaimActive($task);
-                    } catch (CooperativeCancellationObserved) {
-                        // The activity ended before it was stopped. Its outcome stays, and the next call is cancelled.
+                try {
+                    $this->askBetweenLocalActivities($task);
+                } catch (CooperativeCancellationObserved) {
+                    // The activity ended before it was stopped. Its outcome stays, and the next call is cancelled.
+                } catch (WorkflowClaimRevoked $revoked) {
+                    if ($revoked->reason !== 'worker_shutdown') {
+                        throw $revoked;
                     }
+                    // The worker has no time left for another activity, but this one has ended, so it reports the outcome.
                 }
                 $elapsed = $this->now() - $attemptStartedAt;
                 if ($heartbeatTimeout !== null && $this->now() - $lastHeartbeatAt > $heartbeatTimeout) {
@@ -6570,6 +6448,23 @@ final class Worker
         }
 
         throw new \LogicException('Local activity retry loop exhausted without a terminal outcome.');
+    }
+
+    /**
+     * Before and after a local activity: does this worker still have the task, and is the run to be cancelled?
+     * At most once a second, because many short activities would take longer to ask than to run. Renewals during an
+     * activity don't count, so after a long one the worker always asks before it starts another.
+     *
+     * @param array<string, mixed> $task
+     */
+    private function askBetweenLocalActivities(array $task): void
+    {
+        $now = hrtime(true) / 1e9;
+        $due = $now >= $this->askedBetweenLocalActivities + 1;
+        if ($due) {
+            $this->askedBetweenLocalActivities = $now;
+        }
+        $this->assertLocalWorkflowClaimActive($task, renew: $due);
     }
 
     /** @param array<string, mixed> $task */
@@ -6758,19 +6653,13 @@ final class Worker
             throw new PayloadProtectionException('payload_protection_required');
         }
         PayloadProtection::assertFrame($raw['blob']);
-        $hasContext = $boundary !== 'signal_input';
-        $local = $this->commandHandlerContracts([$name => $handler], $hasContext ? QueryContext::class : null)[0];
+        $local = $this->commandHandlerContracts([$name => $handler], QueryContext::class)[0];
         $values = $this->client->decodePayload($raw, $boundary);
         if (! is_array($values) || ! array_is_list($values)
             || ($recorded !== null && self::canonicalCommandContract($recorded) !== self::canonicalCommandContract($local))) {
             throw new WorkflowEntryArgumentsMismatch($name, 'argument_type_mismatch', 'arguments');
         }
-        $parameters = $local['parameters'];
-        $variadic = $parameters !== [] && $parameters[count($parameters) - 1]['variadic'];
-        if (!$variadic && count($values) > count($parameters)) {
-            throw new WorkflowEntryArgumentsMismatch($name, 'argument_count_mismatch', 'arguments');
-        }
-        WorkflowEntryArguments::validate($handler, $values, $name, $hasContext);
+        WorkflowEntryArguments::validateExactly($handler, $values, $name);
 
         return $values;
     }
@@ -7545,6 +7434,16 @@ final class Worker
 
     private function handlerFailure(string $kind, string $identity, Throwable $exception, ?string $message = null): void
     {
+        if ($exception instanceof InvalidSignalArguments) {
+            // Neither the workflow nor the worker did anything wrong. The Server withdraws the signal, and the run goes on.
+            $this->diagnostic('worker.signal_rejected', ['worker_id' => $this->workerId, 'signal_name' => $exception->signalName,
+                'signal_id' => $exception->signalId, 'reason' => $exception->detail,
+                'message' => "The signal \"{$exception->signalName}\" doesn't fit the workflow".($exception->parameter === null ? '' : ", parameter {$exception->parameter}")
+                    .'. The run goes on without it.']
+                + $this->taskContext($kind, $this->currentTask), 'warning');
+
+            return;
+        }
         ExecutionTelemetry::failure($exception);
         $context = [
             'worker_id' => $this->workerId,
@@ -7630,7 +7529,7 @@ final class Worker
             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted,
             $failure instanceof UndeclaredSignal, $failure instanceof UnencodableStep => $failure->reason,
             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
-            $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
+            $failure instanceof HistoryPayloadTypeMismatch => $failure::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
             $failure instanceof ServerException => TaskFaults::REFUSED,
             default => null,
@@ -7640,7 +7539,8 @@ final class Worker
     private function workflowTaskFailureMessage(Throwable $failure): string
     {
         // The name of a signal or a step is no protected value: history has it.
-        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep) {
+        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep
+            || $failure instanceof InvalidSignalArguments) {
             return 'PHP workflow task execution failed: '
                 .($failure instanceof ServerException ? TaskFaults::describe($failure) : $failure->getMessage());
         }

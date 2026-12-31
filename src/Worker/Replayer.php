@@ -277,7 +277,7 @@ final class Replayer
         $this->lastSuspended = null;
         $this->lastExecution = null;
         $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
-        $this->argumentHistory = $history;
+        $this->argumentHistory = $history = AppliedMessages::withoutWithdrawn($history);
         if ($argumentCheck === null) {
             // A replay test has no worker. It reads recorded local activities, and runs none.
             $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
@@ -416,6 +416,7 @@ final class Replayer
 
             if ($declaredSignals !== null) {
                 $context->refuseUndeclaredSignals((string) ($task['workflow_type'] ?? ''), $declaredSignals);
+                $context->checkNewSignals();
             }
             if (!$allowNewSideEffects) {
                 $context->runAheadOfTheTask();
@@ -441,7 +442,7 @@ final class Replayer
         $nextSequence = 1;
         $messages->bind(static function () use (&$stepCursor, &$steps): ?int {
             return $steps[$stepCursor]['recorded_order'] ?? null;
-        });
+        }, $steps === [] ? null : max(array_column($steps, 'recorded_order')));
         /** @var array<string, array{version: int, sequence: ?int}> $versionDecisions */
         $versionDecisions = [];
         $this->lastExecution = $execution;
@@ -797,6 +798,7 @@ final class Replayer
                         throw new WorkflowClaimAborted('prepared_local_group_limit_exceeded: atomic admission supports at most 100 members.');
                     }
                     $preparedCalls = [];
+                    /** @var array<int, \Closure(): mixed> $results read when the workflow gets them */
                     $results = [];
                     $pending = false;
                     $matched = 0;
@@ -885,7 +887,7 @@ final class Replayer
                             continue;
                         }
 
-                        $results[$offset] = $this->bindRecordedResult($command, $step);
+                        $results[$offset] = fn (): mixed => $this->bindRecordedResult($command, $step);
                     }
 
                     $stepCursor += $matched;
@@ -940,7 +942,6 @@ final class Replayer
                                 $history,
                                 $selectionOperationIdentities,
                             );
-                            ksort($results);
                             ksort($failures);
                             $selection = $suspended->selectionResult(
                                 $baseSequence,
@@ -999,7 +1000,7 @@ final class Replayer
                         if (self::conditionHolds($condition['command'], $messages)) {
                             $commands[] = self::resolveConditionWait($condition['sequence']);
                             $canBeLate = true;
-                            $results[$offset] = true;
+                            $results[$offset] = static fn (): bool => true;
                             $endedNow = true;
                         } else {
                             $pending = true;
@@ -1010,6 +1011,7 @@ final class Replayer
                     }
 
                     ksort($results);
+                    $results = array_map(static fn (\Closure $read): mixed => $read(), $results);
                     $this->advanceCancellationClock($context, $history, $resolvedOrders);
                     $groupResult = $settle ? $suspended->settledResults($results, $failures)
                         : $suspended->nestedResults(array_values($results));
@@ -1058,7 +1060,7 @@ final class Replayer
                     $this->advanceCancellationClock($context, $history, $resolution['resolution_orders']);
                     $suspended = $resolution['failure'] instanceof Throwable
                         ? $this->throwIntoExecution($execution, $businessReplayClock, $resolution['failure'])
-                        : $this->resumeExecution($execution, $businessReplayClock, $resolution['value']);
+                        : $this->resumeExecution($execution, $businessReplayClock, ($resolution['value'])());
                     continue;
                 }
 
@@ -2498,29 +2500,19 @@ final class Replayer
     }
 
     /**
-     * sdk-php#704: the sequences of scope requests an update handler made. A
-     * task records them ahead of the handler's answer, and what the workflow
-     * does after all answers. The body never authors them: its sequence skips
-     * them.
+     * The sequences of the scope requests that update handlers made. They name their update, and the workflow's own don't.
      *
+     * @internal
      * @param list<array<string, mixed>> $history
      * @return array<int, true>
      */
     public static function updateScopeRequestSequences(array $history): array
     {
         $sequences = [];
-        $requests = [];
         foreach ($history as $event) {
-            $taskId = $event['workflow_task_id'] ?? null;
-            $sequence = $event['payload']['sequence'] ?? null;
-            $type = $event['event_type'] ?? $event['type'] ?? null;
-            if (!is_string($taskId) || $taskId === '') {
-                continue;
-            }
-            if ($type === 'ScopeCancellationRequested' && is_int($sequence)) {
-                $requests[$taskId][$sequence] = true;
-            } elseif ($type === 'UpdateCompleted') {
-                $sequences += $requests[$taskId] ?? [];
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'ScopeCancellationRequested'
+                && isset($event['payload']['update_id'], $event['payload']['sequence'])) {
+                $sequences[$event['payload']['sequence']] = true;
             }
         }
 
@@ -2815,7 +2807,7 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'activity',
-                    $this->decodeResult($payload, 'activity_result', $type, self::eventSequence($event)),
+                    fn (): mixed => $this->decodeResult($payload, 'activity_result', $type, self::eventSequence($event)),
                     detail: $this->payloadDetail($payload, 'activity') ?? ($steps[$key]['detail'] ?? null),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
@@ -2942,7 +2934,7 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'child_workflow',
-                    $this->decodeResult($payload, 'workflow_result', $type, self::eventSequence($event)),
+                    fn (): mixed => $this->decodeResult($payload, 'workflow_result', $type, self::eventSequence($event)),
                     detail: $this->payloadDetail($payload, 'child_workflow') ?? ($steps[$key]['detail'] ?? null),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
@@ -2970,7 +2962,7 @@ final class Replayer
                 $steps[$key] = $this->resolvedStep(
                     $sequence,
                     'side_effect',
-                    $this->decodeResult($payload, 'side_effect_result', $type, self::eventSequence($event)),
+                    fn (): mixed => $this->decodeResult($payload, 'side_effect_result', $type, self::eventSequence($event)),
                     resolutionOrder: $resolutionOrder,
                 );
             } elseif ($type === 'ExternalSignalRequested') {
@@ -3224,8 +3216,7 @@ final class Replayer
             }
         }
         ksort($steps, SORT_NUMERIC);
-        // An update handler's scope request is not authored by the body either
-        // (sdk-php#704): the update's completion recorded it.
+        // The body didn't make an update handler's scope request either.
         $unauthored = self::updateScopeRequestSequences($history);
 
         return array_values(array_filter($steps, static fn (array $step): bool => !isset($unauthored[$step['sequence']])));
@@ -3621,7 +3612,7 @@ final class Replayer
      * @param array<int, array<string, mixed>> $stepsBySequence
      * @param array<string, array<string, mixed>> $selectionCancellations
      * @param array<string, int> $selectionCancellationOrders
-     * @return array{resolved: bool, value: mixed, failure: ?Throwable, resolution_orders: list<int>}
+     * @return array{resolved: bool, value: \Closure(): mixed, failure: ?Throwable, resolution_orders: list<int>}
      */
     private function durableHandleResolution(
         DurableOperationHandle $handle,
@@ -3629,10 +3620,11 @@ final class Replayer
         array $selectionCancellations,
         array $selectionCancellationOrders,
     ): array {
+        $none = static fn (): mixed => null;
         if ($this->selectionCancellationForHandle($handle, $selectionCancellations) !== null) {
             return [
                 'resolved' => true,
-                'value' => null,
+                'value' => $none,
                 'resolution_orders' => [$selectionCancellationOrders[$handle->selectionGroupId.':'.$handle->baseSequence]],
                 'failure' => new DurableOperationCancelled(
                     $handle->selectionGroupId,
@@ -3648,12 +3640,12 @@ final class Replayer
             $step = $stepsBySequence[$handle->baseSequence] ?? null;
 
             return is_array($step) && $step['resolved'] === true
-                ? ['resolved' => true, 'value' => $step['value'], 'failure' => $step['failure'],
+                ? ['resolved' => true, 'value' => static fn (): mixed => self::recordedValue($step), 'failure' => $step['failure'],
                     'resolution_orders' => $this->blockingResolutionOrders($step)]
-                : ['resolved' => false, 'value' => null, 'failure' => null, 'resolution_orders' => []];
+                : ['resolved' => false, 'value' => $none, 'failure' => null, 'resolution_orders' => []];
         }
 
-        $results = [];
+        $ended = [];
         $pending = false;
         $failures = [];
         $resolvedOrders = [];
@@ -3670,25 +3662,25 @@ final class Replayer
             foreach ($this->blockingResolutionOrders($step) as $order) {
                 $resolvedOrders[] = $order;
             }
-            $results[$descriptor['offset']] = $step['value'];
+            $ended[$descriptor['offset']] = $step;
         }
         if ($failures !== []) {
             usort($failures, static fn (array $left, array $right): int =>
                 $left['resolution_order'] <=> $right['resolution_order']);
 
-            return ['resolved' => true, 'value' => null, 'failure' => $failures[0]['failure'],
+            return ['resolved' => true, 'value' => $none, 'failure' => $failures[0]['failure'],
                 'resolution_orders' => [...array_values(array_filter($resolvedOrders,
                     static fn (int $order): bool => $order <= $failures[0]['resolution_order'])),
                     ...$this->blockingResolutionOrders($failures[0])]];
         }
         if ($pending) {
-            return ['resolved' => false, 'value' => null, 'failure' => null, 'resolution_orders' => []];
+            return ['resolved' => false, 'value' => $none, 'failure' => null, 'resolution_orders' => []];
         }
-        ksort($results);
+        ksort($ended);
 
         return [
             'resolved' => true,
-            'value' => $handle->operation->nestedResults(array_values($results)),
+            'value' => static fn (): mixed => $handle->operation->nestedResults(array_map(self::recordedValue(...), array_values($ended))),
             'failure' => null,
             'resolution_orders' => $resolvedOrders,
         ];
@@ -4788,6 +4780,17 @@ final class Replayer
     }
 
     /**
+     * The result that the history has for a step. It is read when the workflow gets it and not kept, so the memory of
+     * a replay doesn't grow with every result, only with what the workflow itself keeps.
+     *
+     * @param array<string, mixed> $step
+     */
+    private static function recordedValue(array $step): mixed
+    {
+        return $step['value'] instanceof \Closure ? ($step['value'])() : $step['value'];
+    }
+
+    /**
      * Bind a recorded activity or child-workflow result to the kind the workflow declared.
      *
      * Runs before the result reaches workflow code, so the fault cannot be caught there.
@@ -4796,7 +4799,7 @@ final class Replayer
      */
     private function bindRecordedResult(WorkflowCommand $command, array $step): mixed
     {
-        $value = $step['value'];
+        $value = self::recordedValue($step);
         $expected = $command->activityResultKind;
         if ($expected === null) {
             return $value;
@@ -4841,8 +4844,8 @@ final class Replayer
         ?int $sequence = null,
     ): mixed {
         $raw = $payload['result'] ?? $payload['output'] ?? null;
-        if (RuntimePayloads::isUnverifiedHistoryPayload($raw)) {
-            throw new HistoryPayloadTypeMismatch($event, $sequence, HistoryPayloadTypeMismatch::EXTERNAL_PAYLOAD_SHA256_MISMATCH);
+        if (($unreadable = RuntimePayloads::unreadableReason($raw)) !== null) {
+            throw HistoryPayloadTypeMismatch::external($unreadable, $event, $sequence);
         }
         try {
             if ($this->payloadProtection !== null) {

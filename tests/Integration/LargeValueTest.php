@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests\Integration;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\HistoryPayloadMissing;
 use DurableWorkflow\Exception\QueryFailed;
 use DurableWorkflow\Exception\UpdateFailed;
 use DurableWorkflow\Exception\WorkflowCancelled;
@@ -101,9 +102,9 @@ final class LargeValueTest extends TestCase
         $client = $this->client();
         $answer = $client->startWorkflow('caller', $this->id, $this->id, [$case])->result(90);
         self::assertSame($expected, $answer);
-        $ran = array_map(intval(...), file($this->log) ?: []);
-        sort($ran);
-        self::assertSame(range(0, count($expected) - 1), $ran, 'Each ran once.');
+        $ran = file($this->log, FILE_IGNORE_NEW_LINES) ?: [];
+        sort($ran, SORT_NATURAL);
+        self::assertSame(array_map(strval(...), array_keys($expected)), $ran, 'Each ran once, and no task failed.');
         if (count($expected) >= 20) {
             $held = array_map(intval(...), file($this->log.'.replays') ?: []);
             self::assertGreaterThan(5, count($held), 'The worker records them in between and replays.');
@@ -247,6 +248,51 @@ final class LargeValueTest extends TestCase
         $runs = array_count_values(file($this->log, FILE_IGNORE_NEW_LINES) ?: []);
         self::assertSame(1, $runs['0'], 'The local activity ran once.');
         self::assertSame(1, $runs['1'] ?? 1, 'The activity ran once.');
+    }
+
+    /** The object is read when the workflow waits for the result, and a local activity has run before that in the same task. */
+    public function testALocalActivityRunsOnceWhileAStoredResultIsMissing(): void
+    {
+        $storage = getenv('DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT').'/'.$this->id;
+        mkdir($storage);
+        $this->client()->createNamespace($this->id);
+        $this->client()->setNamespaceExternalStorage($this->id, 'local', config: ['uri' => 'file://'.$storage]);
+        $this->namespace = $this->id;
+        $this->startWorker(false);
+        $handle = $this->client()->startWorkflow('stored result', $this->id, $this->id);
+        $run = (string) $this->client()->describeWorkflow($this->id)->runId;
+        $recorded = fn (): bool => in_array('ActivityCompleted',
+            array_column($this->client()->workflowHistory($this->id, $run)['events'], 'event_type'), true);
+        for ($until = time() + 60; !$recorded() && time() < $until;) {
+            usleep(200_000);
+        }
+        $this->stopWorker(); // It may have the value already.
+        rename($storage, $storage.'-gone');
+        mkdir($storage);
+        $this->startWorker(false);
+        for ($until = time() + 60; count(preg_grep('/^failed/', file($this->log) ?: []) ?: []) < 3 && time() < $until;) {
+            usleep(200_000);
+        }
+        $lines = file($this->log, FILE_IGNORE_NEW_LINES) ?: [];
+        self::assertGreaterThanOrEqual(3, count(preg_grep('/^failed: The stored payload of ActivityCompleted/', $lines) ?: []));
+        self::assertFalse($this->client()->describeWorkflow($this->id)->isTerminal);
+        rmdir($storage);
+        rename($storage.'-gone', $storage);
+
+        self::assertSame(3_000_000, $handle->result(90));
+        self::assertSame(['1', '0'], array_values(preg_grep('/^\d+$/', file($this->log, FILE_IGNORE_NEW_LINES) ?: []) ?: []), 'Each activity ran once.');
+    }
+
+    private static function storedResultWorkflow(WorkflowContext $context): int|string
+    {
+        $started = $context->select(['large' => $context->deferActivity('large', [1, 'late result', 3_000_000]), 'timer' => $context->deferTimer(1)]);
+        $context->sleep(10);
+        $context->localActivity('large', [0, 'nothing', 0]);
+        try {
+            return strlen($started->handles['large']->await());
+        } catch (\Throwable $caught) {
+            return 'The workflow caught: '.$caught->getMessage();
+        }
     }
 
     /** What ran is recorded and the cancellation arrives in the same task, although a timer is still open. */
@@ -400,8 +446,8 @@ final class LargeValueTest extends TestCase
         }
         try {
             $worker = new Worker($this->client(), $this->id, activityProcesses: $processes, diagnosticListener: static function (string $event, array $details) use ($file): void {
-                if ($event === 'worker.handler_failed' && ($details['exception'] ?? null) instanceof WorkflowClaimAborted) {
-                    file_put_contents($file, 'failed: '.$details['exception']->getMessage()."\n", FILE_APPEND);
+                if ($event === 'worker.handler_failed' && (($details['exception'] ?? null) instanceof WorkflowClaimAborted || ($details['exception'] ?? null) instanceof HistoryPayloadMissing)) {
+                    file_put_contents($file, 'failed: '.$details['exception']->getMessage().' '.$details['exception']->getPrevious()?->getMessage()."\n", FILE_APPEND);
                 }
             });
             $replays = [];
@@ -413,6 +459,7 @@ final class LargeValueTest extends TestCase
             });
             $worker->registerWorkflow('steps', self::stepWith(...));
             $worker->registerWorkflow('cancelled', self::cancelledWorkflow(...));
+            $worker->registerWorkflow('stored result', self::storedResultWorkflow(...));
             $worker->registerWorkflow('small', self::smallWorkflow(...));
             $worker->registerWorkflow('many', static fn (WorkflowContext $context, int $number, string $what): int =>
                 count(array_map(static fn (int $each): mixed => $context->localActivity('large', [$each, $what, 0]), range(1, $number))));
@@ -427,6 +474,9 @@ final class LargeValueTest extends TestCase
                 if ($what === 'failure') {
                     throw new \RuntimeException('no');
                 }
+                if ($what === 'late result') {
+                    sleep(3);
+                }
                 for ($sent = 0; str_ends_with($what, ' heartbeats') && $sent < (int) $what; ++$sent) {
                     $context->heartbeat($sent === 0 ? [] : [$sent, $what]);
                 }
@@ -434,7 +484,7 @@ final class LargeValueTest extends TestCase
                     $context->heartbeat(['step' => str_repeat('x', $bytes)]);
                 }
 
-                return $what === 'result' ? str_repeat('x', $bytes) : 'sent';
+                return str_ends_with($what, 'result') ? str_repeat('x', $bytes) : 'sent';
             });
             $worker->run();
         } finally {

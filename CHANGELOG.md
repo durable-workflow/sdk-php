@@ -6,6 +6,43 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A cancellation now reaches the workflow between two local activities,** within about a second (#987). Before, with default settings, all local
+  activities of the workflow task still ran, and the run could end as `completed`.
+- **Queries and update validators read a run's history by pages, as workflow tasks do** (durable-workflow/server#2345). A worker that still has the run
+  in memory reads only what is new.
+
+### Fixed
+
+- **Steps that are only too much together no longer end the run** (durable-workflow/.github#1061). All steps of one workflow task may have 32 MiB and write
+  5,000 history events by default. Above that, only the workflow task fails now, with the size and the limit, and the run goes on with corrected code. A
+  local activity that already ran doesn't run again.
+- **A worker that lost its workflow task starts no other local activity of it** (#987). With default settings it went on, so steps ran twice that didn't
+  have to. The same goes for a run that was terminated.
+- **Many short local activities run faster with `activityProcesses: true`.** The worker renews the lease of the workflow task at most once a second
+  between them, instead of six times for each.
+- **A worker never answers from a part of the history.** If a page is missing or the history has a gap, the task fails, and the message says what is
+  missing.
+- **The history that a workflow task replays has a fixed end,** also if the run goes on while the worker reads the pages.
+- **A run with many large structured results no longer stands still** (#985). Each workflow task reads all recorded results again. With 100 results of
+  1.7 MB, a task took longer than its lease from result 73 on, so the run never went on.
+- **Less memory for large values.** A replay reads a result when the workflow gets it and doesn't keep it.
+- **The result of a race that a group of child workflows wins is right** when a member before the group, such as a timer, is still open. `result()` gave
+  `['two', null]` instead of `['one', 'two']`.
+- **A map key that isn't valid UTF-8 is refused when it's written**, as a text value is. No SDK could read it back.
+- **The worker says when a workflow task took longer than its lease**, with a warning `worker.claim_aborted` and the reason `lease_expired`.
+
+### Removed
+
+- The exceptions `WorkflowTaskCompletionTooLarge` and `WorkflowTaskHistoryLimitExceeded`. `Client` throws a `ServerException` with the same `status`,
+  `reason` and `details`.
+- `AvroPayloadCodec::parseSchema()`, and `apache/avro` as a dependency: the SDK reads and writes its one payload schema itself. If your application uses
+  Apache Avro directly, require the package in its own `composer.json`.
+- 32-bit PHP: Composer now refuses it. A payload's integers have 64 bits, so they never fit there.
+
+## [3.74.0] - 2026-12-31
+
 ### Removed
 
 - **Staged workflow patches, logical turns and SDK behavior flags** (durable-workflow/.github#1043). With staged patches, a run could stop for good, and
@@ -23,10 +60,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **Steps that are only too much together no longer end the run** (durable-workflow/.github#1061). All steps of one workflow task may have 32 MiB and write
-  5,000 history events by default. Above that, only the workflow task fails now, with the size and the limit, and the run goes on with corrected code. A
-  local activity that already ran doesn't run again. The exceptions `WorkflowTaskCompletionTooLarge` and `WorkflowTaskHistoryLimitExceeded` are gone;
-  `Client` throws the ordinary `ServerException` with the same `status`, `reason` and `details`.
+- **One signal with wrong arguments no longer stops a run** (durable-workflow/server#2331). The worker opens each new signal and checks it against its
+  declaration before the workflow goes on. If it doesn't fit, the Server withdraws it, the worker logs `worker.signal_rejected`, and the run goes on.
 - **A local activity no longer runs again on each new try when its workflow task fails after it** (durable-workflow/.github#1052). The worker records it
   before it reports the failure.
 - **A value that no payload can hold no longer ends the run** (durable-workflow/.github#1052). Now only the workflow task fails, with
@@ -50,6 +85,8 @@ project follows [Semantic Versioning](https://semver.org/).
   it before the next local activity runs, and stores the large arguments of a local activity before that one runs.
 - **Many small local activities in one workflow task no longer end the run** (durable-workflow/.github#1061). The Server takes 5,000 history events at
   once, and each local activity writes at least three. The worker now records them in between, whenever 1,000 events are waiting.
+- **Very short local activities keep their workflow task, too.** The worker missed the ones that end at once when it renewed the task's lease. If a task with
+  many of them took longer than its lease, the Server gave it to a worker again.
 - **The heartbeats of a local activity may have 16 MB together by default.** Before, the run stood still above 1 MB. Above the new limit, `heartbeat()` throws
   `ActivityCodecError`.
 - **A local activity no longer fails after 1,000 heartbeats** (durable-workflow/.github#1061). The Server records 1,000 of them. After that, each new one
@@ -73,6 +110,12 @@ project follows [Semantic Versioning](https://semver.org/).
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 - **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
   same task.
+- **A cancellation of a scope that an update's handler asks for names its update in history,** so replay no longer has to guess from its place who asked.
+  Update the SDK together with the Server.
+- **An update that cancels a scope no longer makes tasks fail while the cancellation of another scope waits** for a child or an activity to stop.
+  The task goes back to the Server, the worker does other work, and the update is answered after the delivery. Other updates are answered at once.
+- **A run that waits for a cancelled activity to stop no longer holds up the worker's other runs.** The worker asks the Server once whether the
+  activity has stopped, and gives the task back. Before, it asked for half a second in each task.
 
 ## [3.73.0] - 2026-12-30
 

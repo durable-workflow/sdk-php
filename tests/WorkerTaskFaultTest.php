@@ -6,12 +6,17 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Codec\PayloadProtectionContext;
+use DurableWorkflow\Exception\HistoryPayloadMissing;
+use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
+use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\TaskFaults;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -66,6 +71,100 @@ final class WorkerTaskFaultTest extends TestCase
 
         self::assertStringContainsString($text, $this->sent('/query-tasks/faulty/fail')[0]['failure']['message']);
         self::assertNamesTheRun($this->event('worker.handler_failed'));
+    }
+
+    /** The Server withdraws the signal, so nothing failed (durable-workflow/server#2331). */
+    public function testASignalThatDoesNotFitIsReportedWithItsPlaceAndWithoutItsValue(): void
+    {
+        $signal = ['signal_id' => 'signal-1', 'signal_name' => 'approve'];
+        $this->tasks['workflow'] = [['history_events' => [
+            ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+            ['sequence' => 2, 'event_type' => 'SignalReceived', 'payload' => $signal + ['value' => (new AvroPayloadCodec())->envelope(['private'])]],
+            ['sequence' => 3, 'event_type' => 'SignalApplied', 'payload' => $signal],
+        ]] + self::workflow('faulty')];
+        $this->runBesideAHealthyWorkflow();
+
+        $failure = $this->sent('/workflow-tasks/faulty/fail')[0]['failure'];
+        self::assertSame(['invalid_signal_arguments', 2], [$failure['reason'], $failure['sequence']]);
+        $event = $this->event('worker.signal_rejected');
+        self::assertSame(['approve', 'signal-1', 'argument_type_mismatch', 'wf-faulty'],
+            [$event['signal_name'], $event['signal_id'], $event['reason'], $event['workflow_id']]);
+        self::assertStringNotContainsString('private', json_encode([$failure, $event], JSON_THROW_ON_ERROR));
+        self::assertNotContains('worker.handler_failed', array_column($this->events, 0));
+    }
+
+    /** The activity is recorded after the signal, so the Server can't withdraw the signal any more. */
+    public function testALocalActivityBeforeTheReadIsRecordedAndTheSignalStays(): void
+    {
+        $signal = ['signal_id' => 'signal-1', 'signal_name' => 'note'];
+        $this->tasks['workflow'] = [['history_events' => [
+            ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+            ['sequence' => 2, 'event_type' => 'SignalReceived', 'payload' => $signal + ['value' => (new AvroPayloadCodec())->envelope(['private'])]],
+            ['sequence' => 3, 'event_type' => 'SignalApplied', 'payload' => $signal],
+        ]] + self::workflow('reading')];
+        $this->runBesideAHealthyWorkflow();
+
+        self::assertSame('record_local_activity', $this->sent('/workflow-tasks/reading/cancellation-scopes/checkpoint')[0]['commands'][0]['type']);
+        self::assertSame('payload_type_mismatch', $this->sent('/workflow-tasks/reading/fail')[0]['failure']['reason']);
+        self::assertNotContains('worker.signal_rejected', array_column($this->events, 0));
+    }
+
+    /** @return iterable<string, array{0: array<string, string>, 1?: class-string}> */
+    public static function unreadableResults(): iterable
+    {
+        yield 'other bytes' => [['codec' => 'avro', 'blob' => base64_encode('not Avro')]];
+        yield 'a key that this worker lacks' => [['codec' => 'avro', 'blob' => (new PayloadProtection(['other' => str_repeat('k', 32)], 'other'))
+            ->protect('private', new PayloadProtectionContext('default', 'activity_result'))]];
+        yield 'more values than the limit' => [(new AvroPayloadCodec(maxValues: 2_000_000))->envelope(array_fill(0, AvroPayloadCodec::DEFAULT_MAX_VALUES, null))];
+        yield 'gone from the storage' => [['codec' => 'avro', 'external_payload_unreadable' => 'external_payload_not_found'], HistoryPayloadMissing::class];
+    }
+
+    /**
+     * The result is read when the workflow waits for it. By then, a local activity may have run in the same task.
+     *
+     * @param array<string, string> $result
+     * @param class-string $error
+     */
+    #[DataProvider('unreadableResults')]
+    public function testALocalActivityBeforeAnUnreadableResultRunsOnce(array $result, string $error = HistoryPayloadTypeMismatch::class): void
+    {
+        $group = ['parallel_group_id' => 'select-calls:1:2', 'parallel_group_kind' => 'mixed', 'parallel_group_mode' => 'select',
+            'parallel_group_base_sequence' => 1, 'parallel_group_size' => 2];
+        [$lookup, $timer] = array_map(static function (int $index, string $key, string $kind) use ($group): array {
+            $member = $group + ['parallel_group_index' => $index, 'selection_member_key' => $key, 'selection_member_index' => $index,
+                'selection_member_base_sequence' => 1 + $index, 'selection_member_size' => 1, 'selection_member_kind' => $kind];
+
+            return ['sequence' => 1 + $index, 'parallel_group_path' => [$member]] + $member;
+        }, [0, 1], ['lookup', 'timer'], ['activity', 'timer']);
+        $lookup += ['activity_type' => 'lookup', 'activity_execution_id' => 'activity-1'];
+        $timer += ['timer_id' => 'timer-2', 'delay_seconds' => 1];
+        $history = [
+            ['WorkflowStarted', []], ['ActivityScheduled', $lookup], ['TimerScheduled', $timer], ['TimerFired', $timer],
+            ['SelectionResolved', ['selection_group_id' => 'select-calls:1:2', 'selection_group_base_sequence' => 1, 'selection_group_size' => 2,
+                'member_key' => 'timer', 'member_index' => 1, 'member_base_sequence' => 2, 'member_size' => 1, 'operation_kind' => 'timer',
+                'operation_identity' => 'timer-2', 'outcome' => 'completed', 'resolution_event_id' => 'event-4', 'resolution_event_type' => 'TimerFired']],
+            ['ActivityCompleted', $lookup + ['result' => $result]],
+        ];
+        $local = ['sequence' => 3, 'activity_type' => 'charge', 'activity_execution_id' => 'activity-3', 'execution_mode' => 'local'];
+        $avro = new AvroPayloadCodec();
+        $recorded = [['ActivityScheduled', $local + ['arguments' => $avro->envelope([])]], ['ActivityCompleted', $local + ['result' => $avro->envelope('charged')]]];
+        $runs = 0;
+        foreach ([$history, [...$history, ...$recorded]] as $try => $events) {
+            $this->requests = [];
+            $this->tasks['workflow'] = [['history_events' => array_map(static fn (int $index, array $event): array => ['id' => 'event-'.($index + 1),
+                'sequence' => $index + 1, 'event_type' => $event[0], 'payload' => $event[1]], array_keys($events), $events)] + self::workflow('waiting')];
+            $this->runBesideAHealthyWorkflow(activity: static function () use (&$runs): void {
+                ++$runs;
+            });
+
+            self::assertSame(1, $runs, 'Its result is recorded before the task fails, so the next try only reads it.');
+            self::assertSame($try === 0 ? [['record_local_activity']] : [], array_map(static fn (array $checkpoint): array =>
+                array_column($checkpoint['commands'], 'type'), $this->sent('/workflow-tasks/waiting/cancellation-scopes/checkpoint')));
+            $failures = $this->sent('/workflow-tasks/waiting/fail');
+            self::assertCount(1, $failures);
+            self::assertSame([$error, 6], [$failures[0]['failure']['type'], $failures[0]['failure']['sequence']]);
+            self::assertSame([], $this->sent('/workflow-tasks/waiting/complete'), "The workflow's catch doesn't get the error.");
+        }
     }
 
     public function testAQueryFailureStaysUnderTheServersLimit(): void
@@ -374,7 +473,7 @@ final class WorkerTaskFaultTest extends TestCase
                 'worker_deregistration_fencing' => ['schema' => 'durable-workflow.v2.worker-deregistration.v1', 'supported' => true,
                     'endpoint' => '/worker/registrations/{workerId}/deregister', 'receipt_retention_seconds' => 600]];
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
+                return ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $capabilities]];
             }
             if ($path === '/register') {
                 return ['registered' => true, 'worker_id' => 'worker-1', 'namespace' => 'default', 'task_queue' => 'orders',
@@ -407,6 +506,22 @@ final class WorkerTaskFaultTest extends TestCase
             return $error === null ? 'charged' : throw $error;
         });
         $worker->registerQuery('faulty', 'state', static fn (QueryContext $context): string => $error === null ? 'x' : throw $error);
+        $worker->registerWorkflow('reading', static function (WorkflowContext $context): mixed {
+            $context->localActivity('charge');
+
+            return $context->signals('note', ActivityResultKind::Long);
+        });
+        $worker->declareSignal('reading', 'note');
+        $worker->registerWorkflow('waiting', static function (WorkflowContext $context): mixed {
+            $started = $context->select(['lookup' => $context->deferActivity('lookup'), 'timer' => $context->deferTimer(1)]);
+            $context->localActivity('charge');
+            try {
+                return $started->handles['lookup']->await();
+            } catch (\Throwable $caught) {
+                return $caught->getMessage();
+            }
+        });
+        $worker->declareSignal('faulty', 'approve', static fn (bool $approved): mixed => null);
         $worker->registerUpdate('faulty', 'release', static fn (QueryContext $context): string => 'released');
         $worker->registerUpdate('faulty', 'broken', static fn (QueryContext $context): string => throw new \RuntimeException('broken'));
 

@@ -20,7 +20,7 @@ next:
 
 ## Declare and consume a signal
 
-Declaration advertises the signal name and argument shape. The signature callback is reflected for registration metadata and is never invoked. The Server refuses arguments that don't fit it. Without a signature, the signal takes any arguments.
+Declaration advertises the signal name and argument shape. The signature callback is reflected for registration metadata and is never invoked. The Server refuses arguments that don't fit it. It can't read encrypted ones, so there the worker checks them. A signal that doesn't fit is then withdrawn, the worker logs `worker.signal_rejected`, and the run goes on as if the signal hadn't come. Without a signature, the signal takes any arguments. What the signature leaves open, such as the fields of an `array`, the `$kind` of the first read decides: a signal that doesn't fit it is withdrawn too. If a step was recorded after the signal, the signal stays, and the run waits for corrected code.
 
 If a workflow reads or waits for a signal that its worker doesn't declare, its workflow task fails with `undeclared_signal`. The Server accepts such a signal only for a run that started before a worker was there, so the run could wait forever. The run goes on once a worker declares it.
 
@@ -222,7 +222,7 @@ $approvals = $context->signals('approve', ActivityResultKind::Map);
 $records = $context->updates('record', ['Value' => ActivityResultKind::Long]);
 ```
 
-If this worker can't decode or open a recorded signal or update payload, for example because it was written under a payload key or codec this worker doesn't have, if an external payload's bytes no longer match the SHA-256 recorded in history, or if the value doesn't match the declared kind, the workflow task fails with `failure.reason` `payload_type_mismatch` and that event's history sequence as an integer. `failure.codec_error` carries a fixed code: `payload_decode_failed`, `external_payload_sha256_mismatch` or `value_kind_mismatch`. The failure is fenced to the claimed task, and the run stays open for a compatible worker or the restored object. Workflow code can't catch this failure, and its message is fixed text that never includes the payload, the workflow type or the message name.
+If this worker can't decode or open a recorded signal or update payload, for example because it was written under a payload key or codec this worker doesn't have, if an external payload's bytes no longer match the SHA-256 recorded in history, or if the value doesn't match the declared kind, the workflow task fails with `failure.reason` `payload_type_mismatch` and that event's history sequence as an integer. `failure.codec_error` carries a fixed code: `payload_decode_failed`, `external_payload_sha256_mismatch` or `value_kind_mismatch`. The failure is fenced to the claimed task, and the run stays open for a compatible worker or the restored object. If the external object of a recorded value is missing, the task fails only when the workflow reads the value. The Server then tries it again with a growing delay, and the run goes on once the object is restored. Workflow code can't catch this failure, and its message is fixed text that never includes the payload, the workflow type or the message name.
 
 ## Follow run transitions deliberately
 

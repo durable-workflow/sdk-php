@@ -2,7 +2,6 @@ name: dw-service-http-example
 
 x-application: &application
   image: ${EXAMPLE_RUNTIME_IMAGE:-dw-service-http-example:local}
-  build: ./runtime
   user: "1000:1000"
   working_dir: /app
   environment: &environment
@@ -17,7 +16,6 @@ x-application: &application
     DURABLE_WORKFLOW_SERVER_URL: ${DURABLE_WORKFLOW_SERVER_URL:?Set the base URL of the Server}
     DURABLE_WORKFLOW_NAMESPACE: ${DURABLE_WORKFLOW_NAMESPACE:?Set the fixed runtime namespace}
     DURABLE_WORKFLOW_TASK_QUEUE: service-http-example
-    EXAMPLE_EAGER: ${EXAMPLE_EAGER:-false}
     EXAMPLE_HISTORY_CAPACITY: ${EXAMPLE_HISTORY_CAPACITY:-100}
     EXAMPLE_HISTORY_TTL: ${EXAMPLE_HISTORY_TTL:-300}
   volumes:
@@ -27,6 +25,8 @@ x-application: &application
 services:
   prepare:
     <<: *application
+    # Only this service builds the image. If all three did, the first start could fail.
+    build: ./runtime
     command: >-
       sh -ec 'mkdir -p /state/storage/framework/cache/data /state/storage/framework/sessions
       /state/storage/framework/views /state/storage/logs;
@@ -44,7 +44,6 @@ services:
     environment:
       <<: *environment
       DURABLE_WORKFLOW_CLIENT_TOKEN: ${DURABLE_WORKFLOW_CLIENT_TOKEN:?Set the application client-role credential}
-      EXAMPLE_PROCESS_ROLE: http
     init: true
     stop_signal: SIGTERM
     command: php artisan octane:start --server=roadrunner --rr-config=/app/runtime/roadrunner.yaml --host=0.0.0.0 --rpc-host=127.0.0.1 --port=8000 --workers=4 --max-requests=500
@@ -61,7 +60,6 @@ services:
     environment:
       <<: *environment
       DURABLE_WORKFLOW_WORKER_TOKEN: ${DURABLE_WORKFLOW_WORKER_TOKEN:?Set a separate worker-role credential}
-      EXAMPLE_PROCESS_ROLE: worker
     init: true
     stop_signal: SIGTERM
     command: php artisan durable-workflow:work

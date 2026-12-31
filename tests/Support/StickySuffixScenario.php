@@ -56,12 +56,12 @@ final class StickySuffixScenario
                         'payload_codec' => 'avro']];
             }
             if (preg_match('#/workflow-tasks/(first|second)/history$#', $uri) === 1) {
-                if (($body['next_history_page_token'] ?? null) !== base64_encode('0')) {
-                    throw new RuntimeException('A rejected suffix must refetch history from token 0.');
+                if (isset($body['next_history_page_token'])) {
+                    throw new RuntimeException('After a rejected suffix, the worker must read the history from its start.');
                 }
                 ++$fetches;
 
-                return ['history_events' => $full, 'next_history_page_token' => ''];
+                return ['history_events' => $full, 'next_history_page_token' => null];
             }
             if (preg_match('#/workflow-tasks/(first|second)/complete$#', $uri, $match) === 1) {
                 $completions[$match[1]] = $body['commands'] ?? [];

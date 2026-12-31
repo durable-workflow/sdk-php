@@ -27,8 +27,11 @@ final class QueryContext
         'SignalWaitReceived', 'SignalWaitTimedOut', 'SignalWaitCancelled',
     ];
 
-    /** @var list<WorkflowCommand>|null Null for a query, which is read-only. */
-    private ?array $scopeRequests = null;
+    /** @var list<WorkflowCommand> */
+    private array $scopeRequests = [];
+
+    /** The update that this handler answers. Null for a query, which is read-only. */
+    private ?string $updateId = null;
 
     /** @var list<array<string, mixed>> A query sees everything recorded, and an update what came before it. */
     public readonly array $history;
@@ -51,13 +54,13 @@ final class QueryContext
         public readonly array $task,
         ?int $end = null,
     ) {
-        $this->history = $end === null ? $history : array_slice($history, 0, $end);
+        $this->history = AppliedMessages::withoutWithdrawn($history, $end);
     }
 
     /** @internal The Worker lets an update handler request scope cancellation. */
-    public function allowScopeRequests(): void
+    public function allowScopeRequests(string $updateId): void
     {
-        $this->scopeRequests = [];
+        $this->updateId = $updateId;
     }
 
     /**
@@ -97,10 +100,10 @@ final class QueryContext
      */
     public function requestScopeCancellation(string $scopeId, ?string $reason = null, ?int $cleanupTimeoutSeconds = null): void
     {
-        if ($this->scopeRequests === null) {
+        if ($this->updateId === null) {
             throw new LogicException('Query handlers are read-only; only an update handler can request a cancellation scope\'s cancellation.');
         }
-        $command = WorkflowCommand::requestScopeCancellation($scopeId, $reason, $cleanupTimeoutSeconds);
+        $command = WorkflowCommand::requestScopeCancellation($scopeId, $reason, $cleanupTimeoutSeconds, $this->updateId);
         $opened = array_column((new CancellationScopeHistory($this->history, $this->runId))->openings, 'scope_id');
         if (!in_array($scopeId, $opened, true)) {
             throw new LogicException("An update handler can only cancel a scope this run opened; {$scopeId} is not one.");
@@ -115,7 +118,7 @@ final class QueryContext
      */
     public function scopeRequests(): array
     {
-        return $this->scopeRequests ?? [];
+        return $this->scopeRequests;
     }
 
     /** @return list<array<string, mixed>> */
