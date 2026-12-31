@@ -58,8 +58,7 @@ final class RuntimePayloads
                     $deferred[] = [...$prefix, '*', 'payload', $field];
                 }
             }
-            $paths = [...$paths, ...$this->historyPaths(['task', 'history_events']), ...$this->historyPaths(['history_events']),
-                ...$this->exportPaths(['task', 'history_export'])];
+            $paths = [...$paths, ...$this->historyPaths(['task', 'history_events']), ...$this->historyPaths(['history_events'])];
         } else {
             $catalogCall = preg_match('~\A/service-catalog/calls/[^/]+\z~', $path) === 1;
             $catalogOutputAllowed = ($response['payloads_in_observer_namespace'] ?? null) === true;
@@ -87,7 +86,7 @@ final class RuntimePayloads
                 $paths = [...$paths, ...$this->historyPaths(['events'])];
             }
             if (str_ends_with($path, '/export')) {
-                $paths = [...$paths, ...$this->exportPaths([])];
+                $paths = [...$paths, ...$this->exportPaths()];
             }
         }
         foreach ($payloadPaths ?? $paths as $segments) {
@@ -122,20 +121,12 @@ final class RuntimePayloads
         return $paths;
     }
 
-    /**
-     * @param list<string> $prefix
-     * @return list<list<string>>
-     */
-    private function exportPaths(array $prefix): array
+    /** @return list<list<string>> */
+    private function exportPaths(): array
     {
-        $paths = $this->historyPaths([...$prefix, 'history_events']);
-        foreach ([['activities', '*', 'arguments'], ['activities', '*', 'result'], ['commands', '*', 'payload'],
+        return [...$this->historyPaths(['history_events']), ['activities', '*', 'arguments'], ['activities', '*', 'result'], ['commands', '*', 'payload'],
             ['payloads', 'arguments', 'data'], ['payloads', 'output', 'data'], ['signals', '*', 'arguments'],
-            ['timeline', '*', 'command', 'payload'], ['updates', '*', 'arguments'], ['updates', '*', 'result']] as $field) {
-            $paths[] = [...$prefix, ...$field];
-        }
-
-        return $paths;
+            ['timeline', '*', 'command', 'payload'], ['updates', '*', 'arguments'], ['updates', '*', 'result']];
     }
 
     /** @param list<int|string> $segments */

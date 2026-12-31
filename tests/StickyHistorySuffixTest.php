@@ -15,7 +15,7 @@ final class StickyHistorySuffixTest extends TestCase
     {
         $cache = self::cacheWith(12);
 
-        $history = $cache->history('wf', 'run', 'build', self::events(13, 15), 'sticky_hit_expected', 12, 15);
+        $history = $cache->history('wf', 'run', 'build', self::events(13, 15), 12, 15);
 
         self::assertSame(range(1, 15), array_column($history ?? [], 'sequence'));
         self::assertSame(1, $cache->metrics()['hit']);
@@ -28,7 +28,7 @@ final class StickyHistorySuffixTest extends TestCase
         yield 'overlap: cache already has the first suffix event' => [13, self::events(13, 15), 12, 15];
         yield 'non-contiguous suffix' => [12, [...self::events(13, 13), ...self::events(15, 15)], 12, 15];
         yield 'suffix ends short of the advertised last sequence' => [12, self::events(13, 14), 12, 15];
-        yield 'empty suffix' => [12, [], 12, 12];
+        yield 'no events, although there are new ones' => [12, [], 12, 13];
         yield 'cache without sequences' => [0, self::events(13, 15), 12, 15];
     }
 
@@ -38,34 +38,22 @@ final class StickyHistorySuffixTest extends TestCase
     {
         $cache = self::cacheWith($cachedLast);
 
-        self::assertNull($cache->history('wf', 'run', 'build', $suffix, 'sticky_hit_expected', $after, $last));
+        self::assertNull($cache->history('wf', 'run', 'build', $suffix, $after, $last));
         self::assertSame(1, $cache->metrics()['forced_cold_replay']);
         // The rejected entry is dropped, so the next suffix can't build on it either.
-        self::assertNull($cachedLast === 0 ? null : $cache->history('wf', 'run', 'build', self::events($cachedLast + 1, $cachedLast + 1), 'sticky_hit_expected', $cachedLast, $cachedLast + 1));
+        self::assertNull($cachedLast === 0 ? null : $cache->history('wf', 'run', 'build', self::events($cachedLast + 1, $cachedLast + 1), $cachedLast, $cachedLast + 1));
     }
 
-    public function testAColdFullAnswerReplacesTheCache(): void
+    /** A query and a validation read the kept events, and the next workflow task still finds them. */
+    public function testReadingTheKeptEventsLeavesThemInPlace(): void
     {
         $cache = self::cacheWith(12);
 
-        $history = $cache->history('wf', 'run', 'build', self::events(1, 15), 'forced_cold_replay', 0, 15);
-
-        self::assertSame(range(1, 15), array_column($history ?? [], 'sequence'));
-        self::assertSame(1, $cache->metrics()['forced_cold_replay']);
-    }
-
-    public function testASuffixOutsideAStickyHitIsNeverTreatedAsFullHistory(): void
-    {
-        foreach (['cold_replay', null] as $mode) {
-            self::assertNull(self::cacheWith(12)->history('wf', 'run', 'build', self::events(13, 15), $mode, 12, 15));
-        }
-    }
-
-    public function testALegacySuffixWithoutTheNewFieldsMustStillContinueTheCache(): void
-    {
-        self::assertSame(range(1, 14), array_column(
-            self::cacheWith(12)->history('wf', 'run', 'build', self::events(13, 14), 'sticky_hit_expected') ?? [], 'sequence'));
-        self::assertNull(self::cacheWith(12)->history('wf', 'run', 'build', self::events(14, 15), 'sticky_hit_expected'));
+        self::assertSame(range(1, 15), array_column($cache->continued('wf', 'run', 'build', self::events(13, 15), 12, 15) ?? [], 'sequence'));
+        self::assertSame(range(1, 12), array_column($cache->continued('wf', 'run', 'build', [], 12, 12) ?? [], 'sequence'));
+        self::assertNull($cache->continued('wf', 'run', 'build', self::events(14, 15), 12, 15));
+        self::assertSame(['hit' => 0, 'miss' => 0, 'eviction' => 0, 'forced_cold_replay' => 0], $cache->metrics());
+        self::assertNotNull($cache->history('wf', 'run', 'build', self::events(13, 13), 12, 13));
     }
 
     private static function cacheWith(int $last): StickyWorkflowCache
