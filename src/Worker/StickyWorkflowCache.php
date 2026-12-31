@@ -75,66 +75,48 @@ final class StickyWorkflowCache
     }
 
     /**
-     * $afterSequence and $lastSequence are the poll answer's sticky_history_suffix v1 fields:
-     * 0 marks full history, N > 0 marks events after sequence N only.
+     * The history that a workflow task replays: the kept events and the new ones after event $after. If they don't fit together,
+     * the entry goes, and the worker has to read the whole history.
      *
-     * @param list<array<string, mixed>> $runtimeHistory
-     * @return list<array<string, mixed>>|null Null when authoritative cold history is required.
+     * @param list<array<string, mixed>> $suffix
+     * @return list<array<string, mixed>>|null
      */
-    public function history(
-        string $workflowId,
-        string $runId,
-        string $buildId,
-        array $runtimeHistory,
-        ?string $replayMode,
-        ?int $afterSequence = null,
-        ?int $lastSequence = null,
-    ): ?array {
-        $now = ($this->clock)();
-        $this->evictExpired($now);
+    public function history(string $workflowId, string $runId, string $buildId, array $suffix, int $after, ?int $last): ?array
+    {
+        $history = $this->continued($workflowId, $runId, $buildId, $suffix, $after, $last);
         $key = self::key($workflowId, $runId, $buildId);
-        $entry = $this->entries[$key] ?? null;
-        $stickyHitExpected = $replayMode === 'sticky_hit_expected';
-        $forcedColdReplay = $replayMode === 'forced_cold_replay';
-        $runtimeHistoryIsComplete = self::startsWithWorkflowStart($runtimeHistory) && ($afterSequence ?? 0) === 0;
-        $cachedHistoryIsComplete = $entry !== null && self::startsWithWorkflowStart($entry['history']);
-        if ($forcedColdReplay || ! $stickyHitExpected || ! $cachedHistoryIsComplete || $runtimeHistoryIsComplete) {
-            ++$this->metrics['miss'];
-            if ($forcedColdReplay || $stickyHitExpected) {
-                ++$this->metrics['forced_cold_replay'];
-            }
-
-            // A runtime suffix is only replayable with a validated cached
-            // prefix. Tell the worker to fetch authoritative history instead
-            // of treating the suffix as a complete durable history.
-            if (! $runtimeHistoryIsComplete && ($stickyHitExpected || $forcedColdReplay || ($afterSequence ?? 0) > 0)) {
-                return null;
-            }
-
-            return $runtimeHistory;
-        }
-
-        // A suffix must continue the cached prefix exactly: it starts right after the
-        // cached last sequence, has no gaps, and ends where the answer says it does.
-        // Anything else would replay a history the Server never recorded.
-        $cachedLast = self::sequenceOf($entry['history'][array_key_last($entry['history'])]);
-        $rejected = $afterSequence !== null
-            // sticky_history_suffix v1: the Server named the boundary, so it must match exactly.
-            ? $cachedLast !== $afterSequence || !self::continues($runtimeHistory, $afterSequence, $lastSequence)
-            // Older answers carry no boundary. Refuse only a suffix whose own sequences contradict the cache.
-            : $runtimeHistory !== [] && $cachedLast !== null && !self::continues($runtimeHistory, $cachedLast, null);
-        if ($rejected) {
-            ++$this->metrics['miss'];
-            ++$this->metrics['forced_cold_replay'];
+        if ($history === null) {
             unset($this->entries[$key]);
+            $this->missed(true);
 
             return null;
         }
-
         ++$this->metrics['hit'];
-        $this->entries[$key]['touched_at'] = $now;
+        $this->entries[$key]['touched_at'] = ($this->clock)();
 
-        return array_merge($entry['history'], $runtimeHistory);
+        return $history;
+    }
+
+    /** Count a workflow task that read the whole history. */
+    public function missed(bool $forced): void
+    {
+        ++$this->metrics['miss'];
+        $this->metrics['forced_cold_replay'] += (int) $forced;
+    }
+
+    /**
+     * The kept events and those after event $after, or null if they don't fit together. The entry stays as it is.
+     *
+     * @param list<array<string, mixed>> $suffix
+     * @return list<array<string, mixed>>|null
+     */
+    public function continued(string $workflowId, string $runId, string $buildId, array $suffix, int $after, ?int $last): ?array
+    {
+        $kept = $this->cachedHistory($workflowId, $runId, $buildId);
+
+        // Anything but an exact continuation would replay a history that the Server never recorded.
+        return $kept !== null && self::startsWithWorkflowStart($kept) && self::sequenceOf($kept[array_key_last($kept)]) === $after
+            && self::continues($suffix, $after, $last) ? array_merge($kept, $suffix) : null;
     }
 
     /**
@@ -156,10 +138,8 @@ final class StickyWorkflowCache
         }
         $history = $entry['history'];
         $cachedLast = $history === [] ? null : self::sequenceOf($history[array_key_last($history)]);
-        // An empty tail at the cached boundary (a completion that recorded no events) continues it.
-        $empty = $events === [] && $lastSequence === $afterSequence;
         if ($cachedLast !== $afterSequence || !self::startsWithWorkflowStart($history)
-            || (!$empty && !self::continues($events, $afterSequence, $lastSequence))) {
+            || !self::continues($events, $afterSequence, $lastSequence)) {
             unset($this->entries[$key]);
             ++$this->metrics['eviction'];
 
@@ -218,12 +198,13 @@ final class StickyWorkflowCache
         }
     }
 
-    /** @param list<array<string, mixed>> $suffix */
+    /**
+     * Whether these are exactly the events after $after, up to $last. There may be none.
+     *
+     * @param list<array<string, mixed>> $suffix
+     */
     private static function continues(array $suffix, int $after, ?int $last): bool
     {
-        if ($suffix === []) {
-            return false;
-        }
         $expected = $after + 1;
         foreach ($suffix as $event) {
             if (self::sequenceOf($event) !== $expected) {

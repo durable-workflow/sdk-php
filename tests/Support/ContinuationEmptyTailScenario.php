@@ -64,7 +64,7 @@ final class ContinuationEmptyTailScenario
             if (preg_match('#/workflow-tasks/(first|second)/history$#', $uri) === 1) {
                 ++$fetches;
 
-                return ['history_events' => $full, 'next_history_page_token' => ''];
+                return ['history_events' => $full, 'next_history_page_token' => null];
             }
             if (preg_match('#/workflow-tasks/(first|second)/complete$#', $uri, $match) === 1) {
                 $completions[$match[1]] = $body['commands'] ?? [];
