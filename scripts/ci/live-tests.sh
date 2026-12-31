@@ -31,6 +31,7 @@ if [[ "${LIVE_TESTS_LOW_LIMITS:-}" == 1 ]]; then
     export "DURABLE_WORKFLOW_CONTINUATION_V2_FIXTURE_$name=1"
   done
 fi
+docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" || { sleep 20; docker pull --quiet "$image"; }
 server="$(docker run --detach --rm --init --memory 2g --user "$(id -u):$(id -g)" --publish "127.0.0.1:$port:8080" \
   --volume "$work/payloads:$work/payloads" "${limits[@]}" \
   --env DB_CONNECTION=sqlite --env SQLITE_TMPDIR=/dev/shm \

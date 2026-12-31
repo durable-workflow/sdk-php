@@ -13,6 +13,7 @@ use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
@@ -203,6 +204,47 @@ final class WorkerTaskFaultTest extends TestCase
         self::assertStringContainsString("HTTP {$status}", $failures[0]['failure']['message']);
         self::assertSame($status, $this->event('worker.handler_failed')['status']);
         self::assertNamesTheRun($this->event('worker.handler_failed'));
+    }
+
+    /** @return iterable<string, array{int, array<string, mixed>, string}> */
+    public static function tooMuchTogether(): iterable
+    {
+        yield 'bytes' => [413, ['reason' => 'payload_too_large', 'limit' => 64, 'limit_kind' => 'workflow_task_completion_bytes', 'message' => 'Too large.'],
+            'All steps of the workflow task together have %d bytes, and the limit is 64.'];
+        $message = 'Structural limit exceeded: history_transaction_size: this workflow task completion would write 5001 history events in one transaction (limit 5000).';
+        foreach (['history_transaction_limit_exceeded', 'completion_budget_exceeded'] as $reason) {
+            yield $reason => [409, ['reason' => $reason, 'recorded' => false, 'limit_kind' => 'history_transaction_size', 'message' => $message], $message];
+        }
+    }
+
+    /** @param array<string, mixed> $refusal */
+    #[DataProvider('tooMuchTogether')]
+    public function testStepsThatAreTooMuchTogetherFailTheTaskAndNotTheRun(int $status, array $refusal, string $message): void
+    {
+        $this->tasks['workflow'] = [self::workflow('faulty')];
+        $this->answers['/workflow-tasks/faulty/complete'] = TransportException::fromResponse($status, $refusal, json_encode($refusal, JSON_THROW_ON_ERROR));
+        $this->runBesideAHealthyWorkflow();
+
+        $sent = $this->sent('/workflow-tasks/faulty/complete');
+        self::assertCount(1, $sent, 'It is sent once, and nothing ends the run.');
+        $failures = $this->sent('/workflow-tasks/faulty/fail');
+        self::assertCount(1, $failures);
+        self::assertSame(TaskFaults::REFUSED, $failures[0]['failure']['reason']);
+        self::assertStringContainsString(sprintf($message, JsonDocument::size($sent[0])), $failures[0]['failure']['message']);
+    }
+
+    /** @param array<string, mixed>|null $answer */
+    #[TestWith([['reason' => 'payload_too_large', 'limit' => 64, 'message' => 'One value is too large.'], 'One value is too large.'])]
+    #[TestWith([null, 'HTTP 413'])]
+    public function testARefusalForAnotherSizeKeepsItsMessage(?array $answer, string $message): void
+    {
+        $this->tasks['workflow'] = [self::workflow('faulty')];
+        $this->answers['/workflow-tasks/faulty/complete'] = TransportException::fromResponse(413, $answer, $answer === null ? '<h1>413 Request Entity Too Large</h1>' : json_encode($answer, JSON_THROW_ON_ERROR));
+        $this->runBesideAHealthyWorkflow();
+
+        $failure = $this->sent('/workflow-tasks/faulty/fail')[0]['failure']['message'];
+        self::assertStringContainsString($message, $failure);
+        self::assertStringNotContainsString('All steps of the workflow task together', $failure);
     }
 
     #[DataProvider('refusals')]

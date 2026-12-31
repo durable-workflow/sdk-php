@@ -127,7 +127,7 @@ jobs:
           fi
       - name: Start the immutable published native Server
         run: |
-          docker pull "$SERVER_IMAGE"
+          docker pull "$SERVER_IMAGE" || { sleep 20; docker pull "$SERVER_IMAGE"; }
           docker run --detach --init --name sdk-php-lifecycle-runtime \
             --cpus 2 --memory 1g --pids-limit 256 \
             --publish 127.0.0.1:8080:8080 \
