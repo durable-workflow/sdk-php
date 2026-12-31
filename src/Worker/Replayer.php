@@ -100,10 +100,6 @@ final class Replayer
 
     private const MAX_VERSION = 2_147_483_647;
 
-    /** The steps that the Server can record while the task goes on. */
-    public const RECORDED_IN_THE_TASK = ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
-        'open_condition_wait', 'resolve_condition_wait', 'record_local_activity'];
-
     private ?LoggerInterface $workflowLogger = null;
 
     private ?string $workflowLogNamespace = null;
@@ -1773,8 +1769,7 @@ final class Replayer
             $size = [$size[0] + 1, $size[1] + JsonDocument::size($command)];
         }
 
-        return $limits !== null && $size[1] > $limits->inline
-            && array_diff(array_column($commands, 'type'), self::RECORDED_IN_THE_TASK) === [];
+        return $limits !== null && $size[1] > $limits->inline;
     }
 
     /** @internal It couldn't be sent. */

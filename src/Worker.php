@@ -4243,6 +4243,17 @@ final class Worker
     }
 
     /**
+     * How many sequences the commands take. The end of a condition's wait has none of its own, and neither has the `cancel()`
+     * of a step that lost its race.
+     *
+     * @param list<array<string, mixed>> $commands
+     */
+    private static function sequences(array $commands): int
+    {
+        return count(array_filter($commands, static fn (array $command): bool => !in_array($command['type'], ['resolve_condition_wait', 'cancel_selection_operation'], true)));
+    }
+
+    /**
      * Run a retained-claim operation, or complete the task with its commands so
      * far and the confirmation when Core requires completion first (.github#525).
      *
@@ -4308,7 +4319,7 @@ final class Worker
                 return true;
             }
         } catch (Throwable $refused) {
-            $rest = $refused instanceof ExternalPayloadException ? $this->beforeALargeValue($replay) : null;
+            $rest = $refused instanceof ExternalPayloadException ? self::beforeTheLastLocalActivity($replay) : null;
             if ($rest !== null) {
                 return $this->recordBeforeFailure($task, $rest);
             }
@@ -4321,21 +4332,17 @@ final class Worker
         return false;
     }
 
-    /** What can be recorded while the storage is away. Null if no local activity is before the first value that needs it. */
-    private function beforeALargeValue(ReplayResult $replay): ?ReplayResult
+    /**
+     * What can be recorded if the last local activity's result needs a storage that is away. The steps before it always fit
+     * inline (see Replayer::recordsFirst()). Null if no other local activity has run.
+     */
+    private static function beforeTheLastLocalActivity(ReplayResult $replay): ?ReplayResult
     {
-        $inline = $this->client->payloadLimits()?->inline;
-        foreach ($replay->commands as $index => $command) {
-            if ($inline !== null && JsonDocument::size(array_diff_key($command, ['attempts' => 0])) > $inline) {
-                $rest = array_slice($replay->commands, 0, $index);
-                $sequences = static fn (array $commands): int => count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
+        $ran = array_keys(array_column($replay->commands, 'type'), 'record_local_activity', true);
+        $end = ($ran[count($ran) - 2] ?? -1) + 1;
 
-                return !in_array('record_local_activity', array_column($rest, 'type'), true) ? null
-                    : new ReplayResult($rest, nextSequence: ($replay->nextSequence ?? 1) - $sequences(array_slice($replay->commands, $index)), recordFirst: true);
-            }
-        }
-
-        return null;
+        return $end === 0 ? null : new ReplayResult(array_slice($replay->commands, 0, $end),
+            nextSequence: ($replay->nextSequence ?? 1) - self::sequences(array_slice($replay->commands, $end)));
     }
 
     /** @param array<string, mixed> $task
@@ -4417,17 +4424,11 @@ final class Worker
         int $nextSequence,
         ?RequestBudget $budget = null,
     ): array {
-        foreach ($commands as $command) {
-            if (!in_array($command['type'] ?? null, Replayer::RECORDED_IN_THE_TASK, true)) {
-                throw new WorkflowClaimAborted("A step before a scope or a prepared local activity can't be recorded on its own.");
-            }
-        }
         $sealed = $this->client->sealWorkflowCommands($commands);
         $taskId = (string) $task['task_id'];
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
-        // The end of a condition's wait takes no sequence of its own.
-        $start = $nextSequence - count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
+        $start = $nextSequence - self::sequences($commands);
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $sealed);
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
         $budget ??= new RequestBudget(5);
@@ -4454,14 +4455,11 @@ final class Worker
         $expected = [];
         $sequence = $start;
         foreach ($commands as $command) {
-            $expected[$command['type'] === 'resolve_condition_wait' ? $command['sequence'].':ConditionWaitSatisfied' : $sequence++.':'.match ($command['type']) {
-                'record_side_effect' => 'SideEffectRecorded', 'record_version_marker' => 'VersionMarkerRecorded',
-                'upsert_memo' => 'MemoUpserted', 'upsert_search_attributes' => 'SearchAttributesUpserted',
-                'open_condition_wait' => 'ConditionWaitOpened', 'record_local_activity' => 'ActivityScheduled',
-            }] = true;
+            $expected[$command['type'] === 'resolve_condition_wait' ? $command['sequence'].':ConditionWaitSatisfied' : $sequence++] = true;
         }
         foreach ($history as $event) {
-            unset($expected[($event['payload']['sequence'] ?? '').':'.($event['event_type'] ?? $event['type'] ?? '')]);
+            $sequence = $event['payload']['sequence'] ?? '';
+            unset($expected[$sequence], $expected[$sequence.':'.($event['event_type'] ?? $event['type'] ?? '')]);
         }
         if ($expected !== []) {
             throw new WorkflowClaimAborted('Scope prefix commands are absent from the original canonical history.');

@@ -13,6 +13,7 @@ use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -190,6 +191,9 @@ final class LargeValueTest extends TestCase
         }
         yield '3 MB, after' => ['activity', true];
         yield '3 MB, after, and then a scope' => ['scope', true];
+        yield '3 MB, between, after the scope of another step was cancelled' => ['cancelled scope', true];
+        yield '3 MB, between, after an open step was cancelled' => ['cancelled step', true];
+        yield '3 MB, result, after two values of 1.4 MB' => ['two values', true];
         foreach (['between two local activities' => 'between', 'arguments of the second one' => 'local activity'] as $place => $step) {
             yield "3 MB, {$place}" => [$step, true];
             yield "3 MB, {$place}, and a new worker" => [$step, true, true];
@@ -301,6 +305,12 @@ final class LargeValueTest extends TestCase
             'side effect' => $context->sideEffect(static fn (): string => $large),
             'between' => [$context->sideEffect(static fn (): string => $large), $context->localActivity('large', [1, 'nothing', 0])],
             'scope' => [$context->sideEffect(static fn (): string => $large), $context->cancellationScope(static fn () => $context->activity('large', [1, 'nothing', 0]))],
+            'cancelled scope' => [$context->cancellationScope(static fn (CancellationScope $scope) => $scope->cancel()),
+                $context->sideEffect(static fn (): string => $large), $context->localActivity('large', [1, 'nothing', 0])],
+            'cancelled step' => [$context->select(['open' => $context->deferActivity('large', [3, 'nothing', 0], ['queue' => 'nobody']), 'timer' => $context->deferTimer(1)])->handles['open']->cancel(),
+                $context->sideEffect(static fn (): string => $large), $context->localActivity('large', [1, 'nothing', 0])],
+            // Both fit inline, but not together. The result of the last one needs the storage, so that one runs again.
+            'two values' => [$context->localActivity('large', [1, 'result', 1_050_000, str_repeat('x', 1_050_000)]), $context->localActivity('large', [2, 'result', 3_000_000])],
             'service' => $context->serviceOperation('nowhere', 'nothing', 'none', $large),
             'stream' => $context->appendWorkflowStream('stream', [new WorkflowStreamAppendItem($large)]),
             'continue as new' => $context->continueAsNew([$large]),
