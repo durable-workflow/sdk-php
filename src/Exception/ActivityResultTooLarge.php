@@ -22,7 +22,7 @@ final class ActivityResultTooLarge extends ActivityFailure
     /** A size refusal of an activity result: the Server's 413, or an encoding the policy cannot carry. */
     public static function matches(\Throwable $error): bool
     {
-        return $error instanceof ServerException && !$error instanceof WorkflowTaskCompletionTooLarge
+        return $error instanceof ServerException && ($error->details['limit_kind'] ?? null) !== 'workflow_task_completion_bytes'
             && $error->status === 413 && in_array($error->reason, ['payload_too_large', 'external_payload_oversized'], true);
     }
 

@@ -18,7 +18,7 @@ final class ScopeRefusal
             return $message." The scope's cleanup time is over, so the Server no longer accepts its cancellation ({$error->reason}).";
         }
         if ($error instanceof ServerException && $error->reason !== null) {
-            return "{$message} The Server answered {$error->reason}.";
+            return "{$message} The Server answered {$error->reason}".(str_contains($error->getMessage(), $error->reason) ? '.' : ": {$error->getMessage()}");
         }
         $transient = $error instanceof ServerException
             ? $error->isTransientConnectionFailure() || $error->isTransientUpstreamFailure()

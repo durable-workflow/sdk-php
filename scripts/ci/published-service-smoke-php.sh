@@ -33,7 +33,6 @@ if [[ "$program" == published-service-smoke-php.sh ]]; then
     [[ "$#" == 1 ]]
     case "$1" in
         setup|setup-service|setup-published-service) mode=service ;;
-        setup-history-limit|setup-history-transaction-limit) mode=history-limit ;;
         setup-worker-metrics) mode=worker-metrics ;;
         *) exit 2 ;;
     esac
@@ -59,7 +58,7 @@ fi
 
 [[ -f "$state/runtime-mode" && ! -L "$state/runtime-mode" ]]
 mode=$(cat "$state/runtime-mode")
-[[ "$mode" == service || "$mode" == history-limit || "$mode" == worker-metrics ]]
+[[ "$mode" == service || "$mode" == worker-metrics ]]
 [[ "${SDK_PHP_SMOKE_IMAGE:?}" =~ ^sha256:[0-9a-f]{64}$ ]]
 [[ "$(realpath -e -- "$consumer")" == "$consumer" ]]
 check_hash "$composer_sha256" "$tools/composer.phar"
@@ -72,7 +71,7 @@ input=()
 mount_metrics_probe() {
     local probe="$1"
     case "$probe" in
-        tests/smoke/worker-metrics.php|tests/smoke/update-outcome.php|tests/smoke/workflow-completion-limits.php|\
+        tests/smoke/worker-metrics.php|tests/smoke/update-outcome.php|\
         tests/smoke/query-results.php|tests/smoke/activity-retry-identity.php|tests/smoke/pagination.php|\
         tests/smoke/local-backoff.php) ;;
         *) exit 2 ;;
@@ -96,12 +95,6 @@ case "$program" in
             service:show) network=bridge ;;
             service:init|worker-metrics:init) consumer_access= ;;
             service:require|worker-metrics:require|worker-metrics:install) network=bridge; consumer_access= ;;
-            history-limit:install)
-                network=bridge
-                consumer_access=
-                mounts+=(--mount "type=bind,src=$root,dst=$root,readonly")
-                ;;
-            history-limit:show) ;;
             *) exit 2 ;;
         esac
         set -- /tools/composer.phar "$@"
@@ -123,20 +116,9 @@ case "$program" in
                 ;;
             -l)
                 [[ "$#" == 2 ]]
-                if [[ "$mode" == worker-metrics ]]; then
-                    mount_metrics_probe "$2"
-                    set -- -l "/probe/$2"
-                else
-                    [[ "$mode" == history-limit && "$2" == tests/smoke/history-transaction-limit.php ]]
-                    mounts+=(--mount "type=bind,src=$root/$2,dst=/published-smoke.php,readonly")
-                    set -- -l /published-smoke.php
-                fi
-                ;;
-            tests/smoke/history-transaction-limit.php)
-                [[ "$mode" == history-limit && "$#" == 2 && "$2" == "$consumer/vendor/autoload.php" ]]
-                mounts+=(--mount "type=bind,src=$root/$1,dst=/published-smoke.php,readonly")
-                set -- /published-smoke.php "$2"
-                network=host
+                [[ "$mode" == worker-metrics ]]
+                mount_metrics_probe "$2"
+                set -- -l "/probe/$2"
                 ;;
             worker.php|client.php)
                 [[ "$mode" == service && "$#" == 1 ]]
@@ -152,10 +134,6 @@ case "$program" in
                 [[ "$mode" == worker-metrics && "$#" == 2 && "$2" == "$consumer/vendor/autoload.php" ]]
                 mount_metrics_probe "$1"
                 set -- "/probe/$1" "$2"
-                if [[ "$1" == /probe/tests/smoke/workflow-completion-limits.php ]]; then
-                    # The worker serializes the oversized completion before the server refuses it.
-                    set -- -d memory_limit=384M "$@"
-                fi
                 network=host
                 ;;
             *) exit 2 ;;
@@ -173,10 +151,6 @@ for variable in DW_CI_CA_SHA256 SSL_CERT_FILE CURL_CA_BUNDLE GIT_SSL_CAINFO COMP
     COOPERATIVE_SERVER_IMAGE COOPERATIVE_SERVER_VERSION; do
     if [[ -v "$variable" ]]; then variables+=(--env "$variable"); fi
 done
-if [[ "$mode" == history-limit && "$network" == host ]]; then
-    variables+=(--env HISTORY_LIMIT_RUNTIME_URL --env HISTORY_LIMIT_TOKEN
-        --env HISTORY_LIMIT_SERVER_VERSION --env HISTORY_LIMIT_BYTES)
-fi
 if [[ "$mode" == worker-metrics && "$network" == host ]]; then
     variables+=(--env METRICS_RUNTIME_URL --env METRICS_TOKEN --env SERVER_IMAGE --env GITHUB_SHA)
 fi

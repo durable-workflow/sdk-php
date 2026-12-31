@@ -23,6 +23,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Steps that are only too much together no longer end the run** (durable-workflow/.github#1061). All steps of one workflow task may have 32 MiB and write
+  5,000 history events by default. Above that, only the workflow task fails now, with the size and the limit, and the run goes on with corrected code. A
+  local activity that already ran doesn't run again. The exceptions `WorkflowTaskCompletionTooLarge` and `WorkflowTaskHistoryLimitExceeded` are gone;
+  `Client` throws the ordinary `ServerException` with the same `status`, `reason` and `details`.
 - **A local activity no longer runs again on each new try when its workflow task fails after it** (durable-workflow/.github#1052). The worker records it
   before it reports the failure.
 - **A value that no payload can hold no longer ends the run** (durable-workflow/.github#1052). Now only the workflow task fails, with

@@ -32,8 +32,6 @@ use DurableWorkflow\Exception\UpdateStillPending;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowFailed;
 use DurableWorkflow\Exception\WorkflowTerminated;
-use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
-use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
 use DurableWorkflow\Exception\WorkflowStillRunning;
 use DurableWorkflow\Exception\WorkflowTimedOut;
 use DurableWorkflow\Exception\TimeoutCleanupNotSupported;
@@ -4483,16 +4481,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             if ($operation === 'signal-with-start') {
                 throw new SignalWithStartFailed($message, $status, $reason, $details, $exception, $requestId);
             }
-            if ($worker && $method === 'POST' && $body !== null && self::isWorkflowCommandCompletion($path)
-                && WorkflowTaskCompletionTooLarge::matches($status, $details)) {
-                /** @var array<string, mixed> $details */
-                throw WorkflowTaskCompletionTooLarge::fromResponse($details, JsonDocument::size($body), $exception);
-            }
-            if ($worker && $method === 'POST' && $body !== null && self::isWorkflowCommandCompletion($path)
-                && WorkflowTaskHistoryLimitExceeded::matches($status, $details)) {
-                // .github#228: recording the completion would exceed the history-transaction budget.
-                /** @var array<string, mixed> $details */
-                throw WorkflowTaskHistoryLimitExceeded::fromResponse($details, $exception);
+            if ($status === 413 && $body !== null && self::isWorkflowCommandCompletion($path)) {
+                $limit = $details['limit'] ?? null;
+                $message = sprintf('All steps of the workflow task together have %d bytes, and the limit is %s. Spread them over several tasks, '
+                    .'for example by waiting for some of them first, or store large values elsewhere and pass references to them.',
+                    JsonDocument::size($body), is_int($limit) ? $limit : 'lower');
             }
 
             throw new ServerException($message, $status, $reason, $details, $exception);

@@ -29,8 +29,6 @@ use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateArgumentDecodeFailed;
 use DurableWorkflow\Exception\UpdateResultTooLarge;
 use DurableWorkflow\Exception\UpdateValidatorCommandRefused;
-use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
-use DurableWorkflow\Exception\WorkflowTaskHistoryLimitExceeded;
 use DurableWorkflow\Failure\ActivityFailureClassification;
 use DurableWorkflow\Failure\FailureText;
 use DurableWorkflow\Failure\LocalActivityFailureDetails;
@@ -3097,36 +3095,7 @@ final class Worker
                     }
                 }, ['task_id' => $taskId, 'lease_owner' => $leaseOwner, 'attempt' => $attempt]);
             try {
-                try {
-                    $completion = $this->recording(static fn (): array => $complete($commands, $messageStreamCursors, $messageStreamWaits, $selectionChildAwait, $cancellationPoint));
-                } catch (WorkflowTaskCompletionTooLarge|WorkflowTaskHistoryLimitExceeded $tooLarge) {
-                    // .github#228: the Server refused the whole completion before reading it
-                    // (413) or rolled its history transaction back over the history budget
-                    // (409), so nothing was recorded and the lease is unchanged. Replaying
-                    // gives the same commands, and a task failure would only be retried into
-                    // the same refusal. Never send the refused completion again: fail the run
-                    // with a structural-limit failure on the same lease instead.
-                    $commands = [$tooLarge->failWorkflowCommand()];
-                    $fields = ['worker_id' => $this->workerId, 'task_id' => $taskId, 'workflow_task_attempt' => $attempt,
-                        'workflow_id' => $task['workflow_id'] ?? null, 'run_id' => $task['run_id'] ?? null,
-                        'workflow_type' => $workflowType];
-                    if ($tooLarge instanceof WorkflowTaskCompletionTooLarge) {
-                        $this->diagnostic('worker.workflow_task_completion_too_large', $fields + [
-                            'limit_kind' => WorkflowTaskCompletionTooLarge::LIMIT_KIND,
-                            'limit_bytes' => $tooLarge->limitBytes, 'size_bytes' => $tooLarge->sizeBytes,
-                            'message' => $tooLarge->getMessage(), 'exception' => $tooLarge,
-                        ], 'error');
-                    } else {
-                        $this->diagnostic('worker.workflow_task_history_limit_exceeded', $fields + [
-                            'reason' => $tooLarge->reason, 'limit_kind' => $tooLarge->limitKind,
-                            'current_value' => $tooLarge->currentValue, 'configured_limit' => $tooLarge->configuredLimit,
-                            'message' => $tooLarge->getMessage(), 'exception' => $tooLarge,
-                        ], 'error');
-                    }
-                    ExecutionTelemetry::failure($tooLarge);
-                    $this->notifyDeliveredWorkflowHistory('completion', $taskId, $attempt, $commands);
-                    $completion = $complete($commands, [], []);
-                }
+                $completion = $this->recording(static fn (): array => $complete($commands, $messageStreamCursors, $messageStreamWaits, $selectionChildAwait, $cancellationPoint));
             } catch (ServerException $error) {
                 if ($error->status !== 422 || $this->managedRun) {
                     throw $error;
@@ -4283,7 +4252,7 @@ final class Worker
 
     /**
      * Send a completion or a checkpoint. The Server keeps the local activities even of one that it refuses. But if a value
-     * can't be stored, the Server never gets the request, and they still have to be recorded.
+     * can't be stored, or if the request is too large to be read (413), it doesn't know them, and they still have to be recorded.
      *
      * @param \Closure(): array<string, mixed> $send
      * @return array<string, mixed>
@@ -4293,8 +4262,10 @@ final class Worker
         $unrecorded = $this->replayer->takeUnrecorded();
         try {
             return $send();
-        } catch (ExternalPayloadException $exception) {
-            $this->replayer->keepUnrecorded($unrecorded);
+        } catch (ServerException $exception) {
+            if ($exception instanceof ExternalPayloadException || $exception->status === 413) {
+                $this->replayer->keepUnrecorded($unrecorded);
+            }
             throw $exception;
         }
     }

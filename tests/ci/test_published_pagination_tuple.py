@@ -21,7 +21,7 @@ class PublishedPaginationTupleTest(unittest.TestCase):
             "PATH": os.defpath, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
             "SDK_VERSION": "3.18.2", "SERVER_VERSION": "3.8.0",
             "SERVER_IMAGE": "ghcr.io/durable-workflow/server@sha256:7988a23525d9e50e997a9f6f02e801300ed4f626de3cf6977033657ae7e9f58e",
-            "CANDIDATE_SOURCE": "", "COMPLETION_LIMITS": "false", "QUERY_RESULTS": "false",
+            "CANDIDATE_SOURCE": "", "QUERY_RESULTS": "false",
             "LARAVEL_BRIDGES": "false", "ACTIVITY_RETRY_IDENTITY": "false", "LOCAL_BACKOFF": "false",
         }
 
@@ -33,7 +33,7 @@ class PublishedPaginationTupleTest(unittest.TestCase):
         self.assertTrue(self.accepts())
 
     def test_candidates_conflicting_cases_and_foreign_tuples_refuse(self):
-        for variable, value in [("CANDIDATE_SOURCE", "a" * 40), ("COMPLETION_LIMITS", "true"),
+        for variable, value in [("CANDIDATE_SOURCE", "a" * 40),
                                 ("QUERY_RESULTS", "true"), ("LARAVEL_BRIDGES", "true"),
                                 ("ACTIVITY_RETRY_IDENTITY", "true"), ("LOCAL_BACKOFF", "true"), ("SDK_VERSION", "3.18.3"),
                                 ("SERVER_VERSION", "3.9.1"), ("SERVER_IMAGE", "ghcr.io/durable-workflow/server:3.8.0"),

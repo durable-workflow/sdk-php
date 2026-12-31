@@ -11,7 +11,6 @@ use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
-use DurableWorkflow\Exception\WorkflowTaskCompletionTooLarge;
 use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Tests\Support\FakeTransport;
@@ -281,11 +280,11 @@ final class RuntimePayloadUploadTest extends TestCase
         try {
             $client->completeWorkflowTask('task', 'worker', 1, $commands);
             self::assertFalse($overLimit, 'An aggregate above the advertised limit must surface the Server refusal.');
-        } catch (WorkflowTaskCompletionTooLarge $error) {
+        } catch (ServerException $error) {
             self::assertTrue($overLimit);
-            self::assertSame($limit, $error->limitBytes);
-            self::assertSame(strlen((string) $http->requests[1]->getBody()), $error->sizeBytes);
-            self::assertGreaterThan($limit, $error->sizeBytes);
+            $size = strlen((string) $http->requests[1]->getBody());
+            self::assertGreaterThan($limit, $size);
+            self::assertStringStartsWith("All steps of the workflow task together have {$size} bytes, and the limit is {$limit}.", $error->getMessage());
         }
         // A refusal re-reads the policy once; an unchanged body is not sent again.
         self::assertCount($overLimit ? 3 : 2, $http->requests, 'Discover once, submit once, with no upload or retry.');
@@ -336,13 +335,13 @@ final class RuntimePayloadUploadTest extends TestCase
         try {
             $client->completeActivityTaskWithContinuation('task', 'attempt', 'worker', $value, self::workflowPoll(), $continuation);
             self::assertFalse($overLimit);
-        } catch (WorkflowTaskCompletionTooLarge $error) {
+        } catch (ServerException $error) {
             self::assertTrue($overLimit);
-            self::assertSame($limit, $error->limitBytes);
             self::assertCount(3, $http->requests, 'The policy is read again; the unchanged body is not sent again.');
             self::assertStringEndsWith('/cluster/info', $http->requests[2]->getUri()->getPath());
-            self::assertSame(strlen((string) $http->requests[1]->getBody()), $error->sizeBytes);
-            self::assertGreaterThan($limit, $error->sizeBytes);
+            $size = strlen((string) $http->requests[1]->getBody());
+            self::assertGreaterThan($limit, $size);
+            self::assertStringStartsWith("All steps of the workflow task together have {$size} bytes, and the limit is {$limit}.", $error->getMessage());
         }
         // A refusal re-reads the policy once; an unchanged body is not sent again.
         self::assertCount($overLimit ? 3 : 2, $http->requests, 'Discover once, submit once; no upload or retry.');
@@ -415,11 +414,8 @@ final class RuntimePayloadUploadTest extends TestCase
                         [['type' => 'complete_workflow', 'result' => $client->payloadCodec()->encode('small')]]);
                 }
                 self::fail('Explicit positive smaller caps cannot expand to the ordinary limit.');
-            } catch (ExternalPayloadException $error) {
-                self::assertSame('payload_too_large', $error->reason);
-            } catch (WorkflowTaskCompletionTooLarge $error) {
-                self::assertTrue($continuation);
-                self::assertSame(64, $error->limitBytes);
+            } catch (ServerException $error) {
+                self::assertSame(['payload_too_large', !$continuation], [$error->reason, $error instanceof ExternalPayloadException]);
             }
             self::assertCount($continuation ? 3 : 1, $http->requests);
         }
@@ -506,8 +502,8 @@ final class RuntimePayloadUploadTest extends TestCase
             try {
                 $client->completeActivityTaskWithContinuation('task', 'attempt', 'worker', $value, self::workflowPoll(), $continuation);
                 self::fail('Only the actual Server response can settle this impossible aggregate.');
-            } catch (WorkflowTaskCompletionTooLarge $error) {
-                self::assertSame(500, $error->limitBytes);
+            } catch (ServerException $error) {
+                self::assertStringContainsString('the limit is 500.', $error->getMessage());
             }
             self::assertCount(3, $http->requests, 'The policy is read again; the unchanged body is not sent again.');
             $sent = $this->body($http->requests[1]);

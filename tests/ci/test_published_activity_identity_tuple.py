@@ -25,7 +25,7 @@ class PublishedActivityIdentityTupleTest(unittest.TestCase):
             "PATH": os.defpath, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
             "SDK_VERSION": "3.18.2", "SERVER_VERSION": "3.8.0",
             "SERVER_IMAGE": "ghcr.io/durable-workflow/server@sha256:7988a23525d9e50e997a9f6f02e801300ed4f626de3cf6977033657ae7e9f58e",
-            "CANDIDATE_SOURCE": "", "COMPLETION_LIMITS": "false", "QUERY_RESULTS": "false", "LARAVEL_BRIDGES": "false", "PAGINATION": "false", "LOCAL_BACKOFF": "false",
+            "CANDIDATE_SOURCE": "", "QUERY_RESULTS": "false", "LARAVEL_BRIDGES": "false", "PAGINATION": "false", "LOCAL_BACKOFF": "false",
         }
 
     def accepts(self, changes=None):
@@ -37,7 +37,7 @@ class PublishedActivityIdentityTupleTest(unittest.TestCase):
         self.assertTrue(self.accepts())
 
     def test_source_selector_and_unrelated_qualification_flags_refuse(self):
-        for variable, value in [("CANDIDATE_SOURCE", "a" * 40), ("COMPLETION_LIMITS", "true"),
+        for variable, value in [("CANDIDATE_SOURCE", "a" * 40),
                                 ("QUERY_RESULTS", "true"), ("LARAVEL_BRIDGES", "true"), ("PAGINATION", "true"),
                                 ("LOCAL_BACKOFF", "true")]:
             with self.subTest(variable=variable):

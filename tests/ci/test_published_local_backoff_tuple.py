@@ -27,7 +27,7 @@ class PublishedLocalBackoffTupleTest(unittest.TestCase):
             "PATH": os.defpath, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
             "SDK_VERSION": "3.18.2", "SERVER_VERSION": "3.8.0",
             "SERVER_IMAGE": "ghcr.io/durable-workflow/server@sha256:7988a23525d9e50e997a9f6f02e801300ed4f626de3cf6977033657ae7e9f58e",
-            "CANDIDATE_SOURCE": "", "COMPLETION_LIMITS": "false", "QUERY_RESULTS": "false",
+            "CANDIDATE_SOURCE": "", "QUERY_RESULTS": "false",
             "LARAVEL_BRIDGES": "false", "ACTIVITY_RETRY_IDENTITY": "false", "PAGINATION": "false",
         }
 
@@ -40,7 +40,7 @@ class PublishedLocalBackoffTupleTest(unittest.TestCase):
         self.assertTrue(self.accepts())
 
     def test_other_flags_candidates_and_foreign_tuples_refuse(self):
-        for key, value in [("CANDIDATE_SOURCE", "a" * 40), ("COMPLETION_LIMITS", "true"),
+        for key, value in [("CANDIDATE_SOURCE", "a" * 40),
                            ("QUERY_RESULTS", "true"), ("LARAVEL_BRIDGES", "true"),
                            ("ACTIVITY_RETRY_IDENTITY", "true"), ("PAGINATION", "true"),
                            ("SDK_VERSION", "3.18.3"), ("SERVER_VERSION", "3.9.1"),
