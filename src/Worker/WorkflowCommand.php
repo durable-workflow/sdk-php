@@ -276,13 +276,10 @@ final class WorkflowCommand
         return ($this->conditionPredicate)() === true;
     }
 
-    /** @internal V1 remains strict even when a new command would write v2. */
+    /** @internal */
     public function conditionDefinitionMatches(string $recorded): bool
     {
-        return $recorded === ($this->attributes['condition_definition_fingerprint'] ?? null)
-            || ($this->conditionPredicate !== null
-                && preg_match('/\Asha256:[a-f0-9]{64}\z/', $recorded) === 1
-                && ConditionWaitDefinition::legacyFingerprint($this->conditionPredicate) === $recorded);
+        return $recorded === ($this->attributes['condition_definition_fingerprint'] ?? null);
     }
 
     /**
