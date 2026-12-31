@@ -486,6 +486,27 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.scope-request-before-an-answer') {
+            // The workflow cancels its scope, and the task answers an update after that. The request is the workflow's own, because it
+            // names no update. Before, it counted as the update's, and nobody noticed when the code no longer had it.
+            $replay = static fn (bool $cancels): array => array_column((new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use ($cancels): void {
+                $context->cancellationScope(static function (CancellationScope $scope) use ($context, $cancels): void {
+                    $context->sleep(1);
+                    $cancels && $scope->cancel('stop');
+                });
+                $context->sleep(2);
+            }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType, 'workflow_id' => 'request-before-an-answer', 'run_id' => (string) $input[0]])->commands, 'type');
+            $observed = ['commands' => $replay(true)];
+            try {
+                $observed['without_the_request'] = $replay(false);
+            } catch (NonDeterministicWorkflow $changed) {
+                $observed['without_the_request'] = $changed->reason;
+            }
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.withdrawn-signal') {
             // server#2331: the first signal has a wrong field. The worker reports it, the Server withdraws it, and the wait takes the next one.
             $codec = new AvroPayloadCodec();

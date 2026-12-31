@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
 use LogicException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -30,7 +32,7 @@ final class UpdateScopeCancellationTest extends TestCase
     public function testAnUpdateCancelsOnlyAScopeThisRunOpened(): void
     {
         $context = $this->context(self::scopedHistory());
-        $context->allowScopeRequests();
+        $context->allowScopeRequests('update-1');
         try {
             $context->requestScopeCancellation('scope-elsewhere');
             self::fail('A scope this run did not open cannot be cancelled.');
@@ -43,7 +45,7 @@ final class UpdateScopeCancellationTest extends TestCase
         $requests = $context->scopeRequests();
         self::assertCount(1, $requests);
         self::assertSame(
-            ['type' => 'request_scope_cancellation', 'scope_id' => 'scope-a', 'reason' => 'stop', 'cleanup_timeout_seconds' => 30],
+            ['type' => 'request_scope_cancellation', 'scope_id' => 'scope-a', 'reason' => 'stop', 'cleanup_timeout_seconds' => 30, 'update_id' => 'update-1'],
             $requests[0]->toWire(new AvroPayloadCodec(), 'queue'),
         );
     }
@@ -59,20 +61,33 @@ final class UpdateScopeCancellationTest extends TestCase
         self::assertNull($this->context($root)->cancellationScopeId(), 'A root wait runs outside every scope.');
     }
 
-    public function testReplayLeavesOutOnlyTheRequestsAnUpdateMade(): void
+    public function testReplayLeavesOutOnlyTheRequestsThatNameAnUpdate(): void
     {
         $history = [
             ...self::scopedHistory(),
-            self::event(5, 'ScopeCancellationRequested', ['sequence' => 3, 'scope_id' => 'scope-a'], 'task-body'),
-            self::event(6, 'ScopeCancellationRequested', ['sequence' => 4, 'scope_id' => 'scope-a'], 'task-update'),
-            self::event(7, 'UpdateApplied', ['sequence' => 5, 'update_id' => 'update-1'], 'task-update'),
-            self::event(8, 'UpdateCompleted', ['sequence' => 5, 'update_id' => 'update-1'], 'task-update'),
+            self::event(5, 'UpdateApplied', ['sequence' => 3, 'update_id' => 'update-1'], 'task'),
+            self::event(6, 'ScopeCancellationRequested', ['sequence' => 3, 'scope_id' => 'scope-a'], 'task'),
+            self::event(7, 'ScopeCancellationRequested', ['sequence' => 4, 'scope_id' => 'scope-a', 'update_id' => 'update-1'], 'task'),
+            self::event(8, 'UpdateCompleted', ['sequence' => 3, 'update_id' => 'update-1'], 'task'),
         ];
 
         self::assertSame([4 => true], Replayer::updateScopeRequestSequences($history));
-        $untracked = array_map(static fn (array $event): array => [...$event, 'workflow_task_id' => null], $history);
-        self::assertSame([], Replayer::updateScopeRequestSequences($untracked),
-            'Without the workflow task the request reads as the body\'s.');
+    }
+
+    /** Recorded by earlier Servers. Each request got the ID that Server 3.83.0 records. */
+    #[DataProvider('recordedRequests')]
+    public function testARunWhoseScopeAnUpdateCancelledReplays(string $file): void
+    {
+        ReplayRegressionFixture::executeFile($file);
+        self::addToAssertionCount(1);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function recordedRequests(): iterable
+    {
+        foreach (glob(__DIR__.'/fixtures/scope-requests-of-updates/*.json') ?: [] as $file) {
+            yield basename($file, '.json') => [$file];
+        }
     }
 
     /** @param list<array<string, mixed>> $history */

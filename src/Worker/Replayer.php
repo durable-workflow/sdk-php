@@ -2499,29 +2499,19 @@ final class Replayer
     }
 
     /**
-     * sdk-php#704: the sequences of scope requests an update handler made. A
-     * task records them ahead of the handler's answer, and what the workflow
-     * does after all answers. The body never authors them: its sequence skips
-     * them.
+     * The sequences of the scope requests that update handlers made. They name their update, and the workflow's own don't.
      *
+     * @internal
      * @param list<array<string, mixed>> $history
      * @return array<int, true>
      */
     public static function updateScopeRequestSequences(array $history): array
     {
         $sequences = [];
-        $requests = [];
         foreach ($history as $event) {
-            $taskId = $event['workflow_task_id'] ?? null;
-            $sequence = $event['payload']['sequence'] ?? null;
-            $type = $event['event_type'] ?? $event['type'] ?? null;
-            if (!is_string($taskId) || $taskId === '') {
-                continue;
-            }
-            if ($type === 'ScopeCancellationRequested' && is_int($sequence)) {
-                $requests[$taskId][$sequence] = true;
-            } elseif ($type === 'UpdateCompleted') {
-                $sequences += $requests[$taskId] ?? [];
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'ScopeCancellationRequested'
+                && isset($event['payload']['update_id'], $event['payload']['sequence'])) {
+                $sequences[$event['payload']['sequence']] = true;
             }
         }
 
@@ -3225,8 +3215,7 @@ final class Replayer
             }
         }
         ksort($steps, SORT_NUMERIC);
-        // An update handler's scope request is not authored by the body either
-        // (sdk-php#704): the update's completion recorded it.
+        // The body didn't make an update handler's scope request either.
         $unauthored = self::updateScopeRequestSequences($history);
 
         return array_values(array_filter($steps, static fn (array $step): bool => !isset($unauthored[$step['sequence']])));
