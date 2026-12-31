@@ -802,8 +802,7 @@ final class WorkflowContext
     }
 
     /**
-     * Use the workflow_id option to name the child instance when the runtime advertises
-     * child_workflow_explicit_id. Omitting it leaves the ID to the runtime.
+     * Use the workflow_id option to name the child instance. Omitting it leaves the ID to the Server.
      *
      * $resultKind declares the child's result kind. A recorded result of
      * another kind faults the workflow task at its ChildRunCompleted sequence
@@ -871,8 +870,7 @@ final class WorkflowContext
      * outcome (target_not_found, target_closed or rejected, with a reason), not
      * an exception, the same way the runtime records it. Check delivered().
      *
-     * Requires a runtime that advertises signal_external_workflow; the worker
-     * refuses the command before submitting it otherwise. Not available inside
+     * Not available inside
      * all()/parallel()/select() groups, and not a cancellation scope member.
      *
      * @param list<mixed> $arguments

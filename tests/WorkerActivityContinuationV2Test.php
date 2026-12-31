@@ -252,7 +252,7 @@ final class WorkerActivityContinuationV2Test extends TestCase
 
             return $answer;
         }, true];
-        yield 'older Server (no tail)' => [static function (array $answer): array {
+        yield 'no tail' => [static function (array $answer): array {
             unset($answer['continuation_tail']);
 
             return $answer;

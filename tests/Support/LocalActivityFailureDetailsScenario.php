@@ -25,15 +25,11 @@ final class LocalActivityFailureDetailsScenario
      */
     public static function run(
         array $details,
-        ?int $advertisedVersion = 1,
-        int $maximum = 65536,
         ?int $requestLimit = null,
         bool $cooperative = false,
     ): array {
         return self::runFailure(
             ActivityFailure::nonRetryable(self::FAILURE_TYPE, 'Period closed.', $details),
-            $advertisedVersion,
-            $maximum,
             $requestLimit,
             $cooperative,
         );
@@ -42,15 +38,10 @@ final class LocalActivityFailureDetailsScenario
     /** @return array{commands: list<array<string, mixed>>, cold_commands: list<array<string, mixed>>} */
     public static function runFailure(
         Throwable|Closure $activity,
-        ?int $advertisedVersion = 1,
-        int $maximum = 65536,
         ?int $requestLimit = null,
         bool $cooperative = false,
     ): array {
-        $capabilities = $advertisedVersion === null ? [] : ['local_activities' => ['command' => [
-            'failure_details' => ['version' => $advertisedVersion, 'max_envelope_bytes' => $maximum],
-        ]]];
-        $commands = self::task($capabilities, [], $activity instanceof Closure ? $activity : static function (ActivityContext $context) use ($activity): never {
+        $commands = self::task([], $activity instanceof Closure ? $activity : static function (ActivityContext $context) use ($activity): never {
             throw $activity;
         }, $requestLimit, $cooperative);
         $local = $commands[0];
@@ -68,24 +59,23 @@ final class LocalActivityFailureDetailsScenario
             ]],
             ['event_type' => 'ActivityFailed', 'payload' => $failure],
         ];
-        $cold = self::task([], $history, static function (ActivityContext $context): never {
+        $cold = self::task($history, static function (ActivityContext $context): never {
             throw new RuntimeException('Cold replay executed a recorded local activity.');
         }, $requestLimit, $cooperative);
 
         return ['commands' => $commands, 'cold_commands' => $cold];
     }
 
-    /** @param array<string, mixed> $capabilities
-     * @param list<array<string, mixed>> $history
+    /** @param list<array<string, mixed>> $history
      * @return list<array<string, mixed>>
      */
-    private static function task(array $capabilities, array $history, Closure $activity, ?int $requestLimit, bool $cooperative): array
+    private static function task(array $history, Closure $activity, ?int $requestLimit, bool $cooperative): array
     {
         $completion = null;
         $fake = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
-            use ($capabilities, $history, &$completion): array {
+            use ($history, &$completion): array {
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
-                return ['poll_status' => 'leased', 'server_capabilities' => $capabilities, 'task' => [
+                return ['poll_status' => 'leased', 'task' => [
                     'task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1',
                     'workflow_id' => 'ledger-1', 'run_id' => 'run-1', 'workflow_type' => 'ledger.run',
                     'payload_codec' => 'avro', 'history_events' => $history,

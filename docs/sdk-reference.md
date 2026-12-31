@@ -83,7 +83,7 @@ plaintext Avro history during a planned migration.
 
 Binary Avro stays the default. With `new Client(..., avroJson: true)` the
 client may send a payload as Avro JSON, `{"codec": "avro-json", "value": ...}`,
-which Native Server admits route by route from 3.53.0 on (server#1598). A
+which the Server admits route by route. A
 `Worker` uses its client's setting. In Laravel set `avro_json` in
 `config/durable-workflow.php` (`DURABLE_WORKFLOW_AVRO_JSON=true`); in Symfony set
 `durable_workflow.avro_json: true`. Both role clients then use it.
@@ -168,8 +168,7 @@ no workflows. Worker, queue and storage metrics retain the namespace scope.
 
 The selected types are returned in `dashboard.workflow_scope`, with concrete
 time windows in `dashboard.time_windows`. The type-filtered operation uses an
-additive Server route. Older Servers return their original HTTP 404 without an
-unfiltered fallback. The SDK rejects malformed selections and encoded query
+Server route of its own. The SDK rejects malformed selections and encoded query
 values larger than 4096 bytes before sending them.
 
 ## Pause activity dispatch on a task queue
@@ -528,20 +527,14 @@ running.
 ## Resume an activity from its last acknowledged heartbeat
 
 A retried activity attempt can read the checkpoint that an earlier attempt of
-the same activity execution recorded with `heartbeat()`. The worker registers
-`activity_heartbeat_resume`, and a Server that supports version 1 of the
-contract adds the last acknowledged details to each retry claim.
+the same activity execution recorded with `heartbeat()`. The Server
+adds the last acknowledged details to each retry.
 
 ```php
-use DurableWorkflow\Exception\ActivityHeartbeatResumeUnavailable;
 use DurableWorkflow\Worker\ActivityContext;
 
 $worker->registerActivity('batch.import', function (ActivityContext $context, array $items): int {
-    try {
-        $next = $context->lastHeartbeatDetails()['next_item'] ?? 0;
-    } catch (ActivityHeartbeatResumeUnavailable) {
-        $next = 0; // Older Server: start over, relying on idempotent item writes.
-    }
+    $next = $context->lastHeartbeatDetails()['next_item'] ?? 0;
     for ($index = $next; $index < count($items); ++$index) {
         importItem($items[$index], idempotencyKey: $context->activityExecutionId.':'.$index);
         $context->heartbeat(['next_item' => $index + 1]);
@@ -552,11 +545,10 @@ $worker->registerActivity('batch.import', function (ActivityContext $context, ar
 ```
 
 `lastHeartbeatCheckpoint()` returns an `ActivityHeartbeatCheckpoint`, or null
-when the supported claim has no checkpoint, such as a first attempt or a retry
+when there is no checkpoint, such as in a first attempt or a retry
 whose earlier attempts recorded none. It throws
-`ActivityHeartbeatResumeUnavailable` when the claim carries no such
-information, for local activities and in tests without a Server. Unavailable is
-never reported as an empty checkpoint.
+`ActivityHeartbeatResumeUnavailable` for local activities and in tests without
+a Server.
 
 The checkpoint's `details()` returns a fresh copy of the acknowledged
 details. `acknowledgedAt` is the original RFC 3339 acknowledgement time and

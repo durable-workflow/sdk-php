@@ -30,20 +30,6 @@ final class ClientWorkerListPaginationTest extends TestCase
         self::assertSame(['task_queue' => 'orders', 'status' => 'stale', 'page_size' => '25', 'next_page_token' => 'opaque/+ ='], $query);
     }
 
-    public function testAServerThatDoesNotPageIsReadOnceAndReturnedAsIs(): void
-    {
-        $response = [
-            'namespace' => 'orders',
-            'workers' => array_map(self::worker(...), range(1, 150)),
-        ];
-        $transport = new FakeTransport([$response]);
-        $client = new Client('https://server.example', transport: $transport);
-
-        self::assertSame($response, $client->listAllWorkers());
-        self::assertCount(1, $transport->requests);
-        self::assertSame('/api/workers', self::pathAndQuery($transport->requests[0]['uri']));
-    }
-
     public function testEveryPageIsFollowedWithTheSameFilters(): void
     {
         $transport = new FakeTransport([

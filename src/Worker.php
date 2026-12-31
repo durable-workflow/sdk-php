@@ -293,7 +293,6 @@ final class Worker
     private bool $queryTaskAuthoritySupported = false;
     private ?QueryTaskAuthority $queryTaskAuthority = null;
     private bool $activityLeaseRenewalSupported = false;
-    private ?int $localActivityFailureDetailsMaxBytes = null;
     private ?ActivityLeaseProcess $activityLeaseProcess = null;
     private ?ActivityLeaseProcess $activityLeaseHelper = null;
     private ?WorkflowLeaseHelper $workflowLeaseHelper = null;
@@ -1642,7 +1641,7 @@ final class Worker
         if ($this->stopForTerminalPoll($workflowPoll)) {
             return false;
         }
-        $this->rememberWorkflowPollCapabilities($workflowPoll);
+        $this->rememberCarriedPollCapabilities($workflowPoll);
         $this->heartbeatIfDue();
         $this->crossKindPollWakeReceived($workflowPoll);
         $workflowTask = $this->taskFromPoll($workflowPoll);
@@ -1821,13 +1820,6 @@ final class Worker
     }
 
     /** @param array<string, mixed> $response */
-    private function rememberWorkflowPollCapabilities(array $response): void
-    {
-        $this->localActivityFailureDetailsMaxBytes = LocalActivityFailureDetails::limit($response['server_capabilities'] ?? null);
-        $this->rememberCarriedPollCapabilities($response);
-    }
-
-    /** @param array<string, mixed> $response */
     private function rememberCarriedPollCapabilities(array $response): void
     {
         $continuation = $response['server_capabilities']['activity_workflow_continuation']['v2'] ?? null;
@@ -1870,7 +1862,7 @@ final class Worker
                 0, $this->carriedWorkflowPoll);
             $this->carriedWorkflowPoll = null;
             if ($response !== null && !$this->stopForTerminalPoll($response)) {
-                $this->rememberWorkflowPollCapabilities($response);
+                $this->rememberCarriedPollCapabilities($response);
                 $task = $this->taskFromPoll($response);
                 if ($task !== null) {
                     $this->executePolledTask('workflow', $task);
@@ -6081,7 +6073,6 @@ final class Worker
         if ($this->client->payloadProtection() !== null) {
             throw new PayloadProtectionException('payload_envelope_unsupported');
         }
-        $failureDetailsMaxBytes = $this->localActivityFailureDetailsMaxBytes;
         $this->workflowExecutedLocalActivity = true;
         $options = WorkflowCommand::canonicalLocalActivityOptions($options);
         $handler = $this->activities[$activityType] ?? null;
@@ -6265,7 +6256,7 @@ final class Worker
                         }
                     };
                     $result = (new CooperativeActivityExecutor(
-                        $this->client->payloadCodec(), localFailureDetailsMaxBytes: $failureDetailsMaxBytes,
+                        $this->client->payloadCodec(), local: true,
                     ))->execute(
                         $callback,
                         $localHeartbeat,
@@ -6427,11 +6418,9 @@ final class Worker
 
                 $localFailureSizes['message'] = $localFailureSizes['attempts'][$attemptNumber - 1];
                 $failureDetails = match (true) {
-                    $failureDetailsMaxBytes === null || $timedOut || $cancelled || $invalidReport => null,
+                    $timedOut || $cancelled || $invalidReport => null,
                     $exception instanceof ActivityExecutionFailure => $exception->localFailureDetails,
-                    $classification !== null => LocalActivityFailureDetails::encode(
-                        $this->client->payloadCodec(), $classification->cause->details, $failureDetailsMaxBytes,
-                    ),
+                    $classification !== null => LocalActivityFailureDetails::encode($this->client->payloadCodec(), $classification->cause->details),
                     default => null,
                 };
                 return $this->client->normalizeLocalFailure([

@@ -1083,7 +1083,7 @@ final class RuntimePayloadUploadTest extends TestCase
 
     public static function unsupportedCompletionProvider(): iterable
     {
-        yield 'older Server' => [true, null];
+        yield 'none' => [true, null];
         yield 'unknown schema' => [true, ['schema' => 'unknown', 'header' => 'X-Durable-Workflow-Payload-Completion']];
         yield 'unexpected header' => [true, ['schema' => 'durable-workflow.v2.payload-completion-context.v1', 'header' => 'Authorization']];
         yield 'client input' => [false, ['schema' => 'durable-workflow.v2.payload-completion-context.v1', 'header' => 'X-Durable-Workflow-Payload-Completion']];
