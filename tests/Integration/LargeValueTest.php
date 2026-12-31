@@ -106,8 +106,8 @@ final class LargeValueTest extends TestCase
         sort($ran);
         self::assertSame(range(0, count($expected) - 1), $ran, 'Each ran once.');
 
-        if ($case === 'results, with storage') {
-            return; // A replay without a Server can't fetch what is in the storage.
+        if ($case === 'results, with storage' || count($expected) >= 20) {
+            return; // A replay without a Server can't fetch what is in the storage, and an export has at most 32 MB.
         }
         $export = $client->exportPortableWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId);
         $command = (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(self::workflow(...), $export, $this->id)->commands[0];
