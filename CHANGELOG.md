@@ -14,6 +14,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A local activity no longer runs again and again behind a step that the Server refuses** (durable-workflow/.github#1089), such as a search attribute that
+  is too long. The worker now sends such steps before it runs the local activity. That costs two requests if there are any. Side effects, versions and other
+  local activities in front of it cost none.
+- **If the Server refuses a local activity in a group or a scope or with a `cancellation_policy`, or a step in front of it, the workflow task fails with the
+  reason.** Before, the run waited for the end of the task's lease and showed nothing.
 - **A search attribute goes to the Server exactly as you write it.** The SDK cut the spaces off a text that was too long with them, and off a date, and made
   an empty text for a number `null`. Use `null` to remove an attribute.
 - **`upsertSearchAttributes()` no longer throws for a name, a type or a value that the Server doesn't take.** An uncaught error ended the run. Now the run

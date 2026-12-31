@@ -88,6 +88,31 @@ final class LocalActivityBeforeAFailureTest extends TestCase
         self::assertSame(1, substr_count($this->logged(), "returned\n"));
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function forms(): iterable
+    {
+        yield 'alone' => ['alone'];
+        yield 'in a scope' => ['scope'];
+        yield 'in a group' => ['group'];
+        yield 'behind another step in a group' => ['second'];
+    }
+
+    /** One local activity runs before a step that the Server refuses, and one behind it (.github#1089). */
+    #[DataProvider('forms')]
+    public function testNoLocalActivityRunsBehindARefusedStep(string $form): void
+    {
+        $client = $this->client();
+        $client->startWorkflow('refused', $this->id, $this->id, [$form]);
+        $this->startWorker('refused');
+        $this->eventually(fn (): bool => substr_count($this->logged(), "failed\n") >= 3);
+        self::assertSame(1, substr_count($this->logged(), "charged\n"));
+
+        $this->stopWorker();
+        $this->startWorker('corrected');
+        self::assertSame('done', $client->workflowHandle($this->id)->result(40));
+        self::assertSame(2, substr_count($this->logged(), "charged\n"));
+    }
+
     private static function ignoringErrors(callable $step): void
     {
         try {
@@ -170,6 +195,18 @@ final class LocalActivityBeforeAFailureTest extends TestCase
                 $code === 'argument' && $context->activity('charge', [NAN]);
 
                 return $said;
+            });
+            $worker->registerWorkflow('refused', static function (WorkflowContext $context, string $form) use ($code): string {
+                $context->localActivity('charge');
+                $context->upsertSearchAttributes(['Note' => str_repeat('x', $code === 'refused' ? 2049 : 1)]);
+                match ($form) {
+                    'scope' => $context->cancellationScope(static fn (): mixed => $context->localActivity('charge')),
+                    'group' => $context->all([static fn (): mixed => $context->localActivity('charge'), $context->deferTimer(1)]),
+                    'second' => $context->all([$context->deferTimer(1), static fn (): mixed => $context->localActivity('charge')]),
+                    default => $context->localActivity('charge'),
+                };
+
+                return 'done';
             });
             $worker->registerActivity('return', static function (ActivityContext $context, string $value) use ($file): mixed {
                 file_put_contents($file, "returned\n", FILE_APPEND);
