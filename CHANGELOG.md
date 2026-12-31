@@ -48,6 +48,8 @@ project follows [Semantic Versioning](https://semver.org/).
   once, and each local activity writes at least three. The worker now records them in between, whenever 1,000 events are waiting.
 - **The heartbeats of a local activity may have 16 MB together by default.** Before, the run stood still above 1 MB. Above the new limit, `heartbeat()` throws
   `ActivityCodecError`.
+- **A local activity no longer fails after 1,000 heartbeats** (durable-workflow/.github#1061). The Server records 1,000 of them. After that, each new one
+  replaces the attempt's last.
 - **A run no longer fails if the Server refuses to record its steps before a task ends.** Only the workflow task fails.
 - **A value is no longer refused because of the storage threshold of a namespace whose storage is switched off.** It's sent inline if it fits.
 - **A run no longer stands still if a local activity in a group, in a scope or with a `cancellation_policy` has values above the threshold of the external

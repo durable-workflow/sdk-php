@@ -189,6 +189,7 @@ final class LargeValueTest extends TestCase
     {
         yield '2,000 local activities' => [2000, 'nothing'];
         yield '400 local activities with 20 heartbeats each' => [400, '20 heartbeats'];
+        yield 'one local activity with 5,100 heartbeats' => [1, '5100 heartbeats'];
     }
 
     /** Together they write more events than the Server takes at once, so the worker records them in between. */
@@ -426,8 +427,8 @@ final class LargeValueTest extends TestCase
                 if ($what === 'failure') {
                     throw new \RuntimeException('no');
                 }
-                for ($sent = 0; $what === '20 heartbeats' && $sent < 20; ++$sent) {
-                    $context->heartbeat([$sent, 20]);
+                for ($sent = 0; str_ends_with($what, ' heartbeats') && $sent < (int) $what; ++$sent) {
+                    $context->heartbeat($sent === 0 ? [] : [$sent, $what]);
                 }
                 for ($sent = 0; $what === 'heartbeats' && $sent < ($bytes > 1_000_000 ? 10 : 3); ++$sent) {
                     $context->heartbeat(['step' => str_repeat('x', $bytes)]);

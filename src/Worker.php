@@ -180,8 +180,8 @@ final class Worker
     private const INITIAL_TRANSIENT_RETRY_DELAY_SECONDS = 0.1;
     private const MAX_HEARTBEAT_INTERVAL_SECONDS = 3600;
     private const MAX_LOCAL_ACTIVITY_EXCEPTION_TYPE_BYTES = 255;
+    /** The Server takes so many heartbeats of one local activity, those of all its attempts together. */
     private const MAX_LOCAL_ACTIVITY_HEARTBEATS = 1000;
-    private const MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT = 1000;
     private const MAX_TRANSIENT_RETRY_DELAY_SECONDS = 5.0;
     private const TRANSIENT_RETRY_SLEEP_SLICE_SECONDS = 0.1;
     /** How often a request about a claimed task is sent before the worker leaves the task to its lease. */
@@ -6299,7 +6299,6 @@ final class Worker
             $attemptStartedAt = $this->now();
             $lastHeartbeatAt = $attemptStartedAt;
             $heartbeats = [];
-            $heartbeatCount = 0;
             try {
                 if ($this->activityProcesses) {
                     $this->assertLocalWorkflowClaimActive($task);
@@ -6318,7 +6317,6 @@ final class Worker
                     $heartbeatTimeout,
                     &$lastHeartbeatAt,
                     &$heartbeats,
-                    &$heartbeatCount,
                     &$totalHeartbeatCount,
                     &$totalHeartbeatBytes,
                     $limits,
@@ -6343,18 +6341,6 @@ final class Worker
                             'Local activity schedule-to-close timeout elapsed.',
                         );
                     }
-                    if ($heartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT) {
-                        throw new InvalidLocalActivityReport(sprintf(
-                            'Local activity attempts may contain at most %d heartbeats.',
-                            self::MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT,
-                        ));
-                    }
-                    if ($totalHeartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS) {
-                        throw new InvalidLocalActivityReport(sprintf(
-                            'Local activity reports may contain at most %d heartbeats.',
-                            self::MAX_LOCAL_ACTIVITY_HEARTBEATS,
-                        ));
-                    }
                     try {
                         $this->renewWorkflowTaskLease((string) ($task['task_id'] ?? ''), (string) ($task['lease_owner'] ?? $this->workerId),
                             (int) ($task['workflow_task_attempt'] ?? 1), localActivity: true);
@@ -6371,14 +6357,23 @@ final class Worker
                     if ($limits !== null && $bytes > $limits->payload) {
                         return ['details_refused' => sprintf("The heartbeat's details are too large: they have %d bytes, and the limit is %d.", $bytes, $limits->payload)];
                     }
-                    if ($limits !== null && $totalHeartbeatBytes + $bytes > intdiv($limits->completion, 2)) {
+                    // Above the limit, it takes the place of this attempt's last one, or is left out.
+                    $full = $totalHeartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS;
+                    if ($full && $heartbeats === []) {
+                        return null;
+                    }
+                    $together = $totalHeartbeatBytes + $bytes - ($full ? JsonDocument::size($heartbeats[array_key_last($heartbeats)]['details']) : 0);
+                    if ($limits !== null && $together > intdiv($limits->completion, 2)) {
                         // They are only sent with the task's completion, which also has to hold the rest.
                         return ['details_refused' => sprintf("The heartbeat's details are too large: with them, the heartbeats of this local activity have %d bytes, and the limit is %d.",
-                            $totalHeartbeatBytes + $bytes, intdiv($limits->completion, 2))];
+                            $together, intdiv($limits->completion, 2))];
                     }
-                    $totalHeartbeatBytes += $bytes;
-                    ++$heartbeatCount;
-                    ++$totalHeartbeatCount;
+                    $totalHeartbeatBytes = $together;
+                    if ($full) {
+                        array_pop($heartbeats);
+                    } else {
+                        ++$totalHeartbeatCount;
+                    }
                     $previousElapsed = $heartbeats === []
                         ? 0
                         : (int) $heartbeats[array_key_last($heartbeats)]['elapsed_ms'];
