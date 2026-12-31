@@ -3559,7 +3559,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?array $workflowPoll = null,
         ?array $preparedPayload = null,
     ): array {
-        if ($preparedPayload !== null) {
+        if ($preparedPayload !== null && $this->payloadProtection !== null) {
             $this->assertProtectedOutbound($preparedPayload);
         }
         $body = [
@@ -3582,6 +3582,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
      * @param array{worker_id: string, task_queue: string, poll_request_id: string, timeout_seconds: int, history_page_size: int, task_kinds: list<string>} $workflowPoll
      * @param array{version: int, history_through_sequence: int, history_last_event_id: string, commands: list<array<string, mixed>>, sticky_cache?: array<string, mixed>} $continuation
      * @param array{worker_id: string, task_queue: string, poll_request_id: string, timeout_seconds: int}|null $activityPoll
+     * @param array{codec: string, blob: string}|null $preparedPayload The encoded result, if the caller already has it.
      * @return array<string, mixed>
      */
     public function completeActivityTaskWithContinuation(
@@ -3592,6 +3593,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         array $workflowPoll,
         array $continuation,
         ?array $activityPoll = null,
+        ?array $preparedPayload = null,
     ): array {
         $this->refuseProtectedBoundary();
         foreach ($continuation['commands'] as $command) {
@@ -3603,7 +3605,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         $body = [
             'activity_attempt_id' => $activityAttemptId,
             'lease_owner' => $leaseOwner,
-            'result' => $this->encodePayload($result, 'activity_result'),
+            'result' => $preparedPayload ?? $this->encodePayload($result, 'activity_result'),
             'workflow_poll' => $workflowPoll,
         ];
         if ($activityPoll !== null) {

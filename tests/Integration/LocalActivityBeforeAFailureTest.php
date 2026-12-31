@@ -84,7 +84,7 @@ final class LocalActivityBeforeAFailureTest extends TestCase
         $this->eventually(fn (): bool => substr_count($this->logged(), "failed\n") >= 3);
         $this->stopWorker();
         $this->startWorker('corrected');
-        self::assertStringStartsWith("The local activity's result can't be recorded, because a payload can't hold it: ", $client->workflowHandle($this->id)->result(40));
+        self::assertStringStartsWith("The activity's result can't be recorded, because a payload can't hold it: ", $client->workflowHandle($this->id)->result(40));
         self::assertSame(1, substr_count($this->logged(), "returned\n"));
     }
 

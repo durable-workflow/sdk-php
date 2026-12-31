@@ -365,7 +365,7 @@ final class CooperativeActivityExecutor
             || $error instanceof ActivityCancelled || $error instanceof LocalActivityTimedOut
             ? null : ActivityFailureClassification::fromThrowable($error);
         $typed = $classification?->cause;
-        $message = $typed?->getMessage() ?? $error->getMessage();
+        $message = $encoding ? UnencodableStep::ofResult($error) : ($typed?->getMessage() ?? $error->getMessage());
         $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $message) !== 1;
         $details = null;
         $localFailureDetails = null;

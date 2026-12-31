@@ -142,6 +142,8 @@ Symfony, set `session_capabilities` and `max_concurrent_worker_sessions` under
   [`activityProcesses: true`](#run-each-activity-in-its-own-process), the worker stops the old one first. **Make every
   activity safe to run twice, or give it only one attempt.**
 - **A result is too large.** The attempt fails with `ActivityResultTooLarge` and isn't tried again.
+- **A payload can't hold a result**, for example because it's a closure or `NAN`. The activity fails with `ActivityCodecError` and isn't
+  tried again, because its code has already run.
 
 A worker that was asked to stop has [its own time limit](/operate/graceful-shutdown/#when-the-server-is-away-during-a-stop).
 
