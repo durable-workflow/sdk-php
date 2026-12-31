@@ -65,6 +65,7 @@ use DurableWorkflow\Metrics\NoopMetricsRecorder;
 use DurableWorkflow\Failure\ActivityFailureCauses;
 use DurableWorkflow\Exception\ActivityFailureCause;
 use DurableWorkflow\Transport\FailureMessage;
+use DurableWorkflow\Transport\PayloadLimits;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Transport\RawJsonTransport;
 use DurableWorkflow\Worker\PortableReplayHistory;
@@ -4778,6 +4779,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         return ['codec' => 'avro', 'blob' => $this->payloadProtection->protect(
             $value, new PayloadProtectionContext($this->namespace, $boundary),
         )];
+    }
+
+    /** @internal Null while the Server doesn't say. */
+    public function payloadLimits(): ?PayloadLimits
+    {
+        return $this->payloadUploads->payloadLimits($this->requestHeaders(true, '/worker/workflow-tasks'));
     }
 
     /** @internal */

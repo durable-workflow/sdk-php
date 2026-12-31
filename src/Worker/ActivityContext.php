@@ -155,13 +155,13 @@ final class ActivityContext
      */
     public static function detailsRefused(ServerException $error, array $details): ?array
     {
-        return $details !== [] && in_array($error->status, [413, 422], true) ? ['details_refused' => $error->getMessage()] : null;
+        return $details !== [] && in_array($error->status, [413, 422], true) ? ['details_refused' => "The Server refuses the heartbeat's details: ".$error->getMessage()] : null;
     }
 
     private static function assertDetailsAccepted(mixed $response): void
     {
         if (is_array($response) && is_string($response['details_refused'] ?? null)) {
-            throw new ActivityCodecError("The Server refuses the heartbeat's details: ".$response['details_refused']);
+            throw new ActivityCodecError($response['details_refused']);
         }
     }
 }

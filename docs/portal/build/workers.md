@@ -141,7 +141,10 @@ Symfony, set `session_capabilities` and `max_concurrent_worker_sessions` under
   starts another attempt, and both can run side by side. With
   [`activityProcesses: true`](#run-each-activity-in-its-own-process), the worker stops the old one first. **Make every
   activity safe to run twice, or give it only one attempt.**
-- **A result is too large.** The attempt fails with `ActivityResultTooLarge` and isn't tried again.
+- **A result is too large.** The attempt fails with `ActivityResultTooLarge` and isn't tried again. The Server takes 2 MB for one
+  encoded value by default, and text or binary data grows by a third when it's encoded. For more, set up external payload storage
+  for the namespace, or store the value elsewhere and return a reference to it. A local activity in a group, in a scope or with a
+  `cancellation_policy` doesn't use that storage, so there the limit always applies.
 - **A payload can't hold a result**, for example because it's a closure or `NAN`. The activity fails with `ActivityCodecError` and isn't
   tried again, because its code has already run.
 

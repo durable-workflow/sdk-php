@@ -41,13 +41,22 @@ final class FailureReportLimiter
             $body['failure'] = FailureText::withoutNul($body['failure']);
             $carrier = str_contains($path, '/activity-tasks/') ? 'diagnostics' : 'stack_trace';
         }
-        return $this->bound($body, $carrier, $kind === 'commands', $this->effectiveLimit(), strlen($path), $enforceRequestLimit);
+        $limit = $kind === 'commands' ? $this->completionLimit() : $this->effectiveLimit();
+
+        return $this->bound($body, $carrier, $kind === 'commands', $limit ?? $this->limits->requestBytes, strlen($path), $enforceRequestLimit && $limit !== null);
     }
 
     /** @param array<string, mixed> $body */
     public function limitForRequest(string $path, array $body): ?int
     {
-        return $this->reportKind($path, $body) === null ? null : max(1, $this->effectiveLimit() - strlen($path));
+        $kind = $this->reportKind($path, $body);
+        $limit = match ($kind) {
+            null => null,
+            'commands' => $this->completionLimit(),
+            default => $this->effectiveLimit(),
+        };
+
+        return $limit === null ? null : max(1, $limit - strlen($path));
     }
 
     /** @param array<string, mixed> $body */
@@ -104,6 +113,17 @@ final class FailureReportLimiter
         }
         $body['report'] = LocalFailureReports::bound($body['report'], $available);
         return $body;
+    }
+
+    /**
+     * A completion also carries what isn't part of a report, so it has the Server's limit. Only an application's own
+     * narrower one, or that of its transport, counts here.
+     */
+    private function completionLimit(): ?int
+    {
+        $limit = $this->effectiveLimit();
+
+        return $limit === FailureReportLimits::REQUEST_BYTES ? null : $limit;
     }
 
     /** @internal Known body budget shared with pre-observation local normalization. */

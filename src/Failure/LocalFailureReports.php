@@ -26,9 +26,12 @@ final class LocalFailureReports
                     $bounded['attempts'][$index] = self::fragment($attempt, $messageLimit, $originalSizes['attempts'][$index] ?? null);
                 }
             }
-            // A successful result keeps its independent business-payload policy.
+            // A successful result and the heartbeats have limits of their own.
             $diagnosticContent = $bounded;
             unset($diagnosticContent['result']);
+            foreach (array_keys($diagnosticContent['attempts'] ?? []) as $index) {
+                unset($diagnosticContent['attempts'][$index]['heartbeats']);
+            }
             try {
                 if (JsonDocument::size($diagnosticContent) <= $requestLimit) {
                     return $bounded;

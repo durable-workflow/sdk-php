@@ -38,6 +38,16 @@ project follows [Semantic Versioning](https://semver.org/).
   (durable-workflow/.github#1058). Before, it was retried without end, or a closure was recorded as an empty object.
 - **`heartbeat()` also throws it if the Server refuses the details, for example because they are too large.** Before, the activity was retried without end,
   and with `activityProcesses` the run waited, because the activity never got the error.
+- **An activity whose result is too large fails once, with `ActivityResultTooLarge`, also without external payload storage** (durable-workflow/.github#1060).
+  Before, the worker repeated the report without end and the run stood still, and a local activity ran again and again. The message names the size and
+  the limit, and what to do.
+- **The heartbeats of a local activity may have 16 MB together by default.** Before, the run stood still above 1 MB. Above the new limit, `heartbeat()` throws
+  `ActivityCodecError`.
+- **A run no longer fails if the Server refuses to record its steps before a task ends.** Only the workflow task fails.
+- **A value is no longer refused because of the storage threshold of a namespace whose storage is switched off.** It's sent inline if it fits.
+- **A run no longer stands still if a local activity in a group, in a scope or with a `cancellation_policy` has values above the threshold of the external
+  payload storage.** The Server takes no reference there, so the worker sends them inline. A result above 2 MB fails the activity once with
+  `ActivityResultTooLarge`, and with larger arguments the workflow task fails with a message that names the limit.
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 - **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
   same task.
