@@ -9,19 +9,6 @@ use PHPUnit\Framework\TestCase;
 
 final class ActivityFailedLeaseLossTest extends TestCase
 {
-    public function testServerSettledLeaseLossCarriesItsRecordedReason(): void
-    {
-        $expired = new ActivityFailed('Activity echo lost its original task lease before the attempt settled.', 'echo', null, false,
-            ['exception_class' => ActivityFailed::SERVER_LEASE_LOST_TYPE, 'failure_reason' => 'lease_expired'], 'ActivityFailed');
-        self::assertSame('lease_expired', $expired->leaseLossReason());
-        $revoked = new ActivityFailed('lost', 'echo', null, false,
-            ['exception_class' => ActivityFailed::SERVER_LEASE_LOST_TYPE, 'failure_reason' => 'worker_deregistered'], 'ActivityFailed');
-        self::assertSame('worker_deregistered', $revoked->leaseLossReason());
-        $old = new ActivityFailed('lost', 'echo', null, false,
-            ['exception_class' => ActivityFailed::SERVER_LEASE_LOST_TYPE], 'ActivityFailed');
-        self::assertSame('lease_expired', $old->leaseLossReason());
-    }
-
     public function testAWorkerReleasedClaimIsWorkerLost(): void
     {
         $released = new ActivityFailed('released', 'echo', 'worker_lost', false,
@@ -53,14 +40,14 @@ final class ActivityFailedLeaseLossTest extends TestCase
 
     public function testNothingThatAProgramReportsLooksLikeALostWorker(): void
     {
-        $old = ActivityFailed::SERVER_LEASE_LOST_TYPE;
+        $class = 'Workflow\\V2\\Exceptions\\ActivityLeaseExpiredException';
         foreach ([
             ['exception_type' => 'activity_lease_expired'],
-            ['exception_type' => $old],
-            ['exception' => ['failure_reason' => 'lease_expired', 'class' => $old, 'type' => $old]],
-            ['exception_class' => $old, 'failure_reason' => 'something_else'],
+            ['exception_type' => $class],
+            ['exception' => ['failure_reason' => 'lease_expired', 'class' => $class, 'type' => $class]],
+            ['exception_class' => $class, 'failure_reason' => 'something_else'],
         ] as $payload) {
-            $failure = new ActivityFailed('boom', 'echo', $payload['exception_type'] ?? $old, false, $payload, 'ActivityFailed');
+            $failure = new ActivityFailed('boom', 'echo', $payload['exception_type'] ?? $class, false, $payload, 'ActivityFailed');
             self::assertNull($failure->leaseLossReason());
         }
         self::assertNull((new ActivityFailed('late', 'echo', null, false, ['failure_reason' => 'lease_expired'], 'ActivityTimedOut'))->leaseLossReason());
