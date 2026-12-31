@@ -9,10 +9,11 @@ use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Tests\Support\RedriveFixtureRegistry;
 use DurableWorkflow\Tests\Support\RedriveSuccessorHistory;
 use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
+use DurableWorkflow\Worker\ParentClosePolicy;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\Replayer;
+use DurableWorkflow\Worker\UnencodableStep;
 use DurableWorkflow\Worker\WorkflowContext;
-use JsonSerializable;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -51,41 +52,32 @@ final class SearchAttributeReplayTest extends TestCase
     }
 
     /** @param array<string, string>|null $types */
-    #[DataProvider('textsToSend')]
-    public function testTheServerGetsWhatItCanTake(mixed $written, ?array $types, mixed $sent): void
+    #[DataProvider('texts')]
+    public function testTheServerGetsATextAsItIsWritten(mixed $written, ?array $types): void
     {
         $upsert = static fn (WorkflowContext $context) => $context->upsertSearchAttributes(['Text' => $written], $types);
         $command = (new Replayer(new AvroPayloadCodec()))->replay($upsert, [], [], 'search-attribute-replay')->commands[0];
-        self::assertSame($sent, $command['attributes']['Text']);
+        self::assertSame($written, $command['attributes']['Text']);
 
-        foreach ([$sent, is_string($written) ? (trim($written) === '' ? null : trim($written)) : $sent] as $recorded) {
-            $history = [['event_type' => 'SearchAttributesUpserted', 'payload' => ['sequence' => 1, 'attributes' => ['Text' => $recorded]]
-                + ($types === null ? [] : ['attribute_types' => $types])]];
-            self::assertSame(['complete_workflow'], array_column((new Replayer(new AvroPayloadCodec()))
-                ->replay($upsert, $history, [], 'search-attribute-replay')->commands, 'type'));
-        }
+        $history = [['event_type' => 'SearchAttributesUpserted', 'payload' => ['sequence' => 1, 'attributes' => ['Text' => $written]]
+            + ($types === null ? [] : ['attribute_types' => $types])]];
+        self::assertSame(['complete_workflow'], array_column((new Replayer(new AvroPayloadCodec()))
+            ->replay($upsert, $history, [], 'search-attribute-replay')->commands, 'type'));
     }
 
-    /** @return iterable<string, array{mixed, array<string, string>|null, mixed}> */
-    public static function textsToSend(): iterable
+    /** @return iterable<string, array{mixed, array<string, string>|null}> */
+    public static function texts(): iterable
     {
-        $text = str_repeat('x', 2048);
-        $keyword = str_repeat('x', 255);
-        yield 'as written' => ['  x  ', null, '  x  '];
-        yield 'as written, declared' => ['  x  ', ['Text' => 'keyword'], '  x  '];
-        yield 'empty' => ['', null, ''];
-        yield 'empty text' => ['', ['Text' => 'string'], ''];
-        yield 'only spaces, as a keyword' => ['   ', ['Text' => 'keyword'], '   '];
-        yield 'empty number' => ['', ['Text' => 'int'], null];
-        yield 'empty date' => ['  ', ['Text' => 'datetime'], null];
-        yield 'empty list' => ['', ['Text' => 'keyword_list'], null];
-        yield 'date' => [' 2026-12-24T10:00:00Z ', null, '2026-12-24T10:00:00Z'];
-        yield 'declared date' => [' 2026-12-24T10:00:00Z ', ['Text' => 'datetime'], '2026-12-24T10:00:00Z'];
-        yield 'date as a text' => [' 2026-12-24T10:00:00Z ', ['Text' => 'string'], ' 2026-12-24T10:00:00Z '];
-        yield 'text at its limit' => [$text.'  ', null, $text];
-        yield 'keyword at its limit' => [$keyword.'  ', ['Text' => 'keyword'], $keyword];
-        yield 'longer than a keyword' => [$keyword.'  ', null, $keyword.'  '];
-        yield 'list' => [[' a ', $keyword.'  '], ['Text' => 'keyword_list'], [' a ', $keyword]];
+        yield 'spaces around it' => ['  x  ', null];
+        yield 'a keyword with spaces around it' => ['  x  ', ['Text' => 'keyword']];
+        yield 'empty' => ['', null];
+        yield 'empty text' => ['', ['Text' => 'string']];
+        yield 'only spaces, as a keyword' => ['   ', ['Text' => 'keyword']];
+        yield 'date' => ['2026-12-24T10:00:00Z', ['Text' => 'datetime']];
+        yield 'date as a text' => [' 2026-12-24T10:00:00Z ', ['Text' => 'string']];
+        yield 'text at its limit' => [str_repeat('é', 1023).'  ', null];
+        yield 'keyword at its limit' => [str_repeat('x', 253).'  ', ['Text' => 'keyword']];
+        yield 'list' => [[' a ', '', str_repeat('x', 253).'  '], ['Text' => 'keyword_list']];
     }
 
     /** @param array<string, mixed> $attributes */
@@ -115,58 +107,80 @@ final class SearchAttributeReplayTest extends TestCase
         ];
     }
 
-    public function testCallMatchesTheValuesCoreNormalizedIntoHistory(): void
+    public function testTheOrderOfTheAttributesDoesNotMatter(): void
     {
         $result = $this->replay(
-            ['Tags' => [' urgent ', 'urgent'], 'Stage' => " greeting\n", 'Gone' => '', 'Ratio' => 2.0, 'Count' => 9_007_199_254_740_993, 'Flag' => false],
-            ['Count' => 9_007_199_254_740_993, 'Flag' => false, 'Gone' => null, 'Ratio' => 2.0, 'Stage' => 'greeting', 'Tags' => ['urgent', 'urgent']],
+            ['Tags' => ['urgent', 'urgent'], 'Gone' => null, 'Ratio' => 2.0, 'Count' => 9_007_199_254_740_993, 'Flag' => false],
+            ['Count' => 9_007_199_254_740_993, 'Flag' => false, 'Gone' => null, 'Ratio' => 2.0, 'Tags' => ['urgent', 'urgent']],
         );
 
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
     }
 
     /**
-     * Values outside Core's portable set refuse replay with a typed reason
-     * instead of being coerced into a matching JSON form.
+     * The Server refuses it, and the run waits for corrected code. An error in the workflow would end the run.
      *
-     * @param array<array-key, mixed> $authored
-     * @param array<array-key, mixed> $recorded
+     * @param array<array-key, mixed> $attributes
+     * @param array<string, string>|null $types
      */
-    #[DataProvider('unportableAttributes')]
-    public function testUnportableSearchAttributesRefuseReplay(array $authored, array $recorded, string $origin): void
+    #[DataProvider('refusedAttributes')]
+    public function testWhatTheServerRefusesIsNoErrorInTheWorkflow(array $attributes, ?array $types): void
     {
-        $exception = $this->refusal($authored, $recorded);
+        $command = (new Replayer(new AvroPayloadCodec()))->replay(
+            static fn (WorkflowContext $context) => $context->upsertSearchAttributes($attributes, $types), [], [], 'search-attribute-replay',
+        )->commands[0];
 
-        self::assertSame('search_attributes_unportable', $exception->reason);
-        self::assertSame(1, $exception->sequence);
-        self::assertStringContainsString("The {$origin} search attributes", $exception->getMessage());
+        self::assertSame(['type' => 'upsert_search_attributes', 'attributes' => $attributes]
+            + ($types === null ? [] : ['attribute_types' => $types]), $command);
     }
 
-    /** @return array<string, array{array<array-key, mixed>, array<array-key, mixed>, string}> */
-    public static function unportableAttributes(): array
+    /** @return iterable<string, array{array<array-key, mixed>, array<string, string>|null}> */
+    public static function refusedAttributes(): iterable
     {
-        $greeting = new class implements JsonSerializable {
-            public function jsonSerialize(): string
-            {
-                return 'greeting';
+        yield 'none' => [[], null];
+        yield 'long text' => [['Text' => str_repeat('é', 1025)], null];
+        yield 'long keyword' => [['Text' => str_repeat('é', 128)], ['Text' => 'keyword']];
+        yield 'name' => [['a.b' => 'x'], null];
+        yield 'map' => [['Text' => ['a' => 'x']], null];
+        yield 'text for a number' => [['Text' => 'x'], ['Text' => 'int']];
+        yield 'date with spaces' => [['Text' => ' 2026-12-24T10:00:00Z '], ['Text' => 'datetime']];
+        yield 'unknown type' => [['Text' => 'x'], ['Text' => 'number']];
+        yield 'type without an attribute' => [['Text' => 'x'], ['Other' => 'keyword']];
+    }
+
+    #[DataProvider('unencodableValues')]
+    public function testAValueThatJsonCannotHoldFailsOnlyTheTask(mixed $value): void
+    {
+        $this->expectException(UnencodableStep::class);
+        (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use ($value): string {
+            try {
+                $context->upsertSearchAttributes(['Text' => $value]);
+            } catch (\Exception) {
             }
-        };
 
-        return [
-            'numeric key' => [[1 => 'x', 'Stage' => 'greeting'], [1 => 'x', 'Stage' => 'greeting'], 'recorded'],
-            'authored numeric key' => [[1 => 'x', 'Stage' => 'greeting'], ['1x' => 'x', 'Stage' => 'greeting'], 'authored'],
-            'key with a space' => [['Stage name' => 'x'], ['Stage' => 'x'], 'authored'],
-            'object with the same JSON form' => [['Stage' => $greeting], ['Stage' => 'greeting'], 'authored'],
-            'object with the same shape as a map' => [['Stage' => (object) ['a' => 'x']], ['Stage' => ['x']], 'authored'],
-            'associative array' => [['Stage' => ['a' => 'x']], ['Stage' => ['a' => 'x']], 'recorded'],
-            'nested list' => [['Tags' => [['x']]], ['Tags' => [['x']]], 'recorded'],
-            'non-string list members' => [['Tags' => [1, 2]], ['Tags' => [1, 2]], 'recorded'],
-            'authored non-string list member' => [['Tags' => ['x', true]], ['Tags' => ['x', '1']], 'authored'],
-            'not a number' => [['Ratio' => NAN], ['Ratio' => 1.0], 'authored'],
-            'infinity' => [['Ratio' => INF], ['Ratio' => 1.0], 'authored'],
-            'negative infinity' => [['Ratio' => -INF], ['Ratio' => 1.0], 'authored'],
-        ];
+            return 'done';
+        }, [], [], 'search-attribute-replay');
     }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function unencodableValues(): iterable
+    {
+        yield 'not a number' => [NAN];
+        yield 'infinity' => [-INF];
+        yield 'not UTF-8' => ["\xff"];
+    }
+
+    #[DataProvider('unencodableValues')]
+    public function testAValueThatJsonCannotHoldDiffersFromTheRecordedOne(mixed $value): void
+    {
+        self::assertSame('search_attribute_value_mismatch', $this->refusal(['Text' => $value], ['Text' => 'x'])->reason);
+    }
+
+    public function testAnEnumReplaysAsTheTextThatTheServerRecorded(): void
+    {
+        self::assertSame(['complete_workflow'], array_column($this->replay(['Kind' => ParentClosePolicy::Abandon], ['Kind' => ParentClosePolicy::Abandon->value])->commands, 'type'));
+    }
+
 
     /** @param list<array<string, mixed>> $history */
     #[DataProvider('collidingHistories')]
@@ -758,43 +772,6 @@ final class SearchAttributeReplayTest extends TestCase
     {
         self::assertSame('search_attribute_value_mismatch', $this->refusal(['Count' => 2], ['Count' => 2.0])->reason);
         self::assertSame('search_attribute_value_mismatch', $this->refusal(['Count' => 2.0], ['Count' => 2])->reason);
-    }
-
-    public function testValuesAtCoresLengthBoundsMatch(): void
-    {
-        $text = str_repeat('é', 2048);
-        $keyword = str_repeat('é', 255);
-        $result = $this->replay(['Text' => " {$text} ", 'Tags' => [" {$keyword} "]], ['Text' => $text, 'Tags' => [$keyword]]);
-
-        self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
-    }
-
-    /**
-     * @param array<string, mixed> $authored
-     * @param array<string, mixed> $recorded
-     */
-    #[DataProvider('overLengthValues')]
-    public function testValuesOverCoresLengthBoundsRefuseReplay(array $authored, array $recorded, string $origin): void
-    {
-        $exception = $this->refusal($authored, $recorded);
-
-        self::assertSame('search_attributes_unportable', $exception->reason);
-        self::assertStringContainsString("The {$origin} search attributes", $exception->getMessage());
-        self::assertStringNotContainsString('é', $exception->getMessage());
-    }
-
-    /** @return array<string, array{array<string, mixed>, array<string, mixed>, string}> */
-    public static function overLengthValues(): array
-    {
-        $text = str_repeat('é', 2049);
-        $keyword = str_repeat('é', 256);
-
-        return [
-            'recorded string over 2048' => [['Text' => $text], ['Text' => $text], 'recorded'],
-            'authored string over 2048' => [['Text' => $text], ['Text' => 'x'], 'authored'],
-            'recorded list item over 255' => [['Tags' => [$keyword]], ['Tags' => [$keyword]], 'recorded'],
-            'authored list item over 255' => [['Tags' => [$keyword]], ['Tags' => ['x']], 'authored'],
-        ];
     }
 
     /**

@@ -502,6 +502,8 @@ $context->upsertSearchAttributes(
 
 The types are `string`, `keyword`, `keyword_list`, `int`, `float`, `bool` and `datetime`. They have to fit those of the namespace. `null` removes an attribute.
 
+A name has 1 to 64 letters, digits and underscores, and begins with a letter. A text can have at most 2,048 bytes. A keyword and each item of a list can have at most 255. If the Server refuses an attribute, the run waits and names the reason under `task_attention`. It goes on once a worker has the corrected code.
+
 ## Inspect retry budget and the owning workflow
 
 An activity can ask about itself:
