@@ -398,6 +398,8 @@ Use a normal activity there.
 - **A cancellation reaches a running local activity at its next `heartbeat()`,** or at once with
   [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process), outside a group or a scope only if it also has a
   `cancellation_policy`. In a shield, the activity runs on.
+- **Between two local activities, a cancellation reaches the workflow within about a second.** After a very short one, another may still start. It runs
+  once, and its result is recorded.
 - **After a crash,** a local activity in a group, in a scope or with a `cancellation_policy` follows its retry policy, and those that have ended don't
   run again. The Server records each of them before it starts and when it ends, which takes two more requests. Any other local activity is recorded
   at the latest when the workflow task ends. If the worker dies before that, the activity runs again, whatever its retry policy says. So give a refund or a payment

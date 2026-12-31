@@ -1573,6 +1573,8 @@ final class PortableWorkerAffinityTest extends TestCase
         array $arguments,
         array $options,
     ): array {
+        // As right after the poll, which confirms the worker's claim.
+        (new \ReflectionProperty($worker, 'askedBetweenLocalActivities'))->setValue($worker, hrtime(true) / 1e9);
         $method = new \ReflectionMethod($worker, 'executeLocalActivity');
         $outcome = $method->invoke($worker, $task, $activityType, $arguments, $options);
         self::assertIsArray($outcome);
