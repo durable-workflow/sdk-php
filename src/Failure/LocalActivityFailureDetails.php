@@ -21,11 +21,8 @@ final class LocalActivityFailureDetails
      */
     public static function encode(PayloadCodec $codec, mixed $details): ?array
     {
-        if ($details === null || $codec->name() !== 'avro') {
-            return null;
-        }
         $remaining = self::MAX_VALUE_VISITS;
-        if (!self::fitsStructure($details, 0, $remaining)) {
+        if ($details === null || $codec->name() !== 'avro' || !self::fitsStructure($details, 0, $remaining)) {
             return null;
         }
         try {
