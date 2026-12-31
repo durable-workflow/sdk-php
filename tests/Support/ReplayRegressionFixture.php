@@ -486,6 +486,29 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
+        if ($workflowType === 'golden.withdrawn-signal') {
+            // server#2331: the first signal has a wrong field. The worker reports it, the Server withdraws it, and the wait takes the next one.
+            $codec = new AvroPayloadCodec();
+            $replay = static fn (int $events): array => (new Replayer($codec))->replay(static function (WorkflowContext $context): array {
+                $record = ['count' => ActivityResultKind::Long];
+                $context->waitCondition(static fn (): bool => $context->signals('go', $record) !== [], 'go', timeout: 600);
+
+                return $context->signals('go', $record);
+            }, array_slice($history, 0, $events), [], 'regression-corpus', ['workflow_type' => $workflowType],
+                declaredSignals: ['go' => static function (array $order): void {}])->commands;
+            $observed = ['refused' => null];
+            try {
+                $replay(7);
+            } catch (HistoryPayloadTypeMismatch $failure) {
+                $observed['refused'] = [$failure::REASON, $failure->sequence];
+            }
+            $observed['after_the_withdrawal'] = $replay(8);
+            $observed['result'] = $codec->decodeEnvelope(array_column($replay(count($history) - 1), 'result')[0] ?? null);
+            self::assertMatches($fixture['expected'], $observed, "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.local-activity-before-a-failure') {
             // .github#1052: the worker records the local activity before it reports the failure. Before, each new try ran it again.
             $replayer = new Replayer(new AvroPayloadCodec());

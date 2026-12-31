@@ -23,6 +23,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **One signal with wrong arguments no longer stops a run** (durable-workflow/server#2331). The worker opens each new signal and checks it against its
+  declaration before the workflow goes on. If it doesn't fit, the Server withdraws it, the worker logs `worker.signal_rejected`, and the run goes on.
 - **A local activity no longer runs again on each new try when its workflow task fails after it** (durable-workflow/.github#1052). The worker records it
   before it reports the failure.
 - **A value that no payload can hold no longer ends the run** (durable-workflow/.github#1052). Now only the workflow task fails, with

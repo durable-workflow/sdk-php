@@ -15,8 +15,10 @@ namespace DurableWorkflow\Exception;
  * compatible worker or a restored external object can continue the same run.
  * Workflow code cannot catch it. The message and the codec error are fixed and
  * never name the workflow, the message or its value.
+ *
+ * A new signal that doesn't fit is an {@see InvalidSignalArguments} instead.
  */
-final class HistoryPayloadTypeMismatch extends DurableWorkflowException
+class HistoryPayloadTypeMismatch extends DurableWorkflowException
 {
     public const REASON = 'payload_type_mismatch';
 
@@ -42,6 +44,13 @@ final class HistoryPayloadTypeMismatch extends DurableWorkflowException
             $event,
             $sequence === null ? 'unknown' : (string) $sequence,
         ));
+    }
+
+    /** @internal A recorded value whose external object couldn't be read, for the reason the marker in history gives. */
+    public static function external(string $reason, string $event, ?int $sequence): self
+    {
+        return $reason === self::EXTERNAL_PAYLOAD_SHA256_MISMATCH ? new self($event, $sequence, $reason)
+            : new HistoryPayloadMissing($event, $sequence, $reason);
     }
 
     /** @internal Only portable, value-free codes may appear in task failure reports. */

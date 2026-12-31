@@ -11,6 +11,7 @@ use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\TaskFaults;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -65,6 +66,42 @@ final class WorkerTaskFaultTest extends TestCase
 
         self::assertStringContainsString($text, $this->sent('/query-tasks/faulty/fail')[0]['failure']['message']);
         self::assertNamesTheRun($this->event('worker.handler_failed'));
+    }
+
+    /** The Server withdraws the signal, so nothing failed (durable-workflow/server#2331). */
+    public function testASignalThatDoesNotFitIsReportedWithItsPlaceAndWithoutItsValue(): void
+    {
+        $signal = ['signal_id' => 'signal-1', 'signal_name' => 'approve'];
+        $this->tasks['workflow'] = [['history_events' => [
+            ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+            ['sequence' => 2, 'event_type' => 'SignalReceived', 'payload' => $signal + ['value' => (new AvroPayloadCodec())->envelope(['private'])]],
+            ['sequence' => 3, 'event_type' => 'SignalApplied', 'payload' => $signal],
+        ]] + self::workflow('faulty')];
+        $this->runBesideAHealthyWorkflow();
+
+        $failure = $this->sent('/workflow-tasks/faulty/fail')[0]['failure'];
+        self::assertSame(['invalid_signal_arguments', 2], [$failure['reason'], $failure['sequence']]);
+        $event = $this->event('worker.signal_rejected');
+        self::assertSame(['approve', 'signal-1', 'argument_type_mismatch', 'wf-faulty'],
+            [$event['signal_name'], $event['signal_id'], $event['reason'], $event['workflow_id']]);
+        self::assertStringNotContainsString('private', json_encode([$failure, $event], JSON_THROW_ON_ERROR));
+        self::assertNotContains('worker.handler_failed', array_column($this->events, 0));
+    }
+
+    /** The activity is recorded after the signal, so the Server can't withdraw the signal any more. */
+    public function testALocalActivityBeforeTheReadIsRecordedAndTheSignalStays(): void
+    {
+        $signal = ['signal_id' => 'signal-1', 'signal_name' => 'note'];
+        $this->tasks['workflow'] = [['history_events' => [
+            ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+            ['sequence' => 2, 'event_type' => 'SignalReceived', 'payload' => $signal + ['value' => (new AvroPayloadCodec())->envelope(['private'])]],
+            ['sequence' => 3, 'event_type' => 'SignalApplied', 'payload' => $signal],
+        ]] + self::workflow('reading')];
+        $this->runBesideAHealthyWorkflow();
+
+        self::assertSame('record_local_activity', $this->sent('/workflow-tasks/reading/cancellation-scopes/checkpoint')[0]['commands'][0]['type']);
+        self::assertSame('payload_type_mismatch', $this->sent('/workflow-tasks/reading/fail')[0]['failure']['reason']);
+        self::assertNotContains('worker.signal_rejected', array_column($this->events, 0));
     }
 
     public function testAQueryFailureStaysUnderTheServersLimit(): void
@@ -365,6 +402,13 @@ final class WorkerTaskFaultTest extends TestCase
             return $error === null ? 'charged' : throw $error;
         });
         $worker->registerQuery('faulty', 'state', static fn (QueryContext $context): string => $error === null ? 'x' : throw $error);
+        $worker->registerWorkflow('reading', static function (WorkflowContext $context): mixed {
+            $context->localActivity('charge');
+
+            return $context->signals('note', ActivityResultKind::Long);
+        });
+        $worker->declareSignal('reading', 'note');
+        $worker->declareSignal('faulty', 'approve', static fn (bool $approved): mixed => null);
         $worker->registerUpdate('faulty', 'release', static fn (QueryContext $context): string => 'released');
         $worker->registerUpdate('faulty', 'broken', static fn (QueryContext $context): string => throw new \RuntimeException('broken'));
 

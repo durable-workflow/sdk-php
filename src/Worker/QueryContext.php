@@ -51,7 +51,7 @@ final class QueryContext
         public readonly array $task,
         ?int $end = null,
     ) {
-        $this->history = $end === null ? $history : array_slice($history, 0, $end);
+        $this->history = AppliedMessages::withoutWithdrawn($history, $end);
     }
 
     /** @internal The Worker lets an update handler request scope cancellation. */

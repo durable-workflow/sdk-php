@@ -154,7 +154,7 @@ final class UndecodableHistoryTest extends TestCase
                 ['queue' => $context->workflowId.'-leaf'], resultKind: $kind),
         });
         if ($value === 'signal') {
-            $worker->declareSignal('undecodable.signal', 'value');
+            $worker->declareSignal('undecodable.signal', 'value', static function (array $value): void {});
         } elseif ($value === 'update') {
             $worker->registerUpdate('undecodable.update', 'value', static fn (QueryContext $context, mixed $value): mixed => $value);
         } elseif ($value === 'activity') {
