@@ -7,6 +7,7 @@ use Apache\Avro\Datum\AvroIOBinaryEncoder;
 use Apache\Avro\Datum\AvroIODatumReader;
 use Apache\Avro\Datum\AvroIODatumWriter;
 use Apache\Avro\IO\AvroStringIO;
+use Apache\Avro\Schema\AvroSchema;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\AvroBinaryValue;
 
@@ -61,7 +62,7 @@ $json = json_encode(
     $jsonSample,
     JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION,
 );
-$oldSchema = AvroPayloadCodec::parseSchema(OLD_SCHEMA);
+$oldSchema = AvroSchema::parse(OLD_SCHEMA);
 
 $oldEncode = static function () use ($jsonSample, $oldSchema): string {
     $io = new AvroStringIO();
