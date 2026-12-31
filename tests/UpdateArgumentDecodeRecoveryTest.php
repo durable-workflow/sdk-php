@@ -285,7 +285,7 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
         self::assertFixedFaultText($requests);
     }
 
-    public function testUndecodableCommittedSignalFaultsTheTaskAtItsReceipt(): void
+    public function testANewSignalThatCannotBeDecodedIsReportedAtItsReceipt(): void
     {
         $history = $this->history();
         array_splice($history, 10, 0, [[
@@ -301,14 +301,11 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
             return ['Value' => $context->signals('approve')[0][0] ?? null];
         });
 
-        $expected = self::$fixture['expected']['committed_history'];
-        $expected['failure']['sequence'] = 11;
-        $this->assertFencedFault($requests, $expected);
-        self::assertSame(
-            'PHP workflow task execution failed: SignalReceived payload at history sequence 11 could not be decoded by this worker.',
-            self::faults($requests)[0]['body']['failure']['message'],
-        );
-        self::assertFixedFaultText($requests);
+        self::assertSame([], self::completions($requests));
+        $failure = self::faults($requests)[0]['body']['failure'];
+        self::assertSame(['invalid_signal_arguments', 11], [$failure['reason'], $failure['sequence']]);
+        self::assertSame('PHP workflow task execution failed: The signal "approve" doesn\'t fit the workflow: payload_decode_failed.', $failure['message']);
+        self::assertStringNotContainsString(self::SECRET, json_encode($failure, JSON_THROW_ON_ERROR));
     }
 
     public function testCompatibleReplacementCompletesTheSameRunWithoutRunningHandlers(): void

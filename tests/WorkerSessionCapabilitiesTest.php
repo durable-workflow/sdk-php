@@ -59,7 +59,7 @@ final class WorkerSessionCapabilitiesTest extends TestCase
         $names = [...$declared['capabilities'], ...array_keys($declared['capability_manifest']),
             'cooperative_cancellation', 'nexus_cooperative_cancellation', 'timeout_cleanup', 'prepared_local_activities',
             'prepared_local_activity_groups', 'prepared_local_activity_cancellation_policies', 'update_validation_tasks',
-            'protected_query_tasks_v1', 'protected_update_tasks_v1', 'protected_signal_validation_v1',
+            'protected_query_tasks_v1', 'protected_update_tasks_v1',
             'activity_failure_cause_chain_reader', 'activity_delivery_release_v1', 'workflow_task_turns',
             'staged_workflow_patches', 'sdk_behavior_flags_reader', 'avro_json_workflow_task_responses_v2',
             'avro_json_activity_arguments_v2', 'cancellation_scopes', 'parallel_group_policies'];

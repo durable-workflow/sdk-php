@@ -16,6 +16,7 @@ use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\FailureReportRefused;
 use DurableWorkflow\Exception\HistoryPayloadTypeMismatch;
+use DurableWorkflow\Exception\InvalidSignalArguments;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\InvalidWorkerDefinition;
 use DurableWorkflow\Exception\LocalActivityTimedOut;
@@ -136,7 +137,7 @@ final class Worker
      */
     private const RESERVED_SESSION_CAPABILITIES = [
         'query_tasks', 'workflow_updates', 'protected_query_tasks_v1', 'protected_update_tasks_v1',
-        'protected_signal_validation_v1', 'durable_history_replay', 'lease_registration_token', 'grouped_condition_wait_replay',
+        'durable_history_replay', 'lease_registration_token', 'grouped_condition_wait_replay',
         'graceful_shutdown', 'message_streams', 'memo_upserts', 'typed_search_attributes', 'durable_selection',
         'local_activities', 'sticky_execution', 'cross_kind_poll_wake', 'sticky_history_suffix',
         'parallel_group_policies', 'cooperative_cancellation',
@@ -162,11 +163,10 @@ final class Worker
     private const ACTIVITY_OBSERVATION_RETRY_SECONDS = 5.0;
     private const WORKFLOW_HISTORY_PAGE_SIZE = 500;
     /** The oldest Server that this SDK works with. */
-    private const MINIMUM_SERVER_VERSION = '3.82.0';
+    private const MINIMUM_SERVER_VERSION = '3.83.0';
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
     private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
     private const PROTECTED_UPDATE_TASKS_CAPABILITY = 'protected_update_tasks_v1';
-    private const PROTECTED_SIGNAL_VALIDATION_CAPABILITY = 'protected_signal_validation_v1';
     /** Typed Server fences: the validation already finished or the claim moved elsewhere. */
     private const UPDATE_VALIDATION_FENCES = [
         'update_validation_task_not_found',
@@ -180,8 +180,8 @@ final class Worker
     private const INITIAL_TRANSIENT_RETRY_DELAY_SECONDS = 0.1;
     private const MAX_HEARTBEAT_INTERVAL_SECONDS = 3600;
     private const MAX_LOCAL_ACTIVITY_EXCEPTION_TYPE_BYTES = 255;
+    /** The Server takes so many heartbeats of one local activity, those of all its attempts together. */
     private const MAX_LOCAL_ACTIVITY_HEARTBEATS = 1000;
-    private const MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT = 1000;
     private const MAX_TRANSIENT_RETRY_DELAY_SECONDS = 5.0;
     private const TRANSIENT_RETRY_SLEEP_SLICE_SECONDS = 0.1;
     /** How often a request about a claimed task is sent before the worker leaves the task to its lease. */
@@ -451,7 +451,14 @@ final class Worker
         $this->sleeper = $sleeper ?? static function (int $microseconds): void {
             usleep($microseconds);
         };
-        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace, $client->payloadLimits(...));
+        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace, $client->payloadLimits(...),
+            static function (array $arguments) use ($client): array {
+                try {
+                    return $client->storeLocalArguments($arguments);
+                } catch (ServerException|TransportException $error) {
+                    throw new WorkflowClaimAborted(ScopeRefusal::message("The arguments of a local activity couldn't be stored, so it didn't run.", $error), previous: $error);
+                }
+            });
         $this->handlerDiscovery = new HandlerDiscovery(new HandlerResolver($container));
         $this->interceptors = WorkerInterceptorChain::resolve($interceptors, new HandlerResolver($container));
         $this->replayer->useWorkflowLogger($this->logger, $client->namespace);
@@ -1405,8 +1412,7 @@ final class Worker
         if ($protection !== null && !$protection->canWrite()) {
             throw new PayloadProtectionException('payload_key_unavailable');
         }
-        $protectedUpdates = $protection !== null && ($this->updates !== [] || $this->signals !== []);
-        $protectedSignals = $protection !== null && $this->signals !== [];
+        $protectedUpdates = $protection !== null && $this->updates !== [];
         $this->updateValidationTasksEnabled = $protectedUpdates || $this->hasUpdateValidators();
         $attempt = 0;
         while (!$this->shutdownRequested) {
@@ -1421,7 +1427,6 @@ final class Worker
                         'workflow_updates',
                         ...($protection !== null ? [self::PROTECTED_QUERY_TASKS_CAPABILITY] : []),
                         ...($protectedUpdates ? [self::PROTECTED_UPDATE_TASKS_CAPABILITY] : []),
-                        ...($protectedSignals ? [self::PROTECTED_SIGNAL_VALIDATION_CAPABILITY] : []),
                         'durable_history_replay',
                         'lease_registration_token',
                         'grouped_condition_wait_replay',
@@ -3022,8 +3027,8 @@ final class Worker
                     }
 
                     if ($answers === null) {
-                        // The delivery still waits, for a child to close for example.
-                        [$answers] = $this->answerUpdates($workflowType, $history, $task);
+                        // The delivery still waits, for a child to close for example. The next task delivers and then answers what stays open.
+                        [$answers] = $this->answerUpdates($workflowType, $history, $task, besideADelivery: true);
                     }
 
                     return [...$answers, ...$commands];
@@ -3182,6 +3187,10 @@ final class Worker
                 throw $exception;
             }
             $unrecorded = $this->replayer->takeUnrecorded();
+            if ($unrecorded !== null && $exception instanceof InvalidSignalArguments) {
+                // The local activities are recorded first and then follow the signal, so it can't be withdrawn any more.
+                $exception = new HistoryPayloadTypeMismatch($exception->event, $exception->sequence, HistoryPayloadTypeMismatch::VALUE_KIND_MISMATCH);
+            }
             $this->acknowledgeTaskFailure(
                 'workflow',
                 $taskId,
@@ -3206,7 +3215,7 @@ final class Worker
                             || $this->client->payloadProtection() !== null
                             ? null : $failure->getTraceAsString(),
                         codecError: $failure instanceof ActivityResultTypeMismatch || $failure instanceof HistoryPayloadTypeMismatch
-                            ? $failure->codecError : null,
+                            ? ($failure::REASON === HistoryPayloadTypeMismatch::REASON ? $failure->codecError : null) : null,
                     );
                 },
                 $attempt,
@@ -4056,6 +4065,9 @@ final class Worker
                 if ($history instanceof ReplayResult) {
                     return $history;
                 }
+                // The replay before still holds all values of the run, in reference cycles.
+                unset($replay);
+                $this->freeFinishedTasks();
                 continue;
             }
             if ($replay->cancellationScopeDelivery !== null) {
@@ -4091,7 +4103,7 @@ final class Worker
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'prepared';
                     } else {
-                        $receipt = $this->deliverScopeCancellation($task, $history, $claim['claim'], $intent);
+                        $receipt = $claim['claim']->deliver($intent);
                         $history = $receipt->history;
                         $this->adoptRunCancellation($task, $history, $receipt->historyRefreshPageToken);
                         $scopeClaims[$key]['phase'] = 'delivered';
@@ -4233,6 +4245,17 @@ final class Worker
     }
 
     /**
+     * How many sequences the commands take. The end of a condition's wait has none of its own, and neither has the `cancel()`
+     * of a step that lost its race.
+     *
+     * @param list<array<string, mixed>> $commands
+     */
+    private static function sequences(array $commands): int
+    {
+        return count(array_filter($commands, static fn (array $command): bool => !in_array($command['type'], ['resolve_condition_wait', 'cancel_selection_operation'], true)));
+    }
+
+    /**
      * Run a retained-claim operation, or complete the task with its commands so
      * far and the confirmation when Core requires completion first (.github#525).
      *
@@ -4298,6 +4321,10 @@ final class Worker
                 return true;
             }
         } catch (Throwable $refused) {
+            $rest = $refused instanceof ExternalPayloadException ? self::beforeTheLastLocalActivity($replay) : null;
+            if ($rest !== null) {
+                return $this->recordBeforeFailure($task, $rest);
+            }
             if (TransientFailure::is($refused) || $this->isTaskAuthorityLost('workflow', $taskId, $refused, $attempt)) {
                 throw $refused;
             }
@@ -4305,6 +4332,19 @@ final class Worker
         }
 
         return false;
+    }
+
+    /**
+     * What can be recorded if the last local activity's result needs a storage that is away. The steps before it always fit
+     * inline (see Replayer::recordsFirst()). Null if no other local activity has run.
+     */
+    private static function beforeTheLastLocalActivity(ReplayResult $replay): ?ReplayResult
+    {
+        $ran = array_keys(array_column($replay->commands, 'type'), 'record_local_activity', true);
+        $end = ($ran[count($ran) - 2] ?? -1) + 1;
+
+        return $end === 0 ? null : new ReplayResult(array_slice($replay->commands, 0, $end),
+            nextSequence: ($replay->nextSequence ?? 1) - self::sequences(array_slice($replay->commands, $end)));
     }
 
     /** @param array<string, mixed> $task
@@ -4386,18 +4426,11 @@ final class Worker
         int $nextSequence,
         ?RequestBudget $budget = null,
     ): array {
-        foreach ($commands as $command) {
-            if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
-                'open_condition_wait', 'resolve_condition_wait', 'record_local_activity'], true)) {
-                throw new WorkflowClaimAborted("A step before a scope or a prepared local activity can't be recorded on its own.");
-            }
-        }
         $sealed = $this->client->sealWorkflowCommands($commands);
         $taskId = (string) $task['task_id'];
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
-        // The end of a condition's wait takes no sequence of its own.
-        $start = $nextSequence - count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
+        $start = $nextSequence - self::sequences($commands);
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $sealed);
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
         $budget ??= new RequestBudget(5);
@@ -4420,17 +4453,15 @@ final class Worker
         }
         $budget = $budget->renewed(5);
         $history = $this->refreshWorkflowClaimHistory($task, $token, budget: $budget);
+        $this->adoptRunCancellation($task, $history, $token);
         $expected = [];
         $sequence = $start;
         foreach ($commands as $command) {
-            $expected[$command['type'] === 'resolve_condition_wait' ? $command['sequence'].':ConditionWaitSatisfied' : $sequence++.':'.match ($command['type']) {
-                'record_side_effect' => 'SideEffectRecorded', 'record_version_marker' => 'VersionMarkerRecorded',
-                'upsert_memo' => 'MemoUpserted', 'upsert_search_attributes' => 'SearchAttributesUpserted',
-                'open_condition_wait' => 'ConditionWaitOpened', 'record_local_activity' => 'ActivityScheduled',
-            }] = true;
+            $expected[$command['type'] === 'resolve_condition_wait' ? $command['sequence'].':ConditionWaitSatisfied' : $sequence++] = true;
         }
         foreach ($history as $event) {
-            unset($expected[($event['payload']['sequence'] ?? '').':'.($event['event_type'] ?? $event['type'] ?? '')]);
+            $sequence = $event['payload']['sequence'] ?? '';
+            unset($expected[$sequence], $expected[$sequence.':'.($event['event_type'] ?? $event['type'] ?? '')]);
         }
         if ($expected !== []) {
             throw new WorkflowClaimAborted('Scope prefix commands are absent from the original canonical history.');
@@ -5369,11 +5400,6 @@ final class Worker
 
             return;
         }
-        if (array_key_exists('protected_signal', $task)) {
-            $this->executeProtectedSignalValidation($task, $taskId, $attempt);
-
-            return;
-        }
         $workflowType = (string) ($task['workflow_type'] ?? '');
         $updateName = (string) ($task['update_name'] ?? '');
         $validator = $this->updateValidators[$workflowType][$updateName] ?? null;
@@ -5461,41 +5487,6 @@ final class Worker
             $outcome->validationErrors);
     }
 
-    /** @param array<string, mixed> $task */
-    private function executeProtectedSignalValidation(array $task, string $taskId, int $attempt): void
-    {
-        try {
-            $workflowType = $task['workflow_type'] ?? null;
-            $name = $task['signal_name'] ?? null;
-            $signal = $task['protected_signal'];
-            if ($this->client->payloadProtection() === null
-                || ($task['namespace'] ?? null) !== $this->client->namespace
-                || ($task['lease_owner'] ?? null) !== $this->workerId
-                || array_key_exists('protected_update', $task) || array_key_exists('update_arguments', $task)
-                || !is_string($workflowType) || !is_string($name) || !is_array($signal)
-                || !is_array($signal['contract'] ?? null)
-                || !isset($this->signals[$workflowType][$name])) {
-                throw new PayloadProtectionException('payload_authentication_failed');
-            }
-            $this->protectedCommandArguments(
-                $this->signals[$workflowType][$name], $name, $signal['contract'], $task['signal_arguments'] ?? null,
-                'signal_input',
-            );
-        } catch (WorkflowEntryArgumentsMismatch) {
-            $this->finishUpdateValidation($taskId, $this->workerId, $attempt, false,
-                reason: 'invalid_signal_arguments');
-
-            return;
-        } catch (Throwable) {
-            $this->finishUpdateValidation($taskId, $this->workerId, $attempt, false,
-                reason: 'protected_signal_validation_failed');
-
-            return;
-        }
-
-        $this->finishUpdateValidation($taskId, $this->workerId, $attempt, true);
-    }
-
     /**
      * Invoke a validator in its own Fiber. Workflow operations suspend the
      * current Fiber to emit a command, so any suspension here is an attempt to
@@ -5559,11 +5550,7 @@ final class Worker
         array $validationErrors = [],
     ): void {
         if (!$approved && $this->client->payloadProtection() !== null) {
-            $message = match ($reason) {
-                'invalid_signal_arguments' => 'Protected signal argument validation failed.',
-                'protected_signal_validation_failed' => 'Protected signal validation failed.',
-                default => 'Protected update validation failed.',
-            };
+            $message = 'Protected update validation failed.';
             $type = null;
             $validationErrors = [];
         }
@@ -5578,7 +5565,7 @@ final class Worker
             }
             $this->taskObservation?->outcome(match (true) {
                 $approved => 'approved',
-                in_array($reason, ['update_validator_rejected', 'invalid_signal_arguments'], true) => 'rejected',
+                $reason === 'update_validator_rejected' => 'rejected',
                 default => 'failed',
             });
         } catch (ServerException $exception) {
@@ -5824,31 +5811,6 @@ final class Worker
     }
 
     /**
-     * Delivers a scope's cancellation. While a step of the scope still stops, the task goes back to the Server, which wakes the run
-     * afterwards. Only a task with an unanswered update can't go back: the Server takes no answer before this delivery, and no task
-     * without the answer. So the worker keeps it while an activity stops. It doesn't wait for a child, which may need this worker.
-     *
-     * @param array<string, mixed> $task
-     * @param list<array<string, mixed>> $history
-     */
-    private function deliverScopeCancellation(array $task, array $history, CancellationScopeDeliveryClaim $claim, CancellationScopeDeliveryIntent $intent): CancellationScopeDeliveryReceipt
-    {
-        while (true) {
-            try {
-                return $claim->deliver($intent);
-            } catch (CancellationScopeDeliveryPending $pending) {
-                if ($pending->reason !== CancellationScopeDeliveryPending::ACTIVITY || AppliedMessages::unanswered($history) === []
-                    || !$this->renewWorkflowTaskLease((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
-                        (int) ($task['workflow_task_attempt'] ?? 1))) {
-                    throw $pending;
-                }
-                usleep(500_000);
-                $claim->askAgain();
-            }
-        }
-    }
-
-    /**
      * Whether a scope's cancellation is prepared and not delivered yet.
      *
      * @param list<array<string, mixed>> $history
@@ -5873,9 +5835,10 @@ final class Worker
      *
      * @param list<array<string, mixed>> $history
      * @param array<string, mixed> $task
+     * @param bool $besideADelivery whether a prepared delivery waits; the Server takes no scope request then, so an update that makes one stays open
      * @return array{list<array<string, mixed>>, bool} the answers, and whether a handler cancelled a scope
      */
-    private function answerUpdates(string $workflowType, array $history, array $task): array
+    private function answerUpdates(string $workflowType, array $history, array $task, bool $besideADelivery = false): array
     {
         $answers = [];
         $requested = [];
@@ -5888,6 +5851,9 @@ final class Worker
         foreach (AppliedMessages::unanswered($history) as $position => $update) {
             [$commands, $scopes] = $this->withoutRepeatedRequests(
                 $this->answerUpdate($workflowType, $update, $position, $history, $task), $requested);
+            if ($besideADelivery && $scopes !== []) {
+                continue;
+            }
             $requested += $scopes;
             array_push($answers, ...$commands);
         }
@@ -5948,7 +5914,7 @@ final class Worker
             $position,
         );
         // sdk-php#704: an update handler may cancel a scope in its completion.
-        $context->allowScopeRequests();
+        $context->allowScopeRequests($updateId);
         $bound = false;
         try {
             $arguments = $this->bindUpdateArguments(
@@ -6270,7 +6236,6 @@ final class Worker
             $attemptStartedAt = $this->now();
             $lastHeartbeatAt = $attemptStartedAt;
             $heartbeats = [];
-            $heartbeatCount = 0;
             try {
                 if ($this->activityProcesses) {
                     $this->assertLocalWorkflowClaimActive($task);
@@ -6289,7 +6254,6 @@ final class Worker
                     $heartbeatTimeout,
                     &$lastHeartbeatAt,
                     &$heartbeats,
-                    &$heartbeatCount,
                     &$totalHeartbeatCount,
                     &$totalHeartbeatBytes,
                     $limits,
@@ -6314,18 +6278,6 @@ final class Worker
                             'Local activity schedule-to-close timeout elapsed.',
                         );
                     }
-                    if ($heartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT) {
-                        throw new InvalidLocalActivityReport(sprintf(
-                            'Local activity attempts may contain at most %d heartbeats.',
-                            self::MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT,
-                        ));
-                    }
-                    if ($totalHeartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS) {
-                        throw new InvalidLocalActivityReport(sprintf(
-                            'Local activity reports may contain at most %d heartbeats.',
-                            self::MAX_LOCAL_ACTIVITY_HEARTBEATS,
-                        ));
-                    }
                     try {
                         $this->renewWorkflowTaskLease((string) ($task['task_id'] ?? ''), (string) ($task['lease_owner'] ?? $this->workerId),
                             (int) ($task['workflow_task_attempt'] ?? 1), localActivity: true);
@@ -6342,14 +6294,23 @@ final class Worker
                     if ($limits !== null && $bytes > $limits->payload) {
                         return ['details_refused' => sprintf("The heartbeat's details are too large: they have %d bytes, and the limit is %d.", $bytes, $limits->payload)];
                     }
-                    if ($limits !== null && $totalHeartbeatBytes + $bytes > intdiv($limits->completion, 2)) {
+                    // Above the limit, it takes the place of this attempt's last one, or is left out.
+                    $full = $totalHeartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS;
+                    if ($full && $heartbeats === []) {
+                        return null;
+                    }
+                    $together = $totalHeartbeatBytes + $bytes - ($full ? JsonDocument::size($heartbeats[array_key_last($heartbeats)]['details']) : 0);
+                    if ($limits !== null && $together > intdiv($limits->completion, 2)) {
                         // They are only sent with the task's completion, which also has to hold the rest.
                         return ['details_refused' => sprintf("The heartbeat's details are too large: with them, the heartbeats of this local activity have %d bytes, and the limit is %d.",
-                            $totalHeartbeatBytes + $bytes, intdiv($limits->completion, 2))];
+                            $together, intdiv($limits->completion, 2))];
                     }
-                    $totalHeartbeatBytes += $bytes;
-                    ++$heartbeatCount;
-                    ++$totalHeartbeatCount;
+                    $totalHeartbeatBytes = $together;
+                    if ($full) {
+                        array_pop($heartbeats);
+                    } else {
+                        ++$totalHeartbeatCount;
+                    }
                     $previousElapsed = $heartbeats === []
                         ? 0
                         : (int) $heartbeats[array_key_last($heartbeats)]['elapsed_ms'];
@@ -6763,19 +6724,13 @@ final class Worker
             throw new PayloadProtectionException('payload_protection_required');
         }
         PayloadProtection::assertFrame($raw['blob']);
-        $hasContext = $boundary !== 'signal_input';
-        $local = $this->commandHandlerContracts([$name => $handler], $hasContext ? QueryContext::class : null)[0];
+        $local = $this->commandHandlerContracts([$name => $handler], QueryContext::class)[0];
         $values = $this->client->decodePayload($raw, $boundary);
         if (! is_array($values) || ! array_is_list($values)
             || ($recorded !== null && self::canonicalCommandContract($recorded) !== self::canonicalCommandContract($local))) {
             throw new WorkflowEntryArgumentsMismatch($name, 'argument_type_mismatch', 'arguments');
         }
-        $parameters = $local['parameters'];
-        $variadic = $parameters !== [] && $parameters[count($parameters) - 1]['variadic'];
-        if (!$variadic && count($values) > count($parameters)) {
-            throw new WorkflowEntryArgumentsMismatch($name, 'argument_count_mismatch', 'arguments');
-        }
-        WorkflowEntryArguments::validate($handler, $values, $name, $hasContext);
+        WorkflowEntryArguments::validateExactly($handler, $values, $name);
 
         return $values;
     }
@@ -7550,6 +7505,16 @@ final class Worker
 
     private function handlerFailure(string $kind, string $identity, Throwable $exception, ?string $message = null): void
     {
+        if ($exception instanceof InvalidSignalArguments) {
+            // Neither the workflow nor the worker did anything wrong. The Server withdraws the signal, and the run goes on.
+            $this->diagnostic('worker.signal_rejected', ['worker_id' => $this->workerId, 'signal_name' => $exception->signalName,
+                'signal_id' => $exception->signalId, 'reason' => $exception->detail,
+                'message' => "The signal \"{$exception->signalName}\" doesn't fit the workflow".($exception->parameter === null ? '' : ", parameter {$exception->parameter}")
+                    .'. The run goes on without it.']
+                + $this->taskContext($kind, $this->currentTask), 'warning');
+
+            return;
+        }
         ExecutionTelemetry::failure($exception);
         $context = [
             'worker_id' => $this->workerId,
@@ -7635,7 +7600,7 @@ final class Worker
             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted,
             $failure instanceof UndeclaredSignal, $failure instanceof UnencodableStep => $failure->reason,
             $failure instanceof ActivityResultTypeMismatch => ActivityResultTypeMismatch::REASON,
-            $failure instanceof HistoryPayloadTypeMismatch => HistoryPayloadTypeMismatch::REASON,
+            $failure instanceof HistoryPayloadTypeMismatch => $failure::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
             $failure instanceof ServerException => TaskFaults::REFUSED,
             default => null,
@@ -7645,7 +7610,8 @@ final class Worker
     private function workflowTaskFailureMessage(Throwable $failure): string
     {
         // The name of a signal or a step is no protected value: history has it.
-        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep) {
+        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep
+            || $failure instanceof InvalidSignalArguments) {
             return 'PHP workflow task execution failed: '
                 .($failure instanceof ServerException ? TaskFaults::describe($failure) : $failure->getMessage());
         }

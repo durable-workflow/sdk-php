@@ -599,7 +599,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     public function send(string $method, string $uri, array $headers, ?array $body = null): array
     {
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['version' => '3.82.0'];
+            return ['version' => '3.83.0'];
         }
         if (str_ends_with($uri, '/worker/register')) { $this->registration = $body; return ['registered' => true]; }
         if ($method === 'DELETE' && str_ends_with($uri, '/worker/registrations/original')) {

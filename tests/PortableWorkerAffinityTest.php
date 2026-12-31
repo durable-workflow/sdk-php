@@ -266,6 +266,28 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertSame(2, $calls);
     }
 
+    /** The Server takes 1,000 of one local activity, those of all its attempts together. */
+    public function testMoreHeartbeatsThanTheServerTakesDoNotFailALocalActivity(): void
+    {
+        $renewed = static fn (): array => ['task_id' => 'busy', 'lease_owner' => 'php-worker-1', 'workflow_task_attempt' => 1, 'renewed' => true];
+        $worker = new Worker(new Client('https://server.example', transport: FakeTransport::forWorker(handler: $renewed)), 'php-workers');
+        $worker->registerActivity('busy', static function (ActivityContext $context): string {
+            for ($number = 1; $number <= ($context->attemptNumber === 1 ? 990 : 100); ++$number) {
+                $context->heartbeat(['number' => $number]);
+            }
+
+            return $context->attemptNumber < 3 ? throw new \RuntimeException('again') : 'done';
+        });
+
+        $outcome = $this->executeLocalActivity($worker, ['task_id' => 'busy', 'lease_owner' => 'php-worker-1', 'workflow_task_attempt' => 1],
+            'busy', [], ['retry_policy' => ['max_attempts' => 3, 'backoff_seconds' => [0]]]);
+
+        self::assertSame('completed', $outcome['outcome']);
+        $heartbeats = array_column($outcome['attempts'], 'heartbeats');
+        self::assertSame([990, 10, 0], array_map(count(...), $heartbeats), 'The third attempt has none of its own to replace.');
+        self::assertSame(['number' => 100], $heartbeats[1][9]['details'], 'The last one is the newest.');
+    }
+
     public function testJsonUnsafeThrownFailureDoesNotRetryAndColdReplayDoesNotRepeatIt(): void
     {
         $calls = 0;
@@ -770,65 +792,6 @@ final class PortableWorkerAffinityTest extends TestCase
         }
     }
 
-    public function testLocalActivityHeartbeatReportBoundaryIsEnforced(): void
-    {
-        foreach ([1000, 1001] as $reportCount) {
-            $transport = FakeTransport::forWorker(handler: static function (
-                string $method,
-                string $uri,
-                array $_headers,
-                ?array $_body,
-            ) use ($reportCount): array {
-                if (str_ends_with($uri, "/workflow-tasks/heartbeat-boundary-{$reportCount}/heartbeat")) {
-                    return [
-                        'task_id' => "heartbeat-boundary-{$reportCount}",
-                        'workflow_task_attempt' => 1,
-                        'lease_owner' => 'php-worker-1',
-                        'renewed' => true,
-                    ];
-                }
-
-                self::fail("Unexpected worker request: {$method} {$uri}");
-            });
-            $worker = new Worker(
-                new Client('https://server.example', transport: $transport),
-                'php-workers',
-            );
-            $worker->registerActivity(
-                'heartbeat-boundary',
-                static function (ActivityContext $context) use ($reportCount): string {
-                    for ($report = 1; $report <= $reportCount; ++$report) {
-                        $context->heartbeat($report % 2 === 0 ? [$report] : ['report' => $report]);
-                    }
-
-                    return 'completed';
-                },
-            );
-
-            $outcome = $this->executeLocalActivity($worker, [
-                'task_id' => "heartbeat-boundary-{$reportCount}",
-                'lease_owner' => 'php-worker-1',
-                'workflow_task_attempt' => 1,
-            ], 'heartbeat-boundary', [], [
-                'retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [0]],
-            ]);
-
-            self::assertCount(1000, $outcome['attempts'][0]['heartbeats']);
-            self::assertCount(1000, $transport->requests);
-            self::assertSame(['report' => 1], $outcome['attempts'][0]['heartbeats'][0]['details']);
-            self::assertSame([2], $outcome['attempts'][0]['heartbeats'][1]['details']);
-            if ($reportCount === 1000) {
-                self::assertSame('completed', $outcome['outcome']);
-                self::assertSame('completed', $outcome['attempts'][0]['outcome']);
-            } else {
-                self::assertSame('failed', $outcome['outcome']);
-                self::assertTrue($outcome['non_retryable']);
-                self::assertStringContainsString('at most 1000 heartbeats', $outcome['message']);
-                self::assertCount(1, $outcome['attempts'], 'A report overflow must not retry the local side effect.');
-            }
-        }
-    }
-
     public function testUnencodableLocalActivityHeartbeatBecomesRecordedNonRetryableFailure(): void
     {
         $transport = FakeTransport::forWorker();
@@ -927,68 +890,6 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertTrue($replay->commands[0]['non_retryable']);
         self::assertInstanceOf(\DurableWorkflow\Exception\ActivityFailed::class, $replay->terminalFailure);
         self::assertJson(json_encode($replay->commands, JSON_THROW_ON_ERROR));
-    }
-
-    public function testLocalActivityHeartbeatLimitAppliesAcrossRetryAttempts(): void
-    {
-        $transport = FakeTransport::forWorker(handler: static function (
-            string $method,
-            string $uri,
-            array $_headers,
-            ?array $_body,
-        ): array {
-            if (str_ends_with($uri, '/workflow-tasks/heartbeat-retry-boundary/heartbeat')) {
-                return [
-                    'task_id' => 'heartbeat-retry-boundary',
-                    'workflow_task_attempt' => 1,
-                    'lease_owner' => 'php-worker-1',
-                    'renewed' => true,
-                ];
-            }
-
-            self::fail("Unexpected worker request: {$method} {$uri}");
-        });
-        $worker = new Worker(
-            new Client('https://server.example', transport: $transport),
-            'php-workers',
-        );
-        $worker->registerActivity(
-            'heartbeat-retry-boundary',
-            static function (ActivityContext $context): string {
-                if ($context->attemptNumber === 1) {
-                    for ($report = 1; $report <= 999; ++$report) {
-                        $context->heartbeat([$report]);
-                    }
-                    throw new \RuntimeException('retry with one heartbeat remaining');
-                }
-                $context->heartbeat(['attempt' => 2, 'report' => 1000]);
-                $context->heartbeat([1001]);
-
-                return 'must-not-complete';
-            },
-        );
-
-        $outcome = $this->executeLocalActivity($worker, [
-            'task_id' => 'heartbeat-retry-boundary',
-            'lease_owner' => 'php-worker-1',
-            'workflow_task_attempt' => 1,
-        ], 'heartbeat-retry-boundary', [], [
-            'retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [0]],
-        ]);
-
-        self::assertSame('failed', $outcome['outcome']);
-        self::assertTrue($outcome['non_retryable']);
-        self::assertStringContainsString('at most 1000 heartbeats', $outcome['message']);
-        self::assertCount(2, $outcome['attempts']);
-        self::assertSame('failed', $outcome['attempts'][0]['outcome']);
-        self::assertCount(999, $outcome['attempts'][0]['heartbeats']);
-        self::assertSame([1], $outcome['attempts'][0]['heartbeats'][0]['details']);
-        self::assertCount(1, $outcome['attempts'][1]['heartbeats']);
-        self::assertSame(
-            ['attempt' => 2, 'report' => 1000],
-            $outcome['attempts'][1]['heartbeats'][0]['details'],
-        );
-        self::assertCount(1000, $transport->requests);
     }
 
     public function testStickyCacheIsExactBoundedAndFallsBackCold(): void

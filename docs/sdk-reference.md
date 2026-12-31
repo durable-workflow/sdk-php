@@ -1273,6 +1273,9 @@ a failure. `worker.handler_failed`,
 `worker.task_unfinished` and `worker.task_abandoned` name the workflow ID, run
 ID, task and error. `tick()` throws these errors to its caller.
 
+If a new signal doesn't fit its declaration, the worker logs `worker.signal_rejected` as a warning, with the
+signal's name and ID and the reason, never its arguments. The Server withdraws the signal, and the run goes on.
+
 If PHP runs out of memory in a task, it ends the process. The worker's last log line is
 then `worker.out_of_memory` at the level `error`, with the workflow ID, run ID, task and
 `memory_limit`.

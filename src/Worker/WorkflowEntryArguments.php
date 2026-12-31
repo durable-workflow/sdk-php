@@ -77,10 +77,76 @@ final class WorkflowEntryArguments
         return $input;
     }
 
+    /**
+     * Like {@see validate()}, for an update. The Server refuses more arguments than its handler takes.
+     *
+     * @param list<mixed> $input
+     */
+    public static function validateExactly(callable $handler, array $input, string $name): void
+    {
+        $parameters = (new ReflectionFunction($handler instanceof HandlerDefinition ? $handler->contract() : Closure::fromCallable($handler)))->getParameters();
+        $last = $parameters[count($parameters) - 1] ?? null;
+        if ($last?->isVariadic() !== true && count($input) > count($parameters) - 1) {
+            throw new WorkflowEntryArgumentsMismatch($name, 'argument_count_mismatch', 'arguments');
+        }
+        self::validate($handler, $input, $name);
+    }
+
+    /**
+     * Compare a signal's arguments with its declared signature by the Server's rule, so that a signal which the Server
+     * accepts always fits here. PHP itself is stricter, but it never calls the signature.
+     *
+     * @param list<mixed> $input
+     */
+    public static function validateSignal(callable $signature, array $input, string $name): void
+    {
+        foreach ((new ReflectionFunction($signature(...)))->getParameters() as $parameter) {
+            $values = $parameter->isVariadic() ? $input : array_slice($input, 0, 1);
+            $input = array_slice($input, count($values));
+            if ($values === [] && !$parameter->isOptional()) {
+                throw new WorkflowEntryArgumentsMismatch($name, 'required_argument_missing', $parameter->getName());
+            }
+            foreach ($values as $value) {
+                if (!self::canFit($parameter->getType(), $value)) {
+                    throw new WorkflowEntryArgumentsMismatch($name, 'argument_type_mismatch', $parameter->getName());
+                }
+            }
+        }
+        if ($input !== []) {
+            throw new WorkflowEntryArgumentsMismatch($name, 'argument_count_mismatch', 'arguments');
+        }
+    }
+
+    /** `matches_type` of the Server. A class, an enum or a callable may take any value, and a map is an array or an object. */
+    private static function canFit(?ReflectionType $type, mixed $value): bool
+    {
+        if ($type === null || $value === null) {
+            return $type?->allowsNull() ?? true;
+        }
+        if ($type instanceof ReflectionUnionType) {
+            foreach ($type->getTypes() as $member) {
+                if (self::canFit($member, $value)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        if (!$type instanceof ReflectionNamedType || !$type->isBuiltin() || $type->getName() === 'callable') {
+            return true;
+        }
+        $map = ActivityResultKind::forValue($value) === ActivityResultKind::Map;
+
+        return $map ? in_array($type->getName(), ['array', 'iterable', 'object', 'mixed'], true) : self::matchesNamed($type, $value, null);
+    }
+
     private static function bindValue(mixed $value, ?ReflectionType $type): mixed
     {
-        if ($value instanceof AvroMapValue && $type instanceof ReflectionNamedType && $type->getName() === 'array') {
-            return $value->toArray();
+        $types = $type instanceof ReflectionUnionType ? $type->getTypes() : [$type];
+        foreach ($value instanceof AvroMapValue ? $types : [] as $member) {
+            if ($member instanceof ReflectionNamedType && $member->getName() === 'array') {
+                return $value->toArray();
+            }
         }
 
         return $value;
@@ -162,5 +228,31 @@ final class WorkflowEntryArguments
             'iterable' => is_iterable($value),
             default => false,
         };
+    }
+
+    /**
+     * Whether a signature leaves open what a workflow reads its first argument as. `array` doesn't say whether that is a
+     * list or a map, and no PHP type names the fields of a record.
+     *
+     * @param list<mixed> $arguments
+     * @param ActivityResultKind|array<string, ActivityResultKind> $kind
+     */
+    public static function leavesOpen(callable $signature, array $arguments, ActivityResultKind|array $kind): bool
+    {
+        $type = ((new \ReflectionFunction($signature(...)))->getParameters()[0] ?? null)?->getType();
+        if ($type === null || (string) $type === 'mixed') {
+            return true;
+        }
+        if ($arguments === []) {
+            return false;
+        }
+        $value = ActivityResultKind::forValue($arguments[0]);
+        if (is_array($kind) && $value === ActivityResultKind::Map) {
+            return true;
+        }
+        $shapes = [ActivityResultKind::Map, ActivityResultKind::ListValue];
+
+        return in_array($value, $shapes, true) && (is_array($kind) || in_array($kind, $shapes, true))
+            && preg_match('/\b(array|iterable)\b/', (string) $type) === 1;
     }
 }
