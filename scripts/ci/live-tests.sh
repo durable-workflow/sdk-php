@@ -35,7 +35,7 @@ docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" ||
 server="$(docker run --detach --rm --init --memory 2g --user "$(id -u):$(id -g)" --publish "127.0.0.1:$port:8080" \
   --volume "$work/payloads:$work/payloads" "${limits[@]}" \
   --env DB_CONNECTION=sqlite --env SQLITE_TMPDIR=/dev/shm \
-  --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN=test-token --env DW_WORKFLOW_TASK_TIMEOUT=10 "$image")"
+  --env DW_AUTH_DRIVER=token --env DW_AUTH_TOKEN=test-token --env DW_WORKFLOW_TASK_TIMEOUT=10 --env DW_ACTIVITY_TASK_TIMEOUT=30 "$image")"
 trap 'docker logs --tail 60 "$server" || true; docker stop "$server" >/dev/null || true; rm -rf "$work"' EXIT
 for _ in $(seq 1 60); do
   if curl --fail --silent "$url/api/ready" > /dev/null; then break; fi
