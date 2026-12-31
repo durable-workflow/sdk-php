@@ -146,10 +146,10 @@ final class AnsweredUpdatesTest extends TestCase
         };
         $stop = array_values(array_filter($recorded, static fn (array $event): bool => $event['event_type'] === 'UpdateApplied'))[0]['payload']['update_id'];
 
-        self::assertSame([['request_scope_cancellation', null], ['complete_update', $stop], ['complete_update', 'two']],
+        self::assertSame([['request_scope_cancellation', $stop], ['complete_update', $stop], ['complete_update', 'two']],
             $answers(...$recorded, ...[$stopped], ...$ping, ...[$delivered]), 'Both after the delivery.');
         $renewals = 2;
-        self::assertSame([['request_scope_cancellation', null], ['complete_update', $stop], ['complete_update', 'two']],
+        self::assertSame([['request_scope_cancellation', $stop], ['complete_update', $stop], ['complete_update', 'two']],
             $answers(...$recorded, ...$ping, ...[$delivered]), 'The Server takes no task back without the answer, so the worker keeps it until the activity has stopped.');
 
         $withoutStop = array_filter($recorded, static fn (array $event): bool => !str_starts_with($event['event_type'], 'Update'));
