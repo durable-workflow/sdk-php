@@ -71,7 +71,37 @@ final class AvroDecodeLimitsTest extends TestCase
             return;
         }
 
-        self::assertCodecError('avro_value_limit_exceeded', static fn () => (new AvroPayloadCodec(maxValues: $count - 1))->decode($blob));
+        $below = new AvroPayloadCodec(maxValues: $count - 1);
+        self::assertCodecError('avro_value_limit_exceeded', static fn () => $below->decode($blob));
+        self::assertCodecError('avro_value_encode_failed: avro_value_limit_exceeded', static fn () => $below->encode($value));
+    }
+
+    /** What a worker can't read back from history, it never sends. */
+    public function testEncodingKeepsTheDepthLimit(): void
+    {
+        foreach ([new AvroPayloadCodec(), new AvroPayloadCodec(maxDepth: 64)] as $codec) {
+            foreach (['array', 'map', 'explicit map'] as $kind) {
+                $deepest = self::nested($codec->maxDepth, $kind);
+                self::assertSame($codec->encode($deepest), $codec->encode($codec->decode($codec->encode($deepest))));
+                self::assertCodecError('avro_value_encode_failed: nesting_limit_exceeded',
+                    static fn () => $codec->encode(self::nested($codec->maxDepth + 1, $kind)));
+            }
+        }
+        self::assertCodecError('avro_value_encode_failed: nesting_limit_exceeded', static fn () => (new AvroPayloadCodec())->encode(self::nested(200_000)));
+    }
+
+    /** A null inside `$levels` arrays or maps. */
+    public static function nested(int $levels, string $kind = 'array'): mixed
+    {
+        for ($value = null; $levels > 0; $levels--) {
+            $value = match ($kind) {
+                'array' => [$value],
+                'map' => ['k' => $value],
+                default => AvroMapValue::fromPairs([['k', $value]]),
+            };
+        }
+
+        return $value;
     }
 
     /** A repeated map key still counts each decoded key and value. */

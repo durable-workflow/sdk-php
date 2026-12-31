@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use Closure;
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\UnencodableStep;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -29,6 +30,16 @@ final class WorkflowCommandPayloadTest extends TestCase
         yield 'memo' => [static fn (WorkflowContext $context, mixed $value): mixed => $context->upsertMemo(['entry' => $value]), 'The memo'];
         yield 'service call' => [static fn (WorkflowContext $context, mixed $value): mixed => $context->serviceOperation('endpoint', 'service', 'operation', $value,
             ['idempotency_key' => 'example']), 'The step '];
+        yield 'service call without a key' => [static fn (WorkflowContext $context, mixed $value): mixed => $context->serviceOperation('endpoint', 'service',
+            'operation', $value), 'The service operation'];
+        yield 'stream item' => [static fn (WorkflowContext $context, mixed $value): mixed => $context->appendWorkflowStream('stream',
+            [new WorkflowStreamAppendItem($value)]), 'The stream item'];
+        yield 'group member' => [static fn (WorkflowContext $context, mixed $value): mixed => $context->all([
+            $context->deferActivity('first'), $context->deferActivity('work', [$value])]), 'The activity "work"'];
+        yield 'race member' => [static fn (WorkflowContext $context, mixed $value): mixed => $context->select([
+            'first' => $context->deferTimer(5), 'second' => $context->deferChildWorkflow('child', [$value])]), 'The child workflow "child"'];
+        yield 'compensation' => [static fn (WorkflowContext $context, mixed $value): mixed => $context->saga()->addCompensation('undo', [$value])
+            ->compensate(new \RuntimeException('forward')), 'The activity "undo"'];
         yield 'side effect' => [static fn (WorkflowContext $context, mixed $value): mixed => $context->sideEffect(static fn (): mixed => $value), 'The step record_side_effect'];
     }
 
@@ -81,5 +92,6 @@ final class WorkflowCommandPayloadTest extends TestCase
         yield 'integer map key' => [[1 => 'a'], 'invalid_map_key'];
         yield 'invalid UTF-8' => ["\xff", 'invalid_utf8'];
         yield 'unsupported object' => [new \stdClass(), 'unsupported_value_type'];
+        yield 'too deep' => [AvroDecodeLimitsTest::nested(AvroPayloadCodec::MAX_DEPTH + 1), 'nesting_limit_exceeded'];
     }
 }

@@ -15,7 +15,7 @@ use UnderflowException;
 /**
  * Fixed durable_workflow.protocol.Value codec using Avro single-object encoding.
  *
- * Decoding is bounded, with the same defaults in every Durable Workflow SDK.
+ * A payload is bounded, with the same defaults in every Durable Workflow SDK.
  * One payload may decode to at most `$maxValues` values (1,048,576 by
  * default): the top-level value, every array item, every map value and every
  * map key each count once. A payload over the limit is refused with
@@ -25,6 +25,10 @@ use UnderflowException;
  * items than the bytes left in the payload is refused with
  * `avro_block_count_exceeds_input` before anything is allocated. Every
  * refusal is a CodecException whose message starts with its code.
+ *
+ * Encoding keeps the same two limits, so a worker never sends a value that it
+ * can't read back from history. That refusal starts with
+ * `avro_value_encode_failed`, like every other value that can't be encoded.
  */
 final class AvroPayloadCodec implements PayloadCodec
 {
@@ -42,7 +46,7 @@ final class AvroPayloadCodec implements PayloadCodec
     private static ?AvroSchema $valueSchema = null;
 
     /**
-     * @param int $maxValues The most values one payload may decode to. Raise it
+     * @param int $maxValues The most values one payload may hold. Raise it
      *     for payloads with larger arrays or maps.
      * @param int $maxDepth The deepest nesting of arrays and maps a payload may
      *     have, from 1 to 1,024. Setting 64 matches the Server's Avro JSON bound.
@@ -54,11 +58,11 @@ final class AvroPayloadCodec implements PayloadCodec
         public readonly int $maxDepth = self::MAX_DEPTH,
     ) {
         if ($maxValues < 1) {
-            throw new InvalidArgumentException('The Avro decode value limit must be at least 1.');
+            throw new InvalidArgumentException('The Avro value limit must be at least 1.');
         }
         if ($maxDepth < 1 || $maxDepth > self::MAX_DEPTH) {
             throw new InvalidArgumentException(sprintf(
-                'The Avro decode depth limit must be between 1 and %d.',
+                'The Avro depth limit must be between 1 and %d.',
                 self::MAX_DEPTH,
             ));
         }
@@ -79,7 +83,9 @@ final class AvroPayloadCodec implements PayloadCodec
     public function encode(mixed $value): string
     {
         try {
-            return self::encodeValueDatum(self::toDatum($value));
+            $values = 0;
+
+            return self::encodeValueDatum($this->toDatum($value, 0, $values));
         } catch (CodecException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
@@ -273,9 +279,19 @@ final class AvroPayloadCodec implements PayloadCodec
         return $this->decode($envelope['blob']);
     }
 
-    /** @return array{value: mixed} */
-    private static function toDatum(mixed $value): array
+    /**
+     * @param int $depth the arrays and maps around the value
+     * @param int $values the values and map keys before it, counted as the reader does
+     * @return array{value: mixed}
+     */
+    private function toDatum(mixed $value, int $depth, int &$values): array
     {
+        if (++$values > $this->maxValues) {
+            throw new InvalidArgumentException(sprintf('avro_value_limit_exceeded: a payload may hold at most %d values.', $this->maxValues));
+        }
+        if ((is_array($value) || $value instanceof AvroMapValue) && ++$depth > $this->maxDepth) {
+            throw new InvalidArgumentException(sprintf('nesting_limit_exceeded: arrays and maps may nest at most %d levels.', $this->maxDepth));
+        }
         if ($value === null) {
             return ['value' => null];
         }
@@ -296,14 +312,13 @@ final class AvroPayloadCodec implements PayloadCodec
             return ['value' => ['bytes' => $value->bytes]];
         }
         if ($value instanceof AvroMapValue) {
-            return [
-                'value' => [
-                    'entries' => AvroMapValue::fromPairs(array_map(
-                        static fn (array $pair): array => [$pair[0], self::toDatum($pair[1])],
-                        $value->pairs,
-                    )),
-                ],
-            ];
+            $entries = [];
+            foreach ($value->pairs as [$key, $item]) {
+                $values++;
+                $entries[] = [$key, $this->toDatum($item, $depth, $values)];
+            }
+
+            return ['value' => ['entries' => AvroMapValue::fromPairs($entries)]];
         }
         if (is_string($value)) {
             if (preg_match('//u', $value) !== 1) {
@@ -316,14 +331,12 @@ final class AvroPayloadCodec implements PayloadCodec
         }
         if (is_array($value)) {
             if (array_is_list($value)) {
-                return [
-                    'value' => [
-                        'items' => array_map(
-                            static fn (mixed $item): array => self::toDatum($item),
-                            $value,
-                        ),
-                    ],
-                ];
+                $items = [];
+                foreach ($value as $item) {
+                    $items[] = $this->toDatum($item, $depth, $values);
+                }
+
+                return ['value' => ['items' => $items]];
             }
 
             $entries = [];
@@ -333,7 +346,8 @@ final class AvroPayloadCodec implements PayloadCodec
                         'invalid_map_key: Avro Value maps require string keys; keys are never stringified.',
                     );
                 }
-                $entries[] = [$key, self::toDatum($item)];
+                $values++;
+                $entries[] = [$key, $this->toDatum($item, $depth, $values)];
             }
 
             return ['value' => ['entries' => AvroMapValue::fromPairs($entries)]];

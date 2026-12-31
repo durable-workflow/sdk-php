@@ -245,10 +245,10 @@ final class WorkflowContext
         }
         $options = $options instanceof ServiceOperationOptions ? $options->toArray() : $options;
         $ordinal = $this->serviceOperationOrdinal++;
-        $options['idempotency_key'] ??= 'php-service-operation:'.hash('sha256', $this->codec->encode([
+        $options['idempotency_key'] ??= 'php-service-operation:'.hash('sha256', $this->encodable('The service operation', fn (): string => $this->codec->encode([
             $this->workflowId, $this->runId, $ordinal,
             $endpointName, $serviceName, $operationName, $request,
-        ]));
+        ])));
         $result = $this->suspend(WorkflowCommand::serviceOperation(
             $endpointName, $serviceName, $operationName, $request,
             $options,
@@ -567,10 +567,10 @@ final class WorkflowContext
         $identity = $this->workflowCommandId ?: $this->runId;
         $wireItems = [];
         foreach ($items as $index => $item) {
-            $wireItems[] = $item->toWire(
+            $wireItems[] = $this->encodable('The stream item', fn (): array => $item->toWire(
                 $this->codec,
                 sprintf('dw-stream:%s:%d:%d', $identity, $ordinal, $index),
-            );
+            ));
         }
 
         $this->suspend(WorkflowCommand::workflowStream(array_filter([
@@ -1141,12 +1141,7 @@ final class WorkflowContext
      */
     public function upsertMemo(array $entries): void
     {
-        try {
-            $command = WorkflowCommand::upsertMemo($entries);
-        } catch (CodecException $failure) {
-            throw $this->unencodableStep ??= new UnencodableStep('The memo', $failure);
-        }
-        $this->suspend($command);
+        $this->suspend($this->encodable('The memo', static fn (): WorkflowCommand => WorkflowCommand::upsertMemo($entries)));
     }
 
     public function isCancellationRequested(): bool
@@ -1665,6 +1660,21 @@ final class WorkflowContext
         WorkflowFiberSuspension::suspend(new RefusedStep($refusal, step: $step));
 
         throw new LogicException('A refused step cannot return to the workflow.');
+    }
+
+    /**
+     * @template T
+     *
+     * @param Closure(): T $encode
+     * @return T
+     */
+    private function encodable(string $step, Closure $encode): mixed
+    {
+        try {
+            return $encode();
+        } catch (CodecException $failure) {
+            throw $this->unencodableStep ??= new UnencodableStep($step, $failure);
+        }
     }
 
     /** Encode what a step takes as it is at the call. The workflow may change it later. */
