@@ -57,6 +57,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A client call with a value that is too large fails with status 413 instead of 503,** because trying it again doesn't help.
 - **With external payload storage, runs no longer stand still at the input of a child workflow, at continue-as-new or at a stream item.** The Server takes no
   reference there, so the values go inline.
+- **A local activity no longer runs again because the external payload storage is away or full.** If an upload fails, every value that fits goes inline, also above the
+  configured threshold, and the run goes on. Only a value that is too large for that waits for the storage.
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 - **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
   same task.

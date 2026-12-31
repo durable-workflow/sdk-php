@@ -3052,7 +3052,6 @@ final class Worker
             $carried = $this->reserveActivityPoll($leaseOwner, $canCarryPoll);
             $workflowCarried = $canCarryPoll ? $this->reserveWorkflowPoll($leaseOwner, workflowCompletion: true) : null;
             $this->notifyDeliveredWorkflowHistory('completion', $taskId, $attempt, $commands);
-            $this->replayer->takeUnrecorded(); // The Server keeps the local activities even of a completion that it refuses.
             $complete = fn (array $commands, array $messageStreamCursors, array $messageStreamWaits, ?array $selectionChildAwait = null, ?array $cancellationPoint = null): array
                 => $this->retryStorageAdmission('workflow_complete', function () use (
                     $task, $taskId, $leaseOwner, $attempt, $commands, $messageStreamCursors, $messageStreamWaits, $stickyClaim, $carried, $workflowCarried, $promotedContinuation, $selectionChildAwait, $cancellationPoint, &$continuationTail,
@@ -3092,7 +3091,7 @@ final class Worker
                 }, ['task_id' => $taskId, 'lease_owner' => $leaseOwner, 'attempt' => $attempt]);
             try {
                 try {
-                    $completion = $complete($commands, $messageStreamCursors, $messageStreamWaits, $selectionChildAwait, $cancellationPoint);
+                    $completion = $this->recording(static fn (): array => $complete($commands, $messageStreamCursors, $messageStreamWaits, $selectionChildAwait, $cancellationPoint));
                 } catch (WorkflowTaskCompletionTooLarge|WorkflowTaskHistoryLimitExceeded $tooLarge) {
                     // .github#228: the Server refused the whole completion before reading it
                     // (413) or rolled its history transaction back over the history budget
@@ -4262,6 +4261,24 @@ final class Worker
     }
 
     /**
+     * Send a completion or a checkpoint. The Server keeps the local activities even of one that it refuses. But if a value
+     * can't be stored, the Server never gets the request, and they still have to be recorded.
+     *
+     * @param \Closure(): array<string, mixed> $send
+     * @return array<string, mixed>
+     */
+    private function recording(\Closure $send): array
+    {
+        $unrecorded = $this->replayer->takeUnrecorded();
+        try {
+            return $send();
+        } catch (ExternalPayloadException $exception) {
+            $this->replayer->keepUnrecorded($unrecorded);
+            throw $exception;
+        }
+    }
+
+    /**
      * Record the local activities that ran in a task that now fails, with everything before them. The next try finds
      * them in history and fails at the same place without running them again (.github#1052).
      *
@@ -4384,12 +4401,10 @@ final class Worker
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $sealed);
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
         $budget ??= new RequestBudget(5);
-        // The Server keeps the local activities even of a checkpoint that it refuses.
-        $this->replayer->takeUnrecorded();
         // A local activity that has run is only recorded by this request.
-        $receipt = $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
+        $receipt = $this->recording(fn (): array => $this->retryStorageAdmission('workflow_checkpoint', fn (): array => $this->client->cancellationScopeOperation(
             $taskId, $owner, $epoch, 'checkpoint', $body, $budget->renewed(5)),
-            ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch]);
+            ['task_id' => $taskId, 'lease_owner' => $owner, 'attempt' => $epoch]));
         if (($receipt['checkpointed'] ?? null) !== true || !is_bool($receipt['duplicate'] ?? null)
             || ($receipt['checkpoint_id'] ?? null) !== $checkpointId
             || ($receipt['task_id'] ?? null) !== $taskId || ($receipt['workflow_run_id'] ?? null) !== (string) $task['run_id']

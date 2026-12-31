@@ -171,6 +171,66 @@ final class LargeValueTest extends TestCase
         self::assertStringContainsString('"UpdateResultTooLarge"', $client->exportPortableWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId));
     }
 
+    /** @return iterable<string, array{string, bool}> */
+    public static function storedSteps(): iterable
+    {
+        foreach (['before', 'before, in a group', 'arguments', 'result', 'after', 'answer'] as $place) {
+            yield "5 KB, $place" => [$place, false];
+        }
+        yield '3 MB, after' => ['activity', true];
+        yield '3 MB, after, and then a scope' => ['scope', true];
+    }
+
+    /** What fits goes inline, so the run ends without the storage. A larger value waits for it. */
+    #[DataProvider('storedSteps')]
+    public function testALocalActivityRunsOnceWhileTheStorageIsAway(string $step, bool $needsStorage): void
+    {
+        $storage = getenv('DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT').'/'.$this->id;
+        mkdir($storage);
+        $this->client()->createNamespace($this->id);
+        $this->client()->setNamespaceExternalStorage($this->id, 'local', thresholdBytes: 1024, config: ['uri' => 'file://'.$storage]);
+        $this->namespace = $this->id;
+        rmdir($storage);
+        touch($storage);
+        $this->startWorker(false);
+        $handle = $this->client()->startWorkflow($needsStorage ? 'steps' : 'small', $this->id, $this->id, [$step]);
+        if ($needsStorage) {
+            $this->waitFor('0');
+            sleep(15);
+            self::assertFalse($this->client()->describeWorkflow($this->id)->isTerminal);
+            unlink($storage);
+            mkdir($storage);
+        }
+        self::assertStringStartsWith('went on', $handle->result(90));
+        $runs = array_count_values(file($this->log, FILE_IGNORE_NEW_LINES) ?: []);
+        self::assertSame(1, $runs['0'], 'The local activity ran once.');
+        self::assertSame(1, $runs['1'] ?? 1, 'The activity ran once.');
+    }
+
+    /** A small local activity, with 5 KB in one place. */
+    private static function smallWorkflow(WorkflowContext $context, string $place): string
+    {
+        $text = str_repeat('x', 5_000);
+        if ($place === 'before') {
+            $context->sideEffect(static fn (): string => $text);
+        }
+        if ($place === 'before, in a group') {
+            $context->all([$context->deferActivity('large', [1, $text, 0]), static fn () => $context->localActivity('large', [0, 'nothing', 0])]);
+
+            return 'went on';
+        }
+        $context->localActivity('large', match ($place) {
+            'arguments' => [0, $text, 0],
+            'result' => [0, 'result', 5_000],
+            default => [0, 'nothing', 0],
+        });
+        if ($place === 'after') {
+            $context->activity('large', [1, $text, 0]);
+        }
+
+        return 'went on'.($place === 'answer' ? $text : '');
+    }
+
     private function waitFor(string $line): void
     {
         for ($until = time() + 60; !in_array($line, file($this->log, FILE_IGNORE_NEW_LINES) ?: [], true) && time() < $until;) {
@@ -188,6 +248,7 @@ final class LargeValueTest extends TestCase
             'child' => $context->childWorkflow('steps', [$large]),
             'signal' => $context->signalExternalWorkflow('nobody', 'go', [$large]),
             'side effect' => $context->sideEffect(static fn (): string => $large),
+            'scope' => [$context->sideEffect(static fn (): string => $large), $context->cancellationScope(static fn () => $context->activity('large', [1, 'nothing', 0]))],
             'service' => $context->serviceOperation('nowhere', 'nothing', 'none', $large),
             'stream' => $context->appendWorkflowStream('stream', [new WorkflowStreamAppendItem($large)]),
             'continue as new' => $context->continueAsNew([$large]),
@@ -253,6 +314,7 @@ final class LargeValueTest extends TestCase
             });
             $worker->registerWorkflow('caller', self::workflow(...));
             $worker->registerWorkflow('steps', self::stepWith(...));
+            $worker->registerWorkflow('small', self::smallWorkflow(...));
             $worker->declareSignal('steps', 'go');
             $worker->registerUpdate('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
             $worker->registerQuery('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));

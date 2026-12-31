@@ -383,7 +383,7 @@ final class RuntimePayloadUploadTest extends TestCase
             }
             $policy['namespace']['external_payload_storage']['status'] = $case === 'configured transient' ? 'unavailable' : 'unconfigured';
             [$client, $http] = $this->client($policy);
-            $result = str_repeat('a', $case === 'oversized result' ? 1200 : 600);
+            $result = str_repeat('a', in_array($case, ['oversized result', 'configured transient'], true) ? 1200 : 600);
             $blob = $client->payloadCodec()->encode(str_repeat('b', $case === 'oversized command' ? 1200 : 600));
             try {
                 $client->completeActivityTaskWithContinuation('task', 'attempt', 'worker', $result, self::workflowPoll(),
@@ -548,8 +548,8 @@ final class RuntimePayloadUploadTest extends TestCase
     public static function completionOffloadRefusals(): iterable
     {
         yield 'individual value exceeds inline limit' => ['unconfigured', 1200];
-        yield 'configured storage transient failure' => ['unavailable', 600];
-        yield 'unknown storage state' => ['unknown', 600];
+        yield 'configured storage transient failure' => ['unavailable', 1200];
+        yield 'unknown storage state' => ['unknown', 1200];
     }
 
     #[DataProvider('invalidCompletionLimits')]
@@ -676,6 +676,42 @@ final class RuntimePayloadUploadTest extends TestCase
         self::assertCount(2, $http->requests);
     }
 
+    /** @return iterable<string, array{?string, ?Response}> */
+    public static function failingStorage(): iterable
+    {
+        yield 'the namespace says so' => ['unavailable', null];
+        yield 'the upload fails' => [null, self::unavailableResponse()];
+        yield 'the Server may not use it' => [null, new Response(424, [], '{"reason":"external_payload_storage_access_denied","retryable":false}')];
+        yield 'its quota is full' => [null, new Response(429, [], '{"reason":"external_payload_namespace_bytes_exhausted","retryable":true}')];
+    }
+
+    /** The storage is tried once, or not at all if the namespace says that it's away. */
+    #[DataProvider('failingStorage')]
+    public function testAValueThatFitsGoesInlineIfTheStorageDoesNotTakeIt(?string $status, ?Response $upload): void
+    {
+        $policy = self::discovery();
+        $policy['namespace']['external_payload_storage']['status'] = $status ?? 'available';
+        $send = function (int $first, int $second) use ($policy, $upload): array {
+            [$client, $http] = $this->client($policy, uploadResponse: $upload);
+            $commands = array_map(static fn (int $size): array => ['type' => 'schedule_activity', 'activity_type' => 'a',
+                'arguments' => $client->payloadCodec()->envelope([str_repeat('x', $size)])], [$first, $second]);
+            try {
+                $client->completeWorkflowTask('task', 'worker', 1, $commands);
+            } catch (ExternalPayloadException $exception) {
+                return [count($http->requests), $exception->reason];
+            }
+
+            return [count($http->requests), $this->body($http->requests[array_key_last($http->requests)])['commands'] === $commands];
+        };
+        self::assertSame([$status === null ? 3 : 2, true], $send(300, 400));
+        $refused = $upload !== null && $upload->getStatusCode() !== 503;
+        $reason = $upload === null ? 'external_payload_unavailable' : json_decode((string) $upload->getBody(), true)['reason'];
+        foreach (['alone' => [300, 6000], 'together' => [2500, 2500]] as $case => $sizes) {
+            // Too large for the request, so it waits for the storage. An outage is tried a second time.
+            self::assertSame([$status !== null ? 1 : ($refused ? 2 : 3), $reason], $send(...$sizes), $case);
+        }
+    }
+
     public function testUnavailableStorageStillAllowsSmallRequests(): void
     {
         $policy = self::discovery();
@@ -774,7 +810,7 @@ final class RuntimePayloadUploadTest extends TestCase
     {
         [$client, $http] = $this->client(uploadResponse: new Response(201, [], json_encode($response)));
         try {
-            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 200));
+            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 4000));
             self::fail('Expected upload response validation failure.');
         } catch (ExternalPayloadException $exception) {
             self::assertSame($reason, $exception->reason);
@@ -784,7 +820,7 @@ final class RuntimePayloadUploadTest extends TestCase
 
     public static function invalidResponseProvider(): iterable
     {
-        $blob = (new AvroPayloadCodec())->encode(str_repeat('x', 200));
+        $blob = (new AvroPayloadCodec())->encode(str_repeat('x', 4000));
         $response = ['schema' => 'durable-workflow.v2.runtime-external-payload-upload.v1', 'transport_version' => 1, 'reference' => self::reference($blob)];
         yield 'wrong version' => [array_replace($response, ['transport_version' => 2]), 'external_payload_unsupported'];
         foreach (['size_bytes' => 1, 'sha256' => str_repeat('0', 64), 'reference_id' => 'https://outside.example', 'codec' => 'json'] as $field => $value) {
@@ -799,7 +835,7 @@ final class RuntimePayloadUploadTest extends TestCase
         [$client, $http] = $this->client(uploadResponse: new Response(429, [], '{"reason":"external_payload_namespace_bytes_exhausted","retryable":true}'));
         for ($attempt = 0; $attempt < 2; ++$attempt) {
             try {
-                $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 200));
+                $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 4000));
                 self::fail('Expected admission failure.');
             } catch (ServerException $exception) {
                 self::assertSame(429, $exception->status);
@@ -816,8 +852,8 @@ final class RuntimePayloadUploadTest extends TestCase
     {
         [$client, $http] = $this->client(uploadResponse: self::unavailableResponse(), retryUploadResponse: new Response(201, [],
             json_encode(['schema' => 'durable-workflow.v2.runtime-external-payload-upload.v1', 'transport_version' => 1,
-                'reference' => self::reference((new AvroPayloadCodec())->encode([str_repeat('x', 200)]))])));
-        $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 200)]);
+                'reference' => self::reference((new AvroPayloadCodec())->encode([str_repeat('x', 4000)]))])));
+        $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 4000)]);
 
         self::assertCount(4, $http->requests);
         self::assertSame((string) $http->requests[1]->getBody(), (string) $http->requests[2]->getBody());
@@ -828,12 +864,12 @@ final class RuntimePayloadUploadTest extends TestCase
 
     public function testDrainingReservationRetryKeepsTheOriginalCompletionSlot(): void
     {
-        $blob = (new AvroPayloadCodec())->encode(str_repeat('x', 200));
+        $blob = (new AvroPayloadCodec())->encode(str_repeat('x', 4000));
         [$client, $http] = $this->client(self::completionDiscovery(), workerOnly: true, drainUnbound: true,
             uploadResponse: self::unavailableResponse(), retryUploadResponse: new Response(201, [],
                 json_encode(['schema' => 'durable-workflow.v2.runtime-external-payload-upload.v1', 'transport_version' => 1,
                     'reference' => self::reference($blob)])));
-        $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 200));
+        $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 4000));
 
         self::assertCount(5, $http->requests);
         self::assertSame('', $http->requests[1]->getHeaderLine('X-Durable-Workflow-Payload-Completion'));
@@ -849,7 +885,7 @@ final class RuntimePayloadUploadTest extends TestCase
     {
         [$client, $http] = $this->client(uploadResponse: self::unavailableResponse(), retryUploadResponse: new Response($status, [], json_encode($refusal)));
         try {
-            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 200));
+            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 4000));
             self::fail('A failed retry must not send completion.');
         } catch (ExternalPayloadException $exception) {
             self::assertSame($status, $exception->status);
@@ -870,7 +906,7 @@ final class RuntimePayloadUploadTest extends TestCase
     {
         [$client, $http] = $this->client(uploadResponse: new Response(503, [], json_encode($refusal)));
         try {
-            $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 200)]);
+            $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 4000)]);
             self::fail('This refusal cannot authorize a retry.');
         } catch (ExternalPayloadException $exception) {
             self::assertSame($refusal, $exception->details);
@@ -961,7 +997,7 @@ final class RuntimePayloadUploadTest extends TestCase
         [, $http, $transport] = $this->client($discovery, drainUnbound: true);
         $body = array_replace(['lease_owner' => 'worker', 'workflow_task_attempt' => 2, 'checkpoint_id' => 'prefix-one',
             'start_sequence' => 1, 'commands' => [['type' => 'record_side_effect',
-                'result' => (new AvroPayloadCodec())->envelope(str_repeat('x', 300))]]], $changes);
+                'result' => (new AvroPayloadCodec())->envelope(str_repeat('x', 4000))]]], $changes);
         try {
             (new RuntimePayloadUploads($transport, 'https://runtime.test'))->request($body, 'POST',
                 '/worker/workflow-tasks/task/cancellation-scopes/checkpoint', true, ['X-Durable-Workflow-Protocol-Version' => $protocol]);
@@ -995,7 +1031,7 @@ final class RuntimePayloadUploadTest extends TestCase
         try {
             (new RuntimePayloadUploads($transport, 'https://runtime.test'))->request([
                 'lease_owner' => 'worker', 'workflow_task_attempt' => 2, 'checkpoint_id' => 'prefix-one',
-                'start_sequence' => 1, 'commands' => [['type' => 'record_side_effect', 'result' => (new AvroPayloadCodec())->envelope(str_repeat('x', 300))]],
+                'start_sequence' => 1, 'commands' => [['type' => 'record_side_effect', 'result' => (new AvroPayloadCodec())->envelope(str_repeat('x', 4000))]],
             ], 'POST', '/worker/workflow-tasks/task/cancellation-scopes/checkpoint', true, ['X-Durable-Workflow-Protocol-Version' => '1.20']);
             self::fail('An admitted response cannot authorize the draining fallback.');
         } catch (ExternalPayloadException $exception) {
@@ -1017,7 +1053,7 @@ final class RuntimePayloadUploadTest extends TestCase
         $body = ['reason' => 'storage_pressure', 'storage_state' => 'fenced', 'retryable' => true, 'retry_after_seconds' => 5];
         [$client] = $this->client(self::completionDiscovery(), uploadResponse: new Response(503, [], json_encode($body)));
         try {
-            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 200));
+            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 4000));
             self::fail('Expected late upload refusal.');
         } catch (ExternalPayloadException $exception) {
             self::assertTrue($exception->isStorageAdmissionFailure());
@@ -1038,9 +1074,9 @@ final class RuntimePayloadUploadTest extends TestCase
         [$client, $http] = $this->client($discovery, drainUnbound: true);
         try {
             if ($worker) {
-                $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 200));
+                $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 4000));
             } else {
-                $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 200)]);
+                $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 4000)]);
             }
             self::fail('Draining refusal must be preserved.');
         } catch (ExternalPayloadException $exception) {
@@ -1062,7 +1098,7 @@ final class RuntimePayloadUploadTest extends TestCase
         [$client, $http] = $this->client(self::completionDiscovery(), drainUnbound: true,
             uploadResponse: new Response(409, [], '{"reason":"external_payload_completion_lease_rejected","retryable":false}'));
         try {
-            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 200));
+            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 4000));
             self::fail('Rejected lease must not complete.');
         } catch (ExternalPayloadException $exception) {
             self::assertSame(409, $exception->status);
@@ -1098,7 +1134,7 @@ final class RuntimePayloadUploadTest extends TestCase
     {
         [$client, $http] = $this->client(uploadResponse: new Response(307, ['Location' => 'https://unexpected.example'], '{}'));
         try {
-            $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 200)]);
+            $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 4000)]);
             self::fail('Expected redirect rejection.');
         } catch (ServerException $exception) {
             self::assertSame(307, $exception->status);
@@ -1113,7 +1149,7 @@ final class RuntimePayloadUploadTest extends TestCase
     {
         [$client, $http] = $this->client(uploadResponse: new Response($status, [], 'Upstream rejected request'));
         try {
-            $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 200)]);
+            $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 4000)]);
             self::fail('Expected upload HTTP failure.');
         } catch (ExternalPayloadException $exception) {
             self::assertSame($status, $exception->status);
@@ -1134,7 +1170,7 @@ final class RuntimePayloadUploadTest extends TestCase
     {
         [$client, $http] = $this->client(uploadResponse: new Response(201, [], str_repeat('x', 65537)));
         try {
-            $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 200)]);
+            $client->startWorkflow('echo', 'one', 'queue', [str_repeat('x', 4000)]);
             self::fail('Expected bounded response failure.');
         } catch (ExternalPayloadException $exception) {
             self::assertSame('external_payload_unsupported', $exception->reason);
@@ -1157,7 +1193,7 @@ final class RuntimePayloadUploadTest extends TestCase
         };
         $client = new Client('https://runtime.test', transport: $transport, workerToken: 'fixture-worker');
         try {
-            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 200));
+            $client->completeActivityTask('task', 'attempt', 'worker', str_repeat('x', 4000));
             self::fail('Expected upload connection failure.');
         } catch (ExternalPayloadException $exception) {
             self::assertSame('external_payload_unavailable', $exception->reason);

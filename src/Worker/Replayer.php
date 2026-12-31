@@ -1744,6 +1744,12 @@ final class Replayer
         return $unrecorded;
     }
 
+    /** @internal It couldn't be sent. */
+    public function keepUnrecorded(?ReplayResult $unrecorded): void
+    {
+        $this->unrecorded = $unrecorded;
+    }
+
     /** @param list<array<string, mixed>> $commands */
     private static function toRecordFirst(array $commands, int $nextSequence, WorkflowContext $context): ReplayResult
     {

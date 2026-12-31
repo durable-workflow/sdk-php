@@ -13,12 +13,18 @@ use DurableWorkflow\Worker\TransientFailure;
 /** Namespace-scoped discovery and request-local, content-addressed uploads.
  * @phpstan-type PayloadSlot array{path: list<int|string>, blob: string}
  * @phpstan-type UploadPolicy array{threshold_bytes: int, max_bytes: int, value_bytes: int, request_bytes: int, timeout_seconds: int, status: string, completion_request_bytes?: mixed, completion_context?: bool, scope_completion_context?: bool}
- * @phpstan-type UploadRequest array{headers: array<string, string>, path: string, worker: bool, budget: RequestBudget|null}
+ * @phpstan-type UploadRequest array{headers: array<string, string>, path: string, worker: bool, budget: RequestBudget|null, until: float|null}
  */
 final class RuntimePayloadUploads
 {
     /** How long a policy kept through a discovery outage is used before discovery is tried again. */
     private const STALE_POLICY_RETRY_SECONDS = 10;
+
+    /**
+     * How long the uploads of a request may take together if all of its values also fit inline. A task's lease can be as short as
+     * 10 seconds, and it was renewed up to 3 seconds ago.
+     */
+    private const OPTIONAL_UPLOAD_SECONDS = 5;
 
     private const COMPLETION_SCHEMA = 'durable-workflow.v2.payload-completion-context.v1';
     private const PREPARED_COMPLETION_SCHEMA = 'durable-workflow.v2.payload-completion-context.v2';
@@ -136,9 +142,26 @@ final class RuntimePayloadUploads
                 return $body;
             }
         }
+        $inline = $body;
         $selected = $this->plan($body, $payloads, $policy);
-        return $this->uploadSelected($body, $payloads, $selected, $policy,
-            ['headers' => $headers, 'path' => $path, 'worker' => $worker, 'budget' => $budget]);
+        if ($selected === []) {
+            return $inline;
+        }
+        // The threshold only says what goes to the storage while it takes something. If an upload fails, every value that fits
+        // goes inline. Otherwise the task would fail, and its local activities would run again.
+        $fits = strlen($payloads[0]['blob']) <= $policy['value_bytes'] && $this->jsonSize($inline) <= $policy['request_bytes'];
+        $until = $fits ? hrtime(true) / 1e9 + min(self::OPTIONAL_UPLOAD_SECONDS, ($budget?->remainingSeconds() ?? INF) / 2) : null;
+        try {
+            return $this->uploadSelected($body, $payloads, $selected, $policy,
+                ['headers' => $headers, 'path' => $path, 'worker' => $worker, 'budget' => $budget, 'until' => $until]);
+        } catch (ExternalPayloadException $exception) {
+            if ($fits) {
+                $budget?->remainingSeconds();
+
+                return $inline;
+            }
+            throw $exception;
+        }
     }
 
     /** @param UploadPolicy $policy
@@ -281,6 +304,7 @@ final class RuntimePayloadUploads
     {
         $wholeRequest = $this->jsonSize($body);
         $withoutStorage = in_array($policy['status'], PayloadLimits::WITHOUT_STORAGE, true);
+        $threshold = $policy['status'] === 'available' ? $policy['threshold_bytes'] : $policy['value_bytes'];
         // Plan the entire request before uploading anything. Several individually
         // inline values can still exceed the ordinary JSON request limit.
         $selected = [];
@@ -289,7 +313,7 @@ final class RuntimePayloadUploads
             if (strlen($payload['blob']) > ($withoutStorage ? $policy['value_bytes'] : $policy['max_bytes'])) {
                 throw new ExternalPayloadException('The value is too large: '.self::limits($policy)->refusal(strlen($payload['blob'])), 413, 'external_payload_oversized');
             }
-            if (!$withoutStorage && strlen($payload['blob']) > $policy['threshold_bytes']) {
+            if (strlen($payload['blob']) > $threshold) {
                 $selected[$index] = $this->placeholder($body, $payload);
             }
         }
@@ -319,7 +343,7 @@ final class RuntimePayloadUploads
      * @param UploadPolicy $policy
      * @return array<string, mixed>
      */
-    private function uploadBlob(array $uploadHeaders, string $blob, array $policy, ?RequestBudget $budget): array
+    private function uploadBlob(array $uploadHeaders, string $blob, array $policy, ?RequestBudget $budget, ?float $until): array
     {
         $transport = $this->transport;
         if (!$transport instanceof PayloadUploadTransport) {
@@ -331,6 +355,12 @@ final class RuntimePayloadUploads
         }
         $deadline = hrtime(true) / 1e9 + $policy['timeout_seconds'];
         $timeout = $policy['timeout_seconds'];
+        if ($until !== null) {
+            $timeout = min($timeout, (int) ceil($until - hrtime(true) / 1e9));
+            if ($timeout < 1) {
+                throw new TransportException('The uploads took too long.', transientConnectionFailure: true);
+            }
+        }
         for ($attempt = 0; ; ++$attempt) {
             try {
                 if ($budget === null) {
@@ -345,7 +375,7 @@ final class RuntimePayloadUploads
                 // Retry only the upload, with identical bytes and completion
                 // context, once within the original upload/request budget.
                 $timeout = (int) floor($deadline - hrtime(true) / 1e9);
-                if ($attempt !== 0 || $exception->status !== 503
+                if ($until !== null || $attempt !== 0 || $exception->status !== 503
                     || ($exception->response['schema'] ?? null) !== 'durable-workflow.v2.runtime-external-payload-error.v1'
                     || ($exception->response['reason'] ?? null) !== 'external_payload_unavailable'
                     || ($exception->response['retryable'] ?? null) !== true
@@ -414,7 +444,7 @@ final class RuntimePayloadUploads
     private function sendWithCompletionFallback(array $body, array $payload, array $headers, array $policy, array $request): array
     {
         try {
-            return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget']);
+            return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget'], $request['until']);
         } catch (TransportException $refusal) {
             $cooperative = ($headers['X-Durable-Workflow-Protocol-Version'] ?? null) === Version::WORKER_PROTOCOL;
             $context = $request['worker'] && ($policy['completion_context'] ?? false)
@@ -428,7 +458,7 @@ final class RuntimePayloadUploads
             }
             // Bind only the original completion after this exact refusal.
             $headers[self::COMPLETION_HEADER] = $context;
-            return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget']);
+            return $this->uploadBlob($headers, $payload['blob'], $policy, $request['budget'], $request['until']);
         }
     }
 
