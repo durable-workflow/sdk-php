@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.76.0] - 2026-12-31
+
 ### Fixed
 
 - **Steps that are only too much together no longer end the run** (durable-workflow/.github#1061). All steps of one workflow task may have 32 MiB and write
@@ -17,7 +19,7 @@ project follows [Semantic Versioning](https://semver.org/).
 - **In a cancelled scope, the workflow goes on where it has nothing to wait for** (durable-workflow/.github#984): a condition that is already true, a signal
   that is already there, and a child workflow that has ended. Before, these gave the cancellation again.
 - **The run's own cancellation isn't lost when the workflow awaits a step of a cancelled scope in a shield.** It now arrives at the next step after the
-  shield. Before, the workflow could go on waiting until the Server ended the run after its cleanup time.
+  shield, so a cleanup after that needs its own shield. Before, the workflow could go on waiting until the Server ended the run after its cleanup time.
 
 ### Removed
 
