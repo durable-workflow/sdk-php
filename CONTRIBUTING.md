@@ -50,8 +50,9 @@ under `tests/fixtures/codec-regressions/` and to every other applicable
 official binding.
 
 A recorded case is never changed: a new one names it in `supersedes` instead.
-Every case added with a fix runs with and without the change. It must fail
-without it and pass with it. Install Composer dependencies, then run:
+A fix brings a case that fails without it and passes with it; a cleanup of the
+same code says in the pull request why nothing changes for recorded runs.
+Install Composer dependencies, then run:
 
 ```bash
 python scripts/ci/validate-regression-corpus.py --base-ref <target>

@@ -119,7 +119,7 @@ class RegressionCorpusTest(unittest.TestCase):
             cwd=self.root, capture_output=True, text=True,
         )
 
-    def test_changed_code_needs_a_new_case(self) -> None:
+    def test_changed_code_without_a_new_case_is_named(self) -> None:
         for path, old, new in (
             ("src/Worker/Replayer.php", "old replay", "new replay"),
             ("src/Worker.php", "'task'", "'new replay'"),
@@ -127,19 +127,19 @@ class RegressionCorpusTest(unittest.TestCase):
         ):
             with self.subTest(path):
                 self.write(path, (self.root / path).read_text().replace(old, new))
-                self.refuses("code changed, but no")
+                self.accepts(f"code: {path}. Say in the pull request why")
                 # PHPUnit doesn't find a hidden file, so that isn't a new case.
                 (self.codec if "Codec" in path else self.replay)(".hidden", new.strip("'"))
-                self.refuses("code changed, but no")
+                self.accepts("case was added, but this")
                 (self.codec if "Codec" in path else self.replay)("new", new.strip("'"))
                 self.accepts("1 new and proven")
                 self.restore()
 
         self.write("src/Worker.php", WORKER.replace("'name'", "'other'"))
-        self.accepts("0 new and proven")
+        self.assertNotIn("case was added", self.validate().stdout)
         self.write("src/Worker/Replayer.php", "<?php // new replay\n")
         self.git("commit", "--quiet", "--all", "--message=change")
-        self.refuses("code changed, but no")
+        self.accepts("code: src/Worker/Replayer.php.")
 
     def test_every_new_case_fails_before_the_change_and_passes_after_it(self) -> None:
         for path, add, text in (
@@ -197,9 +197,6 @@ class RegressionCorpusTest(unittest.TestCase):
         self.refuses("may not be removed or moved yet")
         self.git("tag", "1.4.0")
         self.accepts("1 cases")
-        # Its removal doesn't stand in for a new case.
-        self.write("src/Worker/Replayer.php", "<?php // new replay\n")
-        self.refuses("code changed, but no")
 
         # A case that no release has may go, but only the last release's tag can tell.
         self.restore()

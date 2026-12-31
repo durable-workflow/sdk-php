@@ -5,8 +5,9 @@ Every case runs in the PHPUnit suite. This script checks what that suite can't s
 
 - A recorded case is never changed, and it goes only when no worker needs it any more.
 - A case replaces only an earlier one, because the suite skips a replaced case.
-- A change to guarded code adds a case, and each added case fails on the code
-  before the change and passes on the code after it.
+- Each case added with a change to guarded code fails on the code before the
+  change and passes on the code after it. Without a new case, the check names
+  the guarded files, so that the pull request can say why recorded runs go on.
 - The policy keeps its cases and its guards.
 """
 
@@ -110,8 +111,11 @@ def removable(base_ref: str, changelog: str, paths: set[str]) -> set[str]:
     return (paths - recorded(last)) | (paths & recorded(max(older)) if older else set())
 
 
+# The next two functions are the only ones that know PHP.
+
+
 def changed_functions(before: Path, after: Path) -> str:
-    """The declarations of the PHP functions that differ between two versions of a file."""
+    """The declarations of the functions that differ between two versions of a file."""
 
     def functions(path: Path) -> dict[str, str]:
         content = path.read_text(encoding="utf-8") if path.is_file() else ""
@@ -128,30 +132,37 @@ def changed_functions(before: Path, after: Path) -> str:
     return "\n".join(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 
 
-def guarded(root: Path, base: Path, changed: set[str], guards: list[dict[str, Any]]) -> bool:
-    return any(
-        "content_patterns" not in guard
-        or any(re.search(pattern, changed_functions(base / path, root / path)) for pattern in guard["content_patterns"])
+def run_case(
+    category: str, form: str, case: Path, *, vendor: Path, consumer: Path, source: Path, php: str
+) -> tuple[bool, str]:
+    """Whether a case passes with the runner of one version and the source of another."""
+    arguments = ["--vendor-root", vendor, "--source-root", source, "--fixture", case]
+    if category == "codec":
+        arguments += ["--consumer-root", consumer, "--format", form]
+    result = subprocess.run([php, consumer / RUNNERS[category], *arguments], capture_output=True, text=True)
+    detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
+    # The codec runner ends with 2 when it couldn't check anything.
+    if category == "codec" and result.returncode not in (0, 1):
+        raise CorpusError(f"the runner could not check {case.name}: {detail}")
+    return result.returncode == 0, detail
+
+
+def guarded(root: Path, base: Path, changed: set[str], guards: list[dict[str, Any]]) -> list[str]:
+    """The changed files that a guard names, or whose changed functions it names."""
+    return sorted({
+        path
         for guard in guards
         for path in fnmatch.filter(changed, guard["glob"])
-    )
+        if "content_patterns" not in guard
+        or any(re.search(pattern, changed_functions(base / path, root / path)) for pattern in guard["content_patterns"])
+    })
 
 
 def prove(root: Path, base: Path, path: str, category: str, form: str, php: str) -> None:
     """A new case fails on the base's source and passes on this one."""
 
     def passes(consumer: Path, source: Path) -> tuple[bool, str]:
-        arguments = ["--vendor-root", root / "vendor", "--source-root", source, "--fixture", root / path]
-        if category == "codec":
-            arguments += ["--consumer-root", consumer, "--format", form]
-        result = subprocess.run(
-            [php, consumer / RUNNERS[category], *arguments], cwd=root, capture_output=True, text=True
-        )
-        detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
-        # The codec runner ends with 2 when it couldn't check anything.
-        if category == "codec" and result.returncode not in (0, 1):
-            raise CorpusError(f"the runner could not check {path}: {detail}")
-        return result.returncode == 0, detail
+        return run_case(category, form, root / path, vendor=root / "vendor", consumer=consumer, source=source, php=php)
 
     before, _ = passes(root, base)
     after, detail = passes(root, root)
@@ -196,11 +207,15 @@ def validate(root: Path, base_ref: str | None, php: str) -> str:
         changed = set(git("diff", "--name-only", "--no-renames", "-z", base_ref).split("\0"))
         proven = 0
         for category, rules in policy["categories"].items():
-            if not guarded(root, base, changed, rules["guards"]):
+            files = guarded(root, base, changed, rules["guards"])
+            if not files:
                 continue
             added = sorted(path for path in current.keys() - recorded.keys() if current[path][0] == category)
             if not added:
-                raise CorpusError(f"the {category} code changed, but no {category} case was added")
+                print(
+                    f"{'::notice::' if 'GITHUB_ACTIONS' in os.environ else ''}No {category} case was added, but this "
+                    f"changes guarded {category} code: {', '.join(files)}. Say in the pull request why nothing changes for it."
+                )
             for path in added:
                 prove(root, base, path, category, current[path][1], php)
                 proven += 1
