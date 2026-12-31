@@ -42,8 +42,10 @@ jobs:
           - part: low limits
             filter: --filter=ActivityContinuationV2Test|QueryTaskAuthorityTest
             low_limits: '1'
-          - part: other classes, A to M
-            filter: --filter=Integration.(?!CooperativeCancellationTest|ActivityContinuationV2Test)[A-M]
+          - part: other classes, A to K
+            filter: --filter=Integration.(?!CooperativeCancellationTest|ActivityContinuationV2Test)[A-K]
+          - part: other classes, L and M
+            filter: --filter=Integration.[LM]
           - part: other classes, N to Z
             filter: --filter=Integration.(?!QueryTaskAuthorityTest)[N-Z]
     steps:
