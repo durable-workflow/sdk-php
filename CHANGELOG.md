@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.74.0] - 2026-12-31
+
 ### Removed
 
 - **Staged workflow patches, logical turns and SDK behavior flags** (durable-workflow/.github#1043). With staged patches, a run could stop for good, and
@@ -48,6 +50,8 @@ project follows [Semantic Versioning](https://semver.org/).
   it before the next local activity runs, and stores the large arguments of a local activity before that one runs.
 - **Many small local activities in one workflow task no longer end the run** (durable-workflow/.github#1061). The Server takes 5,000 history events at
   once, and each local activity writes at least three. The worker now records them in between, whenever 1,000 events are waiting.
+- **Very short local activities keep their workflow task, too.** The worker missed the ones that end at once when it renewed the task's lease. If a task with
+  many of them took longer than its lease, the Server gave it to a worker again.
 - **The heartbeats of a local activity may have 16 MB together by default.** Before, the run stood still above 1 MB. Above the new limit, `heartbeat()` throws
   `ActivityCodecError`.
 - **A local activity no longer fails after 1,000 heartbeats** (durable-workflow/.github#1061). The Server records 1,000 of them. After that, each new one
@@ -71,13 +75,10 @@ project follows [Semantic Versioning](https://semver.org/).
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 - **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
   same task.
-
 - **A cancellation of a scope that an update's handler asks for names its update in history,** so replay no longer has to guess from its place who asked.
   Update the SDK together with the Server.
-
 - **An update that cancels a scope no longer makes tasks fail while the cancellation of another scope waits** for a child or an activity to stop.
   The task goes back to the Server, the worker does other work, and the update is answered after the delivery. Other updates are answered at once.
-
 - **A run that waits for a cancelled activity to stop no longer holds up the worker's other runs.** The worker asks the Server once whether the
   activity has stopped, and gives the task back. Before, it asked for half a second in each task.
 

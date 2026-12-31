@@ -101,9 +101,9 @@ final class LargeValueTest extends TestCase
         $client = $this->client();
         $answer = $client->startWorkflow('caller', $this->id, $this->id, [$case])->result(90);
         self::assertSame($expected, $answer);
-        $ran = array_map(intval(...), file($this->log) ?: []);
-        sort($ran);
-        self::assertSame(range(0, count($expected) - 1), $ran, 'Each ran once.');
+        $ran = file($this->log, FILE_IGNORE_NEW_LINES) ?: [];
+        sort($ran, SORT_NATURAL);
+        self::assertSame(array_map(strval(...), array_keys($expected)), $ran, 'Each ran once, and no task failed.');
         if (count($expected) >= 20) {
             $held = array_map(intval(...), file($this->log.'.replays') ?: []);
             self::assertGreaterThan(5, count($held), 'The worker records them in between and replays.');
@@ -401,7 +401,7 @@ final class LargeValueTest extends TestCase
         try {
             $worker = new Worker($this->client(), $this->id, activityProcesses: $processes, diagnosticListener: static function (string $event, array $details) use ($file): void {
                 if ($event === 'worker.handler_failed' && ($details['exception'] ?? null) instanceof WorkflowClaimAborted) {
-                    file_put_contents($file, 'failed: '.$details['exception']->getMessage()."\n", FILE_APPEND);
+                    file_put_contents($file, 'failed: '.$details['exception']->getMessage().' '.$details['exception']->getPrevious()?->getMessage()."\n", FILE_APPEND);
                 }
             });
             $replays = [];
