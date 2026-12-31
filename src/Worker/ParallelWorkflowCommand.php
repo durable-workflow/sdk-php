@@ -395,7 +395,7 @@ class ParallelWorkflowCommand
 
     /**
      * @param array<string, mixed> $winner
-     * @param array<int, mixed> $flatResults
+     * @param array<int, \Closure(): mixed> $flatResults
      * @param array<int, \Throwable> $flatFailures
      * @param array<int, string> $operationIdentities
      */
@@ -444,8 +444,8 @@ class ParallelWorkflowCommand
 
         $winnerKey = $this->keys[$winnerIndex] ?? $winnerIndex;
         $winnerHandle = $handles[$winnerKey];
-        $winnerValue = $this->memberValue($winnerIndex, $flatResults);
         $winnerFailure = $this->memberFailure($baseSequence, $winnerIndex, $winner, $flatFailures);
+        $winnerValue = $winnerFailure === null ? $this->memberValue($winnerIndex, $flatResults) : null;
 
         return new SelectionResult(
             $winnerKey,
@@ -463,7 +463,7 @@ class ParallelWorkflowCommand
      * The result of a selection whose condition at $offset comes true in this task.
      *
      * @internal
-     * @param array<int, mixed> $flatResults
+     * @param array<int, \Closure(): mixed> $flatResults
      * @param array<int, mixed> $flatFailures
      * @param array<int, string> $operationIdentities
      */
@@ -476,7 +476,7 @@ class ParallelWorkflowCommand
             $end += $operation instanceof self ? $operation->leafCount() : 1;
         }
 
-        return $this->selectionResult($baseSequence, ['member_index' => $index - 1], [$offset => true] + $flatResults, $flatFailures,
+        return $this->selectionResult($baseSequence, ['member_index' => $index - 1], [$offset => static fn (): bool => true] + $flatResults, $flatFailures,
             $context->workflowId, $context->runId, $operationIdentities);
     }
 
@@ -511,7 +511,7 @@ class ParallelWorkflowCommand
         return new SelectionResult($winner->key, $winnerIndex, $winner->kind, $winner->identity, $value, null, $winner, $handles);
     }
 
-    /** @param array<int, mixed> $flatResults */
+    /** @param array<int, \Closure(): mixed> $flatResults */
     private function memberValue(int $memberIndex, array $flatResults): mixed
     {
         $cursor = 0;
@@ -519,10 +519,15 @@ class ParallelWorkflowCommand
             $size = $operation instanceof self ? $operation->leafCount() : 1;
             if ($index === $memberIndex) {
                 if (!$operation instanceof self) {
-                    return $flatResults[$cursor] ?? null;
+                    return isset($flatResults[$cursor]) ? ($flatResults[$cursor])() : null;
                 }
 
-                return $operation->nestedResults(array_slice($flatResults, $cursor, $size));
+                $results = [];
+                for ($offset = $cursor; $offset < $cursor + $size; ++$offset) {
+                    $results[] = isset($flatResults[$offset]) ? ($flatResults[$offset])() : null;
+                }
+
+                return $operation->nestedResults($results);
             }
             $cursor += $size;
         }

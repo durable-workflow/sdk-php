@@ -1267,6 +1267,66 @@ final class ReplayerTest extends TestCase
         }
     }
 
+    /** A result that the workflow doesn't keep takes no memory once the workflow has gone on. */
+    public function testAReplayDoesNotKeepTheResultsThatTheWorkflowDropped(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $rows = $codec->envelope(array_fill(0, 5000, ['id' => 1, 'name' => 'a name', 'tags' => ['one', 'two']]));
+        $history = [];
+        for ($sequence = 1; $sequence <= 20; ++$sequence) {
+            $history[] = ['event_type' => 'ActivityScheduled', 'payload' => ['sequence' => $sequence, 'activity_type' => 'rows']];
+            $history[] = ['event_type' => 'ActivityCompleted', 'payload' => ['sequence' => $sequence, 'activity_type' => 'rows', 'result' => $rows]];
+        }
+        $memory = [];
+        $before = memory_get_usage();
+        $workflow = static function (WorkflowContext $context) use (&$memory): void {
+            for ($i = 0; $i < 20; ++$i) {
+                self::assertCount(5000, (array) $context->activity('rows'));
+                $memory[] = memory_get_usage();
+            }
+        };
+
+        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers', ['workflow_id' => 'workflow', 'run_id' => 'run']);
+
+        self::assertSame('complete_workflow', $result->commands[0]['type']);
+        // Kept, the twenty results would take 85 MB.
+        self::assertLessThan(20 * 1048576, max($memory) - $before);
+    }
+
+    /** The race's result holds the values of the group that won, also when a member before it is still open. */
+    public function testTheResultOfARaceIsTheWholeGroupThatWon(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $task = ['workflow_id' => 'workflow', 'run_id' => 'run'];
+        $workflow = static function (WorkflowContext $context): mixed {
+            return $context->select([
+                'deadline' => $context->deferTimer(60),
+                'pair' => static fn () => $context->all([
+                    static fn () => $context->childWorkflow('first'),
+                    static fn () => $context->childWorkflow('second'),
+                ]),
+            ])->result();
+        };
+        $paths = array_column((new Replayer($codec))->replay($workflow, [], [], 'php-workers', $task)->commands, 'parallel_group_path');
+        self::assertCount(3, $paths);
+        $marker = self::selectionResolved('pair', 1, 2, 'group', 'group:2:2');
+        $history = [
+            self::parallelEvent('TimerScheduled', 1, '60', $paths[0]),
+            self::parallelEvent('ChildWorkflowScheduled', 2, 'first', $paths[1]),
+            self::parallelEvent('ChildWorkflowScheduled', 3, 'second', $paths[2]),
+            self::parallelEvent('ChildRunCompleted', 2, 'first', $paths[1], $codec->envelope('one')),
+            self::parallelEvent('ChildRunCompleted', 3, 'second', $paths[2], $codec->envelope('two')),
+            array_replace_recursive($marker, ['payload' => [
+                'selection_group_id' => 'select-calls:1:3', 'selection_group_size' => 3, 'member_size' => 2,
+                'resolution_event_id' => 'event-ChildRunCompleted-3', 'resolution_event_type' => 'ChildRunCompleted',
+            ]]),
+        ];
+
+        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers', $task);
+
+        self::assertSame(['one', 'two'], $codec->decodeEnvelope($result->commands[0]['result']));
+    }
+
     public function testSelectionReplaysRecordedWinnerIndependentOfLaterCompletionOrder(): void
     {
         $codec = new AvroPayloadCodec();

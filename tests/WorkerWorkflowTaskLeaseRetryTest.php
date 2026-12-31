@@ -104,10 +104,18 @@ final class WorkerWorkflowTaskLeaseRetryTest extends TestCase
             throw self::leaseExpiredConflict();
         });
 
-        self::assertTrue(self::grantWorker($transport)->tick(0));
+        $diagnostics = [];
+        $worker = self::grantWorker($transport, diagnosticListener: static function (string $event, array $context) use (&$diagnostics): void {
+            $diagnostics[$event] = $context;
+        });
+
+        self::assertTrue($worker->tick(0));
         self::assertSame([], self::taskRequests($transport, 'heartbeat'));
         self::assertCount(1, self::taskRequests($transport, 'complete'));
         self::assertSame([], self::taskRequests($transport, 'fail'));
+        // A run whose tasks all take too long stands still, so the worker says it.
+        self::assertSame('lease_expired', $diagnostics['worker.claim_aborted']['reason'] ?? null);
+        self::assertStringContainsString('DW_WORKFLOW_TASK_TIMEOUT', $diagnostics['worker.claim_aborted']['message']);
     }
 
     public function testFreshPollDoesNotSkipLocalActivityProgressRenewal(): void
@@ -238,10 +246,10 @@ final class WorkerWorkflowTaskLeaseRetryTest extends TestCase
         });
     }
 
-    private static function grantWorker(FakeTransport $transport, float $wallClock = 0.0, ?\Closure $handler = null): Worker
+    private static function grantWorker(FakeTransport $transport, float $wallClock = 0.0, ?\Closure $handler = null, ?\Closure $diagnosticListener = null): Worker
     {
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'orders',
-            workerId: 'worker-1', clock: static fn (): float => $wallClock);
+            workerId: 'worker-1', clock: static fn (): float => $wallClock, diagnosticListener: $diagnosticListener);
 
         return $worker->registerWorkflow('orders.workflow', $handler ?? static fn (WorkflowContext $context): string => 'completed');
     }

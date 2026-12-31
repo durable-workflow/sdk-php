@@ -131,7 +131,7 @@ final class AvroDecodeLimitsTest extends TestCase
             $over = self::nullArrayFrame(AvroPayloadCodec::DEFAULT_MAX_VALUES);
             self::assertCodecError('avro_value_limit_exceeded', static fn () => $codec->decode($over));
             self::assertCodecError('avro_value_limit_exceeded', static fn () => $codec->decodeEnvelope(['codec' => 'avro', 'blob' => $over]));
-            self::assertCodecError('avro_value_limit_exceeded', static fn () => AvroPayloadCodec::decodeValueDatum($over));
+            self::assertCodecError('avro_value_limit_exceeded', static fn () => AvroPayloadCodec::read($over));
             // Raising the limit admits the larger payload.
             self::assertCount(
                 AvroPayloadCodec::DEFAULT_MAX_VALUES,

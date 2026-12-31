@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace DurableWorkflow;
 
-use Apache\Avro\Datum\AvroIOBinaryEncoder;
-use Apache\Avro\IO\AvroStringIO;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Codec\PayloadProtectionContext;
-use DurableWorkflow\Codec\ValueDatumDecoder;
+use DurableWorkflow\Codec\ValueReader;
+use DurableWorkflow\Codec\ValueWriter;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use InvalidArgumentException;
@@ -93,16 +92,13 @@ final class PayloadProtection
             $this->keys[$id],
         );
 
-        $io = new AvroStringIO();
-        $io->write(self::FRAME);
-        $encoder = new AvroIOBinaryEncoder($io);
-        $encoder->writeInt(1);
-        $encoder->writeString(self::ALGORITHM);
-        $encoder->writeString($id);
-        $encoder->writeBytes($nonce);
-        $encoder->writeBytes($ciphertext);
+        $frame = new ValueWriter();
+        $frame->long(1);
+        foreach ([self::ALGORITHM, $id, $nonce, $ciphertext] as $part) {
+            $frame->bytes($part);
+        }
 
-        return base64_encode($io->string());
+        return base64_encode(self::FRAME . $frame->written());
     }
 
     public function open(string $blob, PayloadProtectionContext $context): mixed
@@ -184,19 +180,18 @@ final class PayloadProtection
     /** @return array{string, string, string} */
     private static function readFrame(string $body): array
     {
-        $io = new AvroStringIO($body);
-        $decoder = new ValueDatumDecoder($io);
+        $frame = new ValueReader($body);
         try {
-            if ($decoder->readLong() !== 1 || self::readBytes($decoder, strlen(self::ALGORITHM)) !== self::ALGORITHM) {
+            if ($frame->long() !== 1 || $frame->bytes(strlen(self::ALGORITHM)) !== self::ALGORITHM) {
                 throw new PayloadProtectionException('payload_envelope_unsupported');
             }
-            $id = self::readBytes($decoder, 128);
-            $nonce = self::readBytes($decoder, SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
-            $ciphertext = self::readBytes($decoder, strlen($body));
+            $id = $frame->bytes(128);
+            $nonce = $frame->bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
+            $ciphertext = $frame->bytes(strlen($body));
             if (preg_match(self::KEY_ID_PATTERN, $id) !== 1
                 || strlen($nonce) !== SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES
                 || strlen($ciphertext) < SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_ABYTES
-                || ! $io->isEof()) {
+                || ! $frame->isAtEnd()) {
                 throw new PayloadProtectionException('payload_envelope_unsupported');
             }
 
@@ -204,16 +199,6 @@ final class PayloadProtection
         } catch (Throwable) {
             throw new PayloadProtectionException('payload_envelope_unsupported');
         }
-    }
-
-    private static function readBytes(ValueDatumDecoder $decoder, int $maxBytes): string
-    {
-        $length = $decoder->readLong();
-        if ($length < 0 || $length > $maxBytes) {
-            throw new PayloadProtectionException('payload_envelope_unsupported');
-        }
-
-        return $decoder->read($length);
     }
 
     private function decodeValue(string $blob): mixed
