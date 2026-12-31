@@ -9,17 +9,19 @@ use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\QueryFailed;
 use DurableWorkflow\Exception\UpdateFailed;
+use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Model\WorkflowStreamAppendItem;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\Replayer;
-use DurableWorkflow\Worker\UnencodableStep;
+use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** Values that are too large for the Server, alone or together. An activity's code runs once, and the run ends (durable-workflow/.github#1060). */
+/** Values that are too large for the Server, alone or together, and steps that are too many. An activity's code runs once, and the run ends (durable-workflow/.github#1060). */
 final class LargeValueTest extends TestCase
 {
     /** @var array<string, list<array{string, string, int}>> where the activity runs, what is large, and how large */
@@ -57,10 +59,7 @@ final class LargeValueTest extends TestCase
 
     protected function tearDown(): void
     {
-        if ($this->worker !== null) {
-            posix_kill($this->worker, SIGKILL);
-            pcntl_waitpid($this->worker, $status);
-        }
+        $this->stopWorker();
         if ($this->log !== '') {
             array_map(unlink(...), glob($this->log.'*') ?: []);
         }
@@ -128,6 +127,7 @@ final class LargeValueTest extends TestCase
         foreach (['child', 'signal', 'stream', 'continue as new'] as $step) {
             yield $step.', with storage' => [$step, 'the limit is 2097152. Store the value elsewhere', true];
         }
+        yield 'more steps than the Server takes, before a local activity' => ['many steps', "The Server didn't record the steps so far. The Server answered history_transaction_limit_exceeded", false];
     }
 
     #[DataProvider('steps')]
@@ -184,7 +184,24 @@ final class LargeValueTest extends TestCase
         self::assertStringContainsString('"UpdateResultTooLarge"', $client->exportPortableWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId));
     }
 
-    /** @return iterable<string, array{string, bool}> */
+    /** @return iterable<string, array{int, string}> */
+    public static function many(): iterable
+    {
+        yield '2,000 local activities' => [2000, 'nothing'];
+        yield '400 local activities with 20 heartbeats each' => [400, '20 heartbeats'];
+        yield 'one local activity with 5,100 heartbeats' => [1, '5100 heartbeats'];
+    }
+
+    /** Together they write more events than the Server takes at once, so the worker records them in between. */
+    #[DataProvider('many')]
+    public function testManyLocalActivitiesInOneTaskRunOnceEach(int $number, string $what): void
+    {
+        $this->startWorker(false);
+        self::assertSame($number, $this->client()->startWorkflow('many', $this->id, $this->id, [$number, $what])->result(90));
+        self::assertSame(array_map(strval(...), range(1, $number)), file($this->log, FILE_IGNORE_NEW_LINES), 'Each ran once, and no task failed.');
+    }
+
+    /** @return iterable<string, array{0: string, 1: bool, 2?: bool}> */
     public static function storedSteps(): iterable
     {
         foreach (['before', 'before, in a group', 'arguments', 'result', 'after', 'answer'] as $place) {
@@ -192,11 +209,18 @@ final class LargeValueTest extends TestCase
         }
         yield '3 MB, after' => ['activity', true];
         yield '3 MB, after, and then a scope' => ['scope', true];
+        yield '3 MB, between, after the scope of another step was cancelled' => ['cancelled scope', true];
+        yield '3 MB, between, after an open step was cancelled' => ['cancelled step', true];
+        yield '3 MB, result, after two values of 1.4 MB' => ['two values', true];
+        foreach (['between two local activities' => 'between', 'arguments of the second one' => 'local activity'] as $place => $step) {
+            yield "3 MB, {$place}" => [$step, true];
+            yield "3 MB, {$place}, and a new worker" => [$step, true, true];
+        }
     }
 
     /** What fits goes inline, so the run ends without the storage. A larger value waits for it. */
     #[DataProvider('storedSteps')]
-    public function testALocalActivityRunsOnceWhileTheStorageIsAway(string $step, bool $needsStorage): void
+    public function testALocalActivityRunsOnceWhileTheStorageIsAway(string $step, bool $needsStorage, bool $newWorker = false): void
     {
         $storage = getenv('DURABLE_WORKFLOW_EXTERNAL_PAYLOAD_ROOT').'/'.$this->id;
         mkdir($storage);
@@ -209,7 +233,12 @@ final class LargeValueTest extends TestCase
         $handle = $this->client()->startWorkflow($needsStorage ? 'steps' : 'small', $this->id, $this->id, [$step]);
         if ($needsStorage) {
             $this->waitFor('0');
-            sleep(15);
+            sleep($newWorker ? 5 : 15);
+            if ($newWorker) {
+                $this->stopWorker();
+                $this->startWorker(false);
+                sleep(10);
+            }
             self::assertFalse($this->client()->describeWorkflow($this->id)->isTerminal);
             unlink($storage);
             mkdir($storage);
@@ -218,6 +247,28 @@ final class LargeValueTest extends TestCase
         $runs = array_count_values(file($this->log, FILE_IGNORE_NEW_LINES) ?: []);
         self::assertSame(1, $runs['0'], 'The local activity ran once.');
         self::assertSame(1, $runs['1'] ?? 1, 'The activity ran once.');
+    }
+
+    /** What ran is recorded and the cancellation arrives in the same task, although a timer is still open. */
+    public function testARunThatIsCancelledMeanwhileEndsAtOnce(): void
+    {
+        $this->startWorker(false);
+        try {
+            $this->client()->startWorkflow('cancelled', $this->id, $this->id)->result(30);
+            self::fail('The run is cancelled.');
+        } catch (WorkflowCancelled) {
+        }
+        self::assertSame(['0', '1'], file($this->log, FILE_IGNORE_NEW_LINES), 'Each activity ran once, no task failed, and the last activity never started.');
+    }
+
+    /** It is cancelled during its first local activity. The values after that are recorded before the next one. */
+    private static function cancelledWorkflow(WorkflowContext $context): void
+    {
+        $context->select([$context->deferActivity('large', [0, 'nothing', 0]), $context->deferTimer(600)]);
+        $context->localActivity('large', [1, 'cancel', 0]);
+        $context->sideEffect(static fn (): string => str_repeat('x', 1_400_000));
+        $context->sideEffect(static fn (): string => str_repeat('x', 1_400_000));
+        $context->localActivity('large', [2, 'nothing', 0]);
     }
 
     /** A small local activity, with 5 KB in one place. */
@@ -244,6 +295,15 @@ final class LargeValueTest extends TestCase
         return 'went on'.($place === 'answer' ? $text : '');
     }
 
+    private function stopWorker(): void
+    {
+        if ($this->worker !== null) {
+            posix_kill($this->worker, SIGKILL);
+            pcntl_waitpid($this->worker, $status);
+            $this->worker = null;
+        }
+    }
+
     private function waitFor(string $line): void
     {
         for ($until = time() + 60; !in_array($line, file($this->log, FILE_IGNORE_NEW_LINES) ?: [], true) && time() < $until;) {
@@ -261,7 +321,15 @@ final class LargeValueTest extends TestCase
             'child' => $context->childWorkflow('steps', [$large]),
             'signal' => $context->signalExternalWorkflow('nobody', 'go', [$large]),
             'side effect' => $context->sideEffect(static fn (): string => $large),
+            'between' => [$context->sideEffect(static fn (): string => $large), $context->localActivity('large', [1, 'nothing', 0])],
+            'many steps' => [array_map(static fn (int $number): mixed => $context->sideEffect(static fn (): int => $number), range(1, 5100)), $context->localActivity('large', [1, 'nothing', 0])],
             'scope' => [$context->sideEffect(static fn (): string => $large), $context->cancellationScope(static fn () => $context->activity('large', [1, 'nothing', 0]))],
+            'cancelled scope' => [$context->cancellationScope(static fn (CancellationScope $scope) => $scope->cancel()),
+                $context->sideEffect(static fn (): string => $large), $context->localActivity('large', [1, 'nothing', 0])],
+            'cancelled step' => [$context->select(['open' => $context->deferActivity('large', [3, 'nothing', 0], ['queue' => 'nobody']), 'timer' => $context->deferTimer(1)])->handles['open']->cancel(),
+                $context->sideEffect(static fn (): string => $large), $context->localActivity('large', [1, 'nothing', 0])],
+            // Both fit inline, but not together. The result of the last one needs the storage, so that one runs again.
+            'two values' => [$context->localActivity('large', [1, 'result', 1_050_000, str_repeat('x', 1_050_000)]), $context->localActivity('large', [2, 'result', 3_000_000])],
             'service' => $context->serviceOperation('nowhere', 'nothing', 'none', $large),
             'stream' => $context->appendWorkflowStream('stream', [new WorkflowStreamAppendItem($large)]),
             'continue as new' => $context->continueAsNew([$large]),
@@ -332,7 +400,7 @@ final class LargeValueTest extends TestCase
         }
         try {
             $worker = new Worker($this->client(), $this->id, activityProcesses: $processes, diagnosticListener: static function (string $event, array $details) use ($file): void {
-                if ($event === 'worker.handler_failed' && ($details['exception'] ?? null) instanceof UnencodableStep) {
+                if ($event === 'worker.handler_failed' && ($details['exception'] ?? null) instanceof WorkflowClaimAborted) {
                     file_put_contents($file, 'failed: '.$details['exception']->getMessage()."\n", FILE_APPEND);
                 }
             });
@@ -344,14 +412,23 @@ final class LargeValueTest extends TestCase
                 return self::workflow($context, $case);
             });
             $worker->registerWorkflow('steps', self::stepWith(...));
+            $worker->registerWorkflow('cancelled', self::cancelledWorkflow(...));
             $worker->registerWorkflow('small', self::smallWorkflow(...));
+            $worker->registerWorkflow('many', static fn (WorkflowContext $context, int $number, string $what): int =>
+                count(array_map(static fn (int $each): mixed => $context->localActivity('large', [$each, $what, 0]), range(1, $number))));
             $worker->declareSignal('steps', 'go');
             $worker->registerUpdate('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
             $worker->registerQuery('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
-            $worker->registerActivity('large', static function (ActivityContext $context, int $number, string $what, int $bytes, string $text = '') use ($file): string {
+            $worker->registerActivity('large', function (ActivityContext $context, int $number, string $what, int $bytes, string $text = '') use ($file): string {
                 file_put_contents($file, $number."\n", FILE_APPEND);
+                if ($what === 'cancel') {
+                    $this->client()->workflowHandle($context->workflowId)->cancel('enough');
+                }
                 if ($what === 'failure') {
                     throw new \RuntimeException('no');
+                }
+                for ($sent = 0; str_ends_with($what, ' heartbeats') && $sent < (int) $what; ++$sent) {
+                    $context->heartbeat($sent === 0 ? [] : [$sent, $what]);
                 }
                 for ($sent = 0; $what === 'heartbeats' && $sent < ($bytes > 1_000_000 ? 10 : 3); ++$sent) {
                     $context->heartbeat(['step' => str_repeat('x', $bytes)]);
