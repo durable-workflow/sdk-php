@@ -10,28 +10,16 @@ use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Transport\JsonDocument;
 use JsonException;
 
-/** @internal Negotiate and bound the inline envelope before workflow code observes it. */
+/** @internal Bound the inline envelope before workflow code observes it. */
 final class LocalActivityFailureDetails
 {
     private const MAX_VALUE_DEPTH = 64;
     private const MAX_VALUE_VISITS = 16384;
 
-    public static function limit(mixed $serverCapabilities): ?int
-    {
-        $capability = is_array($serverCapabilities)
-            ? ($serverCapabilities['local_activities']['command']['failure_details'] ?? null)
-            : null;
-        $maximum = is_array($capability) && ($capability['version'] ?? null) === 1
-            ? ($capability['max_envelope_bytes'] ?? null)
-            : null;
-
-        return is_int($maximum) && $maximum > 0 ? min($maximum, FailureReportLimits::METADATA_BYTES) : null;
-    }
-
     /**
      * @return array{codec: 'avro', blob: string}|null
      */
-    public static function encode(PayloadCodec $codec, mixed $details, int $maximum): ?array
+    public static function encode(PayloadCodec $codec, mixed $details): ?array
     {
         if ($details === null || $codec->name() !== 'avro') {
             return null;
@@ -46,7 +34,7 @@ final class LocalActivityFailureDetails
             return null;
         }
 
-        return self::fits($envelope, $maximum) ? $envelope : null;
+        return self::fits($envelope) ? $envelope : null;
     }
 
     /** Native v1 counts the root and each array element or map value. */
@@ -68,14 +56,14 @@ final class LocalActivityFailureDetails
     }
 
     /** @phpstan-assert-if-true array{codec: 'avro', blob: string} $envelope */
-    public static function fits(mixed $envelope, int $maximum): bool
+    public static function fits(mixed $envelope): bool
     {
         if (!is_array($envelope) || count($envelope) !== 2 || ($envelope['codec'] ?? null) !== 'avro'
             || !is_string($envelope['blob'] ?? null)) {
             return false;
         }
         try {
-            return JsonDocument::size($envelope) <= $maximum;
+            return JsonDocument::size($envelope) <= FailureReportLimits::METADATA_BYTES;
         } catch (JsonException) {
             return false;
         }

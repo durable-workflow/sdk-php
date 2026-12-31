@@ -49,7 +49,7 @@ final class ActivityContext
         $this->retryInfo = ActivityRetryInfo::fromTask($attemptNumber, $taskMetadata);
         $this->heartbeatResume = $heartbeatResume ?? ActivityHeartbeatResume::unavailable();
         // Public claim keys take precedence, including explicit null. Retain the
-        // internal-name aliases used by local parents and 3.6.0 constructor callers.
+        // internal-name aliases used by local parents.
         $this->workflowId = self::receivedIdentity(array_key_exists('workflow_id', $taskMetadata)
             ? $taskMetadata['workflow_id'] : ($taskMetadata['workflow_instance_id'] ?? null));
         $this->runId = self::receivedIdentity(array_key_exists('run_id', $taskMetadata)
@@ -67,8 +67,8 @@ final class ActivityContext
      * The acknowledged checkpoint received with this claim, or null when the
      * supported claim has none.
      *
-     * Throws for an older or nonparticipating Server, local activities and
-     * Server-free tests, which never invent an empty checkpoint. Heartbeats
+     * Throws for local activities and in tests without a Server, which never
+     * invent an empty checkpoint. Heartbeats
      * sent by this attempt never change the received snapshot.
      *
      * @throws ActivityHeartbeatResumeUnavailable

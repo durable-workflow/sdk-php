@@ -39,7 +39,7 @@ final class CooperativeActivityExecutor
     public function __construct(
         private readonly PayloadCodec $codec,
         int $maxPayloadBytes = 67108864,
-        private readonly ?int $localFailureDetailsMaxBytes = null,
+        private readonly bool $local = false,
     ) {
         if ($maxPayloadBytes < 1 || $maxPayloadBytes > intdiv(min(PHP_INT_MAX, 4294967295) - 65536, 2)) {
             throw new InvalidArgumentException('Activity IPC payload bound must be positive and finite.');
@@ -197,8 +197,7 @@ final class CooperativeActivityExecutor
         }
 
         $localFailureDetails = $message['local_failure_details'] ?? null;
-        if ($localFailureDetails !== null && ($this->localFailureDetailsMaxBytes === null
-            || !LocalActivityFailureDetails::fits($localFailureDetails, $this->localFailureDetailsMaxBytes))) {
+        if ($localFailureDetails !== null && (!$this->local || !LocalActivityFailureDetails::fits($localFailureDetails))) {
             throw new WorkflowClaimAborted('Activity IPC returned malformed local failure details.');
         }
 
@@ -364,10 +363,8 @@ final class CooperativeActivityExecutor
         $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $message) !== 1;
         $details = null;
         $localFailureDetails = null;
-        if ($this->localFailureDetailsMaxBytes !== null) {
-            $localFailureDetails = LocalActivityFailureDetails::encode(
-                $this->codec, $typed?->details, $this->localFailureDetailsMaxBytes,
-            );
+        if ($this->local) {
+            $localFailureDetails = LocalActivityFailureDetails::encode($this->codec, $typed?->details);
         } elseif ($typed?->details !== null) {
             try {
                 $details = $this->codec->envelope($typed->details);

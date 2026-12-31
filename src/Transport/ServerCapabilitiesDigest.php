@@ -10,11 +10,10 @@ use DurableWorkflow\Exception\TransportException;
  * @internal Worker answers without repeated `server_capabilities`.
  *
  * A worker request sends the digest of the capabilities this transport holds
- * (or `none`). A server that supports the digest answers with each copy of
+ * (or `none`). The Server answers with each copy of
  * its current capabilities either tagged with a `digest` member, which is
  * kept here for later requests, or replaced by the digest string, which is
- * restored here before any caller sees the answer. Older servers ignore the
- * header and answer in full, so callers always observe complete capabilities.
+ * restored here before any caller sees the answer.
  *
  * The server only ever replaces copies with the digest that request sent, so
  * an answer is resolved against the pair captured when its request was sent,
