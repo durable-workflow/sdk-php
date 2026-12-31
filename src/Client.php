@@ -2947,24 +2947,17 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /** @return array{worker_id: string, outcome: string, recovered_workflow_task_count: int} */
     public function deregisterWorkerRegistration(string $workerId, ?string $registrationToken = null, ?RequestBudget $budget = null): array
     {
-        if ($registrationToken !== null && preg_match('/^[a-f0-9]{32}$/D', $registrationToken) !== 1) {
-            throw new InvalidArgumentException('A registration fence must be the token returned by worker registration.');
+        $registrationToken ??= $this->leaseRegistrationTokens[$workerId] ?? '';
+        if (preg_match('/^[a-f0-9]{32}$/D', $registrationToken) !== 1) {
+            throw new InvalidArgumentException('To deregister a worker, pass the token that its registration returned.');
         }
-        // A worker that proves its leases is released only through the fenced
-        // route, which checks the token this client holds for it.
-        $registrationToken ??= $this->leaseRegistrationTokens[$workerId] ?? null;
-        $client = $this->within($budget);
-        $path = '/worker/registrations/'.$this->segment($workerId);
-        $response = $registrationToken === null
-            ? $client->request('DELETE', $path, true, budget: $budget)
-            : $client->request('POST', $path.'/deregister', true,
-                ['registration_token' => $registrationToken], budget: $budget);
-        if ($registrationToken !== null
-            && (($response['worker_id'] ?? null) !== $workerId
-                || ($response['registration_token'] ?? null) !== $registrationToken
-                || ($response['outcome'] ?? null) !== 'deregistered'
-                || !is_int($response['recovered_workflow_task_count'] ?? null)
-                || $response['recovered_workflow_task_count'] < 0)) {
+        $response = $this->within($budget)->request('POST', '/worker/registrations/'.$this->segment($workerId).'/deregister', true,
+            ['registration_token' => $registrationToken], budget: $budget);
+        if (($response['worker_id'] ?? null) !== $workerId
+            || ($response['registration_token'] ?? null) !== $registrationToken
+            || ($response['outcome'] ?? null) !== 'deregistered'
+            || !is_int($response['recovered_workflow_task_count'] ?? null)
+            || $response['recovered_workflow_task_count'] < 0) {
             throw new ServerException('The fenced deregistration receipt is invalid.', 200,
                 'invalid_worker_deregistration_receipt', $response);
         }
@@ -2972,13 +2965,13 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         if (($this->leaseRegistrationTokens[$workerId] ?? null) === $registrationToken) {
             unset($this->leaseRegistrationTokens[$workerId]);
         }
-        if ($registrationToken === null || $this->avroJsonState->token($workerId) === $registrationToken) {
+        if ($this->avroJsonState->token($workerId) === $registrationToken) {
             $this->avroJsonState->setToken($workerId, null);
         }
-        if ($registrationToken === null || $this->avroJsonState->argumentToken($workerId) === $registrationToken) {
+        if ($this->avroJsonState->argumentToken($workerId) === $registrationToken) {
             $this->avroJsonState->setArgumentToken($workerId, null);
         }
-        if ($registrationToken === null || ($this->activityDeliveryTokens[$workerId] ?? null) === $registrationToken) {
+        if (($this->activityDeliveryTokens[$workerId] ?? null) === $registrationToken) {
             unset($this->activityDeliveryTokens[$workerId]);
         }
 

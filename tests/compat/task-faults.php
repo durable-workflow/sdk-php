@@ -100,7 +100,7 @@ final class TaskFaultTransport implements Transport
             return ['task_id' => $match[1], 'workflow_task_attempt' => 1, 'lease_owner' => $body['lease_owner'] ?? null, 'renewed' => true];
         }
 
-        return ['registered' => true];
+        return ['registered' => true, 'registration_token' => str_repeat('a', 32)];
     }
 }
 

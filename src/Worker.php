@@ -1239,7 +1239,7 @@ final class Worker
     {
         $this->activityLeaseRenewalSupported = ($registration['server_capabilities']['activity_lease_renewal'] ?? null) === true;
         $token = $registration['registration_token'] ?? null;
-        if ($token !== null && (!is_string($token) || preg_match('/^[a-f0-9]{32}$/D', $token) !== 1)) {
+        if (!is_string($token) || preg_match('/^[a-f0-9]{32}$/D', $token) !== 1) {
             throw new ServerException('The Server\'s registration token is invalid.', 201, 'invalid_worker_registration_fence');
         }
         $this->client->setLeaseRegistrationToken($this->workerId, $token);
@@ -1248,10 +1248,6 @@ final class Worker
 
     private function deregisterWithRetry(): void
     {
-        if ($this->registrationToken === null) {
-            $this->client->deregisterWorkerRegistration($this->workerId);
-            return;
-        }
         if (!$this->client->supportsBoundedWorkerRequests()) {
             $this->diagnostic('worker.shutdown_retry_unavailable', [
                 'worker_id' => $this->workerId, 'reason' => 'unbounded_transport',

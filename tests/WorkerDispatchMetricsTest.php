@@ -229,8 +229,8 @@ final class WorkerDispatchMetricsTest extends TestCase
             if (str_ends_with($uri, '/register')) {
                 return ['registered' => true, 'server_capabilities' => []];
             }
-            if ($method === 'DELETE') {
-                return ['deregistered' => true];
+            if (str_ends_with($uri, '/deregister')) {
+                return [];
             }
             if (str_ends_with($uri, '/cluster/info')) {
                 return ['version' => '3.83.0'];

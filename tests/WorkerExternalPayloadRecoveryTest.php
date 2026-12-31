@@ -9,6 +9,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\ServerException;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
@@ -44,7 +45,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             $path = $request->getUri()->getPath();
             if (str_ends_with($path, '/register')) {
                 ++$registrations;
-                return self::json(['registered' => true, 'heartbeat_interval_seconds' => 10]);
+                return self::json(Registration::accepted(['heartbeat_interval_seconds' => 10]));
             }
             if (str_ends_with($path, '/worker/heartbeat')) {
                 if ($now - $lastPresence >= 30 || ($outcome === 'fenced' && $now >= 40)) {
@@ -88,7 +89,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                 $task['query_task_attempt'] = 1;
                 return self::json(['task' => $task, 'poll_status' => 'leased']);
             }
-            return self::json(['deregistered' => true]);
+            return self::json(Registration::ended($path));
         });
         $worker = new Worker($client, 'payload-workers', workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
@@ -146,12 +147,12 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             $phase, $loseClaim, $codec, $blob, $arguments, &$now, &$leaseUntil, &$renewals, &$completions, &$failures, &$workerHeartbeats, &$polls,
         ): ResponseInterface {
             $path = $request->getUri()->getPath();
-            if (str_ends_with($path, '/register')) return self::json(['registered' => true, 'heartbeat_interval_seconds' => 10]);
+            if (str_ends_with($path, '/register')) return self::json(Registration::accepted(['heartbeat_interval_seconds' => 10]));
             if (str_ends_with($path, '/worker/heartbeat')) {
                 ++$workerHeartbeats;
                 return self::json(['acknowledged' => true]);
             }
-            if (str_ends_with($path, '/deregister')) return self::json(['deregistered' => true]);
+            if (str_ends_with($path, '/deregister')) return self::json(Registration::ended($path));
             if (str_ends_with($path, '/workflow-tasks/poll')) {
                 if (++$polls > 1) return self::json(['task' => null, 'poll_status' => 'stopped']);
                 $task = self::task($blob);
@@ -245,7 +246,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
             $path = $request->getUri()->getPath();
             if (str_ends_with($path, '/register')) {
                 ++$registrations;
-                return self::json(['registered' => true, 'heartbeat_interval_seconds' => 1]);
+                return self::json(Registration::accepted(['heartbeat_interval_seconds' => 1]));
             }
             if (str_ends_with($path, '/heartbeat')) {
                 if (str_ends_with($path, '/worker/heartbeat')) {
@@ -291,7 +292,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                 $polls[] = (string) $request->getBody();
                 return self::json(['poll_status' => 'leased', 'task' => self::task($blob)]);
             }
-            return self::json(['deregistered' => true]);
+            return self::json(Registration::ended($path));
         });
         $worker = new Worker($client, 'payload-workers', workerId: 'worker-1',
             clock: static function () use (&$now): float { return $now; },
@@ -399,7 +400,7 @@ final class WorkerExternalPayloadRecoveryTest extends TestCase
                 $failures[] = [$path, json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR)['failure']];
             }
 
-            return self::json(['task' => null, 'registered' => true, 'ok' => true]);
+            return self::json(str_ends_with($path, '/deregister') ? Registration::ended($path) : Registration::accepted(['task' => null, 'ok' => true]));
         }), 'payload-workers', workerId: 'worker-1',
             refusedTokenTimeout: 0.0);
         try {

@@ -8,6 +8,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Tests\Support\ActivityGrantScenario;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Worker\ActivityContext;
@@ -834,7 +835,7 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         (new \ReflectionProperty($worker, 'registered'))->setValue($worker, true);
         (new \ReflectionProperty($worker, 'lastHeartbeatAt'))->setValue($worker, microtime(true));
         (new \ReflectionMethod($worker, 'captureRegistrationFence'))->invoke($worker,
-            ['server_capabilities' => ['activity_lease_renewal' => true]]);
+            Registration::accepted(['server_capabilities' => ['activity_lease_renewal' => true]]));
         $this->workers[] = $worker;
 
         return $worker;

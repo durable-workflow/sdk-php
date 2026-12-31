@@ -115,7 +115,7 @@ final class ContinueAsNewTargetBuildTest extends TestCase
             if (str_ends_with($uri, '/activity-tasks/poll') || str_ends_with($uri, '/query-tasks/poll')) {
                 return ['task' => null, 'poll_status' => 'empty'];
             }
-            if ($method === 'DELETE' || str_ends_with($uri, '/heartbeat')) {
+            if (str_ends_with($uri, '/deregister') || str_ends_with($uri, '/heartbeat')) {
                 return [];
             }
 

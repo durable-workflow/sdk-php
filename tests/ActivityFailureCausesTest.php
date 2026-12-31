@@ -12,6 +12,7 @@ use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Failure\ActivityFailureCauses;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
@@ -72,7 +73,7 @@ final class ActivityFailureCausesTest extends TestCase
     public function testCausesAreSentOnlyUnderAVersionOneDescriptor(mixed $capabilities, bool $sent): void
     {
         $transport = new FakeTransport(handler: static fn (string $method, string $uri): array => str_ends_with($uri, '/worker/register')
-            ? ['registered' => true] + ($capabilities === null ? [] : ['server_capabilities' => $capabilities])
+            ? Registration::accepted() + ($capabilities === null ? [] : ['server_capabilities' => $capabilities])
             : ['recorded' => true]);
         $client = new Client('https://server.example', transport: $transport);
         $client->registerWorker('owner', 'queue', [], ['activity']);
@@ -171,7 +172,7 @@ final class ActivityFailureCausesTest extends TestCase
         $observed = [];
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use ($status, $reason): array {
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true, 'server_capabilities' => ['activity_failure_cause_chain' => self::DESCRIPTOR]];
+                return Registration::accepted(['server_capabilities' => ['activity_failure_cause_chain' => self::DESCRIPTOR]]);
             }
             if (array_key_exists('causes', $body['failure'])) {
                 throw new TransportException('refused', $status, ['reason' => $reason, 'recorded' => false,
@@ -202,7 +203,7 @@ final class ActivityFailureCausesTest extends TestCase
     {
         $transport = new FakeTransport(handler: static function (string $method, string $uri): array {
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true, 'server_capabilities' => ['activity_failure_cause_chain' => self::DESCRIPTOR]];
+                return Registration::accepted(['server_capabilities' => ['activity_failure_cause_chain' => self::DESCRIPTOR]]);
             }
             throw new TransportException('stale', 409, ['reason' => 'stale_attempt', 'recorded' => false]);
         });
@@ -226,8 +227,8 @@ final class ActivityFailureCausesTest extends TestCase
             if (str_ends_with($uri, '/worker/register')) {
                 $registration = $body;
 
-                return ['registered' => true, 'protocol_version' => '1.20', 'server_capabilities' => [
-                    'activity_failure_cause_chain' => self::DESCRIPTOR, 'cooperative_cancellation' => true]];
+                return Registration::accepted(['protocol_version' => '1.20', 'server_capabilities' => [
+                    'activity_failure_cause_chain' => self::DESCRIPTOR, 'cooperative_cancellation' => true]]);
             }
             if (str_ends_with($uri, '/cluster/info')) {
                 return ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
@@ -293,7 +294,7 @@ final class ActivityFailureCausesTest extends TestCase
             if (str_ends_with($uri, '/worker/register')) {
                 $registration = $body;
 
-                return ['registered' => true];
+                return Registration::accepted();
             }
 
             return ['task' => null];
@@ -311,7 +312,7 @@ final class ActivityFailureCausesTest extends TestCase
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$requests): array {
             $requests[] = parse_url($uri, PHP_URL_PATH);
             if (str_ends_with($uri, '/worker/register')) {
-                return ['registered' => true];
+                return Registration::accepted();
             }
             if (str_ends_with($uri, '/workflow-tasks/poll')) {
                 return ['task' => ['task_id' => 'task', 'workflow_id' => 'wf', 'run_id' => 'run', 'workflow_type' => 'flow',

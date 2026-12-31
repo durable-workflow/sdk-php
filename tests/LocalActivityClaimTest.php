@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ServerException;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
@@ -80,7 +81,7 @@ final class LocalActivityClaimTest extends TestCase
                 return ['task_id' => 'task', 'workflow_task_attempt' => 1, 'lease_owner' => 'owner', 'renewed' => true];
             }
 
-            return str_ends_with($uri, '/poll') ? ['task' => null] : ['registered' => true];
+            return str_ends_with($uri, '/poll') ? ['task' => null] : Registration::accepted();
         });
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'owner', activityProcesses: $processes);
         $worker->registerWorkflow('flow', static function (WorkflowContext $context) use ($activities): string {

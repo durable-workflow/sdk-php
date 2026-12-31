@@ -13,6 +13,8 @@ project follows [Semantic Versioning](https://semver.org/).
   second argument, and `payload` has no default any more.
 - The low-level client methods no longer accept an `external_storage` envelope, a reference to a value in storage of your own. The Server refuses it in every
   request, so a workflow task with one could never complete. For large values, set up external payload storage in the Server.
+- `Client::deregisterWorkerRegistration()` without the token of the registration. The client remembers the token of a worker that it runs. For any other
+  worker, pass the one that its registration returned.
 
 ## [3.76.0] - 2026-12-31
 
