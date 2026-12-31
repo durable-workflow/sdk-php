@@ -9,7 +9,8 @@ project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **A replay test finds a workflow that ends in another way** (#941). `Replayer` now also fails when a run that completed, failed or continued as new in the
-  history has another result now, fails with an error of another class, or doesn't end. Before, such a test passed.
+  history has another result now, fails with an error of another class, doesn't end, or takes a new step just before its end. Before, such a test passed.
+  A change that `getVersion()` guards is no new step.
 
 ### Removed
 

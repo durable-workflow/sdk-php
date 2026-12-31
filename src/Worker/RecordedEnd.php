@@ -53,6 +53,7 @@ final class RecordedEnd
     {
         if ($replay->terminalFailure !== null) {
             $this->compareFailure($replay->terminalFailure);
+            $this->assertNoNewSteps($replay->commands);
 
             return;
         }
@@ -63,6 +64,7 @@ final class RecordedEnd
             default => 'still waiting',
         };
         $this->assertEnd($end);
+        $this->assertNoNewSteps($replay->commands);
         if ($this->result === null) {
             return;
         }
@@ -85,6 +87,16 @@ final class RecordedEnd
         if ($this->failureType !== null && $this->failureType !== $failure::class) {
             throw self::difference("The workflow failed with {$this->failureType} in the history, and now with ".self::shown($failure).'.',
                 $this->failureType, $failure::class, $failure);
+        }
+    }
+
+    /** @param list<array<string, mixed>> $commands */
+    private function assertNoNewSteps(array $commands): void
+    {
+        $new = array_diff(array_column($commands, 'type'), ['complete_workflow', 'continue_as_new']);
+        if ($new !== []) {
+            throw self::difference("The workflow {$this->end} in the history, and now it takes more steps before that: ".implode(', ', $new).'.',
+                'no further step', implode(', ', $new));
         }
     }
 

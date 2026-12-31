@@ -44,7 +44,7 @@ final class RecordedEndTest extends TestCase
         yield 'a result instead of an error' => ['fail', static fn (WorkflowContext $context): string => 'done',
             'The workflow failed in the history, and now it completes.'];
         yield 'a next run instead of an error' => ['fail', static fn (WorkflowContext $context): mixed => $context->continueAsNew(['complete']),
-            'The workflow failed in the history, and now it continues as new.'];
+            'A workflow that has ended cannot replay as a continuation.'];
         yield 'no next run' => ['continue', static fn (WorkflowContext $context): string => 'done', 'without its recorded continue-as-new.'];
         yield 'an error instead of a next run' => ['continue', static fn (WorkflowContext $context): mixed => throw new DomainException('No stock.'),
             'The workflow continued as new in the history, and now it fails with DomainException: No stock.'];
@@ -56,6 +56,50 @@ final class RecordedEndTest extends TestCase
         $this->expectException(NonDeterministicWorkflow::class);
         $this->expectExceptionMessage($message);
         self::replay($file, $workflow);
+    }
+
+    /** @return iterable<string, array{string, callable, string}> */
+    public static function newSteps(): iterable
+    {
+        $steps = [
+            'a condition that holds at once' => [static fn (WorkflowContext $context): mixed => $context->waitCondition(static fn (): bool => true), 'open_condition_wait, resolve_condition_wait'],
+            'a side effect' => [static fn (WorkflowContext $context): mixed => $context->sideEffect(static fn (): int => 1), 'record_side_effect'],
+            'search attributes' => [static fn (WorkflowContext $context): mixed => $context->upsertSearchAttributes(['Stage' => 'last']), 'upsert_search_attributes'],
+        ];
+        foreach ($steps as $name => [$step, $types]) {
+            yield "{$name}, completed" => ['complete', $step, 'The workflow completed in the history, and now it takes more steps before that: '.$types.'.'];
+            yield "{$name}, failed" => ['fail', $step, 'The workflow failed in the history, and now it takes more steps before that: '.$types.'.'];
+        }
+    }
+
+    #[DataProvider('newSteps')]
+    public function testANewStepBeforeTheSameEndFailsTheReplay(string $file, callable $step, string $message): void
+    {
+        $this->expectException(NonDeterministicWorkflow::class);
+        $this->expectExceptionMessage($message);
+        self::replay($file, static function (WorkflowContext $context) use ($file, $step): string {
+            $step($context);
+
+            return $file === 'complete' ? 'done' : throw new Refused('not today');
+        });
+    }
+
+    /** The recorded run took the old code, so a change behind a version marker isn't a new step. */
+    public function testAVersionMarkerBeforeTheEndTakesTheOldCode(): void
+    {
+        foreach (['complete', 'fail'] as $file) {
+            $version = null;
+            $workflow = static function (WorkflowContext $context) use ($file, &$version): string {
+                $version = $context->getVersion('change', -1, 1);
+
+                return $file === 'complete' ? 'done' : throw new Refused('not today');
+            };
+            try {
+                self::replay($file, $workflow);
+            } catch (Refused) {
+            }
+            self::assertSame(-1, $version);
+        }
     }
 
     public function testAResultOutsideTheHistoryIsNamed(): void

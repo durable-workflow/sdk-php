@@ -1073,7 +1073,8 @@ type, detail, and retry decision.
 ### Changed end
 
 If the run has ended, the workflow must end in the same way now: with an equal result,
-with an error of the same class, or by continuing as new. Otherwise the replay throws
+with an error of the same class, or by continuing as new, and without a new step before
+it. Otherwise the replay throws
 `NonDeterministicWorkflow` with the reason `workflow_end_mismatch`. The message of the
 error isn't compared. A run that was cancelled, terminated or timed out isn't compared
 either. If you changed the end on purpose, save a new history.

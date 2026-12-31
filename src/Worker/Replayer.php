@@ -1146,7 +1146,7 @@ final class Replayer
                             return $this->result([], $context);
                         }
                     } elseif ($completedHistory) {
-                        throw new NonDeterministicWorkflow('A completed workflow cannot replay as a continuation.',
+                        throw new NonDeterministicWorkflow('A workflow that has ended cannot replay as a continuation.',
                             $nextSequence, reason: 'continue_as_new_target_changed');
                     }
                     $this->assertNoForgottenSteps($context, $history);
@@ -1394,7 +1394,7 @@ final class Replayer
             if ($first !== null) {
                 return $first;
             }
-            if ($fault === null && $commands !== [] && $execution->isTerminated() && !$completedHistory && !isset($steps[$stepCursor])
+            if ($fault === null && $commands !== [] && $execution->isTerminated() && !isset($steps[$stepCursor])
                 && !$failure instanceof ActivityResultTypeMismatch && !$failure instanceof HistoryPayloadTypeMismatch
                 && !$failure instanceof ReplayClockUnavailable && !$failure instanceof StepNeverStarted
                 && !$failure instanceof WorkflowClaimAborted) {
@@ -4000,7 +4000,7 @@ final class Replayer
         $hasBuildTransition = false;
         foreach ($history as $event) {
             $type = $event['event_type'] ?? $event['type'] ?? null;
-            if ($type === 'WorkflowCompleted') {
+            if ($type === 'WorkflowCompleted' || $type === 'WorkflowFailed') {
                 $completed = true;
             } elseif ($type === 'WorkflowContinuedAsNew') {
                 if ($continuation !== null) {
