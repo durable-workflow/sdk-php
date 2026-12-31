@@ -6,8 +6,17 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A cancellation now reaches the workflow between two local activities,** within about a second (#987). Before, with default settings, all local
+  activities of the workflow task still ran, and the run could end as `completed`.
+
 ### Fixed
 
+- **A worker that lost its workflow task starts no other local activity of it** (#987). With default settings it went on, so steps ran twice that didn't
+  have to. The same goes for a run that was terminated.
+- **Many short local activities run faster with `activityProcesses: true`.** The worker renews the lease of the workflow task at most once a second
+  between them, instead of six times for each.
 - **A run with many large structured results no longer stands still** (#985). Each workflow task reads all recorded results again. With 100 results of
   1.7 MB, a task took longer than its lease from result 73 on, so the run never went on.
 - **Less memory for large values.** A replay reads a result when the workflow gets it and doesn't keep it.
