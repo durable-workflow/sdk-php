@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.75.0] - 2026-12-31
+
 ### Changed
 
 - **A cancellation now reaches the workflow between two local activities,** within about a second (#987). Before, with default settings, all local
