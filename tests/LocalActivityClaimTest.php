@@ -39,7 +39,8 @@ final class LocalActivityClaimTest extends TestCase
         $started = microtime(true);
         $this->work($processes, 100, 0);
 
-        self::assertLessThanOrEqual(1 + (int) (microtime(true) - $started), $this->questions);
+        // A process's renewals during its activity come on top.
+        self::assertLessThanOrEqual(2 * (1 + (int) (microtime(true) - $started)), $this->questions);
         self::assertCount(101, $this->completion['commands'] ?? []);
     }
 
