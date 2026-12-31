@@ -100,6 +100,9 @@ final class Replayer
 
     private const MAX_VERSION = 2_147_483_647;
 
+    /** So many history events are recorded together. The Server takes 5,000 at once by default. */
+    private const EVENTS_AT_ONCE = 1_000;
+
     private ?LoggerInterface $workflowLogger = null;
 
     private ?string $workflowLogNamespace = null;
@@ -428,7 +431,7 @@ final class Replayer
 
         $stepCursor = 0;
         $commands = [];
-        $size = [0, 0]; // how many of the commands are counted, and their bytes
+        $size = [0, 0, 0]; // how many of the commands are counted, their bytes and their history events
         $waitsAt = [null, 0]; // The call that the workflow has come to, and its place.
         $waits = function () use (&$commands, &$context, &$waitsAt, $stepsBySequence, $cancellation, $committedScopes, $scopes): ReplayResult {
             return $this->result($commands, $context, cancellationPoint: $cancellation->request !== null ? null
@@ -1758,18 +1761,30 @@ final class Replayer
 
     /**
      * Whether the Server should record the steps so far before the next local activity runs. Otherwise they could be too large for
-     * one completion, or need a storage that is away, and the local activity would run again with each new try.
+     * one completion, write too many events, or need a storage that is away, and the local activity would run again with each new try.
      *
      * @param list<array<string, mixed>> $commands
-     * @param array{int, int} $size
+     * @param array{int, int, int} $size
      */
     private static function recordsFirst(array $commands, array &$size, ?PayloadLimits $limits): bool
     {
         foreach (array_slice($commands, $size[0]) as $command) {
-            $size = [$size[0] + 1, $size[1] + JsonDocument::size($command)];
+            $size = [$size[0] + 1, $size[1] + JsonDocument::size($command), $size[2] + self::historyEvents($command)];
         }
 
-        return $limits !== null && $size[1] > $limits->inline;
+        return $limits !== null && ($size[1] > $limits->inline || $size[2] > self::EVENTS_AT_ONCE);
+    }
+
+    /**
+     * How many events the Server writes for a step, at least.
+     *
+     * @param array<string, mixed> $command
+     */
+    private static function historyEvents(array $command): int
+    {
+        $attempts = $command['type'] === 'record_local_activity' ? $command['attempts'] ?? [] : [];
+
+        return 1 + array_sum(array_map(static fn (array $attempt): int => 2 + count($attempt['heartbeats'] ?? []), $attempts));
     }
 
     /** @internal It couldn't be sent. */

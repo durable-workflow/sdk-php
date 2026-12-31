@@ -21,7 +21,7 @@ use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** Values that are too large for the Server, alone or together. An activity's code runs once, and the run ends (durable-workflow/.github#1060). */
+/** Values that are too large for the Server, alone or together, and steps that are too many. An activity's code runs once, and the run ends (durable-workflow/.github#1060). */
 final class LargeValueTest extends TestCase
 {
     /** @var array<string, list<array{string, string, int}>> where the activity runs, what is large, and how large */
@@ -127,6 +127,7 @@ final class LargeValueTest extends TestCase
         foreach (['child', 'signal', 'stream', 'continue as new'] as $step) {
             yield $step.', with storage' => [$step, 'the limit is 2097152. Store the value elsewhere', true];
         }
+        yield 'more steps than the Server takes, before a local activity' => ['many steps', "The Server didn't record the steps so far. The Server answered history_transaction_limit_exceeded", false];
     }
 
     #[DataProvider('steps')]
@@ -181,6 +182,22 @@ final class LargeValueTest extends TestCase
             self::assertStringContainsString("The update's result is too large: it has 262152 bytes when encoded, and the limit is 262144. Store", $failure->getMessage());
         }
         self::assertStringContainsString('"UpdateResultTooLarge"', $client->exportPortableWorkflowHistory($this->id, (string) $client->describeWorkflow($this->id)->runId));
+    }
+
+    /** @return iterable<string, array{int, string}> */
+    public static function many(): iterable
+    {
+        yield '2,000 local activities' => [2000, 'nothing'];
+        yield '400 local activities with 20 heartbeats each' => [400, '20 heartbeats'];
+    }
+
+    /** Together they write more events than the Server takes at once, so the worker records them in between. */
+    #[DataProvider('many')]
+    public function testManyLocalActivitiesInOneTaskRunOnceEach(int $number, string $what): void
+    {
+        $this->startWorker(false);
+        self::assertSame($number, $this->client()->startWorkflow('many', $this->id, $this->id, [$number, $what])->result(90));
+        self::assertSame(array_map(strval(...), range(1, $number)), file($this->log, FILE_IGNORE_NEW_LINES), 'Each ran once, and no task failed.');
     }
 
     /** @return iterable<string, array{0: string, 1: bool, 2?: bool}> */
@@ -304,6 +321,7 @@ final class LargeValueTest extends TestCase
             'signal' => $context->signalExternalWorkflow('nobody', 'go', [$large]),
             'side effect' => $context->sideEffect(static fn (): string => $large),
             'between' => [$context->sideEffect(static fn (): string => $large), $context->localActivity('large', [1, 'nothing', 0])],
+            'many steps' => [array_map(static fn (int $number): mixed => $context->sideEffect(static fn (): int => $number), range(1, 5100)), $context->localActivity('large', [1, 'nothing', 0])],
             'scope' => [$context->sideEffect(static fn (): string => $large), $context->cancellationScope(static fn () => $context->activity('large', [1, 'nothing', 0]))],
             'cancelled scope' => [$context->cancellationScope(static fn (CancellationScope $scope) => $scope->cancel()),
                 $context->sideEffect(static fn (): string => $large), $context->localActivity('large', [1, 'nothing', 0])],
@@ -395,6 +413,8 @@ final class LargeValueTest extends TestCase
             $worker->registerWorkflow('steps', self::stepWith(...));
             $worker->registerWorkflow('cancelled', self::cancelledWorkflow(...));
             $worker->registerWorkflow('small', self::smallWorkflow(...));
+            $worker->registerWorkflow('many', static fn (WorkflowContext $context, int $number, string $what): int =>
+                count(array_map(static fn (int $each): mixed => $context->localActivity('large', [$each, $what, 0]), range(1, $number))));
             $worker->declareSignal('steps', 'go');
             $worker->registerUpdate('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
             $worker->registerQuery('steps', 'answer', static fn (QueryContext $context, int $bytes): string => str_repeat('x', $bytes));
@@ -405,6 +425,9 @@ final class LargeValueTest extends TestCase
                 }
                 if ($what === 'failure') {
                     throw new \RuntimeException('no');
+                }
+                for ($sent = 0; $what === '20 heartbeats' && $sent < 20; ++$sent) {
+                    $context->heartbeat([$sent, 20]);
                 }
                 for ($sent = 0; $what === 'heartbeats' && $sent < ($bytes > 1_000_000 ? 10 : 3); ++$sent) {
                     $context->heartbeat(['step' => str_repeat('x', $bytes)]);
