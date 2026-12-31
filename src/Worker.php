@@ -6388,6 +6388,11 @@ final class Worker
                     $this->askBetweenLocalActivities($task);
                 } catch (CooperativeCancellationObserved) {
                     // The activity ended before it was stopped. Its outcome stays, and the next call is cancelled.
+                } catch (WorkflowClaimRevoked $revoked) {
+                    if ($revoked->reason !== 'worker_shutdown') {
+                        throw $revoked;
+                    }
+                    // The worker has no time left for another activity, but this one has ended, so it reports the outcome.
                 }
                 $elapsed = $this->now() - $attemptStartedAt;
                 if ($heartbeatTimeout !== null && $this->now() - $lastHeartbeatAt > $heartbeatTimeout) {

@@ -726,6 +726,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
             if (!$processes) {
                 try { $context->heartbeat(); } catch (\Throwable) {}
             }
+            usleep(1_100_000); // The worker asks at most once a second.
             return 'done anyway';
         });
         $second = $this->directory.'/second';
