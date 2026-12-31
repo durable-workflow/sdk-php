@@ -125,6 +125,7 @@ final class WorkflowLeaseHelper
                 $task = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
                 if ($task !== null && $task !== $last) {
                     // The next activity of the same task doesn't start the time anew: many short ones take long too.
+                    // A prepared one does, because the worker has just renewed the lease (PreparedLocalActivityRunner::check()).
                     [$last, $due, $attempt, $presence] = [$task, microtime(true) + $start['interval'], 0, microtime(true) + self::PRESENCE_SECONDS];
                 }
                 // A very short activity has begun and ended before this process looks. It renews the lease too.
