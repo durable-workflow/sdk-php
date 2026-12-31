@@ -32,6 +32,12 @@ final class UnencodableStep extends WorkflowClaimAborted
         return sprintf("The activity's result can't be recorded, because a payload can't hold it: %s.", self::why($failure));
     }
 
+    /** The message of a heartbeat whose details no payload can hold. */
+    public static function ofHeartbeat(Throwable $failure): string
+    {
+        return sprintf("The heartbeat's details can't be sent, because a payload can't hold them: %s.", self::why($failure));
+    }
+
     private static function why(Throwable $failure): string
     {
         // Only these two describe the value without quoting it. Another codec's text could have the value in it.

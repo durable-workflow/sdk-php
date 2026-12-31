@@ -668,12 +668,16 @@ final class ReplayRegressionFixture
             return $commands;
         }
 
-        if (in_array($workflowType, ['golden.local-activity-failure-details', 'golden.local-activity-nested-failure'], true)) {
+        if (in_array($workflowType, ['golden.local-activity-failure-details', 'golden.local-activity-nested-failure', 'golden.local-activity-heartbeat-details'], true)) {
             $observed = match ($workflowType) {
                 'golden.local-activity-nested-failure' => LocalActivityFailureDetailsScenario::runFailure(new RuntimeException(
                     'Failed to post invoice',
                     previous: ActivityFailure::nonRetryable($input[0], $input[1]),
                 )),
+                // .github#1058: an activity on the Server and a local one fail with the same type.
+                'golden.local-activity-heartbeat-details' => LocalActivityFailureDetailsScenario::runFailure(
+                    static fn (ActivityContext $context) => $context->heartbeat([1 => $input[0]]),
+                ),
                 default => LocalActivityFailureDetailsScenario::run(['text' => $input[0]]),
             };
             $commands = $observed['commands'];

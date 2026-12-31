@@ -4856,7 +4856,7 @@ final class Worker
                 $exception = new ActivityResultTooLarge($exception);
             }
             if ($exception instanceof ActivityExecutionFailure && $exception->duringEncoding) {
-                $exception = new ActivityCodecError($exception->getMessage(), previous: $exception);
+                $exception = new ActivityCodecError($exception->getMessage());
             }
             if ($this->activityLeaseProcess !== null && !$exception instanceof WorkflowClaimRevoked) {
                 try {
@@ -4903,8 +4903,8 @@ final class Worker
                 $taskId,
                 $exception,
                 function (Throwable $failure) use ($taskId, $attemptId, $leaseOwner): void {
-                    $unusableResult = $failure instanceof ActivityResultTooLarge || $failure instanceof ActivityCodecError;
-                    $classification = $failure instanceof ActivityExecutionFailure || $failure instanceof ActivityCancelled || $unusableResult
+                    $classification = $failure instanceof ActivityExecutionFailure
+                        || $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
                         ? null : ActivityFailureClassification::fromThrowable($failure);
                     $details = $failure instanceof ActivityExecutionFailure
                         ? $failure->details : $classification?->cause->details;
@@ -4922,7 +4922,7 @@ final class Worker
                         }
                     }
                     $causes = match (true) {
-                        $protected, $failure instanceof ActivityCancelled, $unusableResult => [],
+                        $protected, $failure instanceof ActivityCancelled, $failure instanceof ActivityResultTooLarge => [],
                         $failure instanceof ActivityExecutionFailure => $failure->causes,
                         default => ActivityFailureCauses::chain($classification->cause ?? $failure),
                     };
@@ -4936,17 +4936,17 @@ final class Worker
                         match (true) {
                             $failure instanceof ActivityExecutionFailure => $failure->originalType,
                             $classification !== null => $classification->cause->failureType,
-                            $unusableResult => $failure::FAILURE_TYPE,
+                            $failure instanceof ActivityResultTooLarge => ActivityResultTooLarge::FAILURE_TYPE,
                             default => $failure::class,
                         },
-                        $failure instanceof ActivityCancelled || $unusableResult
+                        $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
                             || ($classification->nonRetryable ?? false)
                             || ($failure instanceof ActivityExecutionFailure && ($failure->cancelled || $failure->nonRetryable)),
                         details: $details,
                         stackTrace: $protected ? null
                             : ($failure instanceof ActivityExecutionFailure ? $failure->originalStackTrace : $failure->getTraceAsString()),
                         diagnostics: !$protected && $failure instanceof ActivityExecutionFailure ? $failure->originalDiagnostics : null,
-                        failureClass: $unusableResult ? $failure::FAILURE_TYPE : null,
+                        failureClass: $failure instanceof ActivityResultTooLarge ? ActivityResultTooLarge::FAILURE_TYPE : null,
                         causes: $causes,
                     );
                 },
@@ -4968,7 +4968,7 @@ final class Worker
             if ($error instanceof PayloadProtectionException && $error->getMessage() !== 'payload_plaintext_invalid') {
                 throw $error; // The worker has no key, so it isn't the value.
             }
-            throw new ActivityCodecError(UnencodableStep::ofResult($error), previous: $error);
+            throw new ActivityCodecError(UnencodableStep::ofResult($error));
         }
     }
 
@@ -6275,22 +6275,6 @@ final class Worker
                             'Local activity reports may contain at most %d heartbeats.',
                             self::MAX_LOCAL_ACTIVITY_HEARTBEATS,
                         ));
-                    }
-                    try {
-                        $this->client->payloadCodec()->encode($details);
-                    } catch (Throwable $exception) {
-                        throw new InvalidLocalActivityReport(sprintf(
-                            'Local activity heartbeat details could not be encoded with the %s payload codec.',
-                            $this->client->payloadCodec()->name(),
-                        ), previous: $exception);
-                    }
-                    try {
-                        json_encode($details, JSON_THROW_ON_ERROR);
-                    } catch (Throwable $exception) {
-                        throw new InvalidLocalActivityReport(
-                            'Local activity heartbeat details could not be encoded for the HTTP JSON wire boundary.',
-                            previous: $exception,
-                        );
                     }
                     try {
                         $this->renewWorkflowTaskLease((string) ($task['task_id'] ?? ''), (string) ($task['lease_owner'] ?? $this->workerId),

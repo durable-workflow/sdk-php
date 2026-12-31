@@ -6,12 +6,19 @@ namespace DurableWorkflow\Worker;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ActivityCancelled;
+use DurableWorkflow\Exception\ActivityCodecError;
 use DurableWorkflow\Exception\ActivityHeartbeatResumeUnavailable;
+use DurableWorkflow\Transport\JsonDocument;
+use DurableWorkflow\Transport\JsonMaps;
 use Closure;
+use Throwable;
 
 /** Activity attempt metadata and heartbeat/cancellation support. */
 final class ActivityContext
 {
+    /** How deep the details of a heartbeat may nest, the same in every SDK. The details themselves are the first level. */
+    public const MAX_HEARTBEAT_DEPTH = 16;
+
     public readonly ActivityRetryInfo $retryInfo;
     /** Original workflow_id from the public claim, or known parent local task. */
     public readonly ?string $workflowId;
@@ -95,9 +102,22 @@ final class ActivityContext
         return is_string($value) && $value !== '' ? $value : null;
     }
 
-    /** @param array<array-key, mixed> $details */
+    /**
+     * @param array<array-key, mixed> $details
+     * @throws ActivityCodecError if the details can't be encoded or nest too deep; nothing is sent then
+     */
     public function heartbeat(array $details = []): void
     {
+        try {
+            $this->client->payloadCodec()->encode($details);
+            $json = JsonDocument::encode(JsonMaps::encodable($details));
+        } catch (Throwable $error) {
+            throw new ActivityCodecError(UnencodableStep::ofHeartbeat($error));
+        }
+        json_decode($json, false, self::MAX_HEARTBEAT_DEPTH + 1); // PHP counts the value inside the last level, too.
+        if (json_last_error() === JSON_ERROR_DEPTH) {
+            throw new ActivityCodecError(sprintf("The heartbeat's details can't be sent, because they nest more than %d levels deep.", self::MAX_HEARTBEAT_DEPTH));
+        }
         if ($this->localHeartbeat !== null) {
             ($this->localHeartbeat)($details);
 

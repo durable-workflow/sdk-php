@@ -41,7 +41,7 @@ final class LocalActivityFailureDetailsScenario
 
     /** @return array{commands: list<array<string, mixed>>, cold_commands: list<array<string, mixed>>} */
     public static function runFailure(
-        Throwable $activityFailure,
+        Throwable|Closure $activity,
         ?int $advertisedVersion = 1,
         int $maximum = 65536,
         ?int $requestLimit = null,
@@ -50,8 +50,8 @@ final class LocalActivityFailureDetailsScenario
         $capabilities = $advertisedVersion === null ? [] : ['local_activities' => ['command' => [
             'failure_details' => ['version' => $advertisedVersion, 'max_envelope_bytes' => $maximum],
         ]]];
-        $commands = self::task($capabilities, [], static function (ActivityContext $context) use ($activityFailure): never {
-            throw $activityFailure;
+        $commands = self::task($capabilities, [], $activity instanceof Closure ? $activity : static function (ActivityContext $context) use ($activity): never {
+            throw $activity;
         }, $requestLimit, $cooperative);
         $local = $commands[0];
         $failure = [
