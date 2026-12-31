@@ -8,6 +8,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\ActivityCodecError;
 use DurableWorkflow\Exception\ActivityHeartbeatResumeUnavailable;
+use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Transport\JsonMaps;
 use Closure;
@@ -104,7 +105,7 @@ final class ActivityContext
 
     /**
      * @param array<array-key, mixed> $details
-     * @throws ActivityCodecError if the details can't be encoded or nest too deep; nothing is sent then
+     * @throws ActivityCodecError if the details can't be encoded, nest too deep or are refused by the Server for good; nothing is recorded then
      */
     public function heartbeat(array $details = []): void
     {
@@ -119,7 +120,7 @@ final class ActivityContext
             throw new ActivityCodecError(sprintf("The heartbeat's details can't be sent, because they nest more than %d levels deep.", self::MAX_HEARTBEAT_DEPTH));
         }
         if ($this->localHeartbeat !== null) {
-            ($this->localHeartbeat)($details);
+            self::assertDetailsAccepted(($this->localHeartbeat)($details));
 
             return;
         }
@@ -139,8 +140,28 @@ final class ActivityContext
             }
             throw $error;
         }
+        self::assertDetailsAccepted($response);
         if (($response['cancel_requested'] ?? false) === true || ($response['can_continue'] ?? true) === false) {
             throw new ActivityCancelled('The server requested activity cancellation.');
+        }
+    }
+
+    /**
+     * @internal What `heartbeat()` gets in place of an answer if the Server refuses the details for good. As a value it
+     * also reaches an activity in a process of its own. Null if the refusal isn't about the details.
+     *
+     * @param array<array-key, mixed> $details
+     * @return array{details_refused: string}|null
+     */
+    public static function detailsRefused(ServerException $error, array $details): ?array
+    {
+        return $details !== [] && in_array($error->status, [413, 422], true) ? ['details_refused' => $error->getMessage()] : null;
+    }
+
+    private static function assertDetailsAccepted(mixed $response): void
+    {
+        if (is_array($response) && is_string($response['details_refused'] ?? null)) {
+            throw new ActivityCodecError("The Server refuses the heartbeat's details: ".$response['details_refused']);
         }
     }
 }

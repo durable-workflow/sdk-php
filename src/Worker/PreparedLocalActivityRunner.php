@@ -121,7 +121,12 @@ final class PreparedLocalActivityRunner
     private function heartbeat(array $progress): array
     {
         $started = hrtime(true) / 1e9;
-        $reply = $this->operation('heartbeat', ['progress' => $progress === [] ? [] : ['details' => $progress]]);
+        try {
+            $reply = $this->operation('heartbeat', ['progress' => $progress === [] ? [] : ['details' => $progress]]);
+        } catch (WorkflowClaimAborted $error) {
+            $cause = $error->getPrevious();
+            return ($cause instanceof ServerException ? ActivityContext::detailsRefused($cause, $progress) : null) ?? throw $error;
+        }
         $this->attempt->validateHeartbeat($reply);
         $this->acceptControl($reply, $started);
 

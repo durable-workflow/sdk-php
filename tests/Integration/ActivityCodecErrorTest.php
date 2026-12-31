@@ -92,6 +92,32 @@ final class ActivityCodecErrorTest extends TestCase
         self::assertSame(['returned' => 'finished'], $this->client(false)->startWorkflow('caller', $this->id, $this->id, ['heartbeat', '16 levels', $local])->result(40));
     }
 
+    /** @return iterable<string, array{string, string, bool, string}> */
+    public static function refusals(): iterable
+    {
+        foreach (['heartbeat' => "sent\n", 'catch-refusal' => "caught\n"] as $activity => $log) {
+            foreach (['' => 'caller', ', local in a group' => 'group'] as $place => $workflow) {
+                yield "{$activity}{$place}" => [$workflow, $activity, false, $log];
+                yield "{$activity}{$place}, in a process of its own" => [$workflow, $activity, true, $log];
+            }
+        }
+    }
+
+    /** PHP can encode these details, but the Server refuses them for good. */
+    #[DataProvider('refusals')]
+    public function testDetailsThatTheServerRefusesAreTheSameError(string $workflow, string $activity, bool $processes, string $log): void
+    {
+        $this->startWorker($processes, false);
+        $answer = $this->client(false)->startWorkflow($workflow, $this->id, $this->id, [$activity, 'too large for the Server'])->result(40);
+        if ($activity === 'heartbeat') {
+            self::assertSame(['ActivityCodecError', 'went on'], [$answer['type'], $answer['next']]);
+            self::assertStringStartsWith("The Server refuses the heartbeat's details: ", $answer['message']);
+        } else {
+            self::assertSame(['returned' => 'finished'], $answer);
+        }
+        self::assertSame($log, file_get_contents($this->log));
+    }
+
     /** @return iterable<string, array{bool, bool}> */
     public static function places(): iterable
     {
@@ -145,6 +171,7 @@ final class ActivityCodecErrorTest extends TestCase
             // The details themselves are the first level.
             '16 levels' => AvroDecodeLimitsTest::nested(15),
             '17 levels' => AvroDecodeLimitsTest::nested(16),
+            'too large for the Server' => str_repeat('x', 3_000_000),
             default => static fn (): string => 'a closure',
         };
     }
@@ -175,6 +202,13 @@ final class ActivityCodecErrorTest extends TestCase
                     return ['type' => $failure->failureType, 'message' => $failure->getMessage(), 'next' => $context->activity('next')];
                 }
             });
+            $worker->registerWorkflow('group', static function (WorkflowContext $context, string $activity, string $value): array {
+                try {
+                    return ['returned' => $context->all([static fn () => $context->localActivity($activity, [$value])])[0]];
+                } catch (ActivityFailed $failure) {
+                    return ['type' => $failure->failureType, 'message' => $failure->getMessage(), 'next' => $context->activity('next')];
+                }
+            });
             $worker->registerActivity('next', static fn (ActivityContext $context): string => 'went on');
             $worker->registerActivity('return', static function (ActivityContext $context, string $value) use ($file): mixed {
                 file_put_contents($file, "returned\n", FILE_APPEND);
@@ -194,6 +228,16 @@ final class ActivityCodecErrorTest extends TestCase
                     file_put_contents($file, "caught\n", FILE_APPEND);
                 }
                 sleep((int) $seconds);
+                $context->heartbeat(['step' => 1]);
+
+                return 'finished';
+            });
+            $worker->registerActivity('catch-refusal', static function (ActivityContext $context, string $value) use ($file): string {
+                try {
+                    $context->heartbeat(['step' => self::value($value)]);
+                } catch (ActivityCodecError) {
+                    file_put_contents($file, "caught\n", FILE_APPEND);
+                }
                 $context->heartbeat(['step' => 1]);
 
                 return 'finished';

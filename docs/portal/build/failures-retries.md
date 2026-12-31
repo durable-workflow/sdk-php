@@ -271,7 +271,8 @@ Heartbeat details make slow work observable and provide a cancellation checkpoin
 If the details can't be encoded, for example because they hold a closure or `NAN`,
 or nest more than 16 levels deep, `heartbeat()` throws `ActivityCodecError` and
 sends nothing. An activity that doesn't catch it fails for good. One that does
-goes on, and its last checkpoint stays the one before.
+goes on, and its last checkpoint stays the one before. The same
+happens if the Server refuses the details, for example because they are too large.
 
 With [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process),
 the worker also stops an activity that sends no heartbeat. A call to another

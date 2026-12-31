@@ -4683,10 +4683,7 @@ final class Worker
                 $leaseOwner,
                 $activityType,
                 (int) ($task['attempt_number'] ?? 1),
-                heartbeatRequest: fn (array $details): array => $this->retryStorageAdmission(
-                    'activity_heartbeat',
-                    fn (): array => $this->client->heartbeatActivityTask($taskId, $attemptId, $leaseOwner, $this->withoutHeartbeatDetails($details)),
-                ),
+                heartbeatRequest: fn (array $details): array => $this->heartbeatActivity($taskId, $attemptId, $leaseOwner, $details),
                 taskMetadata: $task,
                 heartbeatResume: $heartbeatResume,
             );
@@ -4738,14 +4735,10 @@ final class Worker
                     },
                     function (array $details) use ($taskId, $attemptId, $leaseOwner): array {
                         try {
-                            // Repeated through a transient Server outage like the
-                            // inline heartbeat (cloud#752). Each copy carries the
-                            // original attempt and lease: the bound activity lease
-                            // checks it before sending, and the retry stops on
-                            // shutdown, the cancellation deadline, a definitive
-                            // refusal or its bounded attempts.
-                            $reply = $this->retryStorageAdmission('activity_heartbeat', fn (): array =>
-                                $this->client->heartbeatActivityTask($taskId, $attemptId, $leaseOwner, $this->withoutHeartbeatDetails($details)));
+                            $reply = $this->heartbeatActivity($taskId, $attemptId, $leaseOwner, $details);
+                            if (isset($reply['details_refused'])) {
+                                return $reply;
+                            }
                             if (($reply['task_id'] ?? null) !== $taskId
                                 || ($reply['activity_attempt_id'] ?? null) !== $attemptId
                                 || ($reply['lease_owner'] ?? null) !== $leaseOwner
@@ -4952,6 +4945,25 @@ final class Worker
                 },
                 applicationFailure: $callbackStarted && !$resultComputed,
             );
+        }
+    }
+
+    /**
+     * Repeated through a transient Server outage (cloud#752). Each copy carries the original attempt and lease: the bound
+     * activity lease checks it before sending, and the retry stops on shutdown, the cancellation deadline, a definitive
+     * refusal or its bounded attempts.
+     *
+     * @param array<array-key, mixed> $details
+     * @return array<string, mixed>
+     */
+    private function heartbeatActivity(string $taskId, string $attemptId, string $leaseOwner, array $details): array
+    {
+        $details = $this->withoutHeartbeatDetails($details);
+        try {
+            return $this->retryStorageAdmission('activity_heartbeat', fn (): array =>
+                $this->client->heartbeatActivityTask($taskId, $attemptId, $leaseOwner, $details));
+        } catch (ServerException $error) {
+            return ActivityContext::detailsRefused($error, $details) ?? throw $error;
         }
     }
 

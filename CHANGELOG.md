@@ -36,6 +36,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - **`heartbeat()` throws `ActivityCodecError` if its details can't be encoded or nest more than 16 levels deep, and an activity that doesn't catch it
   fails for good**
   (durable-workflow/.github#1058). Before, it was retried without end, or a closure was recorded as an empty object.
+- **`heartbeat()` also throws it if the Server refuses the details, for example because they are too large.** Before, the activity was retried without end,
+  and with `activityProcesses` the run waited, because the activity never got the error.
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 
 ## [3.73.0] - 2026-12-30
