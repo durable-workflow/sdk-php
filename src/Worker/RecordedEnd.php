@@ -119,14 +119,11 @@ final class RecordedEnd
         }
         $recorded = $payload['output'];
         try {
-            if ($recorded === null) {
-                return $codec->encode(null);
-            }
-            if ($protection !== null) {
-                return $codec->encode($protection->openEnvelope($recorded, new PayloadProtectionContext($namespace, 'workflow_result')));
-            }
-
-            return $codec->encode($codec->decodeEnvelope($recorded));
+            return $codec->encode(match (true) {
+                $recorded === null => null,
+                $protection !== null => $protection->openEnvelope($recorded, new PayloadProtectionContext($namespace, 'workflow_result')),
+                default => $codec->decodeEnvelope($recorded),
+            });
         } catch (Throwable $error) {
             $check->cannotCompare('the result of the workflow: '.$error::class);
 

@@ -248,6 +248,24 @@ final class Replayer
     }
 
     /**
+     * @param list<array<string, mixed>> $history
+     * @param Closure(ArgumentCheck): ReplayResult $replay
+     */
+    private function comparingTheEnd(array $history, ArgumentCheck $check, Closure $replay): ReplayResult
+    {
+        $end = RecordedEnd::read($history, $this->codec, $this->payloadProtection, $this->namespace, $check);
+        try {
+            $result = $replay($check);
+        } catch (Throwable $failure) {
+            $end?->compareFailure($failure);
+            throw $failure;
+        }
+        $end?->compare($result, $this->continuedAsNew);
+
+        return $result;
+    }
+
+    /**
      * @param callable(WorkflowContext, mixed ...$input): mixed $handler
      * @param list<array<string, mixed>> $history
      * @param list<mixed> $input
@@ -273,48 +291,17 @@ final class Replayer
         bool $recordConditionEnds = false,
         ?array $declaredSignals = null,
     ): ReplayResult {
-        if ($argumentCheck !== null) {
-            return $this->replayRun($handler, $history, $input, $taskQueue, $task, $localActivityExecutor, $allowNewSideEffects, $now,
-                $argumentCheck, $recordConditionEnds, $declaredSignals);
-        }
-        // A replay test has no worker. It reads recorded local activities, and runs none.
-        $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
-            "The history has no result for local activity \"{$activityType}\", and a replay runs no activities.",
-        );
-        $check = ArgumentCheck::test($acceptChangedArguments);
-        $end = RecordedEnd::read($history, $this->codec, $this->payloadProtection, $this->namespace, $check);
-        try {
-            $replay = $this->replayRun($handler, $history, $input, $taskQueue, $task, $localActivityExecutor, $allowNewSideEffects, $now,
-                $check, $recordConditionEnds, $declaredSignals);
-        } catch (Throwable $failure) {
-            $end?->compareFailure($failure);
-            throw $failure;
-        }
-        $end?->compare($replay, $this->continuedAsNew);
+        if ($argumentCheck === null) {
+            // A replay test has no worker. It reads recorded local activities, and runs none.
+            $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
+                "The history has no result for local activity \"{$activityType}\", and a replay runs no activities.",
+            );
 
-        return $replay;
-    }
-
-    /**
-     * @param callable(WorkflowContext, mixed ...$input): mixed $handler
-     * @param list<array<string, mixed>> $history
-     * @param list<mixed> $input
-     * @param array<string, mixed> $task
-     * @param array<array-key, mixed>|null $declaredSignals
-     */
-    private function replayRun(
-        callable $handler,
-        array $history,
-        array $input,
-        string $taskQueue,
-        array $task,
-        ?callable $localActivityExecutor,
-        bool $allowNewSideEffects,
-        ?DateTimeImmutable $now,
-        ArgumentCheck $argumentCheck,
-        bool $recordConditionEnds,
-        ?array $declaredSignals,
-    ): ReplayResult {
+            return $this->comparingTheEnd($history, ArgumentCheck::test($acceptChangedArguments), fn (ArgumentCheck $check): ReplayResult => $this->replay(
+                $handler, $history, $input, $taskQueue, $task, $localActivityExecutor, $allowNewSideEffects, $now,
+                argumentCheck: $check, recordConditionEnds: $recordConditionEnds, declaredSignals: $declaredSignals,
+            ));
+        }
         $this->continuedAsNew = false;
         $this->stepsNotStarted = [];
         $this->workflowLogRecords = [];
