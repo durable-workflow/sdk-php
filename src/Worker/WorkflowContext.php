@@ -436,6 +436,9 @@ final class WorkflowContext
      * does a scope opened inside a {@see cancellationShield()} that began in the
      * same parent; its own cancel() still reaches it.
      *
+     * After that, the scope starts no other step, and each call that would have to
+     * wait throws the cancellation again. A condition that is already true returns.
+     *
      * The scope's delivery leaves an Abandon activity running. Awaiting it returns
      * its outcome when history records that outcome before the delivery, and the
      * scope's next call raises the cancellation. Otherwise the await raises it.
@@ -480,8 +483,8 @@ final class WorkflowContext
     }
 
     /**
-     * A cancellation of the run reaches a scope first. Its own arrives when that error comes out of the outermost scope or
-     * shield, so the code there gets one error for both, and its next step is a cleanup step (durable-workflow/.github#904).
+     * A cancellation of the run reaches a scope first. Its own arrives when that error comes out of the outermost scope,
+     * so the code there gets one error for both, and its next step is a cleanup step (durable-workflow/.github#904).
      */
     private function receiveRunCancellationWith(Throwable $error): void
     {
@@ -756,6 +759,11 @@ final class WorkflowContext
         ?string $key = null,
         int|float|string|\DateInterval|null $timeout = null,
     ): bool {
+        $this->assertActiveFiber();
+        $this->raisePendingScopeCancellation();
+        if (!$this->isCapturing() && $this->isInACancelledScope() && $predicate() === true) {
+            return true; // The Server takes no step there any more, but this one has nothing to wait for.
+        }
         $operation = $this->used($this->deferCondition($predicate, $key, $timeout));
         if ($this->isCapturing()) {
             $this->capture($operation);
@@ -898,7 +906,7 @@ final class WorkflowContext
             throw new LogicException('A child workflow handle cannot be awaited inside an all() or parallel() group.');
         }
 
-        return $this->suspend(WorkflowCommand::awaitChildWorkflow($handle->sequence, $resultKind));
+        return $this->outcome(WorkflowCommand::awaitChildWorkflow($handle->sequence, $resultKind));
     }
 
     /**
@@ -1257,14 +1265,8 @@ final class WorkflowContext
         ++$this->cancellationShieldDepth;
         try {
             return $cleanup();
-        } catch (Throwable $error) {
-            $left = $error;
-            throw $error;
         } finally {
             --$this->cancellationShieldDepth;
-            if (isset($left)) {
-                $this->receiveRunCancellationWith($left);
-            }
         }
     }
 
@@ -1796,6 +1798,12 @@ final class WorkflowContext
         }
 
         return $this->openScopeId();
+    }
+
+    /** Whether the workflow has already received the cancellation of its current scope, and no shield holds it back. */
+    private function isInACancelledScope(): bool
+    {
+        return isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && !$this->isShieldedFrom($this->cancellationScopeId);
     }
 
     /** @internal The workflow got past a recorded step, so it isn't caught in a loop of steps that end at once. */

@@ -15,8 +15,13 @@ namespace DurableWorkflow\Worker;
  * cancel under their cancellation_policy. If the workflow waits inside the
  * scope then, that await throws {@see \DurableWorkflow\Exception\WorkflowCancelled},
  * which the workflow can catch to continue. If the scope's body is over, the
- * workflow goes on without an exception. A child with the policy
- * wait_cancellation_completed holds it until the child has ended.
+ * workflow goes on without an exception, and gets it where it awaits a step
+ * that was still open. A child with the policy wait_cancellation_completed
+ * holds it until the child has ended.
+ *
+ * What needs no waiting goes on, also in a cancelled scope: a step that ended
+ * before the cancellation gives its result or its error, and a condition that
+ * is already true returns.
  */
 final class CancellationScope
 {

@@ -11,6 +11,13 @@ project follows [Semantic Versioning](https://semver.org/).
 - **Steps that are only too much together no longer end the run** (durable-workflow/.github#1061). All steps of one workflow task may have 32 MiB and write
   5,000 history events by default. Above that, only the workflow task fails now, with the size and the limit, and the run goes on with corrected code. A
   local activity that already ran doesn't run again.
+- **A step that was open when its scope was cancelled ends with `WorkflowCancelled`,** whatever kind of step it is and wherever the workflow awaits it
+  (#940). An activity gave `ActivityFailed` and a child workflow `ChildWorkflowFailed`, so a cleanup that catches `WorkflowCancelled` was skipped. A step
+  with the policy `abandon` was even waited for until it ended. A step that ended before the cancellation keeps its own result or error.
+- **In a cancelled scope, the workflow goes on where it has nothing to wait for** (durable-workflow/.github#984): a condition that is already true, a signal
+  that is already there, and a child workflow that has ended. Before, these gave the cancellation again.
+- **The run's own cancellation isn't lost when the workflow awaits a step of a cancelled scope in a shield.** It now arrives at the next step after the
+  shield. Before, the workflow could go on waiting until the Server ended the run after its cleanup time.
 
 ### Removed
 

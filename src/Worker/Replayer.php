@@ -322,8 +322,8 @@ final class Replayer
                 static fn (array $event): bool => ($event['event_type'] ?? $event['type'] ?? null) !== CancellationHistory::REQUEST_EVENT)));
         }
         $strictSequences = $cancellation->request !== null || $scopes->openings !== [];
-        // A wait its scope's fence cancelled raises the scope's cancellation wherever it is awaited.
-        $scopedWaitClock = static function () use (&$context): DateTimeImmutable {
+        // A step that its scope's cancellation ended raises that cancellation wherever it is awaited.
+        $scopeClock = static function () use (&$context): DateTimeImmutable {
             /** @var WorkflowContext|null $workflow */
             $workflow = $context;
             if (!$workflow instanceof WorkflowContext) {
@@ -332,7 +332,7 @@ final class Replayer
 
             return ($workflow->scopedCancellationClock())();
         };
-        $steps = $this->recordedSteps($history, $scopes, $scopedWaitClock);
+        $steps = $this->recordedSteps($history, $scopes, $committedScopes, $scopeClock);
         // Update-authored scope requests are transparent to the body too (sdk-php#704), and so are the signal waits of an
         // imported run: this SDK waits for a signal with a condition.
         $unauthoredSequences = self::updateScopeRequestSequences($history) + self::signalWaitSequences($history);
@@ -734,8 +734,9 @@ final class Replayer
                 // Server may hold a delivery until a child or an activity has stopped.
                 if ($committedScopes->hasPendingRequests() && !$goesOn && !$completedHistory
                     && !isset($steps[$stepCursor + $followingSequence - $nextSequence])) {
-                    $open = self::openSteps(array_slice($steps, 0, $stepCursor), $commands, $history);
-                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, $open, $committedScopes, $scopes, $cancelledAgain);
+                    $passed = array_slice($steps, 0, $stepCursor);
+                    $open = self::openSteps($passed, $commands, $history);
+                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, self::openSteps($passed, $commands), $committedScopes, $scopes, $cancelledAgain);
                     $runIsCancelled = $cancellation->request !== null && !$cancellationConsumed;
                     $due = $awaited === [] && ($pending !== null || ($runIsCancelled && $context->isCancellationShielded())) ? null
                         : $this->openStepOfACancelledScope($context, $committedScopes, $scopes, $awaited !== [] || $runIsCancelled ? $awaited : $open,
@@ -1628,42 +1629,27 @@ final class Replayer
     }
 
     /**
-     * The steps that a cancellation of their scope would end, each with its call kind.
+     * The open steps in a scope, each with its call kind. With $history, only those that a cancellation of their scope stops.
      *
      * @param list<array<string, mixed>> $steps the recorded steps that the workflow has passed
      * @param list<array<string, mixed>> $commands what this task has done so far: a condition that it ends isn't open
-     * @param list<array<string, mixed>> $history
+     * @param list<array<string, mixed>>|null $history
      * @return list<array<string, mixed>>
      */
-    private static function openSteps(array $steps, array $commands, array $history): array
+    private static function openSteps(array $steps, array $commands, ?array $history = null): array
     {
         $ended = array_column(array_filter($commands, static fn (array $command): bool => $command['type'] === 'resolve_condition_wait'), 'sequence');
         $open = [];
         foreach ($steps as $step) {
-            $kind = in_array($step['sequence'], $ended, true) ? null : self::openStepKind($step, $history);
-            if ($kind !== null) {
+            $kind = $step['resolved'] || in_array($step['sequence'], $ended, true) || ($step['cancellation_scope_id'] ?? 'root') === 'root' ? null : match ($step['shape']) {
+                'activity' => 'activity', 'timer' => 'timer', 'child_workflow' => 'child', 'condition_wait' => 'condition', default => null,
+            };
+            if ($kind !== null && ($history === null || !self::runsOnWhenCancelled($step['sequence'], $history))) {
                 $open[] = ['open_kind' => $kind] + $step;
             }
         }
 
         return $open;
-    }
-
-    /**
-     * The call kind of an open step that a cancellation of its scope ends.
-     *
-     * @param array<string, mixed> $step
-     * @param list<array<string, mixed>> $history
-     */
-    private static function openStepKind(array $step, array $history): ?string
-    {
-        if ($step['resolved'] || ($step['cancellation_scope_id'] ?? 'root') === 'root' || self::runsOnWhenCancelled($step['sequence'], $history)) {
-            return null;
-        }
-
-        return match ($step['shape']) {
-            'activity' => 'activity', 'timer' => 'timer', 'child_workflow' => 'child', 'condition_wait' => 'condition', default => null,
-        };
     }
 
     /** Whether a cancellation of the scope reaches the other one, which is the same or lies in it without a shield between them. */
@@ -2607,10 +2593,10 @@ final class Replayer
      *     scope_parent?: string,
      *     external_signal?: array{workflow_id: string, run_id: ?string, signal_name: string, arguments: string}
      * }>
-     * @param (Closure(): DateTimeImmutable)|null $scopedWaitClock
+     * @param Closure(): DateTimeImmutable $scopeClock
      */
     private function recordedSteps(array $history, CancellationScopeHistory $scopes,
-        ?Closure $scopedWaitClock = null): array
+        CommittedCancellationScopeHistory $committedScopes, Closure $scopeClock): array
     {
         $steps = [];
         $childPolicies = [];
@@ -2626,12 +2612,7 @@ final class Replayer
         $upsertSequences = [];
         $fallbackSequence = 1_000_000;
         $recordedOrders = [];
-        $cleanupEnds = []; // A delivery records the waits that it cancels before itself.
-        foreach ($history as $event) {
-            if (($event['event_type'] ?? $event['type'] ?? '') === 'CancellationScopeDelivered') {
-                $cleanupEnds[$event['payload']['preparation_history_event_id'] ?? ''] = $event['payload']['cleanup_ends_at'] ?? null;
-            }
-        }
+        $stops = []; // By step: where in history the cancellation of its scope stopped it, or asked it to stop.
         foreach ($history as $resolutionOrder => $event) {
             $type = (string) ($event['event_type'] ?? $event['type'] ?? '');
             $payload = isset($event['payload']) && is_array($event['payload']) ? $event['payload'] : [];
@@ -2688,6 +2669,10 @@ final class Replayer
                 && $this->historyEventShape($type, $payload) !== null) {
                 throw new NonDeterministicWorkflow('Scope opening collides with another durable command.', $sequence,
                     reason: 'durable_command_sequence_collision');
+            }
+
+            if (isset($payload['cancellation_scope']) && in_array($type, ['ActivityCancelled', 'TimerCancelled', 'ConditionWaitCancelled', 'ChildCancellationRequested'], true)) {
+                $stops[$key] ??= $resolutionOrder;
             }
 
             if (in_array($type, ['ActivityScheduled', 'ActivityStarted', 'ActivityCompleted', 'ActivityFailed', 'ActivityTimedOut', 'ActivityCancelled'], true)) {
@@ -2896,10 +2881,7 @@ final class Replayer
                     $sequence,
                     'timer',
                     null,
-                    isset($payload['cancellation_scope'])
-                        ? $this->scopedWaitCancellation($payload, $sequence, $scopedWaitClock,
-                            $cleanupEnds[$payload['cancellation_scope']['preparation_history_event_id'] ?? ''] ?? null)
-                        : new WorkflowCancelled((string) ($payload['message'] ?? 'Durable timer was cancelled.')),
+                    new WorkflowCancelled((string) ($payload['message'] ?? 'Durable timer was cancelled.')),
                     $this->payloadDetail($payload, 'timer') ?? ($steps[$key]['detail'] ?? null),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
                     resolutionOrder: $resolutionOrder,
@@ -3166,18 +3148,11 @@ final class Replayer
                 if ($conditionStepKey !== null
                     && isset($steps[$conditionStepKey])
                     && $steps[$conditionStepKey]['resolved'] === false) {
-                    $cancelled = null;
-                    if ($type === 'ConditionWaitCancelled') {
-                        $cancelled = CancellationScopeWaitFence::isScopedCancellation($event)
-                            ? $this->scopedWaitCancellation($payload, $sequence, $scopedWaitClock,
-                                $cleanupEnds[$payload['cancellation_scope']['preparation_history_event_id'] ?? ''] ?? null)
-                            : new WorkflowCancelled('Durable condition wait was cancelled.');
-                    }
                     $steps[$conditionStepKey] = $this->resolvedStep(
                         $steps[$conditionStepKey]['sequence'],
                         'condition_wait',
                         $type === 'ConditionWaitSatisfied',
-                        failure: $cancelled,
+                        failure: $type === 'ConditionWaitCancelled' ? new WorkflowCancelled('Durable condition wait was cancelled.') : null,
                         detail: $steps[$conditionStepKey]['detail'],
                         conditionKey: $steps[$conditionStepKey]['condition_key'],
                         conditionDefinitionFingerprint: $steps[$conditionStepKey]['condition_definition_fingerprint'],
@@ -3215,6 +3190,7 @@ final class Replayer
                 $steps[$key]['recorded_order'] = $order;
             }
         }
+        $steps = $this->endedByTheirScopes($steps, $stops, $history, $committedScopes, $scopeClock);
         ksort($steps, SORT_NUMERIC);
         // The body didn't make an update handler's scope request either.
         $unauthored = self::updateScopeRequestSequences($history);
@@ -3223,27 +3199,72 @@ final class Replayer
     }
 
     /**
-     * The scope's cancellation for a wait or a timer that its fence cancelled: the same
-     * {@see WorkflowCancelled} the delivery raises, with the scope's context.
+     * What a step gives that was open when its scope was cancelled: the scope's cancellation, as if the workflow had
+     * been waiting for it then. Its own end comes too late, and an open step isn't waited for. A step that had ended
+     * keeps its result or its error.
      *
-     * @param array<string, mixed> $payload
-     * @param (Closure(): DateTimeImmutable)|null $clock
+     * @param array<array-key, array<string, mixed>> $steps
+     * @param array<array-key, int> $stops by step, where in history its scope's cancellation stopped it or asked it to stop
+     * @param list<array<string, mixed>> $history
+     * @param Closure(): DateTimeImmutable $clock
+     * @return array<array-key, array<string, mixed>>
      */
-    private function scopedWaitCancellation(array $payload, int $sequence, ?Closure $clock, ?string $cleanupEndsAt): WorkflowCancelled
+    private function endedByTheirScopes(array $steps, array $stops, array $history, CommittedCancellationScopeHistory $committedScopes, Closure $clock): array
     {
-        try {
-            $context = ScopedCancellationContext::fromArray($payload['cancellation_scope']['cancellation'] ?? null);
-            $authority = CancellationScopeOperationProjection::timestamp($payload['cancellation_scope']['authority_deadline_at'] ?? null);
-            if ($clock !== null) {
-                // The same budget the delivery gave the scope.
-                $context = $context->withReplayClock($clock, $authority, $cleanupEndsAt === null ? null : new DateTimeImmutable($cleanupEndsAt));
+        $delivered = $this->deliveredScopes($history, $committedScopes, $clock);
+        foreach ($steps as $key => $step) {
+            if (!in_array($step['shape'], ['activity', 'timer', 'child_workflow', 'condition_wait'], true)) {
+                continue;
             }
-        } catch (\InvalidArgumentException|\TypeError $error) {
-            throw new NonDeterministicWorkflow('A scoped wait cancellation lacks its scope\'s cancellation context.', $sequence,
-                reason: 'cancellation_scope_wait_history_invalid');
+            $scope = $delivered[$step['cancellation_scope_id'] ?? 'root'] ?? null;
+            if ($scope !== null && ($step['recorded_order'] ?? 0) > $scope['order']) {
+                continue; // It belongs to the cleanup, in a shield.
+            }
+            $stopped = min($stops[$key] ?? PHP_INT_MAX, $scope['order'] ?? PHP_INT_MAX);
+            if ($step['resolved'] ? $step['resolution_order'] < $stopped : $scope === null) {
+                continue;
+            }
+            // The Server can hold the delivery until a child has ended. The child's own event has the context until then.
+            $context = $scope['context'] ?? $this->contextOfTheStop($history[$stopped]['payload'], $step['sequence'], $clock);
+            $steps[$key] = array_replace($step, ['resolved' => true, 'value' => null, 'resolution_order' => $step['resolved'] ? $step['resolution_order'] : $scope['order'],
+                'failure' => TimeoutCleanup::delivered(WorkflowCancelled::forContext($context->requestId, $context))]);
         }
 
-        return TimeoutCleanup::delivered(WorkflowCancelled::forContext($context->requestId, $context));
+        return $steps;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $history
+     * @param Closure(): DateTimeImmutable $clock
+     * @return array<string, array{order: int, context: ScopedCancellationContext}> by scope, where in history its cancellation was delivered
+     */
+    private function deliveredScopes(array $history, CommittedCancellationScopeHistory $committedScopes, Closure $clock): array
+    {
+        $delivered = [];
+        foreach ($committedScopes->deliveries as $delivery) {
+            $ends = $delivery['event']['payload']['cleanup_ends_at'] ?? null;
+            foreach ($committedScopes->scopeStatesForDelivery($delivery) as $scopeId => $state) {
+                $delivered[$scopeId] = ['order' => (int) array_search($delivery['event'], $history, true), 'context' => $state['context']->withReplayClock(
+                    $clock, new DateTimeImmutable($state['authority_deadline_at']), $ends === null ? null : new DateTimeImmutable($ends))];
+            }
+        }
+
+        return $delivered;
+    }
+
+    /**
+     * @param array<string, mixed> $payload the event that stopped a step or asked it to stop
+     * @param Closure(): DateTimeImmutable $clock
+     */
+    private function contextOfTheStop(array $payload, int $sequence, Closure $clock): ScopedCancellationContext
+    {
+        try {
+            return ScopedCancellationContext::fromArray($payload['cancellation_scope']['cancellation'] ?? null)->withReplayClock($clock,
+                CancellationScopeOperationProjection::timestamp($payload['cancellation_scope']['authority_deadline_at'] ?? null));
+        } catch (\InvalidArgumentException|\TypeError $error) {
+            throw new NonDeterministicWorkflow('A scoped cancellation of a step lacks its scope\'s cancellation context.', $sequence,
+                reason: 'cancellation_scope_wait_history_invalid');
+        }
     }
 
     /** @param list<array<string, mixed>> $history
