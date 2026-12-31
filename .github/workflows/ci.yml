@@ -97,7 +97,7 @@ jobs:
       - name: Verify Composer trust before requests
         uses: durable-workflow/.github/.github/actions/verify-composer-trust@242c2a7fb23459db2e1ada5f84dbee6d61d9b1e5  # clean-trust
       - run: composer install --no-interaction --prefer-dist --no-progress
-      - name: Require durable replay and codec evidence
+      - name: Check the recorded replay and codec cases
         env:
           CORPUS_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -117,7 +117,7 @@ jobs:
           persist-credentials: false
       - name: Require a decision for every event type the Server records
         run: python3 -I -S -B scripts/ci/check-history-event-types.py
-      - name: Prove corpus policy coverage cannot be weakened
+      - name: Test the rules of the regression corpus
         run: python scripts/ci/test-regression-corpus-policy.py
       - name: Verify PHP container launcher boundaries
         run: python -I -S -B tests/ci/test_php_container_launcher.py
