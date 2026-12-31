@@ -568,6 +568,7 @@ final class ReplayRegressionConsumer
             'golden.local-activities-too-large-together',
             'golden.withdrawn-signal',
             'golden.scope-request-before-an-answer',
+            'golden.open-update-beside-a-delivery',
             'golden.large-value-before-a-local-activity',
             'golden.many-steps-before-a-local-activity',
             'golden.exported-run-with-logical-turns',
