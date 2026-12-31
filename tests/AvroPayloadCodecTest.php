@@ -4,15 +4,9 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Tests;
 
-use Apache\Avro\Datum\AvroIOBinaryEncoder;
-use Apache\Avro\Datum\AvroIODatumWriter;
-use Apache\Avro\Datum\AvroIOSchemaMatchException;
-use Apache\Avro\IO\AvroStringIO;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroMapValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Codec\ValueDatumDecoder;
-use DurableWorkflow\Codec\ValueDatumReader;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Tests\Support\CodecRegressionFixture;
 use PHPUnit\Framework\TestCase;
@@ -394,10 +388,12 @@ final class AvroPayloadCodecTest extends TestCase
     {
         foreach (
             [
-                'invalid_map_key' => [1 => 'one'],
-                'non_finite_float' => INF,
-                'invalid_utf8_string' => "\xFF",
-            ] as $reason => $value
+                ['invalid_map_key', [1 => 'one']],
+                ['invalid_map_key', ["\xFF" => 'one']], // No SDK could read it back.
+                ['invalid_map_key', AvroMapValue::fromPairs([["\xFF", 'one']])],
+                ['non_finite_float', INF],
+                ['invalid_utf8_string', "\xFF"],
+            ] as [$reason, $value]
         ) {
             try {
                 $this->codec->encode($value);
@@ -438,42 +434,6 @@ final class AvroPayloadCodecTest extends TestCase
         } finally {
             restore_error_handler();
         }
-    }
-
-    public function testAppendedNamedBranchResolvesOldDataAndOldReaderRejectsNewBranch(): void
-    {
-        $v1 = json_decode(AvroPayloadCodec::VALUE_SCHEMA_JSON, true, flags: JSON_THROW_ON_ERROR);
-        $v2 = $v1;
-        $v2['fields'][0]['type'][] = [
-            'type' => 'record',
-            'name' => 'TimestampValue',
-            'fields' => [['name' => 'timestamp', 'type' => 'string']],
-        ];
-        $writerSchema = AvroPayloadCodec::parseSchema(json_encode($v1, JSON_THROW_ON_ERROR));
-        $readerSchema = AvroPayloadCodec::parseSchema(json_encode($v2, JSON_THROW_ON_ERROR));
-
-        $oldIo = new AvroStringIO();
-        (new AvroIODatumWriter($writerSchema))->write(
-            ['value' => ['long' => 7]],
-            new AvroIOBinaryEncoder($oldIo),
-        );
-        self::assertSame(
-            ['value' => ['long' => 7]],
-            (new ValueDatumReader($writerSchema, $readerSchema))->read(
-                new ValueDatumDecoder(new AvroStringIO($oldIo->string())),
-            ),
-        );
-
-        $newIo = new AvroStringIO();
-        (new AvroIODatumWriter($readerSchema))->write(
-            ['value' => ['timestamp' => '2026-07-28T00:00:00Z']],
-            new AvroIOBinaryEncoder($newIo),
-        );
-
-        $this->expectException(AvroIOSchemaMatchException::class);
-        (new ValueDatumReader($readerSchema, $writerSchema))->read(
-            new ValueDatumDecoder(new AvroStringIO($newIo->string())),
-        );
     }
 
     /** @return list<array{format: string, path: string}> */

@@ -6,6 +6,22 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run with many large structured results no longer stands still** (#985). Each workflow task reads all recorded results again. With 100 results of
+  1.7 MB, a task took longer than its lease from result 73 on, so the run never went on.
+- **Less memory for large values.** A replay reads a result when the workflow gets it and doesn't keep it.
+- **The result of a race that a parallel group wins is right** when a member before the group is still open. `result()` gave `['two', null]` instead of
+  `['one', 'two']`.
+- **A map key that isn't valid UTF-8 is refused when it's written**, as a text value is. No SDK could read it back.
+- **The worker says when a workflow task took longer than its lease**, with a warning `worker.claim_aborted` and the reason `lease_expired`.
+
+### Removed
+
+- `AvroPayloadCodec::parseSchema()`, and `apache/avro` as a dependency: the SDK reads and writes its one payload schema itself. If your application uses
+  Apache Avro directly, require the package in its own `composer.json`.
+- 32-bit PHP: Composer now refuses it. A payload's integers have 64 bits, so they never fit there.
+
 ## [3.74.0] - 2026-12-31
 
 ### Removed

@@ -96,11 +96,11 @@ final class AvroJsonCodec
     {
         $remaining = self::MAX_VALUES;
 
-        return self::jsonDatum(AvroPayloadCodec::decodeValueDatum($blob), 0, $remaining);
+        return self::jsonDatum(AvroPayloadCodec::read($blob), 0, $remaining);
     }
 
     /** @return array{value: mixed} */
-    private static function jsonDatum(mixed $datum, int $depth, int &$remaining): array
+    private static function jsonDatum(mixed $value, int $depth, int &$remaining): array
     {
         if ($depth > self::MAX_DEPTH) {
             throw new AvroJsonException('depth_limit');
@@ -108,39 +108,29 @@ final class AvroJsonCodec
         if (--$remaining < 0) {
             throw new AvroJsonException('value_limit');
         }
-        if (!is_array($datum) || !array_key_exists('value', $datum)) {
-            throw new AvroJsonException('invalid_datum');
-        }
-        $branch = $datum['value'];
-        if ($branch === null) {
+        if ($value === null) {
             return ['value' => null];
         }
-        if (!is_array($branch) || count($branch) !== 1) {
-            throw new AvroJsonException('invalid_datum');
-        }
-        $field = array_key_first($branch);
-        $value = $branch[$field];
-        $converted = match ($field) {
-            'boolean' => is_bool($value) ? $value : throw new AvroJsonException('invalid_datum'),
-            'long' => is_int($value) ? $value : throw new AvroJsonException('invalid_long'),
-            'double' => is_float($value) && is_finite($value) ? $value : throw new AvroJsonException('invalid_double'),
-            'bytes' => is_string($value) ? self::bytesToCodePoints($value) : throw new AvroJsonException('invalid_datum'),
-            'string' => is_string($value) && preg_match('//u', $value) === 1
-                ? $value : throw new AvroJsonException('invalid_datum'),
-            'items' => self::jsonItems($value, $depth + 1, $remaining),
-            'entries' => self::jsonMap($value, $depth + 1, $remaining),
+        [$field, $converted] = match (true) {
+            is_bool($value) => ['boolean', $value],
+            is_int($value) => ['long', $value],
+            is_float($value) => ['double', $value],
+            is_string($value) => ['string', $value],
+            $value instanceof AvroBinaryValue => ['bytes', self::bytesToCodePoints($value->bytes)],
+            is_array($value) && array_is_list($value) => ['items', self::jsonItems($value, $depth + 1, $remaining)],
+            is_array($value), $value instanceof AvroMapValue => ['entries', self::jsonMap($value, $depth + 1, $remaining)],
             default => throw new AvroJsonException('invalid_datum'),
         };
 
         return ['value' => [self::NAMESPACE.self::FIELD_BRANCHES[$field] => [$field => $converted]]];
     }
 
-    /** @return list<array{value: mixed}> */
-    private static function jsonItems(mixed $items, int $depth, int &$remaining): array
+    /**
+     * @param list<mixed> $items
+     * @return list<array{value: mixed}>
+     */
+    private static function jsonItems(array $items, int $depth, int &$remaining): array
     {
-        if (!is_array($items) || !array_is_list($items)) {
-            throw new AvroJsonException('invalid_datum');
-        }
         $converted = [];
         foreach ($items as $item) {
             $converted[] = self::jsonDatum($item, $depth, $remaining);
@@ -149,17 +139,14 @@ final class AvroJsonCodec
         return $converted;
     }
 
-    private static function jsonMap(mixed $entries, int $depth, int &$remaining): \stdClass
+    /** @param array<array-key, mixed>|AvroMapValue $entries */
+    private static function jsonMap(array|AvroMapValue $entries, int $depth, int &$remaining): \stdClass
     {
-        if (!is_array($entries)) {
-            throw new AvroJsonException('invalid_datum');
-        }
         $object = new \stdClass();
         foreach ($entries as $key => $item) {
-            // A decimal key such as "7" is an integer array key; it is still the string key.
             $key = (string) $key;
             // PHP objects cannot hold a member name that starts with NUL; keep such a map binary.
-            if (str_starts_with($key, "\0") || preg_match('//u', $key) !== 1) {
+            if (str_starts_with($key, "\0")) {
                 throw new AvroJsonException('invalid_datum');
             }
             $object->{$key} = self::jsonDatum($item, $depth, $remaining);
@@ -197,18 +184,17 @@ final class AvroJsonCodec
         }
         $reader = new self();
         $reader->text = $text;
-        $datum = $reader->value(0);
+        $value = $reader->value(0);
         if ($reader->peek() !== null) {
             throw new AvroJsonException('invalid_datum');
         }
 
-        return self::encode($datum, $maxPayloadBytes);
+        return self::encode($value, $maxPayloadBytes);
     }
 
-    /** @param array{value: mixed} $datum */
-    private static function encode(array $datum, ?int $maxPayloadBytes): string
+    private static function encode(mixed $value, ?int $maxPayloadBytes): string
     {
-        $blob = AvroPayloadCodec::encodeValueDatum($datum);
+        $blob = AvroPayloadCodec::write($value);
         if ($maxPayloadBytes !== null && strlen($blob) > $maxPayloadBytes) {
             throw new AvroJsonException('output_size');
         }
@@ -216,8 +202,7 @@ final class AvroJsonCodec
         return $blob;
     }
 
-    /** @return array{value: mixed} */
-    private function value(int $depth): array
+    private function value(int $depth): mixed
     {
         if ($depth > self::MAX_DEPTH) {
             throw new AvroJsonException('depth_limit');
@@ -229,18 +214,17 @@ final class AvroJsonCodec
         $this->expect('{');
         $this->field('value');
         if ($this->literal('null')) {
-            $branch = null;
+            $value = null;
         } else {
-            $branch = $this->branch($depth);
+            $value = $this->branch($depth);
             $this->expect('}');
         }
         $this->expect('}');
 
-        return ['value' => $branch];
+        return $value;
     }
 
-    /** @return array<string, mixed> */
-    private function branch(int $depth): array
+    private function branch(int $depth): mixed
     {
         $this->expect('{');
         $field = self::BRANCHES[$this->string()] ?? null;
@@ -255,17 +239,17 @@ final class AvroJsonCodec
                 : ($this->literal('false') ? false : throw new AvroJsonException('invalid_datum')),
             'long' => self::long($this->number()),
             'double' => self::double($this->number()),
-            'bytes' => self::codePointsToBytes($this->string()),
+            'bytes' => AvroBinaryValue::fromBytes(self::codePointsToBytes($this->string())),
             'string' => $this->string(),
             'items' => $this->items($depth + 1),
             default => $this->entries($depth + 1),
         };
         $this->expect('}');
 
-        return [$field => $value];
+        return $value;
     }
 
-    /** @return list<array{value: mixed}> */
+    /** @return list<mixed> */
     private function items(int $depth): array
     {
         $this->expect('[');
@@ -462,8 +446,7 @@ final class AvroJsonCodec
         return self::encode(self::parsedDatum($datum, 0, $remaining), $maxPayloadBytes);
     }
 
-    /** @return array{value: mixed} */
-    private static function parsedDatum(mixed $datum, int $depth, int &$remaining): array
+    private static function parsedDatum(mixed $datum, int $depth, int &$remaining): mixed
     {
         if ($depth > self::MAX_DEPTH) {
             throw new AvroJsonException('depth_limit');
@@ -477,7 +460,7 @@ final class AvroJsonCodec
         }
         $union = $datum['value'] instanceof \stdClass ? get_object_vars($datum['value']) : $datum['value'];
         if ($union === null) {
-            return ['value' => null];
+            return null;
         }
         if (!is_array($union) || count($union) !== 1) {
             throw new AvroJsonException('invalid_datum');
@@ -489,21 +472,20 @@ final class AvroJsonCodec
             throw new AvroJsonException('invalid_datum');
         }
         $value = $record[$field];
-        $converted = match ($field) {
+
+        return match ($field) {
             'boolean' => is_bool($value) ? $value : throw new AvroJsonException('invalid_datum'),
             'long' => is_int($value) ? $value : throw new AvroJsonException('invalid_long'),
             'double' => self::parsedDouble($value),
-            'bytes' => is_string($value) ? self::codePointsToBytes($value) : throw new AvroJsonException('invalid_datum'),
+            'bytes' => is_string($value) ? AvroBinaryValue::fromBytes(self::codePointsToBytes($value)) : throw new AvroJsonException('invalid_datum'),
             'string' => is_string($value) && preg_match('//u', $value) === 1
                 ? $value : throw new AvroJsonException('invalid_datum'),
             'items' => self::parsedItems($value, $depth + 1, $remaining),
             default => self::parsedMap($value, $depth + 1, $remaining),
         };
-
-        return ['value' => [$field => $converted]];
     }
 
-    /** @return list<array{value: mixed}> */
+    /** @return list<mixed> */
     private static function parsedItems(mixed $items, int $depth, int &$remaining): array
     {
         if (!is_array($items) || !array_is_list($items)) {

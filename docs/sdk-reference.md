@@ -245,9 +245,7 @@ composer config repositories.durable-workflow-sdk vcs https://github.com/durable
 composer require durable-workflow/sdk:dev-main
 ```
 
-The SDK uses the official [`apache/avro`](https://packagist.org/packages/apache/avro)
-package for schema parsing and binary payload encoding. Guzzle is included as
-the default PSR-18 transport; any PSR-18 client and PSR-17 factories can be
+Guzzle is included as the default PSR-18 transport; any PSR-18 client and PSR-17 factories can be
 injected instead.
 
 ### Connect to Server
@@ -782,7 +780,7 @@ if ($workers['next_page_token'] ?? null) {
 `startServiceOperation()` explicitly starts an asynchronous call and returns a
 `ServiceOperationHandle`. `executeServiceOperation()` honors the catalog mode,
 waits for completion by default, and returns a `ServiceOperationDescription`.
-Arguments use the official Apache Avro payload codec.
+Arguments use the Avro payload codec.
 
 `ServiceOperationOptions::targetNamespace` selects the target of a durable
 `WorkflowContext::serviceOperation()` call. Direct client calls select their
@@ -1275,6 +1273,11 @@ ID, task and error. `tick()` throws these errors to its caller.
 
 If a new signal doesn't fit its declaration, the worker logs `worker.signal_rejected` as a warning, with the
 signal's name and ID and the reason, never its arguments. The Server withdraws the signal, and the run goes on.
+
+If a workflow task takes longer than its lease, the Server records nothing and hands it out again.
+The worker logs `worker.claim_aborted` as a warning, with the reason `lease_expired`, the workflow ID and
+the run ID. If that repeats, the run stands still: raise `DW_WORKFLOW_TASK_TIMEOUT` on the Server, or let
+the run continue as new earlier.
 
 If PHP runs out of memory in a task, it ends the process. The worker's last log line is
 then `worker.out_of_memory` at the level `error`, with the workflow ID, run ID, task and

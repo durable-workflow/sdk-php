@@ -16,12 +16,12 @@ New payloads use the platform's fixed recursive Avro Value schema:
 base64(C3 01 || CRC-64-AVRO fingerprint || Avro Value datum)
 ```
 
-`AvroPayloadCodec` delegates schema parsing, binary encoding, and datum reading
-to the official `apache/avro` Composer package. Its fixed-schema writer keeps
-map keys as ordered string/value pairs until the binary encoder receives them,
-avoiding PHP's numeric-key coercion. The bundled writer-schema fingerprint
-selects the immutable schema; unknown fingerprints and incompatible branches
-fail with `unsupported_payload_schema` instead of falling back to JSON. Each
+`AvroPayloadCodec` reads and writes this one schema itself, in one pass between
+the bytes and the PHP values. A map keeps its keys as strings, also a key such
+as `"7"` that a PHP array would turn into an integer. The fingerprint selects
+the immutable schema: an unknown one fails with `unsupported_payload_schema`,
+and there is no fallback to JSON. Integers have 64 bits, so the SDK needs a
+64-bit PHP. Each
 named union branch preserves null, boolean, signed 64-bit integer, finite
 double, bytes, UTF-8 string, list, or string-keyed map identity.
 

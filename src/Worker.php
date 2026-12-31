@@ -5624,6 +5624,12 @@ final class Worker
                 && ($taskFailure->details['task_status'] ?? null) === 'ready') {
                 $this->diagnostic('worker.claim_aborted', ['task_id' => $taskId, 'task_kind' => $taskKind,
                     'workflow_task_attempt' => $workflowTaskAttempt, 'reason' => $taskFailure->reason], 'warning');
+            } elseif ($taskKind === 'workflow' && $taskFailure instanceof ServerException && $taskFailure->reason === 'lease_expired') {
+                $this->diagnostic('worker.claim_aborted', ['task_id' => $taskId, 'task_kind' => $taskKind,
+                    'workflow_id' => $this->currentTask['workflow_id'] ?? null, 'run_id' => $this->currentTask['run_id'] ?? null,
+                    'workflow_task_attempt' => $workflowTaskAttempt, 'reason' => $taskFailure->reason,
+                    'message' => 'This workflow task took longer than its lease. The Server recorded nothing and hands it out again. '
+                        .'If that repeats, the run stands still: raise DW_WORKFLOW_TASK_TIMEOUT on the Server, or let the run continue as new earlier.'], 'warning');
             }
             return;
         }

@@ -29,6 +29,7 @@ A plain PHP worker prints warnings and errors on standard error, if you don't pa
 | `NonDeterministicWorkflow` | Deployed build and committed command sequence | Restore replay-compatible code or route old histories correctly. |
 | `worker.out_of_memory` in the log, and the worker ended | The workflow ID, run ID and `memory_limit` in the same entry | Raise PHP's `memory_limit`. See [memory](/build/workers/#how-much-memory-a-worker-needs). |
 | `worker.handler_failed` or `worker.task_abandoned` in the log | The workflow ID, run ID and error in the same entry | Only that task failed, and the worker keeps running. See [what happens next](/build/workers/#one-failing-task-doesnt-stop-the-worker). |
+| `worker.claim_aborted` with `lease_expired` in the log | Whether it repeats for the same run | The workflow task took longer than its lease, so the Server hands it out again. If it repeats, the run stands still. Raise `DW_WORKFLOW_TASK_TIMEOUT` on the Server, or let the run [continue as new](/build/workflows-activities/#continue-as-new-when-the-server-recommends-it) earlier. |
 | Worker process ends without `worker.stopped` | Memory limit, `exit()` in a handler, system log | PHP can't catch it. Run the worker [under a supervisor](/build/workers/#errors-that-end-the-process). |
 | Worker exits after a poll | `poll_status` and `reason` in the log | The Server is draining or stopped the worker. Start it again when the Server is ready. |
 
