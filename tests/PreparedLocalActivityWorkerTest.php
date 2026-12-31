@@ -397,6 +397,32 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame('2026-10-02T00:00:30.000000Z', $transport->attempt['cancellation_cleanup']['cleanup_deadline_at']);
     }
 
+    /** The cancellation arrives between the last look at the claim and the report of the result. */
+    public function test_a_cancellation_that_refuses_the_outcome_is_delivered_in_the_same_task(): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->cancelAtOutcome = true;
+        $worker = $this->worker($transport);
+        $worker->registerWorkflow('prepared', static function (WorkflowContext $context): void {
+            try {
+                $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel']);
+            } catch (WorkflowCancelled $cancelled) {
+                $context->cancellationShield(static fn () => $context->localActivity('cleanup', options: ['cancellation_policy' => 'try_cancel']));
+                throw $cancelled;
+            }
+        });
+        foreach (['effect', 'cleanup'] as $name) {
+            $file = $this->directory.'/'.$name;
+            $worker->registerActivity($name, static fn (ActivityContext $context): mixed => file_put_contents($file, 'x', FILE_APPEND));
+        }
+        $worker->run(0);
+        self::assertSame([], $transport->failures);
+        self::assertSame(['x', 'x'], [file_get_contents($this->directory.'/effect'), file_get_contents($this->directory.'/cleanup')]);
+        self::assertCount(1, $transport->operations('acknowledge-cancellation'));
+        self::assertSame(WorkflowCancelled::class, $transport->completions[0]['commands'][0]['exception_type']);
+    }
+
     public function test_refused_admission_never_starts_a_callback(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -538,6 +564,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     public bool $malformedGroupReceipt = false;
     public bool $cancelOnSecondPreparation = false;
     public bool $refuseCleanup = false;
+    public bool $cancelAtOutcome = false;
     public array $attempts = [];
     public array $cancelAfterFiles = [];
     public array $callbacksAliveAtStopAcknowledgment = [];
@@ -689,6 +716,10 @@ final class PreparedWorkerTransport implements BoundedTransport
                 return ['acknowledged' => true, 'duplicate' => false, 'reason' => null, 'history_event_id' => 'joined-stop', ...$cursor];
             }
             if (str_ends_with($uri, '/outcome')) {
+                if ($this->cancelAtOutcome && $attempt['cancellation_cleanup'] === null) {
+                    $this->requestCancellation();
+                    throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'cancellation_requested');
+                }
                 $kind = $this->retryOutcome ? 'ActivityRetryScheduled' : 'ActivityCompleted';
                 $this->event($kind, [...$member, 'result' => $body['report']['result'] ?? null], 'outcome-'.$attemptNumber);
                 if ($this->outcomeFile !== null) { file_put_contents($this->outcomeFile, $attempt['activity_attempt_id']); }

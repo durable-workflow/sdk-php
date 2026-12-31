@@ -39,6 +39,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - **`heartbeat()` also throws it if the Server refuses the details, for example because they are too large.** Before, the activity was retried without end,
   and with `activityProcesses` the run waited, because the activity never got the error.
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
+- **A cancellation that arrives just as a local activity in a scope or a group ends no longer fails the workflow task.** The run is cancelled in the
+  same task.
 
 ## [3.73.0] - 2026-12-30
 
