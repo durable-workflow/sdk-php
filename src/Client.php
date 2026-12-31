@@ -132,7 +132,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /** What the Server and this client show instead of a protected value. */
     private const PROTECTED_VALUE = ['$type' => 'protected', 'version' => 1];
 
-    private const EXTERNAL_PAYLOAD_REFERENCE_SCHEMA = 'durable-workflow.v2.external-payload-reference.v1';
     private const WORKFLOW_TASK_WAITING_FOR_HISTORY_MESSAGE = 'Workflow task waiting for scheduled history.';
     private const WORKFLOW_TASK_WAITING_FOR_HISTORY_TYPE = 'WorkflowTaskWaitingForHistory';
     private const ACTIVITY_TASK_PATH = '/worker/activity-tasks/';
@@ -4034,7 +4033,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         mixed $declaredCodec = null,
     ): void {
         $message = sprintf(
-            'unsupported_payload_codec: %s must be fixed-schema Avro single-object bytes, an exact {codec: "avro", blob: "..."} envelope, or a structurally valid Avro external_payload or external_storage reference; create inline durable payloads with Client::payloadCodec()->envelope().',
+            'unsupported_payload_codec: %s must be fixed-schema Avro single-object bytes, an exact {codec: "avro", blob: "..."} envelope, or a structurally valid Avro external_payload reference; create inline durable payloads with Client::payloadCodec()->envelope().',
             $location,
         );
 
@@ -4052,15 +4051,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                     throw new CodecException($message, $exception);
                 }
                 if ($payload['codec'] !== $this->codec->name()) {
-                    throw new CodecException($message);
-                }
-
-                return;
-            }
-            if (self::hasExactKeys($payload, ['codec', 'external_storage'])) {
-                if ($payload['codec'] !== $this->codec->name()
-                    || ! $this->isValidExternalPayloadReference($payload['external_storage'])
-                ) {
                     throw new CodecException($message);
                 }
 
@@ -4101,19 +4091,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         }
 
         return true;
-    }
-
-    private function isValidExternalPayloadReference(mixed $value): bool
-    {
-        return is_array($value)
-            && ($value['schema'] ?? null) === self::EXTERNAL_PAYLOAD_REFERENCE_SCHEMA
-            && is_string($value['uri'] ?? null)
-            && $value['uri'] !== ''
-            && is_string($value['sha256'] ?? null)
-            && preg_match('/\A[a-f0-9]{64}\z/i', $value['sha256']) === 1
-            && is_int($value['size_bytes'] ?? null)
-            && $value['size_bytes'] >= 0
-            && ($value['codec'] ?? null) === $this->codec->name();
     }
 
     /**
