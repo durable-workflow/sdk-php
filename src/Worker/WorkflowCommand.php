@@ -645,8 +645,12 @@ final class WorkflowCommand
         return $canonical;
     }
 
-    /** @internal Execute a local activity only after replay found no recorded terminal event. */
-    public function resolveLocalActivity(PayloadCodec $codec, ?PayloadLimits $limits = null): self
+    /**
+     * @internal Execute a local activity only after replay found no recorded terminal event.
+     *
+     * @param (Closure(array<string, mixed>): array<string, mixed>)|null $storeFirst stores arguments that don't fit inline
+     */
+    public function resolveLocalActivity(PayloadCodec $codec, ?PayloadLimits $limits = null, ?Closure $storeFirst = null): self
     {
         if ($this->type !== 'record_local_activity' || $this->localActivity === null) {
             throw new LogicException('Only a local-activity command has an in-process executor.');
@@ -674,6 +678,10 @@ final class WorkflowCommand
         $tooLarge = $limits?->refusal(strlen($argumentsEnvelope['blob']));
         if ($tooLarge !== null) {
             throw new CodecException(UnencodableStep::PREFIX.$tooLarge);
+        }
+        if ($limits !== null && $storeFirst !== null && strlen($argumentsEnvelope['blob']) > $limits->inline) {
+            $argumentsEnvelope = $storeFirst($argumentsEnvelope);
+            $preExecutionWire['arguments'] = $argumentsEnvelope;
         }
 
         try {

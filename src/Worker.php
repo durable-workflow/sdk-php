@@ -180,8 +180,8 @@ final class Worker
     private const INITIAL_TRANSIENT_RETRY_DELAY_SECONDS = 0.1;
     private const MAX_HEARTBEAT_INTERVAL_SECONDS = 3600;
     private const MAX_LOCAL_ACTIVITY_EXCEPTION_TYPE_BYTES = 255;
+    /** The Server takes so many heartbeats of one local activity, those of all its attempts together. */
     private const MAX_LOCAL_ACTIVITY_HEARTBEATS = 1000;
-    private const MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT = 1000;
     private const MAX_TRANSIENT_RETRY_DELAY_SECONDS = 5.0;
     private const TRANSIENT_RETRY_SLEEP_SLICE_SECONDS = 0.1;
     /** How often a request about a claimed task is sent before the worker leaves the task to its lease. */
@@ -451,7 +451,14 @@ final class Worker
         $this->sleeper = $sleeper ?? static function (int $microseconds): void {
             usleep($microseconds);
         };
-        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace, $client->payloadLimits(...));
+        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace, $client->payloadLimits(...),
+            static function (array $arguments) use ($client): array {
+                try {
+                    return $client->storeLocalArguments($arguments);
+                } catch (ServerException|TransportException $error) {
+                    throw new WorkflowClaimAborted(ScopeRefusal::message("The arguments of a local activity couldn't be stored, so it didn't run.", $error), previous: $error);
+                }
+            });
         $this->handlerDiscovery = new HandlerDiscovery(new HandlerResolver($container));
         $this->interceptors = WorkerInterceptorChain::resolve($interceptors, new HandlerResolver($container));
         $this->replayer->useWorkflowLogger($this->logger, $client->namespace);
@@ -4058,6 +4065,9 @@ final class Worker
                 if ($history instanceof ReplayResult) {
                     return $history;
                 }
+                // The replay before still holds all values of the run, in reference cycles.
+                unset($replay);
+                $this->freeFinishedTasks();
                 continue;
             }
             if ($replay->cancellationScopeDelivery !== null) {
@@ -4235,6 +4245,17 @@ final class Worker
     }
 
     /**
+     * How many sequences the commands take. The end of a condition's wait has none of its own, and neither has the `cancel()`
+     * of a step that lost its race.
+     *
+     * @param list<array<string, mixed>> $commands
+     */
+    private static function sequences(array $commands): int
+    {
+        return count(array_filter($commands, static fn (array $command): bool => !in_array($command['type'], ['resolve_condition_wait', 'cancel_selection_operation'], true)));
+    }
+
+    /**
      * Run a retained-claim operation, or complete the task with its commands so
      * far and the confirmation when Core requires completion first (.github#525).
      *
@@ -4300,6 +4321,10 @@ final class Worker
                 return true;
             }
         } catch (Throwable $refused) {
+            $rest = $refused instanceof ExternalPayloadException ? self::beforeTheLastLocalActivity($replay) : null;
+            if ($rest !== null) {
+                return $this->recordBeforeFailure($task, $rest);
+            }
             if (TransientFailure::is($refused) || $this->isTaskAuthorityLost('workflow', $taskId, $refused, $attempt)) {
                 throw $refused;
             }
@@ -4307,6 +4332,19 @@ final class Worker
         }
 
         return false;
+    }
+
+    /**
+     * What can be recorded if the last local activity's result needs a storage that is away. The steps before it always fit
+     * inline (see Replayer::recordsFirst()). Null if no other local activity has run.
+     */
+    private static function beforeTheLastLocalActivity(ReplayResult $replay): ?ReplayResult
+    {
+        $ran = array_keys(array_column($replay->commands, 'type'), 'record_local_activity', true);
+        $end = ($ran[count($ran) - 2] ?? -1) + 1;
+
+        return $end === 0 ? null : new ReplayResult(array_slice($replay->commands, 0, $end),
+            nextSequence: ($replay->nextSequence ?? 1) - self::sequences(array_slice($replay->commands, $end)));
     }
 
     /** @param array<string, mixed> $task
@@ -4388,18 +4426,11 @@ final class Worker
         int $nextSequence,
         ?RequestBudget $budget = null,
     ): array {
-        foreach ($commands as $command) {
-            if (!in_array($command['type'] ?? null, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes',
-                'open_condition_wait', 'resolve_condition_wait', 'record_local_activity'], true)) {
-                throw new WorkflowClaimAborted("A step before a scope or a prepared local activity can't be recorded on its own.");
-            }
-        }
         $sealed = $this->client->sealWorkflowCommands($commands);
         $taskId = (string) $task['task_id'];
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
-        // The end of a condition's wait takes no sequence of its own.
-        $start = $nextSequence - count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
+        $start = $nextSequence - self::sequences($commands);
         $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $start, $sealed);
         $body = ['checkpoint_id' => $checkpointId, 'start_sequence' => $start, 'commands' => $sealed];
         $budget ??= new RequestBudget(5);
@@ -4422,17 +4453,15 @@ final class Worker
         }
         $budget = $budget->renewed(5);
         $history = $this->refreshWorkflowClaimHistory($task, $token, budget: $budget);
+        $this->adoptRunCancellation($task, $history, $token);
         $expected = [];
         $sequence = $start;
         foreach ($commands as $command) {
-            $expected[$command['type'] === 'resolve_condition_wait' ? $command['sequence'].':ConditionWaitSatisfied' : $sequence++.':'.match ($command['type']) {
-                'record_side_effect' => 'SideEffectRecorded', 'record_version_marker' => 'VersionMarkerRecorded',
-                'upsert_memo' => 'MemoUpserted', 'upsert_search_attributes' => 'SearchAttributesUpserted',
-                'open_condition_wait' => 'ConditionWaitOpened', 'record_local_activity' => 'ActivityScheduled',
-            }] = true;
+            $expected[$command['type'] === 'resolve_condition_wait' ? $command['sequence'].':ConditionWaitSatisfied' : $sequence++] = true;
         }
         foreach ($history as $event) {
-            unset($expected[($event['payload']['sequence'] ?? '').':'.($event['event_type'] ?? $event['type'] ?? '')]);
+            $sequence = $event['payload']['sequence'] ?? '';
+            unset($expected[$sequence], $expected[$sequence.':'.($event['event_type'] ?? $event['type'] ?? '')]);
         }
         if ($expected !== []) {
             throw new WorkflowClaimAborted('Scope prefix commands are absent from the original canonical history.');
@@ -6228,7 +6257,6 @@ final class Worker
             $attemptStartedAt = $this->now();
             $lastHeartbeatAt = $attemptStartedAt;
             $heartbeats = [];
-            $heartbeatCount = 0;
             try {
                 if ($this->activityProcesses) {
                     $this->assertLocalWorkflowClaimActive($task);
@@ -6247,7 +6275,6 @@ final class Worker
                     $heartbeatTimeout,
                     &$lastHeartbeatAt,
                     &$heartbeats,
-                    &$heartbeatCount,
                     &$totalHeartbeatCount,
                     &$totalHeartbeatBytes,
                     $limits,
@@ -6272,18 +6299,6 @@ final class Worker
                             'Local activity schedule-to-close timeout elapsed.',
                         );
                     }
-                    if ($heartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT) {
-                        throw new InvalidLocalActivityReport(sprintf(
-                            'Local activity attempts may contain at most %d heartbeats.',
-                            self::MAX_LOCAL_ACTIVITY_HEARTBEATS_PER_ATTEMPT,
-                        ));
-                    }
-                    if ($totalHeartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS) {
-                        throw new InvalidLocalActivityReport(sprintf(
-                            'Local activity reports may contain at most %d heartbeats.',
-                            self::MAX_LOCAL_ACTIVITY_HEARTBEATS,
-                        ));
-                    }
                     try {
                         $this->renewWorkflowTaskLease((string) ($task['task_id'] ?? ''), (string) ($task['lease_owner'] ?? $this->workerId),
                             (int) ($task['workflow_task_attempt'] ?? 1), localActivity: true);
@@ -6300,14 +6315,23 @@ final class Worker
                     if ($limits !== null && $bytes > $limits->payload) {
                         return ['details_refused' => sprintf("The heartbeat's details are too large: they have %d bytes, and the limit is %d.", $bytes, $limits->payload)];
                     }
-                    if ($limits !== null && $totalHeartbeatBytes + $bytes > intdiv($limits->completion, 2)) {
+                    // Above the limit, it takes the place of this attempt's last one, or is left out.
+                    $full = $totalHeartbeatCount >= self::MAX_LOCAL_ACTIVITY_HEARTBEATS;
+                    if ($full && $heartbeats === []) {
+                        return null;
+                    }
+                    $together = $totalHeartbeatBytes + $bytes - ($full ? JsonDocument::size($heartbeats[array_key_last($heartbeats)]['details']) : 0);
+                    if ($limits !== null && $together > intdiv($limits->completion, 2)) {
                         // They are only sent with the task's completion, which also has to hold the rest.
                         return ['details_refused' => sprintf("The heartbeat's details are too large: with them, the heartbeats of this local activity have %d bytes, and the limit is %d.",
-                            $totalHeartbeatBytes + $bytes, intdiv($limits->completion, 2))];
+                            $together, intdiv($limits->completion, 2))];
                     }
-                    $totalHeartbeatBytes += $bytes;
-                    ++$heartbeatCount;
-                    ++$totalHeartbeatCount;
+                    $totalHeartbeatBytes = $together;
+                    if ($full) {
+                        array_pop($heartbeats);
+                    } else {
+                        ++$totalHeartbeatCount;
+                    }
                     $previousElapsed = $heartbeats === []
                         ? 0
                         : (int) $heartbeats[array_key_last($heartbeats)]['elapsed_ms'];
