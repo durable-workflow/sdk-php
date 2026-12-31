@@ -12,7 +12,6 @@ if (process.argv[2] && process.argv[2] !== 'build/site') {
   throw new Error('Browser qualification accepts only the repository build/site output.');
 }
 const siteDirectory = path.resolve('build/site');
-const oneIdentity = fs.existsSync(path.join(siteDirectory, 'assets/identity.css'));
 
 const mediaTypes = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript',
@@ -110,16 +109,13 @@ async function layoutState(page) {
   });
 }
 
-function hasMobileNavigation(surface, viewport) {
-  return viewport.width <= (oneIdentity ? 920 : 800) && (oneIdentity || surface.kind === 'portal');
+function hasMobileNavigation(viewport) {
+  return viewport.width <= 920;
 }
 
-async function qualifyIdentity(page, label, surface, viewport, theme) {
-  if (oneIdentity) {
-    assert.notEqual(await page.locator('html').getAttribute('data-theme'), 'dark', `${label} must default to light even with a dark system preference.`);
-  }
-  if (hasMobileNavigation(surface, viewport)) await page.locator('.nav-toggle').click();
-  if (!oneIdentity) return;
+async function qualifyIdentity(page, label, viewport, theme) {
+  assert.notEqual(await page.locator('html').getAttribute('data-theme'), 'dark', `${label} must default to light even with a dark system preference.`);
+  if (hasMobileNavigation(viewport)) await page.locator('.nav-toggle').click();
   if (theme === 'dark') await page.locator('.theme-toggle').click();
   assert.equal(await page.locator('.theme-toggle').getAttribute('aria-pressed'), String(theme === 'dark'));
   assert.equal(await page.locator('body').evaluate(element => getComputedStyle(element).backgroundColor),
@@ -174,7 +170,7 @@ async function qualifyCopy(page, label) {
 async function screenshot(page, surface, viewportName, viewport, theme) {
   if (!process.env.DOCS_SCREENSHOTS_DIRECTORY || !['home', 'first workflow', 'API Reference'].includes(surface.name)
       || !['desktop', 'mobile'].includes(viewportName)) return;
-  if (hasMobileNavigation(surface, viewport)) await page.locator('.nav-toggle').click();
+  if (hasMobileNavigation(viewport)) await page.locator('.nav-toggle').click();
   fs.mkdirSync(process.env.DOCS_SCREENSHOTS_DIRECTORY, {recursive: true});
   await page.screenshot({path: path.join(process.env.DOCS_SCREENSHOTS_DIRECTORY,
     `${surface.name.replaceAll(' ', '-').toLowerCase()}-${viewportName}-${theme}.png`), fullPage: true});
@@ -195,13 +191,13 @@ async function validateSurface(browser, origin, surface, viewportName, viewport,
   await page.goto(`${origin}${surface.path}`, {waitUntil: 'networkidle'});
   await page.evaluate(() => document.fonts.ready);
   if (surface.kind === 'portal') await page.locator('#main-content').waitFor();
-  await qualifyIdentity(page, label, surface, viewport, theme);
+  await qualifyIdentity(page, label, viewport, theme);
   if (surface.kind === 'api') await qualifyApi(page, label, surface, viewportName);
   else {
     assert(await page.locator('.site-header .brand').isVisible(), `${label} must show the site identity.`);
-    if (viewport.width <= (oneIdentity ? 920 : 800)) assert(await page.locator('.primary-nav').isVisible(), `${label} mobile navigation must open.`);
+    if (hasMobileNavigation(viewport)) assert(await page.locator('.primary-nav').isVisible(), `${label} mobile navigation must open.`);
   }
-  if (oneIdentity && ['home', 'first workflow'].includes(surface.name)) await qualifyCopy(page, label);
+  if (['home', 'first workflow'].includes(surface.name)) await qualifyCopy(page, label);
   await screenshot(page, surface, viewportName, viewport, theme);
   const state = await layoutState(page);
   assert.equal(state.documentWidth, state.viewportWidth, `${label} has horizontal overflow.`);
@@ -248,7 +244,7 @@ try {
   async function* checks() {
     for (const surface of surfaces) {
       for (const [viewportName, viewport] of viewports) {
-        for (const theme of oneIdentity ? ['light', 'dark'] : ['legacy']) {
+        for (const theme of ['light', 'dark']) {
           yield validateSurface(browser, origin, surface, viewportName, viewport, theme);
         }
       }
