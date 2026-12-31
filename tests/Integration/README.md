@@ -37,6 +37,11 @@ workflow worker's claims. The replay fixtures `native-cancellation-scope-wait-*`
 `WorkerStopTest` sends SIGTERM to a worker in the middle of a local activity, a query, an update, its validator or a side
 effect. The worker finishes it. If `shutdownTimeoutSeconds` is over or the worker is killed, another worker goes on.
 
+# Ordinary calls
+
+`OrdinaryCallsTest` waits for an update that has no worker yet, sends a signal twice with one request ID, reads runs and
+history in pages of two, and compares an activity's IDs across a retry. It also checks the worker's metrics.
+
 ## Installed control-request deadline acceptance
 
 `tests/ControlRequestTimeoutTest.php` runs real local HTTP/TLS peers and proxies,
