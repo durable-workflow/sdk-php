@@ -288,7 +288,7 @@ final class Replayer
         ?DateTimeImmutable $now = null,
         array $acceptChangedArguments = [],
         ?ArgumentCheck $argumentCheck = null,
-        bool $recordConditionEnds = false,
+        bool $canRecord = false,
         ?array $declaredSignals = null,
     ): ReplayResult {
         if ($argumentCheck === null) {
@@ -299,7 +299,7 @@ final class Replayer
 
             return $this->comparingTheEnd($history, ArgumentCheck::test($acceptChangedArguments), fn (ArgumentCheck $check): ReplayResult => $this->replay(
                 $handler, $history, $input, $taskQueue, $task, $localActivityExecutor, $allowNewSideEffects, $now,
-                argumentCheck: $check, recordConditionEnds: $recordConditionEnds, declaredSignals: $declaredSignals,
+                argumentCheck: $check, canRecord: $canRecord, declaredSignals: $declaredSignals,
             ));
         }
         $this->continuedAsNew = false;
@@ -1309,8 +1309,9 @@ final class Replayer
                 if ($uncovered !== null) {
                     return $this->result($commands, $context, $uncovered);
                 }
-                if ($recordConditionEnds && $canBeLate && in_array($suspended->type, ['record_side_effect', 'record_local_activity'], true)) {
-                    // The Server refuses the end of a condition whose race or time limit was decided meanwhile. This step would run again then.
+                // The Server refuses the end of a condition whose race or time limit was decided meanwhile. This step would run again then.
+                if ($canRecord && (($canBeLate && in_array($suspended->type, ['record_side_effect', 'record_local_activity'], true))
+                    || ($suspended->type === 'record_local_activity' && self::canBeRefused($commands)))) {
                     return self::toRecordFirst($commands, $nextSequence, $context);
                 }
                 if ($suspended->type === 'record_side_effect') {
@@ -1789,6 +1790,27 @@ final class Replayer
         }
 
         return $limits !== null && ($size[1] > $limits->inline || $size[2] > self::EVENTS_AT_ONCE);
+    }
+
+    /**
+     * Whether the Server could refuse one of the steps for its content. A local activity behind it can't be recorded then, and
+     * would run again with each new try (.github#1089). The steps that are left out here are checked by the SDK, or the Server
+     * always takes them. It refuses a change ID with a space at an end.
+     *
+     * @param list<array<string, mixed>> $commands
+     */
+    private static function canBeRefused(array $commands): bool
+    {
+        foreach ($commands as $command) {
+            if (isset($command['workflow_stream'])
+                || !in_array($command['type'], ['record_local_activity', 'record_side_effect', 'record_version_marker', 'resolve_condition_wait',
+                    'cancel_selection_operation'], true)
+                || preg_match('/\A[!-~](.*[!-~])?\z/s', $command['change_id'] ?? '-') !== 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

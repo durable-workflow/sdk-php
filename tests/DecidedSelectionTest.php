@@ -236,7 +236,7 @@ final class DecidedSelectionTest extends TestCase
         };
         $charge = static function () use (&$ran): array { ++$ran; return ['result' => null, 'attempts' => []]; };
         $replay = static fn (array $history): ReplayResult => (new Replayer(new AvroPayloadCodec()))->replay($workflow, $history, [], 'queue',
-            ['workflow_id' => 'race', 'workflow_type' => 'race', 'run_id' => 'run-1'], $charge, recordConditionEnds: true);
+            ['workflow_id' => 'race', 'workflow_type' => 'race', 'run_id' => 'run-1'], $charge, canRecord: true);
         $history = [];
         foreach ($replay([])->commands as $at => $command) {
             $history[] = $command['type'] === 'open_condition_wait' ? self::opened($at + 1, $command)

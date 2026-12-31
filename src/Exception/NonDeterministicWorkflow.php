@@ -6,9 +6,6 @@ namespace DurableWorkflow\Exception;
 
 final class NonDeterministicWorkflow extends DurableWorkflowException
 {
-    /** Update it with each release that stops reading the runs of an earlier one. */
-    private const OLDER_RUN = ' If this run began with an SDK before 3.70.0, it has to finish with 3.70.0: https://php.durable-workflow.com/operate/upgrading/';
-
     /** @var array{function: string, file: string, line: int}|null */
     private ?array $workflowSource = null;
 
@@ -20,7 +17,7 @@ final class NonDeterministicWorkflow extends DurableWorkflowException
         public readonly string $reason = 'workflow_nondeterministic',
         ?\Throwable $previous = null,
     ) {
-        parent::__construct($message.self::OLDER_RUN, previous: $previous);
+        parent::__construct($message, previous: $previous);
     }
 
     /** @return array{function: string, file: string, line: int}|null */
@@ -40,7 +37,6 @@ final class NonDeterministicWorkflow extends DurableWorkflowException
         }
 
         $this->workflowSource = $source;
-        $this->message = substr($this->message, 0, -strlen(self::OLDER_RUN))
-            .sprintf(' Authored at %s (%s:%d).', $source['function'], $source['file'], $source['line']).self::OLDER_RUN;
+        $this->message .= sprintf(' Authored at %s (%s:%d).', $source['function'], $source['file'], $source['line']);
     }
 }
