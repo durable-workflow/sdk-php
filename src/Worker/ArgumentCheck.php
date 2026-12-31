@@ -129,6 +129,12 @@ final class ArgumentCheck
         }
     }
 
+    /** Name something else of the run that a replay test can't read. */
+    public function cannotCompare(string $what): void
+    {
+        $this->notCompared[] = $what;
+    }
+
     /** @return list<string> */
     public function notCompared(): array
     {

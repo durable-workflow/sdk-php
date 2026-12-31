@@ -1180,8 +1180,9 @@ final class WorkflowContext
     }
 
     /**
-     * Explicit types bind replay to the complete type identity of non-deleted
-     * attributes. Omit the map to retain the existing value-only API.
+     * The Server takes texts of up to 2,048 bytes, keywords and list items of up to 255, and names of up to 64
+     * letters, digits and underscores that begin with a letter. If it refuses an attribute, the run waits, names the
+     * reason under `task_attention`, and goes on with corrected code.
      *
      * @param array<string, mixed> $attributes
      * @param array<string, string>|null $attributeTypes

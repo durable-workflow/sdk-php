@@ -120,6 +120,8 @@ final class Replayer
 
     private mixed $lastSuspended = null;
 
+    private bool $continuedAsNew = false;
+
     private ?ArgumentCheck $argumentCheck = null;
 
     /** @var list<array<string, mixed>> the history that $argumentCheck reads */
@@ -225,7 +227,8 @@ final class Replayer
      * Replay an intact, complete revision-1 portable history envelope offline.
      *
      * It fails with a NonDeterministicWorkflow if the workflow takes other steps than the recorded
-     * ones, or if an activity or a signal to another workflow gets other arguments.
+     * ones, if an activity or a signal to another workflow gets other arguments, or if the workflow
+     * ends in another way than the recorded run.
      *
      * @param callable(WorkflowContext, mixed ...$input): mixed $handler
      * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments
@@ -245,6 +248,24 @@ final class Replayer
     }
 
     /**
+     * @param list<array<string, mixed>> $history
+     * @param Closure(ArgumentCheck): ReplayResult $replay
+     */
+    private function comparingTheEnd(array $history, ArgumentCheck $check, Closure $replay): ReplayResult
+    {
+        $end = RecordedEnd::read($history, $this->codec, $this->payloadProtection, $this->namespace, $check);
+        try {
+            $result = $replay($check);
+        } catch (Throwable $failure) {
+            $end?->compareFailure($failure);
+            throw $failure;
+        }
+        $end?->compare($result, $this->continuedAsNew);
+
+        return $result;
+    }
+
+    /**
      * @param callable(WorkflowContext, mixed ...$input): mixed $handler
      * @param list<array<string, mixed>> $history
      * @param list<mixed> $input
@@ -253,7 +274,7 @@ final class Replayer
      * @param list<string> $acceptChangedArguments Activity types and signal names whose arguments you changed
      *     on purpose. Without it, a replay fails if an activity or a signal to another workflow gets other
      *     arguments than the recorded ones.
-     * @param ?ArgumentCheck $argumentCheck What a running worker does instead of failing.
+     * @param ?ArgumentCheck $argumentCheck What a running worker does instead of failing. It has no ended runs, so it doesn't compare the end.
      * @param array<array-key, mixed>|null $declaredSignals What a running worker declares, by the signal's name. It refuses any other in new code.
      */
     public function replay(
@@ -270,20 +291,26 @@ final class Replayer
         bool $recordConditionEnds = false,
         ?array $declaredSignals = null,
     ): ReplayResult {
+        if ($argumentCheck === null) {
+            // A replay test has no worker. It reads recorded local activities, and runs none.
+            $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
+                "The history has no result for local activity \"{$activityType}\", and a replay runs no activities.",
+            );
+
+            return $this->comparingTheEnd($history, ArgumentCheck::test($acceptChangedArguments), fn (ArgumentCheck $check): ReplayResult => $this->replay(
+                $handler, $history, $input, $taskQueue, $task, $localActivityExecutor, $allowNewSideEffects, $now,
+                argumentCheck: $check, recordConditionEnds: $recordConditionEnds, declaredSignals: $declaredSignals,
+            ));
+        }
+        $this->continuedAsNew = false;
         $this->stepsNotStarted = [];
         $this->workflowLogRecords = [];
         $this->durableProgress = null;
         $this->unrecorded = null;
         $this->lastSuspended = null;
         $this->lastExecution = null;
-        $this->argumentCheck = $argumentCheck ?? ArgumentCheck::test($acceptChangedArguments);
+        $this->argumentCheck = $argumentCheck;
         $this->argumentHistory = $history = AppliedMessages::withoutWithdrawn($history);
-        if ($argumentCheck === null) {
-            // A replay test has no worker. It reads recorded local activities, and runs none.
-            $localActivityExecutor ??= static fn (string $activityType): mixed => throw new WorkflowClaimAborted(
-                "The history has no result for local activity \"{$activityType}\", and a replay runs no activities.",
-            );
-        }
         $input = WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
         $this->validateParallelPolicyHistory($history);
         $hasScopes = $this->hasCancellationScopes($history, $task);
@@ -1103,6 +1130,7 @@ final class Replayer
                 if ($suspended->type === 'continue_as_new') {
                     $this->assertCancellationConsumed($cancellation, $cancellationConsumed);
                     $this->assertNoRemainingSteps($steps, $stepCursor, 'continue_as_new');
+                    $this->continuedAsNew = true;
                     if ($recordedContinueAsNew !== null) {
                         $authored = $suspended->attributes['target_build'] ?? ContinueAsNewTargetBuild::Inherited->value;
                         if ($authored !== $recordedContinueAsNew->value) {
@@ -1118,7 +1146,7 @@ final class Replayer
                             return $this->result([], $context);
                         }
                     } elseif ($completedHistory) {
-                        throw new NonDeterministicWorkflow('A completed workflow cannot replay as a continuation.',
+                        throw new NonDeterministicWorkflow('A workflow that has ended cannot replay as a continuation.',
                             $nextSequence, reason: 'continue_as_new_target_changed');
                     }
                     $this->assertNoForgottenSteps($context, $history);
@@ -1366,7 +1394,7 @@ final class Replayer
             if ($first !== null) {
                 return $first;
             }
-            if ($fault === null && $commands !== [] && $execution->isTerminated() && !$completedHistory && !isset($steps[$stepCursor])
+            if ($fault === null && $commands !== [] && $execution->isTerminated() && !isset($steps[$stepCursor])
                 && !$failure instanceof ActivityResultTypeMismatch && !$failure instanceof HistoryPayloadTypeMismatch
                 && !$failure instanceof ReplayClockUnavailable && !$failure instanceof StepNeverStarted
                 && !$failure instanceof WorkflowClaimAborted) {
@@ -3117,10 +3145,8 @@ final class Replayer
                         null,
                         resolutionOrder: $resolutionOrder,
                     ),
-                    'search_attributes' => $this->canonicalSearchAttributes($attributes, $sequence, 'recorded'),
-                    'search_attribute_types' => array_key_exists('attribute_types', $payload)
-                        ? $this->recordedSearchAttributeTypes($attributes, $payload['attribute_types'], $sequence)
-                        : null,
+                    'search_attributes' => $attributes,
+                    'search_attribute_types' => $payload['attribute_types'] ?? null,
                 ];
             } elseif ($type === 'ConditionWaitOpened') {
                 $conditionKey = $this->stringValue($payload['condition_key'] ?? null);
@@ -3972,7 +3998,7 @@ final class Replayer
         $hasBuildTransition = false;
         foreach ($history as $event) {
             $type = $event['event_type'] ?? $event['type'] ?? null;
-            if ($type === 'WorkflowCompleted') {
+            if ($type === 'WorkflowCompleted' || $type === 'WorkflowFailed') {
                 $completed = true;
             } elseif ($type === 'WorkflowContinuedAsNew') {
                 if ($continuation !== null) {
@@ -4271,8 +4297,7 @@ final class Replayer
         }
 
         if ($command->historyShape === 'search_attributes') {
-            $authored = $this->canonicalSearchAttributes($command->attributes['attributes'] ?? null, $step['sequence'], 'authored');
-            $difference = self::searchAttributesDifference($step['search_attributes'] ?? [], $authored);
+            $difference = self::searchAttributesDifference($step['search_attributes'] ?? [], $command->attributes['attributes']);
             if ($difference !== null) {
                 // Diagnostics name the key, never the values.
                 throw new NonDeterministicWorkflow(
@@ -4284,8 +4309,8 @@ final class Replayer
                 );
             }
             $recordedTypes = $step['search_attribute_types'] ?? null;
-            if ($recordedTypes !== null && array_key_exists('attribute_types', $command->attributes)
-                && $recordedTypes !== $command->attributes['attribute_types']) {
+            $declaredTypes = $command->attributes['attribute_types'] ?? [];
+            if (is_array($recordedTypes) && array_intersect_key($recordedTypes, $declaredTypes) != $declaredTypes) {
                 throw new NonDeterministicWorkflow(
                     'Declared search-attribute types changed during replay.',
                     $step['sequence'], reason: 'search_attribute_type_mismatch',
@@ -4644,110 +4669,8 @@ final class Replayer
         return $value === null ? null : (string) $value;
     }
 
-    private const SEARCH_ATTRIBUTE_MAX_STRING_LENGTH = 2048;
-
-    private const SEARCH_ATTRIBUTE_MAX_KEYWORD_LENGTH = 255;
-
     /**
-     * @param array<string, mixed> $attributes
-     * @return array<string, string>
-     */
-    private function recordedSearchAttributeTypes(array $attributes, mixed $types, int $sequence): array
-    {
-        try {
-            // The Server records an empty text as it was sent, with a type beside it.
-            $values = array_map(static fn (mixed $value): mixed => is_string($value) && trim($value) === '' ? null : $value, $attributes);
-
-            return SearchAttributeTypes::canonical($values, $types);
-        } catch (\InvalidArgumentException $error) {
-            throw new NonDeterministicWorkflow(
-                $error->getMessage(), $sequence, reason: 'search_attribute_types_malformed',
-            );
-        }
-    }
-
-    /**
-     * The canonical replay identity of a search-attribute upsert's values.
-     *
-     * History keeps the values as Core's UpsertSearchAttributesCall normalizes
-     * them: a non-empty map with 1-64 character URL-safe string keys; each
-     * value null, a bool, an int, a finite float, a string of at most 2048
-     * characters or a list of strings of at most 255 characters each; strings
-     * and list items trimmed, an empty scalar string as a deletion, keys
-     * sorted. The authored call is normalized the same way. Anything outside
-     * that set, recorded or authored, refuses replay instead of being coerced.
-     *
-     * Explicitly authored types bind separately against known recorded types.
-     * Legacy one-argument calls remain value-only because effective types may
-     * come from a namespace registration the worker cannot see. Histories
-     * without type metadata also retain value-only compatibility.
-     *
-     * @return array<string, null|bool|int|float|string|list<string>>
-     */
-    private function canonicalSearchAttributes(mixed $attributes, int $sequence, string $origin): array
-    {
-        $refuse = static function (string $detail) use ($sequence, $origin): never {
-            throw new NonDeterministicWorkflow(
-                "The {$origin} search attributes at sequence {$sequence} are not portable: {$detail}.",
-                $sequence,
-                'a non-empty map of portable keys to null, bool, int, finite float, string or string-list values',
-                $detail,
-                'search_attributes_unportable',
-            );
-        };
-        if (!is_array($attributes) || $attributes === []) {
-            $refuse('expected a non-empty map');
-        }
-        $normalized = [];
-        foreach ($attributes as $key => $value) {
-            if (!is_string($key) || preg_match('/\A[A-Za-z0-9_.:-]{1,64}\z/', $key) !== 1) {
-                $refuse(is_string($key) ? 'a key is not a 1-64 character URL-safe string' : 'a key is not a string');
-            }
-            if (is_string($value)) {
-                $value = trim($value);
-                $length = self::characterLength($value);
-                if ($length === null || $length > self::SEARCH_ATTRIBUTE_MAX_STRING_LENGTH) {
-                    $refuse("[{$key}] is not a UTF-8 string of at most ".self::SEARCH_ATTRIBUTE_MAX_STRING_LENGTH.' characters');
-                }
-                $value = $value === '' ? null : $value;
-            } elseif (is_float($value)) {
-                if (!is_finite($value)) {
-                    $refuse("[{$key}] is not a finite number");
-                }
-            } elseif (is_array($value)) {
-                if (!array_is_list($value)) {
-                    $refuse("[{$key}] is a map, not a list");
-                }
-                foreach ($value as $index => $item) {
-                    if (!is_string($item)) {
-                        $refuse("[{$key}] list value {$index} is not a string");
-                    }
-                    $item = trim($item);
-                    $length = self::characterLength($item);
-                    if ($length === null || $length > self::SEARCH_ATTRIBUTE_MAX_KEYWORD_LENGTH) {
-                        $refuse("[{$key}] list value {$index} is not a UTF-8 string of at most ".self::SEARCH_ATTRIBUTE_MAX_KEYWORD_LENGTH.' characters');
-                    }
-                    $value[$index] = $item;
-                }
-            } elseif ($value !== null && !is_bool($value) && !is_int($value)) {
-                $refuse("[{$key}] is a ".get_debug_type($value));
-            }
-            $normalized[$key] = $value;
-        }
-        ksort($normalized, SORT_STRING);
-
-        return $normalized;
-    }
-
-    private static function characterLength(string $value): ?int
-    {
-        $length = preg_match_all('/./su', $value);
-
-        return $length === false ? null : $length;
-    }
-
-    /**
-     * Compare two canonical maps structurally and type-strictly, without any
+     * Compare two maps structurally and type-strictly, without any
      * JSON or php.ini dependent formatting. An int and a float are different
      * values; floats compare numerically, so -0.0 equals 0.0.
      *
@@ -4757,6 +4680,10 @@ final class Replayer
      */
     private static function searchAttributesDifference(array $recorded, array $authored): ?string
     {
+        // History has what JSON makes of a value, such as the text of an enum.
+        $authored = (array) json_decode(JsonDocument::encodeWith($authored, JSON_PRESERVE_ZERO_FRACTION | JSON_PARTIAL_OUTPUT_ON_ERROR), true);
+        ksort($recorded, SORT_STRING);
+        ksort($authored, SORT_STRING);
         if (array_keys($recorded) !== array_keys($authored)) {
             return 'the key set changed';
         }

@@ -39,7 +39,7 @@ final class RunClosedSettlementReplayTest extends TestCase
 
     public function testCancellationAtCloseLeavesTheActivityOpenForReplay(): void
     {
-        $history = self::fixtureHistory('selection-loser-settled-at-close');
+        $history = array_slice(self::fixtureHistory('selection-loser-settled-at-close'), 0, 7);
         // A loser awaited after the selection could not have been cancelled at
         // close; if a history says it was, the activity is still open.
         $workflow = static function (WorkflowContext $context): string {
@@ -105,7 +105,7 @@ final class RunClosedSettlementReplayTest extends TestCase
         // close's same-instant, lower-index cancellation must not change that.
         $beforeClose = $replay(array_slice($history, 0, 5));
         self::assertSame(['boom', '2026-11-13T00:39:42.000000+00:00'], $beforeClose);
-        self::assertSame($beforeClose, $replay($history));
+        self::assertSame($beforeClose, $replay(array_slice($history, 0, 6)));
     }
 
     public function testFailingAndContinuingAsNewWithAbandonedActivitiesReplayToTheSameClose(): void

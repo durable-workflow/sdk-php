@@ -1062,6 +1062,18 @@ the immediate cause first. Each cause exposes `failureType` and `message`.
 An absent list returns an empty array. The outer failure still carries the
 type, detail, and retry decision.
 
+### Changed end
+
+If the run has ended, the workflow must end in the same way now: with an equal result,
+with an error of the same class, or by continuing as new, and without a new step before
+it. Otherwise the replay throws
+`NonDeterministicWorkflow` with the reason `workflow_end_mismatch`. The message of the
+error isn't compared. A run that was cancelled, terminated or timed out isn't compared
+either. If you changed the end on purpose, save a new history.
+
+When the recorded run failed and the workflow still fails with the same class, the
+replay throws the workflow's own error.
+
 ### Changed arguments
 
 A replay compares the arguments of every activity, local activity and signal to
@@ -1091,7 +1103,8 @@ same value. If a value differs in every replay, the workflow computes something
 that isn't recorded, for example a random number. Use `sideEffect()` for it.
 
 A replay can't compare arguments that it can't read, for example those in
-external storage. `ReplayResult::$argumentsNotCompared` names these steps.
+external storage. `ReplayResult::$argumentsNotCompared` names these steps, and the
+result of the workflow if it can't read that.
 
 **Running workers** don't compare by default. Pass `changedArguments` to `Worker`:
 

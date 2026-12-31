@@ -6,6 +6,20 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A replay test finds a workflow that ends in another way** (#941). `Replayer` now also fails when a run that completed, failed or continued as new in the
+  history has another result now, fails with an error of another class, doesn't end, or takes a new step just before its end. Before, such a test passed.
+  A change that `getVersion()` guards is no new step.
+
+### Fixed
+
+- **A search attribute goes to the Server exactly as you write it.** The SDK cut the spaces off a text that was too long with them, and off a date, and made
+  an empty text for a number `null`. Use `null` to remove an attribute.
+- **`upsertSearchAttributes()` no longer throws for a name, a type or a value that the Server doesn't take.** An uncaught error ended the run. Now the run
+  waits, names the reason under `task_attention`, and goes on with corrected code. You can also declare the types of only some attributes.
+- An enum as a search attribute can be replayed. The Server recorded its text, and the next replay found another value.
+
 ### Removed
 
 - `payloadReference` of `WorkflowStreamAppendItem` and `WorkflowStreamItem` (durable-workflow/server#2341). Server 3.84.0 refuses the field, and a workflow that
