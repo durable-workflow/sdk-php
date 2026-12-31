@@ -575,6 +575,44 @@ final class ReplayRegressionFixture
             return [];
         }
 
+        if ($workflowType === 'golden.large-value-before-a-local-activity') {
+            // .github#1060: the value needs the storage, so it is recorded before the local activity runs. Before, each new try ran it again.
+            $ran = 0;
+            $replay = (new Replayer(new AvroPayloadCodec(), null, 'default', static fn (): PayloadLimits => new PayloadLimits(100_000, 1200, 9600, true)))->replay(
+                static function (WorkflowContext $context): void {
+                    $context->localActivity('charge');
+                    $context->sideEffect(static fn (): string => str_repeat('x', 1500));
+                    $context->localActivity('charge');
+                }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType],
+                static function () use (&$ran): array {
+                    ++$ran;
+
+                    return ['outcome' => 'completed', 'result' => null, 'attempts' => []];
+                });
+            self::assertMatches($fixture['expected'], ['ran' => $ran, 'record_first' => $replay->recordFirst, 'recorded' => array_column($replay->commands, 'type')], "{$identity}.expected");
+
+            return [];
+        }
+
+        if ($workflowType === 'golden.many-steps-before-a-local-activity') {
+            // .github#1061: the worker records the steps before the local activity runs. Before, the Server could refuse them later, and it ran again.
+            $ran = 0;
+            $replay = (new Replayer(new AvroPayloadCodec(), null, 'default', static fn (): PayloadLimits => new PayloadLimits(1_000_000, 1_000_000, 8_000_000, false)))->replay(
+                static function (WorkflowContext $context): void {
+                    foreach (range(1, 400) as $number) {
+                        $context->localActivity('charge');
+                    }
+                }, $history, [], 'regression-corpus', ['workflow_type' => $workflowType],
+                static function () use (&$ran): array {
+                    ++$ran;
+
+                    return ['outcome' => 'completed', 'result' => null, 'attempts' => [['heartbeats' => []]]];
+                });
+            self::assertMatches($fixture['expected'], ['ran' => $ran, 'record_first' => $replay->recordFirst, 'recorded' => count($replay->commands)], "{$identity}.expected");
+
+            return [];
+        }
+
         if ($workflowType === 'golden.undeclared-signal') {
             // .github#986: the recorded wait goes on. The new one is refused, because the Server may refuse the next signal.
             $workflowCode = static function (WorkflowContext $context): void {
