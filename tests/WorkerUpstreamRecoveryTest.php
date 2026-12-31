@@ -95,7 +95,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
         $delays = [];
         $client = self::client(static function (RequestInterface $request) use (&$heartbeats, &$registrations, &$completions, &$polls): ResponseInterface {
             $path = $request->getUri()->getPath();
-            if (str_ends_with($path, '/cluster/info')) return self::json(['version' => '3.83.0']);
+            if (str_ends_with($path, '/cluster/info')) return self::json(['version' => '3.84.0']);
             if (str_ends_with($path, '/register')) {
                 ++$registrations;
                 return self::json(Registration::accepted(['heartbeat_interval_seconds' => 1]));
@@ -189,7 +189,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
                 ++$deletes;
                 return self::json(Registration::ended($request->getUri()->getPath()));
             }
-            if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) return self::json(['version' => '3.83.0']);
+            if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) return self::json(['version' => '3.84.0']);
             if (str_ends_with($request->getUri()->getPath(), '/register')) return self::json(Registration::accepted());
             ++$polls;
             return new Response(530, [], '<html>Unavailable</html>');
@@ -370,7 +370,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
                 $response = ($this->handler)($request);
 
                 return str_ends_with($request->getUri()->getPath(), '/cluster/info')
-                    ? new Response(200, [], '{"version":"3.83.0"}') : $response;
+                    ? new Response(200, [], '{"version":"3.84.0"}') : $response;
             }
         };
         return new Client('https://server.example', transport: new Psr18Transport($http));

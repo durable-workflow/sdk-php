@@ -161,7 +161,7 @@ final class Worker
     private const ACTIVITY_OBSERVATION_RETRY_SECONDS = 5.0;
     private const WORKFLOW_HISTORY_PAGE_SIZE = 500;
     /** The oldest Server that this SDK works with. */
-    private const MINIMUM_SERVER_VERSION = '3.83.0';
+    private const MINIMUM_SERVER_VERSION = '3.84.0';
     private const UPDATE_VALIDATION_TASKS_CAPABILITY = 'update_validation_tasks';
     private const PROTECTED_QUERY_TASKS_CAPABILITY = 'protected_query_tasks_v1';
     private const PROTECTED_UPDATE_TASKS_CAPABILITY = 'protected_update_tasks_v1';

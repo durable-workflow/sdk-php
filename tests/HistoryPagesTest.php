@@ -159,7 +159,7 @@ final class HistoryPagesTest extends TestCase
             $path = substr($uri, strlen('https://server.example/api/worker'));
             $this->sent[] = [$path, $body ?? []];
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['update_validation_tasks' => true,
+                return ['version' => '3.84.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['update_validation_tasks' => true,
                     'synchronous_update_validation' => ['supported' => true, 'acceptance_boundary' => 'validator_approved',
                         'worker_capability' => 'update_validation_tasks', 'workflow_contract_field' => 'update_validators']]]];
             }

@@ -34,12 +34,12 @@ final class WorkerStartCheckTest extends TestCase
             $worker->run(0);
             self::fail('The worker started.');
         } catch (\RuntimeException $error) {
-            self::assertSame("This SDK needs Durable Workflow Server 3.83.0 or later. The Server at http://localhost:8080 {$found}", $error->getMessage());
+            self::assertSame("This SDK needs Durable Workflow Server 3.84.0 or later. The Server at http://localhost:8080 {$found}", $error->getMessage());
         }
         self::assertSame(['http://localhost:8080/api/cluster/info'], array_column($transport->requests, 'uri'), 'Asked once, and not tried again.');
     }
 
-    #[TestWith(['3.83.0'])]
+    #[TestWith(['3.84.0'])]
     #[TestWith(['3.100.2'])]
     #[TestWith(['4.0.0'])]
     #[TestWith(['0.0.0'])]
