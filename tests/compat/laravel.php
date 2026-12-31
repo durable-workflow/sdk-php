@@ -725,17 +725,14 @@ if (interface_exists(LaravelWorkflowOperationsInterface::class)) {
     $fake->assertQueryRequested($id, 'status', []);
     $fake->assertUpdateRequested($id, 'revise', ['new-date']);
     $fake->assertCancellationRequested($id, 'reopened');
-    // Published SDKs before 3.70.0 have no terminate() here.
-    if ((new ReflectionClass($fake))->hasMethod('terminate')) {
-        $order = DurableWorkflowFacade::start('billing.close_invoice', workflowId: 'invoice-cleanup');
-        if (!$order instanceof DurableWorkflow\CancellableWorkflowHandle) {
-            throw new RuntimeException('Laravel facade did not return a handle that can be cancelled.');
-        }
-        $order->cancel('reopened', cleanupTimeoutSeconds: 60);
-        DurableWorkflowFacade::terminate('invoice-stuck', 'stuck');
-        $fake->assertCancellationRequested('invoice-cleanup', 'reopened');
-        $fake->assertTerminated('invoice-stuck', 'stuck');
+    $order = DurableWorkflowFacade::start('billing.close_invoice', workflowId: 'invoice-cleanup');
+    if (!$order instanceof DurableWorkflow\CancellableWorkflowHandle) {
+        throw new RuntimeException('Laravel facade did not return a handle that can be cancelled.');
     }
+    $order->cancel('reopened', cleanupTimeoutSeconds: 60);
+    DurableWorkflowFacade::terminate('invoice-stuck', 'stuck');
+    $fake->assertCancellationRequested('invoice-cleanup', 'reopened');
+    $fake->assertTerminated('invoice-stuck', 'stuck');
 }
 
 // The installed compatibility probe also runs against published SDKs that predate the worker ID option.
