@@ -1267,7 +1267,7 @@ final class ReplayRegressionFixture
         $transport = new FakeTransport(handler: static function (string $method, string $uri, array $headers, ?array $body)
             use ($fixture, $workflowType, &$history, &$delivered, $claim, $receipt, &$commands, &$renewals): array {
             if (str_ends_with($uri, '/cluster/info')) {
-                return ['version' => '3.82.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => []]];
+                return ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => []]];
             }
             if (str_ends_with($uri, '/worker/register')) {
                 return ['registered' => true, 'worker_id' => 'worker', 'task_queue' => 'queue', 'namespace' => 'default', 'server_capabilities' => []];
