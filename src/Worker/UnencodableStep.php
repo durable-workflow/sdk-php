@@ -26,10 +26,10 @@ final class UnencodableStep extends WorkflowClaimAborted
             $step, self::why($failure)), previous: $failure);
     }
 
-    /** The message of a local activity whose result no payload can hold. It has run, so that is a failed attempt. */
+    /** The message of an activity whose result no payload can hold. It has run, so that is a failed attempt. */
     public static function ofResult(Throwable $failure): string
     {
-        return sprintf("The local activity's result can't be recorded, because a payload can't hold it: %s.", self::why($failure));
+        return sprintf("The activity's result can't be recorded, because a payload can't hold it: %s.", self::why($failure));
     }
 
     private static function why(Throwable $failure): string

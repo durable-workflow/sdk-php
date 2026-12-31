@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow;
 
 use DurableWorkflow\Exception\ActivityCancelled;
+use DurableWorkflow\Exception\ActivityCodecError;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\ActivityResultNotSent;
@@ -4773,6 +4774,7 @@ final class Worker
                     ExecutionTelemetry::taskFields($task, $this->client->namespace, $this->taskQueue), authorizedTask: $task);
             }
             $resultComputed = true;
+            $preparedPayload = $this->encodedActivityResult($result);
             $carried = $this->reserveWorkflowPoll($leaseOwner);
             $this->speculativeWorkflowLogs = [];
             $continuationV2 = $carried !== null && $this->activityContinuationV2Selected()
@@ -4780,8 +4782,6 @@ final class Worker
             // Only an accepted speculation writes its lines; nothing stays behind for another task.
             $this->replayer->takeWorkflowLogs();
             $activityCarrier = $continuationV2 === null ? null : $this->reserveContinuationActivityPoll($leaseOwner);
-            $preparedPayload = $this->client->payloadProtection() === null
-                ? null : $this->client->encodePayload($result, 'activity_result');
             /** @var array<string, mixed>|null $completion A committed completion found by a retry answers null. */
             $completion = $this->retryStorageAdmission(
                 'activity_complete',
@@ -4790,7 +4790,7 @@ final class Worker
                         if ($carried !== null && $continuationV2 !== null) {
                             try {
                                 $answer = $this->client->completeActivityTaskWithContinuation(
-                                    $taskId, $attemptId, $leaseOwner, $result, $carried->request, $continuationV2, $activityCarrier?->request);
+                                    $taskId, $attemptId, $leaseOwner, $result, $carried->request, $continuationV2, $activityCarrier?->request, $preparedPayload);
                                 $this->continuationV2OutcomeUnknown = false;
 
                                 return $answer;
@@ -4855,6 +4855,9 @@ final class Worker
                 // failure, not the Worker's: report it and keep running.
                 $exception = new ActivityResultTooLarge($exception);
             }
+            if ($exception instanceof ActivityExecutionFailure && $exception->duringEncoding) {
+                $exception = new ActivityCodecError($exception->getMessage(), previous: $exception);
+            }
             if ($this->activityLeaseProcess !== null && !$exception instanceof WorkflowClaimRevoked) {
                 try {
                     $this->activityLeaseProcess->check();
@@ -4900,8 +4903,8 @@ final class Worker
                 $taskId,
                 $exception,
                 function (Throwable $failure) use ($taskId, $attemptId, $leaseOwner): void {
-                    $classification = $failure instanceof ActivityExecutionFailure
-                        || $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
+                    $unusableResult = $failure instanceof ActivityResultTooLarge || $failure instanceof ActivityCodecError;
+                    $classification = $failure instanceof ActivityExecutionFailure || $failure instanceof ActivityCancelled || $unusableResult
                         ? null : ActivityFailureClassification::fromThrowable($failure);
                     $details = $failure instanceof ActivityExecutionFailure
                         ? $failure->details : $classification?->cause->details;
@@ -4919,7 +4922,7 @@ final class Worker
                         }
                     }
                     $causes = match (true) {
-                        $protected, $failure instanceof ActivityCancelled, $failure instanceof ActivityResultTooLarge => [],
+                        $protected, $failure instanceof ActivityCancelled, $unusableResult => [],
                         $failure instanceof ActivityExecutionFailure => $failure->causes,
                         default => ActivityFailureCauses::chain($classification->cause ?? $failure),
                     };
@@ -4933,22 +4936,39 @@ final class Worker
                         match (true) {
                             $failure instanceof ActivityExecutionFailure => $failure->originalType,
                             $classification !== null => $classification->cause->failureType,
-                            $failure instanceof ActivityResultTooLarge => ActivityResultTooLarge::FAILURE_TYPE,
+                            $unusableResult => $failure::FAILURE_TYPE,
                             default => $failure::class,
                         },
-                        $failure instanceof ActivityCancelled || $failure instanceof ActivityResultTooLarge
+                        $failure instanceof ActivityCancelled || $unusableResult
                             || ($classification->nonRetryable ?? false)
                             || ($failure instanceof ActivityExecutionFailure && ($failure->cancelled || $failure->nonRetryable)),
                         details: $details,
                         stackTrace: $protected ? null
                             : ($failure instanceof ActivityExecutionFailure ? $failure->originalStackTrace : $failure->getTraceAsString()),
                         diagnostics: !$protected && $failure instanceof ActivityExecutionFailure ? $failure->originalDiagnostics : null,
-                        failureClass: $failure instanceof ActivityResultTooLarge ? ActivityResultTooLarge::FAILURE_TYPE : null,
+                        failureClass: $unusableResult ? $failure::FAILURE_TYPE : null,
                         causes: $causes,
                     );
                 },
                 applicationFailure: $callbackStarted && !$resultComputed,
             );
+        }
+    }
+
+    /**
+     * Encode what the activity's code returned. It has run, so a value that no payload can hold ends the activity.
+     *
+     * @return array{codec: string, blob: string}
+     */
+    private function encodedActivityResult(mixed $result): array
+    {
+        try {
+            return $this->client->encodePayload($result, 'activity_result');
+        } catch (Throwable $error) {
+            if ($error instanceof PayloadProtectionException && $error->getMessage() !== 'payload_plaintext_invalid') {
+                throw $error; // The worker has no key, so it isn't the value.
+            }
+            throw new ActivityCodecError(UnencodableStep::ofResult($error), previous: $error);
         }
     }
 
