@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A replay test finds a workflow that ends in another way** (#941). `Replayer` now also fails when a run that completed, failed or continued as new in the
+  history has another result now, fails with an error of another class, or doesn't end. Before, such a test passed.
+
 ### Removed
 
 - `payloadReference` of `WorkflowStreamAppendItem` and `WorkflowStreamItem` (durable-workflow/server#2341). Server 3.84.0 refuses the field, and a workflow that
