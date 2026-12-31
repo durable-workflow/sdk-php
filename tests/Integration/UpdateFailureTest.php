@@ -28,7 +28,7 @@ final class UpdateFailureTest extends TestCase
             try {
                 $worker = new Worker(self::client(), $id);
                 $worker->registerWorkflow('order', static fn (WorkflowContext $context): mixed => $context->sleep(300));
-                $worker->registerUpdate('order', 'refund', static fn (QueryContext $context): never => throw new \DomainException('The order has no payment.'));
+                $worker->registerUpdate('order', 'refund', static fn (QueryContext $context): mixed => throw new \DomainException('The order has no payment.'));
                 $worker->run();
             } finally {
                 posix_kill((int) getmypid(), SIGKILL);
