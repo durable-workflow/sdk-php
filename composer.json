@@ -110,8 +110,7 @@
                 "contract": "durable-workflow.v2.workflow-streams.contract@1",
                 "operations": ["list", "describe", "subscribe", "append", "close", "error"],
                 "authoring-command": "record_side_effect.workflow_stream",
-                "delivery": "at-least-once",
-                "external-payload-references": "opaque-reference"
+                "delivery": "at-least-once"
             },
             "frameworks": {
                 "laravel": "^12.77.0|^13.46.0",

@@ -32,7 +32,6 @@ final class WorkflowStreamsTest extends TestCase
                     'offset' => 4,
                     'payload' => $codec->envelope(['token' => 'hello']),
                     'payload_codec' => 'avro',
-                    'payload_reference' => null,
                     'origin' => 'workflow_command',
                 ]],
                 'next_offset' => 5,
@@ -80,7 +79,7 @@ final class WorkflowStreamsTest extends TestCase
         $workflow = static function (WorkflowContext $context): string {
             $context->appendWorkflowStream('tokens', [
                 new WorkflowStreamAppendItem(['token' => 'hello']),
-                new WorkflowStreamAppendItem(payloadReference: 's3://payloads/token-2'),
+                new WorkflowStreamAppendItem(null),
             ]);
             $context->closeWorkflowStream('tokens');
 
@@ -100,7 +99,8 @@ final class WorkflowStreamsTest extends TestCase
             'dw-stream:01JCOMMAND0000000000000000:0:0',
             $initial->commands[0]['workflow_stream']['items'][0]['idempotency_key'],
         );
-        self::assertSame('s3://payloads/token-2', $initial->commands[0]['workflow_stream']['items'][1]['payload_reference']);
+        self::assertSame(['payload' => $codec->envelope(null), 'payload_codec' => 'avro', 'idempotency_key' => 'dw-stream:01JCOMMAND0000000000000000:0:1'],
+            $initial->commands[0]['workflow_stream']['items'][1]);
         self::assertSame('close', $initial->commands[1]['workflow_stream']['operation']);
 
         $streamCommands = array_slice($initial->commands, 0, 2);
@@ -121,7 +121,6 @@ final class WorkflowStreamsTest extends TestCase
         $item = new WorkflowStreamItem(
             4,
             ['token' => 'hello'],
-            null,
             null,
             'avro',
             'item-4',
