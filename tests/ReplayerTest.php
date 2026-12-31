@@ -1300,10 +1300,10 @@ final class ReplayerTest extends TestCase
         $task = ['workflow_id' => 'workflow', 'run_id' => 'run'];
         $workflow = static function (WorkflowContext $context): mixed {
             return $context->select([
-                'slow' => static fn () => $context->activity('slow'),
+                'deadline' => $context->deferTimer(60),
                 'pair' => static fn () => $context->all([
-                    static fn () => $context->activity('first'),
-                    static fn () => $context->activity('second'),
+                    static fn () => $context->childWorkflow('first'),
+                    static fn () => $context->childWorkflow('second'),
                 ]),
             ])->result();
         };
@@ -1311,14 +1311,14 @@ final class ReplayerTest extends TestCase
         self::assertCount(3, $paths);
         $marker = self::selectionResolved('pair', 1, 2, 'group', 'group:2:2');
         $history = [
-            self::parallelEvent('ActivityScheduled', 1, 'slow', $paths[0]),
-            self::parallelEvent('ActivityScheduled', 2, 'first', $paths[1]),
-            self::parallelEvent('ActivityScheduled', 3, 'second', $paths[2]),
-            self::parallelEvent('ActivityCompleted', 2, 'first', $paths[1], $codec->envelope('one')),
-            self::parallelEvent('ActivityCompleted', 3, 'second', $paths[2], $codec->envelope('two')),
+            self::parallelEvent('TimerScheduled', 1, '60', $paths[0]),
+            self::parallelEvent('ChildWorkflowScheduled', 2, 'first', $paths[1]),
+            self::parallelEvent('ChildWorkflowScheduled', 3, 'second', $paths[2]),
+            self::parallelEvent('ChildRunCompleted', 2, 'first', $paths[1], $codec->envelope('one')),
+            self::parallelEvent('ChildRunCompleted', 3, 'second', $paths[2], $codec->envelope('two')),
             array_replace_recursive($marker, ['payload' => [
                 'selection_group_id' => 'select-calls:1:3', 'selection_group_size' => 3, 'member_size' => 2,
-                'resolution_event_id' => 'event-ActivityCompleted-3', 'resolution_event_type' => 'ActivityCompleted',
+                'resolution_event_id' => 'event-ChildRunCompleted-3', 'resolution_event_type' => 'ChildRunCompleted',
             ]]),
         ];
 
