@@ -155,7 +155,7 @@ final class QueryTaskAuthorityTest extends TestCase
             public int $requests = 0;
             public function supportsBoundedRequests(): bool { return true; }
             public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
-            { ++$this->requests; return ['version' => '3.82.0']; }
+            { ++$this->requests; return ['version' => '3.83.0']; }
             public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
             { ++$this->requests; return []; }
             public function fetchPayload(string $uri, array $headers, int $maxBytes): string
