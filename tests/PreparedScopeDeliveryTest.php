@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
-use DurableWorkflow\Exception\ActivityFailed;
-use DurableWorkflow\Exception\ChildWorkflowFailed;
-use DurableWorkflow\Exception\DurableOperationCancelled;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\Replayer;
@@ -112,6 +109,15 @@ final class PreparedScopeDeliveryTest extends TestCase
         self::assertSame([], $result->commands);
     }
 
+    /** The workflow awaited the step of its cancelled scope in a shield. That holds the run's cancellation back, and the next step gets it. */
+    public function testTheRunsCancellationArrivesAtTheStepAfterTheShield(): void
+    {
+        $history = self::recorded('timer-hold-early')['history'];
+        $delivery = $this->replay('timer-hold-early', array_slice($history, 0, self::position($history, 'CooperativeCancellationDelivered')))->cancellationDelivery;
+
+        self::assertSame('activity', $delivery?->callKind);
+    }
+
     #[DataProvider('names')]
     public function testTheFinishedRunReplays(string $name): void
     {
@@ -123,7 +129,8 @@ final class PreparedScopeDeliveryTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function names(): iterable
     {
-        foreach (array_keys(self::fixtures()) as $name) {
+        // In `timer-hold-early`, the run's cancellation came with the scope's, where the shield ended.
+        foreach (array_diff(array_keys(self::fixtures()), ['timer-hold-early']) as $name) {
             yield $name => [$name];
         }
     }
@@ -197,17 +204,15 @@ final class PreparedScopeDeliveryTest extends TestCase
             }
             $scope->cancel('left');
         });
-        $await = static function () use ($early, &$open, &$seen): void {
+        $await = static function () use ($step, $early, &$open, &$seen): void {
             try {
                 $open?->await();
                 $seen = 'result';
             } catch (WorkflowCancelled $cancelled) {
-                $seen = 'cancelled';
-                if ($early) {
+                $seen = $step === 'timer' ? 'cancelled' : 'ended';
+                if ($early && $step === 'timer') {
                     throw $cancelled;
                 }
-            } catch (ChildWorkflowFailed|ActivityFailed|DurableOperationCancelled) {
-                $seen = 'ended';
             }
         };
         try {
