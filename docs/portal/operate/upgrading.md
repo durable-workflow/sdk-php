@@ -26,7 +26,7 @@ A worker checks the Server once, when it starts. If the Server is too old, the w
 names both versions:
 
 ```text
-This SDK needs Durable Workflow Server 3.82.0 or later. The Server at http://localhost:8080 is 3.81.0.
+This SDK needs Durable Workflow Server 3.83.0 or later. The Server at http://localhost:8080 is 3.82.0.
 ```
 
 **Going back:** runs that the new workers continued may not replay on the earlier SDK. Take a
