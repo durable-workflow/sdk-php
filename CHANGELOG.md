@@ -12,6 +12,14 @@ project follows [Semantic Versioning](https://semver.org/).
   history has another result now, fails with an error of another class, doesn't end, or takes a new step just before its end. Before, such a test passed.
   A change that `getVersion()` guards is no new step.
 
+### Fixed
+
+- **A search attribute goes to the Server exactly as you write it.** The SDK cut the spaces off a text that was too long with them, and off a date, and made
+  an empty text for a number `null`. Use `null` to remove an attribute.
+- **`upsertSearchAttributes()` no longer throws for a name, a type or a value that the Server doesn't take.** An uncaught error ended the run. Now the run
+  waits, names the reason under `task_attention`, and goes on with corrected code. You can also declare the types of only some attributes.
+- An enum as a search attribute can be replayed. The Server recorded its text, and the next replay found another value.
+
 ### Removed
 
 - `payloadReference` of `WorkflowStreamAppendItem` and `WorkflowStreamItem` (durable-workflow/server#2341). Server 3.84.0 refuses the field, and a workflow that
@@ -19,6 +27,8 @@ project follows [Semantic Versioning](https://semver.org/).
   second argument, and `payload` has no default any more.
 - The low-level client methods no longer accept an `external_storage` envelope, a reference to a value in storage of your own. The Server refuses it in every
   request, so a workflow task with one could never complete. For large values, set up external payload storage in the Server.
+- `Client::deregisterWorkerRegistration()` without the token of the registration. The client remembers the token of a worker that it runs. For any other
+  worker, pass the one that its registration returned.
 
 ## [3.76.0] - 2026-12-31
 

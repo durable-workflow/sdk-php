@@ -1017,13 +1017,10 @@ final class WorkflowCommand
      */
     public static function upsertSearchAttributes(array $attributes, ?array $attributeTypes = null): self
     {
-        $attributes = SearchAttributeTypes::toSend($attributes, $attributeTypes);
-        $identity = ['attributes' => $attributes];
-        if ($attributeTypes !== null) {
-            $identity['attribute_types'] = SearchAttributeTypes::canonical($attributes, $attributeTypes);
-        }
-
-        return new self('upsert_search_attributes', 'search_attributes', $identity);
+        return new self('upsert_search_attributes', 'search_attributes', [
+            'attributes' => $attributes,
+            ...(in_array($attributeTypes, [null, []], true) ? [] : ['attribute_types' => $attributeTypes]),
+        ]);
     }
 
     /** @param array<string, mixed> $entries */
@@ -1151,11 +1148,6 @@ final class WorkflowCommand
     {
         $wire = ['type' => $this->type];
         foreach ($this->attributes as $key => $value) {
-            if ($key === 'attribute_types' && $value === []) {
-                // An all-deletion update has no wire type declarations, but its
-                // empty authored identity still constrains recorded type maps.
-                continue;
-            }
             if ($key === 'request_payload_value') {
                 $wire['request_payload'] = $this->payloadEnvelope($codec, $key, $value);
                 continue;

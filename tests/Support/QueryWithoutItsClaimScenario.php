@@ -39,7 +39,7 @@ final class QueryWithoutItsClaimScenario
                     return ['task' => null, 'poll_status' => 'empty'];
                 }
 
-                return ['registered' => true];
+                return Registration::accepted();
             }
         };
         $worker = new Worker(new Client('https://replay.invalid', transport: $transport), 'corpus-queue', workerId: 'corpus-worker');

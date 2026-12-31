@@ -8,6 +8,7 @@ use Closure;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\RequestBudget;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Worker;
@@ -97,7 +98,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
             if (str_ends_with($path, '/cluster/info')) return self::json(['version' => '3.83.0']);
             if (str_ends_with($path, '/register')) {
                 ++$registrations;
-                return self::json(['registered' => true, 'heartbeat_interval_seconds' => 1]);
+                return self::json(Registration::accepted(['heartbeat_interval_seconds' => 1]));
             }
             if (str_ends_with($path, '/heartbeat')) {
                 if (++$heartbeats < 10) {
@@ -147,7 +148,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
             $path = parse_url($uri, PHP_URL_PATH);
             if (str_ends_with($path, '/register')) {
                 ++$registrations;
-                return ['registered' => true, 'heartbeat_interval_seconds' => 1];
+                return Registration::accepted(['heartbeat_interval_seconds' => 1]);
             }
             if (str_ends_with($path, '/heartbeat')) {
                 if (++$heartbeats === 1) $expired->remainingSeconds();
@@ -184,12 +185,12 @@ final class WorkerUpstreamRecoveryTest extends TestCase
         $now = 0.0;
         $worker = null;
         $client = self::client(static function (RequestInterface $request) use (&$polls, &$deletes): ResponseInterface {
-            if ($request->getMethod() === 'DELETE') {
+            if (str_ends_with($request->getUri()->getPath(), '/deregister')) {
                 ++$deletes;
-                return self::json(['deregistered' => true]);
+                return self::json(Registration::ended($request->getUri()->getPath()));
             }
             if (str_ends_with($request->getUri()->getPath(), '/cluster/info')) return self::json(['version' => '3.83.0']);
-            if (str_ends_with($request->getUri()->getPath(), '/register')) return self::json(['registered' => true]);
+            if (str_ends_with($request->getUri()->getPath(), '/register')) return self::json(Registration::accepted());
             ++$polls;
             return new Response(530, [], '<html>Unavailable</html>');
         });
@@ -241,7 +242,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
         $worker = new Worker(self::client(static function (RequestInterface $request) use (&$registrations): ResponseInterface {
             $path = $request->getUri()->getPath();
             if (str_ends_with($path, '/worker/register')) {
-                return ++$registrations <= 2 ? new Response(503, [], '<html>Unavailable</html>') : self::json(['registered' => true]);
+                return ++$registrations <= 2 ? new Response(503, [], '<html>Unavailable</html>') : self::json(Registration::accepted());
             }
 
             return self::json(['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped']);
@@ -309,7 +310,7 @@ final class WorkerUpstreamRecoveryTest extends TestCase
         $client = self::client(static function (RequestInterface $request) use (&$now, &$heartbeats, $status): ResponseInterface {
             $path = $request->getUri()->getPath();
             if (str_ends_with($path, '/register')) {
-                return self::json(['registered' => true, 'heartbeat_interval_seconds' => 1]);
+                return self::json(Registration::accepted(['heartbeat_interval_seconds' => 1]));
             }
             if (str_ends_with($path, '/heartbeat')) {
                 ++$heartbeats;

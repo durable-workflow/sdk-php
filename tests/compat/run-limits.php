@@ -18,12 +18,13 @@ final class IdleServerTransport implements Transport
             return ['version' => '3.83.0'];
         }
         if (str_ends_with($uri, '/worker/register')) {
-            return ['registered' => true, 'heartbeat_interval_seconds' => 10];
+            return ['registered' => true, 'registration_token' => str_repeat('a', 32), 'heartbeat_interval_seconds' => 10];
         }
-        if ($method === 'DELETE') {
+        if (str_ends_with($uri, '/deregister')) {
             $this->deregistered = true;
 
-            return ['deregistered' => true];
+            return ['worker_id' => rawurldecode(basename(dirname($uri))), 'registration_token' => $body['registration_token'],
+                'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
         }
         if (++$this->polls > 400) {
             return ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'];

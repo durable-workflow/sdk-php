@@ -157,7 +157,7 @@ final class WorkerRunLimitsTest extends TestCase
 
             return match (true) {
                 str_ends_with($path, '/worker/register') => ['registered' => true, 'heartbeat_interval_seconds' => 10],
-                $method === 'DELETE' => $this->called('deregister', ['deregistered' => true]),
+                str_ends_with($path, '/deregister') => $this->called('deregister', []),
                 str_ends_with($path, '/workflow-tasks/poll') => $busy ? $task() : $empty,
                 str_ends_with($path, '/activity-tasks/poll') => $activity && ++$activities === 1 ? ['poll_status' => 'leased',
                     'task' => ['task_id' => 'activity', 'activity_attempt_id' => 'attempt',

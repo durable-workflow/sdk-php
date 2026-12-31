@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\TransportException;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
@@ -810,7 +811,7 @@ final class RemoteOwnerTransport implements BoundedTransport
             return ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
         if (in_array(basename($uri), ['register', 'complete'], true)) { $this->order[] = basename($uri); }
-        if (str_ends_with($uri, '/worker/register')) { return ['registered' => true]; }
+        if (str_ends_with($uri, '/worker/register')) { return Registration::accepted(); }
         if (str_ends_with($uri, '/activity-tasks/poll')) {
             if ($this->polled) { return ['task' => null]; }
             $this->polled = true;
@@ -856,7 +857,7 @@ final class RemoteOwnerTransport implements BoundedTransport
         }
         if (str_ends_with($uri, '/complete')) { $this->completions[] = $body; $this->refuse('completed'); return ['recorded' => true]; }
         if (str_ends_with($uri, '/fail')) { $this->failures[] = $body; $this->refuse('failed'); return ['recorded' => true]; }
-        if ($method === 'DELETE' && str_ends_with($uri, '/worker/registrations/owner')) { return ['worker_id' => 'owner', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0]; }
+        if (str_ends_with($uri, '/deregister')) { return Registration::ended($uri); }
         throw new RuntimeException('Unexpected remote worker request: '.$uri);
     }
 }

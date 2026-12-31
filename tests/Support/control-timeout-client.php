@@ -50,7 +50,7 @@ try {
         'worker-fail-workflow' => $client->failWorkflowTask('test-task', 'test-worker', 1, 'test failure'),
         'worker-complete-activity' => $client->completeActivityTask('test-task', 'test-attempt', 'test-worker', 'done'),
         'worker-fail-activity' => $client->failActivityTask('test-task', 'test-attempt', 'test-worker', 'test failure'),
-        'worker-deregister' => $client->deregisterWorkerRegistration('test-worker'),
+        'worker-deregister' => $client->deregisterWorkerRegistration('test-worker', str_repeat('a', 32)),
         // A session ID ending in "poll" is not a task poll (DELETE .../worker/sessions/poll).
         'worker-close-session-poll' => $client->closeWorkerSession('test-worker', 'poll'),
         'worker-poll' => $client->pollActivityTaskResponse('test-worker', 'test-queue', 1),

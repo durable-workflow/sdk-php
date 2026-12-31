@@ -58,7 +58,6 @@ final class WorkerShutdownRetryTest extends TestCase
         self::assertLessThan(1010.0, $now);
         self::assertGreaterThan(1005.0, $now);
         self::assertLessThan(12, count($transport->requests));
-        self::assertNotContains('DELETE', array_column($transport->requests, 'method'));
     }
 
     public function testWrongIdentityAndTerminalResponsesAreNeverRetried(): void
@@ -95,21 +94,6 @@ final class WorkerShutdownRetryTest extends TestCase
         } catch (ServerException $error) {
             self::assertSame('invalid_worker_deregistration_receipt', $error->reason);
             self::assertCount(2, $transport->requests);
-        }
-    }
-
-    public function testLegacyServerKeepsOneUnfencedAttempt(): void
-    {
-        $now = 1000.0;
-        $transport = new ShutdownBoundedTransport([['registered' => true], self::temporaryFailure()]);
-        $worker = $this->worker($transport, $now);
-        try {
-            $worker->run(0);
-            self::fail('Legacy failure was acknowledged.');
-        } catch (ServerException) {
-            self::assertCount(2, $transport->requests);
-            self::assertSame('DELETE', $transport->requests[1]['method']);
-            self::assertNull($transport->requests[1]['timeout']);
         }
     }
 

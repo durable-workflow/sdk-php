@@ -32,8 +32,8 @@ final class WorkerStopReportTest extends TestCase
             if ($path === '/worker/register') {
                 return ['registered' => true];
             }
-            if ($method === 'DELETE') {
-                return ['outcome' => 'deleted'];
+            if (str_ends_with($uri, '/deregister')) {
+                return [];
             }
             if (str_ends_with($path, '/heartbeat')) {
                 return ['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];

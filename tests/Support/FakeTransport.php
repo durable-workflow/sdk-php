@@ -54,6 +54,12 @@ final class FakeTransport implements Transport
         if ($response instanceof Throwable) {
             throw $response;
         }
+        if (str_ends_with($uri, '/worker/register')) {
+            $response = ($response ?? []) + Registration::accepted();
+        }
+        if (str_ends_with($uri, '/deregister')) {
+            $response = ($response ?? []) + Registration::ended($uri);
+        }
         if (str_ends_with($uri, '/query-tasks/poll') && is_array($response['task'] ?? null)) {
             $response['task'] += self::queryClaim($body['task_queue'] ?? '', $body['worker_id'] ?? '');
         }

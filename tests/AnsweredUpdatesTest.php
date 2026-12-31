@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
 use DurableWorkflow\Transport\BoundedTransport;
 use DurableWorkflow\Worker;
@@ -209,7 +210,7 @@ final class AnsweredUpdatesTest extends TestCase
                     return ['task_id' => 'task-1', 'lease_owner' => 'worker-1', 'workflow_task_attempt' => 1, 'renewed' => true];
                 }
                 if (str_ends_with($uri, '/register')) {
-                    return ['registered' => true, 'server_capabilities' => []];
+                    return Registration::accepted(['server_capabilities' => []]);
                 }
 
                 return str_ends_with($uri, '/cluster/info')

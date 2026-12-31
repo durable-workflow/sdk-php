@@ -9,6 +9,7 @@ use DateTimeZone;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\FakeTransport;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\QueryContext;
@@ -155,9 +156,9 @@ final class QueryTaskAuthorityTest extends TestCase
             public int $requests = 0;
             public function supportsBoundedRequests(): bool { return true; }
             public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
-            { ++$this->requests; return ['version' => '3.83.0']; }
+            { ++$this->requests; return str_ends_with($uri, '/cluster/info') ? ['version' => '3.83.0'] : Registration::accepted(); }
             public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
-            { ++$this->requests; return []; }
+            { ++$this->requests; return str_ends_with($uri, '/deregister') ? Registration::ended($uri) : []; }
             public function fetchPayload(string $uri, array $headers, int $maxBytes): string
             { ++$this->requests; return ''; }
             public function fetchPayloadBounded(string $uri, array $headers, int $maxBytes, int $timeoutSeconds): string

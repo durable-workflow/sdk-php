@@ -18,7 +18,7 @@ final class ConfiguredHistoryCacheTransport implements Transport
     {
         $history = [['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => ['sequence' => 0]]];
         if (str_ends_with($uri, '/worker/register')) {
-            return ['registered' => true, 'heartbeat_interval_seconds' => 10];
+            return ['registered' => true, 'registration_token' => str_repeat('a', 32), 'heartbeat_interval_seconds' => 10];
         }
         if (str_ends_with($uri, '/workflow-tasks/poll')) {
             ++$this->polls;

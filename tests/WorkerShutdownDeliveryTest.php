@@ -40,7 +40,7 @@ final class WorkerShutdownDeliveryTest extends TestCase
         self::assertNotContains('/api/worker/activity-tasks/activity-1/complete', $paths());
         self::assertNotContains('/api/worker/activity-tasks/activity-1/fail', $paths());
         // The Server settles the unstarted attempt when this deregistration revokes its lease.
-        self::assertSame('/api/worker/registrations/worker-1', $paths()[array_key_last($paths())]);
+        self::assertSame('/api/worker/registrations/worker-1/deregister', $paths()[array_key_last($paths())]);
         self::assertSame(1, count(array_filter($paths(), static fn (string $path): bool => str_ends_with($path, '/activity-tasks/poll'))));
         $unstarted = array_values(array_filter($events->list, static fn (array $event): bool => $event[0] === 'worker.shutdown_claim_unstarted'));
         self::assertCount(1, $unstarted);
@@ -59,7 +59,7 @@ final class WorkerShutdownDeliveryTest extends TestCase
         $all = $paths();
         $completed = array_search('/api/worker/activity-tasks/activity-1/complete', $all, true);
         self::assertIsInt($completed, 'The running callback reports its original result.');
-        self::assertSame(['/api/worker/registrations/worker-1'], array_slice($all, $completed + 1),
+        self::assertSame(['/api/worker/registrations/worker-1/deregister'], array_slice($all, $completed + 1),
             'Nothing is polled after drain starts.');
         self::assertNotContains('worker.shutdown_claim_unstarted', array_column($events->list, 0));
     }
@@ -93,8 +93,8 @@ final class WorkerShutdownDeliveryTest extends TestCase
                 return ['task_id' => 'activity-1', 'activity_attempt_id' => 'attempt-1', 'outcome' => 'completed',
                     'recorded' => true];
             }
-            if ($method === 'DELETE' && $path === '/api/worker/registrations/worker-1') {
-                return ['worker_id' => 'worker-1', 'outcome' => 'deregistered', 'recovered_workflow_task_count' => 0];
+            if ($path === '/api/worker/registrations/worker-1/deregister') {
+                return [];
             }
 
             throw new \LogicException('Unexpected request '.$method.' '.$path);

@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Exception\ResponseTooLarge;
 use DurableWorkflow\Exception\TransportException;
+use DurableWorkflow\Tests\Support\Registration;
 use DurableWorkflow\Transport\Psr18Transport;
 use DurableWorkflow\Transport\ServerCapabilitiesDigest;
 use GuzzleHttp\Psr7\Response;
@@ -278,7 +279,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
                 $path = $request->getUri()->getPath();
                 $garbled = 'sha256:'.str_repeat('c', 64);
                 $body = match (true) {
-                    str_ends_with($path, '/worker/register') => ['registered' => true],
+                    str_ends_with($path, '/worker/register') => Registration::accepted(),
                     str_ends_with($path, '/workflow-tasks/poll') => ['task' => null, 'poll_status' => 'empty',
                         'server_capabilities' => ++$this->polls === 1 && $request->hasHeader(ServerCapabilitiesDigest::HEADER)
                             ? $garbled : ['query_tasks' => true]],
@@ -332,7 +333,7 @@ final class ServerCapabilitiesDigestTest extends TestCase
                 $path = $request->getUri()->getPath();
                 $answer = $this->answer;
                 $body = match (true) {
-                    str_ends_with($path, '/worker/register') => ['registered' => true],
+                    str_ends_with($path, '/worker/register') => Registration::accepted(),
                     str_ends_with($path, '/cluster/info') => ['version' => '3.83.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => $this->caps]],
                     str_ends_with($path, '/workflow-tasks/poll') && ++$this->workflowPolls === 1 => $answer(['task_id' => 'workflow-task',
                         'workflow_task_attempt' => 1, 'workflow_id' => 'workflow', 'run_id' => 'run', 'workflow_type' => 'carry',

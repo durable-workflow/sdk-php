@@ -98,7 +98,7 @@ function qualifyLaravelHandlerDiscovery(array $defaultConfig): void
         $configuration = $app->make(ServiceConfiguration::class);
         $events = new Dispatcher($app);
         $transport = new LaravelBridgeTransport([
-            ['registered' => true],
+            ['registered' => true, 'registration_token' => str_repeat('a', 32)],
             ['task' => null, 'poll_status' => 'stopped', 'reason' => 'worker_stopped'],
         ]);
         $app->instance(WorkerFactory::class, new WorkerFactory(
