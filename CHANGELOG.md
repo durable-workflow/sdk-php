@@ -42,6 +42,8 @@ project follows [Semantic Versioning](https://semver.org/).
   Before, the worker repeated the report without end and the run stood still, and a local activity ran again and again. The message names the size and
   the limit, and what to do.
 - **Local activities that are only too large together no longer run again and again.** The worker records them in between and goes on.
+- **A large value no longer makes local activities run again while the external payload storage is away** (durable-workflow/.github#1060). The worker records
+  it before the next local activity runs, and stores the large arguments of a local activity before that one runs.
 - **The heartbeats of a local activity may have 16 MB together by default.** Before, the run stood still above 1 MB. Above the new limit, `heartbeat()` throws
   `ActivityCodecError`.
 - **A run no longer fails if the Server refuses to record its steps before a task ends.** Only the workflow task fails.

@@ -132,12 +132,18 @@ final class Replayer
     /** @var ?\WeakReference<WorkflowContext> weak, so that a finished run doesn't stay in memory (sdk-php#795) */
     private ?\WeakReference $replayedContext = null;
 
-    /** @param (Closure(): ?PayloadLimits)|null $payloadLimits A replay test has no Server to ask. */
+    /**
+     * A replay test has no Server to ask.
+     *
+     * @param (Closure(): ?PayloadLimits)|null $payloadLimits
+     * @param (Closure(array<string, mixed>): array<string, mixed>)|null $storeFirst stores the arguments of a local activity before it runs
+     */
     public function __construct(
         private readonly PayloadCodec $codec,
         private readonly ?PayloadProtection $payloadProtection = null,
         private readonly string $namespace = 'default',
         private readonly ?Closure $payloadLimits = null,
+        private readonly ?Closure $storeFirst = null,
     ) {
     }
 
@@ -426,7 +432,7 @@ final class Replayer
 
         $stepCursor = 0;
         $commands = [];
-        $waiting = 0; // the bytes of the local activities among them
+        $size = [0, 0]; // how many of the commands are counted, and their bytes
         $waitsAt = [null, 0]; // The call that the workflow has come to, and its place.
         $waits = function () use (&$commands, &$context, &$waitsAt, $stepsBySequence, $cancellation, $committedScopes, $scopes): ReplayResult {
             return $this->result($commands, $context, cancellationPoint: $cancellation->request !== null ? null
@@ -1291,8 +1297,12 @@ final class Replayer
                         ));
                     }
                     $limits = $this->payloadLimits === null ? null : ($this->payloadLimits)();
+                    if (self::recordsFirst($commands, $size, $limits)) {
+                        // If the Server can't record it now, the task fails before the local activity has run.
+                        return self::toRecordFirst($commands, $nextSequence, $context);
+                    }
                     try {
-                        $suspended = $suspended->resolveLocalActivity($this->codec, $limits);
+                        $suspended = $suspended->resolveLocalActivity($this->codec, $limits, $this->storeFirst);
                     } catch (Throwable $failure) {
                         if ($failure instanceof CodecException || $failure instanceof \JsonException) {
                             throw UnencodableStep::of($suspended, $failure);
@@ -1305,11 +1315,6 @@ final class Replayer
                     $this->appendWorkflowCommand($commands, $suspended, $taskQueue);
                     ++$nextSequence;
                     $this->unrecorded = self::toRecordFirst($commands, $nextSequence, $context);
-                    $waiting += JsonDocument::size($commands[count($commands) - 1]);
-                    if ($limits !== null && $waiting > $limits->payload && array_diff(array_column($commands, 'type'), self::RECORDED_IN_THE_TASK) === []) {
-                        // Together with what comes next, they could be too large for one completion, and would run again.
-                        return $this->unrecorded;
-                    }
                     try {
                         if ($suspended->localResult instanceof Throwable) {
                             $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $suspended->localResult);
@@ -1753,6 +1758,23 @@ final class Replayer
         [$unrecorded, $this->unrecorded] = [$this->unrecorded, null];
 
         return $unrecorded;
+    }
+
+    /**
+     * Whether the Server should record the steps so far before the next local activity runs. Otherwise they could be too large for
+     * one completion, or need a storage that is away, and the local activity would run again with each new try.
+     *
+     * @param list<array<string, mixed>> $commands
+     * @param array{int, int} $size
+     */
+    private static function recordsFirst(array $commands, array &$size, ?PayloadLimits $limits): bool
+    {
+        foreach (array_slice($commands, $size[0]) as $command) {
+            $size = [$size[0] + 1, $size[1] + JsonDocument::size($command)];
+        }
+
+        return $limits !== null && $size[1] > $limits->inline
+            && array_diff(array_column($commands, 'type'), self::RECORDED_IN_THE_TASK) === [];
     }
 
     /** @internal It couldn't be sent. */

@@ -451,7 +451,14 @@ final class Worker
         $this->sleeper = $sleeper ?? static function (int $microseconds): void {
             usleep($microseconds);
         };
-        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace, $client->payloadLimits(...));
+        $this->replayer = new Replayer($client->payloadCodec(), $client->payloadProtection(), $client->namespace, $client->payloadLimits(...),
+            static function (array $arguments) use ($client): array {
+                try {
+                    return $client->storeLocalArguments($arguments);
+                } catch (ServerException|TransportException $error) {
+                    throw new WorkflowClaimAborted(ScopeRefusal::message("The arguments of a local activity couldn't be stored, so it didn't run.", $error), previous: $error);
+                }
+            });
         $this->handlerDiscovery = new HandlerDiscovery(new HandlerResolver($container));
         $this->interceptors = WorkerInterceptorChain::resolve($interceptors, new HandlerResolver($container));
         $this->replayer->useWorkflowLogger($this->logger, $client->namespace);
@@ -4301,6 +4308,10 @@ final class Worker
                 return true;
             }
         } catch (Throwable $refused) {
+            $rest = $refused instanceof ExternalPayloadException ? $this->beforeALargeValue($replay) : null;
+            if ($rest !== null) {
+                return $this->recordBeforeFailure($task, $rest);
+            }
             if (TransientFailure::is($refused) || $this->isTaskAuthorityLost('workflow', $taskId, $refused, $attempt)) {
                 throw $refused;
             }
@@ -4308,6 +4319,23 @@ final class Worker
         }
 
         return false;
+    }
+
+    /** What can be recorded while the storage is away. Null if no local activity is before the first value that needs it. */
+    private function beforeALargeValue(ReplayResult $replay): ?ReplayResult
+    {
+        $inline = $this->client->payloadLimits()?->inline;
+        foreach ($replay->commands as $index => $command) {
+            if ($inline !== null && JsonDocument::size(array_diff_key($command, ['attempts' => 0])) > $inline) {
+                $rest = array_slice($replay->commands, 0, $index);
+                $sequences = static fn (array $commands): int => count(array_filter($commands, static fn (array $command): bool => $command['type'] !== 'resolve_condition_wait'));
+
+                return !in_array('record_local_activity', array_column($rest, 'type'), true) ? null
+                    : new ReplayResult($rest, nextSequence: ($replay->nextSequence ?? 1) - $sequences(array_slice($replay->commands, $index)), recordFirst: true);
+            }
+        }
+
+        return null;
     }
 
     /** @param array<string, mixed> $task
@@ -4422,6 +4450,7 @@ final class Worker
         }
         $budget = $budget->renewed(5);
         $history = $this->refreshWorkflowClaimHistory($task, $token, budget: $budget);
+        $this->adoptRunCancellation($task, $history, $token);
         $expected = [];
         $sequence = $start;
         foreach ($commands as $command) {
