@@ -4474,6 +4474,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 throw new QueryFailed($message, $status, $reason, $details, $exception);
             }
             if ($operation === 'update') {
+                $message = is_string($details['failure_message'] ?? null) ? $details['failure_message'] : $message;
                 throw new UpdateFailed($message, $status, $reason, $details, $exception, $requestId);
             }
             if ($operation === 'signal') {

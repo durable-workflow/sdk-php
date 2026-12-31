@@ -52,6 +52,7 @@ project follows [Semantic Versioning](https://semver.org/).
   (durable-workflow/.github#1060). The run goes on with corrected code, and local activities that have run aren't run again.
 - **An update whose answer is too large fails, with the type `UpdateResultTooLarge`, and the workflow goes on.** Before, the run stood still. The Server's
   limit for an answer is 256 KB, for a query's answer too.
+- **`UpdateFailed` has the message of the failure,** for example the text of the handler's exception. Before, it only said "Server returned HTTP 422".
 - **A query's answer may use that limit in full.** Before, the worker sent a second, readable copy that counted too. The Server makes that copy itself.
 - **A client call with a value that is too large fails with status 413 instead of 503,** because trying it again doesn't help.
 - **With external payload storage, runs no longer stand still at the input of a child workflow, at continue-as-new or at a stream item.** The Server takes no
