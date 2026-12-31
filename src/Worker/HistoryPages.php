@@ -11,14 +11,19 @@ final class HistoryPages
      * Everything from the page of $token on. Without a token, that is from the run's first event.
      *
      * @param \Closure(?string): array<string, mixed> $page the Server's answer for a token
-     * @param ?int $end the last event to read, for a task that ends there although the run may have gone on
+     * @param ?int $end the last event to read. Without it, the first page says where the history ends. A later page may name a
+     *     later end, because the run goes on.
      * @return list<array<string, mixed>>
      */
     public static function from(\Closure $page, ?string $token = null, ?int $end = null): array
     {
         $first = $page($token);
+        $last = $first['last_history_sequence'] ?? null;
+        $end ??= is_int($last) ? $last : null;
+        $events = self::after(self::events($first), $page, self::nextToken($first), $end);
+        self::assertWhole($events, $end);
 
-        return self::after(self::events($first), $page, self::nextToken($first), $end);
+        return $events;
     }
 
     /**

@@ -8,6 +8,7 @@ use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\HistoryPages;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -110,6 +111,28 @@ final class HistoryPagesTest extends TestCase
         if ($kind === 'workflow') {
             self::assertSame(self::EVENTS, $this->bodies('/complete')[0]['sticky_cache']['history_last_sequence']);
         }
+    }
+
+    /** As after a checkpoint or the delivery of a cancellation: the task's own end is older than that. */
+    public function testANewReadingEndsWhereItsFirstPageSays(): void
+    {
+        $pages = [
+            'start' => ['history_events' => self::events(1, 3), 'next_history_page_token' => 'a', 'last_history_sequence' => 5],
+            'a' => ['history_events' => self::events(4, 6), 'next_history_page_token' => 'b', 'last_history_sequence' => 7],
+        ];
+        $read = [];
+        $page = static function (?string $token) use (&$pages, &$read): array {
+            $read[] = $token;
+
+            return $pages[$token];
+        };
+
+        self::assertSame(self::events(1, 5), HistoryPages::from($page, 'start'));
+        self::assertSame(['start', 'a'], $read, 'The last page has only events that arrived meanwhile.');
+
+        $pages['a'] = ['history_events' => self::events(4, 4), 'next_history_page_token' => null, 'last_history_sequence' => 5];
+        $this->expectExceptionMessage('it ends with event 4 instead of 5');
+        HistoryPages::from($page, 'start');
     }
 
     private function assertAnswered(string $kind): void

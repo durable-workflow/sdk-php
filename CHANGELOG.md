@@ -21,7 +21,7 @@ project follows [Semantic Versioning](https://semver.org/).
   between them, instead of six times for each.
 - **A worker never answers from a part of the history.** If a page is missing or the history has a gap, the task fails, and the message says what is
   missing.
-- **A workflow task's history ends with the task's last event,** also if the run goes on while the worker reads the pages.
+- **The history that a workflow task replays has a fixed end,** also if the run goes on while the worker reads the pages.
 - **A run with many large structured results no longer stands still** (#985). Each workflow task reads all recorded results again. With 100 results of
   1.7 MB, a task took longer than its lease from result 73 on, so the run never went on.
 - **Less memory for large values.** A replay reads a result when the workflow gets it and doesn't keep it.
