@@ -18,8 +18,9 @@ final class NonDeterministicWorkflow extends DurableWorkflowException
         public readonly ?string $expected = null,
         public readonly ?string $actual = null,
         public readonly string $reason = 'workflow_nondeterministic',
+        ?\Throwable $previous = null,
     ) {
-        parent::__construct($message.self::OLDER_RUN);
+        parent::__construct($message.self::OLDER_RUN, previous: $previous);
     }
 
     /** @return array{function: string, file: string, line: int}|null */

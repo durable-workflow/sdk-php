@@ -45,7 +45,7 @@ final class ArgumentComparison
     public function values(): string
     {
         $lines = array_map(
-            static fn (array $found): string => "  {$found['path']}: {$found['recorded']} -> {$found['current']}",
+            static fn (array $found): string => '  '.($found['path'] === '' ? '' : "{$found['path']}: ")."{$found['recorded']} -> {$found['current']}",
             array_slice($this->differences, 0, self::SHOWN_DIFFERENCES),
         );
 
