@@ -6,6 +6,19 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Steps that are only too much together no longer end the run** (durable-workflow/.github#1061). All steps of one workflow task may have 32 MiB and write
+  5,000 history events by default. Above that, only the workflow task fails now, with the size and the limit, and the run goes on with corrected code. A
+  local activity that already ran doesn't run again.
+
+### Removed
+
+- The exceptions `WorkflowTaskCompletionTooLarge` and `WorkflowTaskHistoryLimitExceeded`. `Client` throws a `ServerException` with the same `status`,
+  `reason` and `details`.
+
+## [3.75.0] - 2026-12-31
+
 ### Changed
 
 - **A cancellation now reaches the workflow between two local activities,** within about a second (#987). Before, with default settings, all local
@@ -15,9 +28,6 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **Steps that are only too much together no longer end the run** (durable-workflow/.github#1061). All steps of one workflow task may have 32 MiB and write
-  5,000 history events by default. Above that, only the workflow task fails now, with the size and the limit, and the run goes on with corrected code. A
-  local activity that already ran doesn't run again.
 - **A worker that lost its workflow task starts no other local activity of it** (#987). With default settings it went on, so steps ran twice that didn't
   have to. The same goes for a run that was terminated.
 - **Many short local activities run faster with `activityProcesses: true`.** The worker renews the lease of the workflow task at most once a second
@@ -35,8 +45,6 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
-- The exceptions `WorkflowTaskCompletionTooLarge` and `WorkflowTaskHistoryLimitExceeded`. `Client` throws a `ServerException` with the same `status`,
-  `reason` and `details`.
 - `AvroPayloadCodec::parseSchema()`, and `apache/avro` as a dependency: the SDK reads and writes its one payload schema itself. If your application uses
   Apache Avro directly, require the package in its own `composer.json`.
 - 32-bit PHP: Composer now refuses it. A payload's integers have 64 bits, so they never fit there.
