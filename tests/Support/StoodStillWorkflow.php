@@ -60,7 +60,8 @@ final class StoodStillWorkflow
                     return $step;
                 })),
                 $context->sleep(1),
-                $step->await(),
+                // The child still cleans up, but the workflow doesn't wait for that.
+                self::ended(static fn (): mixed => $step->await()),
             ],
             'child of two cancelled scopes' => $context->cancellationScope(static function (CancellationScope $outer) use ($context, $child): void {
                 $context->cancellationScope(static function (CancellationScope $inner) use ($child): void {
@@ -99,10 +100,10 @@ final class StoodStillWorkflow
         };
     }
 
-    private static function ended(callable $scope): void
+    private static function ended(callable $wait): void
     {
         try {
-            $scope();
+            $wait();
         } catch (WorkflowCancelled) {
         }
     }
