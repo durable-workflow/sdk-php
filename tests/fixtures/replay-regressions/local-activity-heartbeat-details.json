@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/durable-workflow/.github/main/regression-corpus/evidence-schema.json",
+  "fixture_schema": "durable-workflow.replay-regression/v1",
+  "id": "php-local-activity-heartbeat-details",
+  "protocol_version": "1.20",
+  "bindings": [
+    "php"
+  ],
+  "workflow": {
+    "type": "golden.local-activity-heartbeat-details",
+    "input": [
+      "a"
+    ]
+  },
+  "command_sequence": [
+    {
+      "type": "record_local_activity",
+      "activity_type": "ledger.close",
+      "exception_type": "ActivityCodecError",
+      "non_retryable": true
+    },
+    {
+      "type": "complete_workflow"
+    }
+  ],
+  "expected": {
+    "command_sequence": [
+      {
+        "type": "record_local_activity",
+        "activity_type": "ledger.close",
+        "exception_type": "ActivityCodecError",
+        "non_retryable": true
+      },
+      {
+        "type": "complete_workflow",
+        "result": {
+          "class": "DurableWorkflow\\Exception\\ActivityFailed",
+          "type": "ActivityCodecError",
+          "non_retryable": true
+        }
+      }
+    ]
+  }
+}

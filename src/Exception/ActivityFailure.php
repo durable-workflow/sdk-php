@@ -8,7 +8,7 @@ use InvalidArgumentException;
 use Throwable;
 
 /** An application failure raised by an activity and classified by a portable type. */
-final class ActivityFailure extends DurableWorkflowException
+class ActivityFailure extends DurableWorkflowException
 {
     public function __construct(
         public readonly string $failureType,

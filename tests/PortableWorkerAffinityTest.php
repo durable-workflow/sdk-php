@@ -854,7 +854,7 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertSame('failed', $outcome['outcome']);
         self::assertTrue($outcome['non_retryable']);
         self::assertSame(
-            \DurableWorkflow\Exception\InvalidLocalActivityReport::class,
+            \DurableWorkflow\Exception\ActivityCodecError::FAILURE_TYPE,
             $outcome['exception_type'],
         );
         self::assertSame([], $outcome['attempts'][0]['heartbeats']);
@@ -905,9 +905,9 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertSame(1, $handlerCalls);
         self::assertSame('failed', $outcome['outcome']);
         self::assertTrue($outcome['non_retryable']);
-        self::assertStringContainsString('HTTP JSON wire boundary', $outcome['message']);
+        self::assertStringContainsString('Malformed UTF-8', $outcome['message']);
         self::assertSame(
-            \DurableWorkflow\Exception\InvalidLocalActivityReport::class,
+            \DurableWorkflow\Exception\ActivityCodecError::FAILURE_TYPE,
             $outcome['exception_type'],
         );
         self::assertSame([], $outcome['attempts'][0]['heartbeats']);

@@ -582,6 +582,7 @@ final class ReplayRegressionConsumer
             'golden.local-activity-argument-mismatch',
             'golden.local-activity-default-start-to-close',
             'golden.local-activity-failure-details',
+            'golden.local-activity-heartbeat-details',
             'golden.local-activity-nested-failure',
             'golden.typed-activity-timeout',
             'golden.workflow-completion-rejection',

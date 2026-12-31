@@ -33,6 +33,9 @@ project follows [Semantic Versioning](https://semver.org/).
   or with more than 1,048,576 values, is one that no payload can hold.
 - **An activity whose result can't be encoded is no longer retried, and the workflow gets the error,** as an `ActivityFailed` with the type
   `ActivityCodecError` (durable-workflow/.github#1058).
+- **`heartbeat()` throws `ActivityCodecError` if its details can't be encoded or nest more than 16 levels deep, and an activity that doesn't catch it
+  fails for good**
+  (durable-workflow/.github#1058). Before, it was retried without end, or a closure was recorded as an empty object.
 - **The failure of a local activity whose result can't be encoded says why.** Before, only one in a scope or a group did.
 
 ## [3.73.0] - 2026-12-30

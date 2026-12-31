@@ -321,12 +321,7 @@ final class CooperativeActivityExecutor
         try {
             $this->requireMessage($socket, 'begin');
             $result = $callback(function (array $details) use ($socket): mixed {
-                try {
-                    $value = $this->codec->envelope($details);
-                } catch (Throwable $error) {
-                    throw new InvalidLocalActivityReport('Activity heartbeat details could not be encoded.', previous: $error);
-                }
-                $this->writeFrame($socket, ['kind' => 'heartbeat', 'value' => $value]);
+                $this->writeFrame($socket, ['kind' => 'heartbeat', 'value' => $this->codec->envelope($details)]);
 
                 return $this->decode($this->requireMessage($socket, 'heartbeat_reply'));
             });

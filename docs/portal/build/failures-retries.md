@@ -268,6 +268,11 @@ foreach ($batches as $index => $batch) {
 
 Heartbeat details make slow work observable and provide a cancellation checkpoint. Catch `ActivityCancelled` only to release local resources, then rethrow it so the runtime records cancellation correctly.
 
+If the details can't be encoded, for example because they hold a closure or `NAN`,
+or nest more than 16 levels deep, `heartbeat()` throws `ActivityCodecError` and
+sends nothing. An activity that doesn't catch it fails for good. One that does
+goes on, and its last checkpoint stays the one before.
+
 With [`activityProcesses: true`](/build/workers/#run-each-activity-in-its-own-process),
 the worker also stops an activity that sends no heartbeat. A call to another
 system may have gone through by then, so make it safe to repeat.
