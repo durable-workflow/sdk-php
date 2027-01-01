@@ -6,6 +6,11 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The replay of an exported history gives a workflow the fields of a failure in the recorded order.** Before, they were sorted. If the workflow made text of them, for example
+  with `json_encode`, the replay said that its result differs.
+
 ## [3.79.0] - 2027-01-01
 
 ### Changed
