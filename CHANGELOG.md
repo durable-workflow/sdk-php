@@ -18,8 +18,13 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A run no longer stands still after `await()` on a condition from `select()`** (#1022). It happened if the condition had lost and its time limit passed just
   while the worker started the new wait, and if the condition had won in the same workflow task. The run then failed every task with
   `History contains condition_wait at step …`.
-- **`replayNow()` works right after `await()` on a handle from `select()`** (#1024). It's the time when the awaited step ended, or stays as it was if that is later.
-  Before, it threw `ReplayClockUnavailable`, and the run failed for good.
+- **`replayNow()` always has a time in the workflow's own code** (#1024, #1031). It's the time when the last wait ended. Before, it threw `ReplayClockUnavailable` after an
+  activity that had sent a heartbeat or had been tried again, after an update that arrived during a step, after `await()` on a handle from `select()`, in a cancellation
+  scope, in the cleanup after a cancellation, and after everything that doesn't wait, such as `sideEffect()` or a local activity. A loop with a deadline failed there.
+- **`replayNow()` stays the same in every replay and never goes back** (#1031). If the workflow awaited a child that was cancelled with its scope, the time changed once
+  the child had ended, so code that decided by it no longer matched its history. After a condition that was true at once, it could be earlier than before.
+- **A cleanup that catches every error around `remaining()` no longer takes another way** (#1031). After an activity of the cleanup, the worker asked for the time before
+  the Server had given one.
 - **An uncaught `ReplayClockUnavailable` no longer ends the run** (#1024). The workflow task fails and says why, and the run goes on once the code is corrected.
 - **The worker frees a waiting workflow completely, before it does anything else** (#1019). If an object kept its own generator and the workflow waited between
   two of its items, PHP ran the generator's `finally` block at any later moment. If the block failed, an activity of another run failed with it and ran

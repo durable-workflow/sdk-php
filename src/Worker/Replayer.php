@@ -126,9 +126,6 @@ final class Replayer
     /** @var list<array<string, mixed>> the history that $argumentCheck reads */
     private array $argumentHistory = [];
 
-    /** @var ?\WeakReference<WorkflowContext> weak, so that a finished run doesn't stay in memory (sdk-php#795) */
-    private ?\WeakReference $replayedContext = null;
-
     /**
      * A replay test has no Server to ask.
      *
@@ -208,14 +205,6 @@ final class Replayer
         }
         $this->workflowLogRecords[] = ['level' => $level, 'message' => $message, 'context' => $context,
             'progress' => $this->durableProgress === null ? '' : ($this->durableProgress)()];
-    }
-
-    private ?BusinessReplayClock $lastBusinessReplayClock = null;
-
-    /** @internal Whether the most recent replay asked for business time it could not have. */
-    public function lastReplayReadUnavailableTime(): bool
-    {
-        return ($this->lastBusinessReplayClock?->unavailableReads() ?? 0) > 0;
     }
 
     /**
@@ -393,9 +382,7 @@ final class Replayer
         $selectionCancellations = $this->selectionCancellations($history, $selectionCancellationOrders);
         $selectionOperationIdentities = $this->selectionOperationIdentities($history);
         $context = null;
-        $businessReplayClock = new BusinessReplayClock($history, (string) ($task['workflow_id'] ?? ''), (string) ($task['run_id'] ?? ''),
-            WorkerReplayClock::fromTask($task['replay_clock'] ?? null, (string) ($task['run_id'] ?? '')));
-        $this->lastBusinessReplayClock = $businessReplayClock;
+        $businessReplayClock = new BusinessReplayClock($task['replay_clock']['started_at'] ?? null);
         // Recorded steps remain while the code being run already ran before (#227).
         $replaying = static function () use (&$stepCursor, &$steps, $completedHistory): bool {
             return $completedHistory || $stepCursor < count($steps);
@@ -426,7 +413,6 @@ final class Replayer
                 HistoryBudget::fromTask($task, $history),
             );
 
-            $this->replayedContext = \WeakReference::create($context);
             $context->bindReplayObservation($replaying, function (mixed $level, string $message, array $fields) use ($businessReplayClock): void {
                 // When the replay ends, PHP runs the `finally` blocks around the call that the workflow waits for.
                 if ($businessReplayClock->runs()) {
@@ -617,6 +603,7 @@ final class Replayer
                         $context->raiseScopeCancellationAtNextCall($delivered, array_map('strval', array_keys($scopeDelivery['states'])));
                         break;
                     }
+                    $businessReplayClock->waitEnded($scopeDelivery['event']);
                     $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $delivered);
                     continue 2;
                 }
@@ -717,8 +704,9 @@ final class Replayer
                         }
                         $nextSequence = $delivery->sequence + $delivery->sequenceSpan;
                         $cancellationConsumed = true;
-                        $context->observeCancellationReplayTime($cancellation->deliveryIndex === null
-                            ? null : ($history[$cancellation->deliveryIndex] ?? null));
+                        $event = $cancellation->deliveryIndex === null ? null : ($history[$cancellation->deliveryIndex] ?? null);
+                        $context->observeCancellationReplayTime($event);
+                        $businessReplayClock->waitEnded($event);
                         $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $context->deliveredCancellation($delivery->requestId, $cancellation->request->context));
                         continue;
                     }
@@ -825,7 +813,6 @@ final class Replayer
                     $failure = null;
                     $failures = [];
                     $resolvedOrders = [];
-                    $clockMembers = [];
                     $missingMember = false;
                     /** @var array<int, array{command: WorkflowCommand, sequence: int}> $openConditions */
                     $openConditions = [];
@@ -886,7 +873,6 @@ final class Replayer
                         foreach ($this->blockingResolutionOrders($step) as $order) {
                             $resolvedOrders[] = $order;
                         }
-                        $clockMembers[] = ['step' => $step, 'path' => $path, 'offset' => $offset];
                         if ($step['failure'] instanceof Throwable) {
                             $failures[$offset] = $step['failure'];
                             if ($policy === ParallelGroupPolicies::CANCEL_REMAINING) {
@@ -976,19 +962,11 @@ final class Replayer
                                 $selection->handles,
                                 $selectionCancellations,
                             );
-                            if (isset($history[$winner['_resolution_order']]['payload']['resolved_at'])) {
-                                // The workflow went on in the task that found the condition true.
-                                $this->advanceCancellationClock($context, $history, [$winner['_resolution_order']]);
-                                $businessReplayClock->consumeCondition(['resolution_order' => $winner['_resolution_order'], 'sequence' => $baseSequence]);
-                                $suspended = $this->resume($execution, $businessReplayClock, $selection);
-                                continue;
-                            }
-                            $markerOrder = $selectionResolutionOrders[(string) $groupId];
-                            $this->advanceCancellationClock($context, $history, [$markerOrder]);
-                            $clockStep = $markerOrder > $winner['_resolution_order']
-                                ? ['shape' => 'selection', 'sequence' => $baseSequence, 'resolution_order' => $markerOrder]
-                                : null;
-                            $suspended = $this->resumeExecution($execution, $businessReplayClock, $selection, $clockStep);
+                            // If a condition won, the workflow went on in the task that found it true.
+                            $this->waitEnded($businessReplayClock, $context, $history, [isset($history[$winner['_resolution_order']]['payload']['resolved_at'])
+                                ? $winner['_resolution_order'] : $selectionResolutionOrders[(string) $groupId]]);
+                            $context->passedRecordedStep();
+                            $suspended = $this->resume($execution, $businessReplayClock, $selection);
                             continue;
                         }
                         foreach ($openConditions as $offset => $condition) {
@@ -1004,10 +982,9 @@ final class Replayer
                         return $waits();
                     }
                     if ($failure !== null && !$settle) {
-                        $this->advanceCancellationClock($context, $history, array_values(array_filter($resolvedOrders,
+                        $this->waitEnded($businessReplayClock, $context, $history, array_values(array_filter($resolvedOrders,
                             static fn (int $order): bool => $order <= $failure['resolution_order'])));
-                        $suspended = $this->throwGroupIntoExecution($execution, $businessReplayClock, $failure['exception'],
-                            $clockMembers, count($descriptors), $failure['resolution_order']);
+                        $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $failure['exception']);
                         continue;
                     }
                     if ($preparedCalls !== []) {
@@ -1032,15 +1009,14 @@ final class Replayer
 
                     ksort($results);
                     $results = array_map(static fn (\Closure $read): mixed => $read(), $results);
-                    $this->advanceCancellationClock($context, $history, $resolvedOrders);
+                    $this->waitEnded($businessReplayClock, $context, $history, $resolvedOrders);
                     $groupResult = $settle ? $suspended->settledResults($results, $failures)
                         : $suspended->nestedResults(array_values($results));
                     if ($endedNow) {
                         $suspended = $this->resumeInThisTask($execution, $businessReplayClock, $context, $task, $groupResult);
                         continue;
                     }
-                    $suspended = $this->resumeGroupExecution($execution, $businessReplayClock,
-                        $groupResult, $clockMembers, count($descriptors));
+                    $suspended = $this->resume($execution, $businessReplayClock, $groupResult);
                     continue;
                 }
 
@@ -1081,10 +1057,9 @@ final class Replayer
                     if (!$resolution['resolved']) {
                         return $waits();
                     }
-                    $this->advanceCancellationClock($context, $history, $resolution['resolution_orders']);
-                    $businessReplayClock->consumeAwaited($suspended->baseSequence, $resolution['resolution_orders']);
+                    $this->waitEnded($businessReplayClock, $context, $history, $resolution['resolution_orders']);
                     $suspended = $resolution['failure'] instanceof Throwable
-                        ? $this->advance($businessReplayClock, static fn (): mixed => $execution->throw($resolution['failure']))
+                        ? $this->throwIntoExecution($execution, $businessReplayClock, $resolution['failure'])
                         : $this->resume($execution, $businessReplayClock, ($resolution['value'])());
                     continue;
                 }
@@ -1095,7 +1070,7 @@ final class Replayer
                     if (!$this->durableHandleResolution($suspended->handle, $stepsBySequence, $selectionCancellations, $selectionCancellationOrders)['resolved']) {
                         $commands[] = $suspended->toWire();
                     }
-                    $suspended = $this->resumeExecution($execution, $businessReplayClock, null);
+                    $suspended = $this->resume($execution, $businessReplayClock, null);
                     continue;
                 }
 
@@ -1121,7 +1096,7 @@ final class Replayer
                     }
                     ++$stepCursor;
                     ++$nextSequence;
-                    $suspended = $this->resumeExecution($execution, $businessReplayClock, $step['value']);
+                    $suspended = $this->resume($execution, $businessReplayClock, $step['value']);
                     continue;
                 }
                 if ($suspended->type === 'continue_as_new') {
@@ -1164,7 +1139,7 @@ final class Replayer
                     $decision = $versionDecisions[$changeId] ?? null;
                     if ($decision !== null) {
                         $this->assertVersionDecisionCompatible($changeId, $decision, $suspended);
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->versionResult($decision['version']));
+                        $suspended = $this->resume($execution, $businessReplayClock, $suspended->versionResult($decision['version']));
                         continue;
                     }
 
@@ -1181,7 +1156,7 @@ final class Replayer
                         ++$stepCursor;
                         $nextSequence = max($nextSequence, $step['sequence'] + 1);
                         $versionDecisions[$changeId] = ['version' => $version, 'sequence' => $step['sequence']];
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->versionResult($version));
+                        $suspended = $this->resume($execution, $businessReplayClock, $suspended->versionResult($version));
                         continue;
                     }
 
@@ -1194,7 +1169,7 @@ final class Replayer
                         ++$nextSequence;
                     }
                     $versionDecisions[$changeId] = ['version' => $version, 'sequence' => $step['sequence'] ?? null];
-                    $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->versionResult($version));
+                    $suspended = $this->resume($execution, $businessReplayClock, $suspended->versionResult($version));
                     continue;
                 }
 
@@ -1209,11 +1184,10 @@ final class Replayer
                     if ($awaited['resolved'] !== true) {
                         return $waits();
                     }
-                    $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($awaited));
+                    $this->waitEnded($businessReplayClock, $context, $history, $this->blockingResolutionOrders($awaited));
                     $context->passedRecordedStep();
-                    $businessReplayClock->consumeAwaited($awaited['sequence'], [$awaited['resolution_order']]);
                     $suspended = $awaited['failure'] instanceof Throwable
-                        ? $this->advance($businessReplayClock, static fn (): mixed => $execution->throw($awaited['failure']))
+                        ? $this->throwIntoExecution($execution, $businessReplayClock, $awaited['failure'])
                         : $this->resume($execution, $businessReplayClock, $this->bindRecordedResult($suspended, $awaited));
                     continue;
                 }
@@ -1244,7 +1218,7 @@ final class Replayer
                             throw new NonDeterministicWorkflow('A committed child start lacks its child call, instance or run identity.',
                                 $step['sequence'], reason: 'child_start_identity_missing');
                         }
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, new ChildWorkflowHandle($context, $step['sequence'], $identity));
+                        $suspended = $this->resume($execution, $businessReplayClock, new ChildWorkflowHandle($context, $step['sequence'], $identity));
                         continue;
                     }
                     if ($suspended->type === 'open_condition_wait') {
@@ -1252,12 +1226,11 @@ final class Replayer
                         if (!$step['resolved']) {
                             return $waits();
                         }
-                        $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($step));
+                        $this->waitEnded($businessReplayClock, $context, $history, $this->blockingResolutionOrders($step));
                         if ($step['failure'] instanceof Throwable) {
-                            $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $step['failure'], $step);
+                            $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $step['failure']);
                             continue;
                         }
-                        $businessReplayClock->consumeCondition($step);
                         $suspended = $this->resume($execution, $businessReplayClock, $step['value']);
                         continue;
                     }
@@ -1275,11 +1248,11 @@ final class Replayer
                         return $waits();
                     }
                     if ($suspended->type !== 'record_local_activity' || $suspended->isPreparedLocalActivity()) {
-                        $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($step));
+                        $this->waitEnded($businessReplayClock, $context, $history, $this->blockingResolutionOrders($step));
                     }
                     if ($step['failure'] instanceof Throwable) {
                         try {
-                            $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $step['failure'], $step);
+                            $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $step['failure']);
                         } catch (Throwable $failure) {
                             $activityId = $failure instanceof ActivityFailed && is_array($failure->failure)
                                 ? ($failure->failure['activity_execution_id'] ?? null)
@@ -1298,7 +1271,8 @@ final class Replayer
                             throw $failure;
                         }
                     } else {
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, $this->bindRecordedResult($suspended, $step), $step);
+                        $context->passedRecordedStep();
+                        $suspended = $this->resume($execution, $businessReplayClock, $this->bindRecordedResult($suspended, $step));
                     }
                     continue;
                 }
@@ -1349,7 +1323,7 @@ final class Replayer
                         if ($suspended->localResult instanceof Throwable) {
                             $suspended = $this->throwIntoExecution($execution, $businessReplayClock, $suspended->localResult);
                         } else {
-                            $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->localResult);
+                            $suspended = $this->resume($execution, $businessReplayClock, $suspended->localResult);
                         }
                     } catch (Throwable $failure) {
                         if ($context->undeclaredSignal() !== null || $this->forgottenStepBehind($failure, $execution, $context, $history) !== null) {
@@ -1363,7 +1337,7 @@ final class Replayer
                 $this->appendWorkflowCommand($commands, $suspended, $taskQueue);
                 ++$nextSequence;
                 if (in_array($suspended->type, ['record_side_effect', 'upsert_memo', 'upsert_search_attributes', 'request_scope_cancellation'], true)) {
-                    $suspended = $this->resumeExecution($execution, $businessReplayClock, $suspended->localResult);
+                    $suspended = $this->resume($execution, $businessReplayClock, $suspended->localResult);
                     continue;
                 }
                 if ($suspended->type === 'open_condition_wait' && self::conditionHolds($suspended, $messages)) {
@@ -3246,8 +3220,8 @@ final class Replayer
 
     /**
      * What a step gives that was open when its scope was cancelled: the scope's cancellation, as if the workflow had
-     * been waiting for it then. Its own end comes too late, and an open step isn't waited for. A step that had ended
-     * keeps its result or its error.
+     * been waiting for it then. Its own end comes too late, also for the time in the workflow, and an open step isn't
+     * waited for. A step that had ended keeps its result or its error.
      *
      * @param array<array-key, array<string, mixed>> $steps
      * @param array<array-key, int> $stops by step, where in history its scope's cancellation stopped it or asked it to stop
@@ -3272,7 +3246,7 @@ final class Replayer
             }
             // The Server can hold the delivery until a child has ended. The child's own event has the context until then.
             $context = $scope['context'] ?? $this->contextOfTheStop($history[$stopped]['payload'], $step['sequence'], $clock);
-            $steps[$key] = array_replace($step, ['resolved' => true, 'value' => null, 'resolution_order' => $step['resolved'] ? $step['resolution_order'] : $scope['order'],
+            $steps[$key] = array_replace($step, ['resolved' => true, 'value' => null, 'resolution_order' => min($step['resolved'] ? $step['resolution_order'] : PHP_INT_MAX, $scope['order'] ?? PHP_INT_MAX),
                 'failure' => TimeoutCleanup::delivered(WorkflowCancelled::forContext($context->requestId, $context))]);
         }
 
@@ -3768,30 +3742,17 @@ final class Replayer
 
     /**
      * @param list<array<string, mixed>> $history
-     * @param list<int> $orders
+     * @param list<int> $orders where history has what ended the wait
      */
-    private function advanceCancellationClock(WorkflowContext $context, array $history, array $orders): void
+    private function waitEnded(BusinessReplayClock $clock, WorkflowContext $context, array $history, array $orders): void
     {
-        if (!$context->hasDeliveredCancellation()) {
-            return;
-        }
         sort($orders, SORT_NUMERIC);
         foreach ($orders as $order) {
-            $context->observeCancellationReplayTime($history[$order] ?? null);
+            $clock->waitEnded($history[$order] ?? null);
+            if ($context->hasDeliveredCancellation()) {
+                $context->observeCancellationReplayTime($history[$order] ?? null);
+            }
         }
-    }
-
-    /**
-     * @param array<string, mixed>|null $step
-     */
-    private function resumeExecution(ReplayFiber $execution, BusinessReplayClock $clock, mixed $value, ?array $step = null): mixed
-    {
-        if ($step !== null) {
-            $this->replayedContext?->get()?->passedRecordedStep();
-        }
-        $clock->consume($step);
-
-        return $this->advance($clock, static fn (): mixed => $execution->resume($value));
     }
 
     /** @param list<array<string, mixed>> $history */
@@ -3815,7 +3776,7 @@ final class Replayer
     {
         $startedAt = $task['started_at'] ?? null;
         if (is_string($startedAt)) {
-            $clock->consumeTaskStart($startedAt);
+            $clock->waitEndedInTask($startedAt);
             if ($context->hasDeliveredCancellation()) {
                 $context->observeCancellationReplayTime(['timestamp' => $startedAt]);
             }
@@ -3841,44 +3802,9 @@ final class Replayer
         return $this->advance($clock, static fn (): mixed => $execution->resume($value));
     }
 
-    /**
-     * @param array<string, mixed>|null $step
-     */
-    private function throwIntoExecution(ReplayFiber $execution, BusinessReplayClock $clock, Throwable $failure, ?array $step = null): mixed
+    private function throwIntoExecution(ReplayFiber $execution, BusinessReplayClock $clock, Throwable $failure): mixed
     {
-        $clock->consume($step);
-
         return $this->advance($clock, static fn (): mixed => $execution->throw($failure));
-    }
-
-    /**
-     * @param list<array{step: array<string, mixed>, path: list<array<string, mixed>>, offset: int}> $members
-     */
-    private function resumeGroupExecution(ReplayFiber $execution, BusinessReplayClock $clock, mixed $value, array $members, int $size): mixed
-    {
-        $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...));
-
-        return $this->advance($clock, static fn (): mixed => $execution->resume($value));
-    }
-
-    /**
-     * @param list<array{step: array<string, mixed>, path: list<array<string, mixed>>, offset: int}> $members
-     */
-    private function throwGroupIntoExecution(ReplayFiber $execution, BusinessReplayClock $clock, Throwable $failure, array $members, int $size, int $order): mixed
-    {
-        $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...), $order);
-
-        return $this->advance($clock, static fn (): mixed => $execution->throw($failure));
-    }
-
-    /** @param array<string, mixed> $body
-     * @param list<array<string, mixed>> $expected
-     */
-    private function groupClockPathMatches(array $body, array $expected): bool
-    {
-        $sequence = $body['sequence'] ?? null;
-
-        return is_int($sequence) && $this->parallelPath($body, $sequence) === $expected;
     }
 
     /**

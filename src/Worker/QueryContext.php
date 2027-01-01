@@ -36,10 +36,10 @@ final class QueryContext
     /** @var list<array<string, mixed>> A query sees everything recorded, and an update what came before it. */
     public readonly array $history;
 
-    /** Query and update clocks require a separately validated consumed prefix. */
+    /** A query or an update has no time of its own. */
     public function replayNow(): DateTimeImmutable
     {
-        throw new ReplayClockUnavailable('This callback has no validated consumed replay-time prefix.');
+        throw new ReplayClockUnavailable('replayNow() works only in the code of the workflow itself, and not in a query or an update.');
     }
 
     /**

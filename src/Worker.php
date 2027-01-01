@@ -3305,7 +3305,7 @@ final class Worker
             return null;
         }
         $commands = $replay->commands;
-        if ($this->replayer->lastReplayReadUnavailableTime() || $replay->terminalFailure !== null
+        if ($replay->terminalFailure !== null
             || $replay->messageStreamCursors !== [] || $replay->messageStreamWaits !== []
             || $replay->cancellationDelivery !== null || $replay->preparedLocalActivity !== null
             || $replay->preparedLocalActivityGroup !== null || $replay->cancellationScopeOpening !== null

@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
-use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Tests\Support\RedriveFixtureRegistry;
 use DurableWorkflow\Tests\Support\RedriveSuccessorHistory;
 use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
@@ -232,61 +231,6 @@ final class RedriveReusedReplayTest extends TestCase
                 }
                 self::assertSame(1, $matched, "{$name} has one {$eventType}");
                 self::assertSame($baseline, ReplayRegressionFixture::execute($retimed), "{$name} {$eventType} at {$sourceTime}");
-            }
-        }
-    }
-
-    /**
-     * #244: business time never comes from a reused upsert or signal wait. It
-     * starts at the source run's start and is unavailable after each upsert,
-     * so a redriven workflow can never read the redrive time there. A satisfied
-     * condition keeps the value from before it (.github#215), here the source
-     * run's start, never a reused or redrive instant.
-     */
-    public function testBusinessTimeIsNeverTakenFromAReusedUpsertOrSignalWait(): void
-    {
-        $now = static function (WorkflowContext $context): string {
-            try {
-                return $context->replayNow()->format('Y-m-d\\TH:i:sP');
-            } catch (ReplayClockUnavailable) {
-                return 'unavailable';
-            }
-        };
-        $seen = [];
-        $upserts = static function (WorkflowContext $context, string $name) use (&$seen, $now): mixed {
-            $seen['start'] = $now($context);
-            $context->upsertMemo(['stage' => 'greeting', 'customer' => $name]);
-            $seen['MemoUpserted'] = $now($context);
-            $context->upsertSearchAttributes(['Stage' => 'greeting']);
-            $seen['SearchAttributesUpserted'] = $now($context);
-
-            return $context->activity(self::FIRST_ACTIVITY, [$name]);
-        };
-        $signalWait = static function (WorkflowContext $context, string $name) use (&$seen, $now): mixed {
-            $seen['start'] = $now($context);
-            $context->waitCondition(static fn (): bool => $context->signals('approve') !== [], 'approve');
-            $seen['SignalApplied'] = $now($context);
-
-            return $context->activity(self::FIRST_ACTIVITY, [$name]);
-        };
-
-        foreach (['redrive-reused-upserts-clock' => $upserts, 'redrive-reused-signal-wait' => $signalWait] as $name => $workflow) {
-            $history = self::fixture(RedriveFixtureRegistry::path($name))['history'];
-            $start = $history[0]['payload'];
-            $seen = [];
-            $result = (new Replayer($this->codec()))->replay($workflow, $history, ['Taylor'], 'redrive-replay', [
-                'workflow_id' => $start['workflow_instance_id'],
-                'run_id' => $start['workflow_run_id'],
-            ]);
-
-            self::assertSame('schedule_activity', $result->commands[array_key_last($result->commands)]['type'], $name);
-            self::assertSame((new \DateTimeImmutable($start['replayed_started_at']))->format('Y-m-d\\TH:i:sP'), $seen['start'], $name);
-            unset($seen['start']);
-            self::assertNotSame([], $seen, $name);
-            foreach ($seen as $eventType => $time) {
-                $expected = $eventType === 'SignalApplied'
-                    ? (new \DateTimeImmutable($start['replayed_started_at']))->format('Y-m-d\\TH:i:sP') : 'unavailable';
-                self::assertSame($expected, $time, "{$name} after {$eventType}");
             }
         }
     }

@@ -6,7 +6,6 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
-use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\TestCase;
@@ -86,13 +85,7 @@ final class RunClosedSettlementReplayTest extends TestCase
                     static fn () => $context->activity(self::FAILING),
                 ]);
             } catch (ActivityFailed $failure) {
-                try {
-                    $now = $context->replayNow()->format('Y-m-d\TH:i:s.uP');
-                } catch (ReplayClockUnavailable) {
-                    $now = null;
-                }
-
-                return [$failure->getMessage(), $now];
+                return [$failure->getMessage(), $context->replayNow()->format('Y-m-d\TH:i:s.uP')];
             }
             self::fail('The handled failure must still be thrown.');
         };

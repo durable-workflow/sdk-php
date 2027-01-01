@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\ReplayRegressionFixture;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\ContinueAsNewTargetBuild;
@@ -85,6 +86,42 @@ final class ReplayAheadOfTheTaskTest extends TestCase
                 self::assertContains($method->getName(), $covered, "Add WorkflowContext::{$method->getName()}() to the steps of this test.");
             }
         }
+    }
+
+    /** The result of the cleanup's first activity has no time yet, so only the task can say how much is left. */
+    public function testItEndsAtRemainingInACleanup(): void
+    {
+        $codec = new AvroPayloadCodec();
+        $recorded = json_decode((string) file_get_contents(__DIR__.'/fixtures/replay-clock/sdk-3.79.0.json'), true, flags: JSON_THROW_ON_ERROR)['cleanup in a cancelled run'];
+        $start = $recorded[0]['payload'];
+        $delivered = (int) array_search('CooperativeCancellationDelivered', array_column($recorded, 'type'), true);
+        $history = array_slice($recorded, 0, $delivered + 1);
+        $step = ['activity_execution_id' => 'first', 'activity_type' => 'first', 'sequence' => $history[$delivered]['payload']['sequence'] + 1];
+        $time = $history[$delivered]['recorded_at'];
+        $ended = static fn (?string $time): array => [...$history,
+            ['id' => 'scheduled', 'sequence' => $delivered + 2, 'type' => 'ActivityScheduled', 'recorded_at' => $history[$delivered]['recorded_at'], 'payload' => $step],
+            ['id' => $time === null ? null : 'ended', 'sequence' => $delivered + 3, 'type' => 'ActivityCompleted', 'recorded_at' => $time,
+                'payload' => [...$step, 'result' => $codec->envelope('done'), 'payload_codec' => 'avro']]];
+        $workflow = static function (WorkflowContext $context): void {
+            try {
+                $context->sleep(600);
+            } catch (WorkflowCancelled $cancelled) {
+                $context->cancellationShield(static function () use ($context, $cancelled): void {
+                    $context->activity('first');
+                    try {
+                        $left = $cancelled->context?->remaining();
+                    } catch (Throwable) {
+                        $context->activity('another way');
+                    }
+                    $context->activity('next', [$left ?? null]);
+                });
+            }
+        };
+        $next = static fn (?string $time, bool $ahead): array => array_column((new Replayer($codec))->replay($workflow, $ended($time), [], 'queue',
+            ['workflow_id' => $start['workflow_instance_id'], 'workflow_type' => 'cleanup', 'run_id' => $start['workflow_run_id']], allowNewSideEffects: !$ahead)->commands, 'activity_type');
+
+        self::assertSame([], $next(null, true));
+        self::assertSame(['next'], $next($time, false));
     }
 
     /** @return iterable<string, array{callable(WorkflowContext): mixed, string}> */
@@ -242,7 +279,7 @@ final class ReplayAheadOfTheTaskTest extends TestCase
             return [];
         }
 
-        return $replayer->lastReplayReadUnavailableTime() || $replay->terminalFailure !== null || $replay->messageStreamCursors !== []
+        return $replay->terminalFailure !== null || $replay->messageStreamCursors !== []
             || $replay->messageStreamWaits !== [] ? [] : $replay->commands;
     }
 
