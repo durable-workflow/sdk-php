@@ -52,6 +52,31 @@ final class RandomProgramsCheckTest extends TestCase
         yield 'completed by itself' => ['child-1', 'terminate', $now, 'completed', 1];
     }
 
+    #[DataProvider('admissions')]
+    public function testAWorkerMayNotBeginAnActivityOnlyIfItWasJustCancelled(string $request, string $task, string $type, string $at, int $faults): void
+    {
+        $line = ['ev' => '409', 'path' => "/api/worker/activity-tasks/task-2/{$request}", 'current' => null, 'run' => null, 'reason' => 'task_not_leased',
+            'answer' => ['reason' => 'task_not_leased']];
+        $events = [
+            ['type' => 'ActivityRetryScheduled', 'recorded_at' => '2027-01-01T04:31:16.000000Z', 'payload' => ['activity_execution_id' => 'act', 'retry_task_id' => $task]],
+            ['type' => $type, 'recorded_at' => $at, 'payload' => ['activity_execution_id' => 'act']],
+        ];
+
+        self::assertStringContainsString("FAULTS {$faults}\n", self::check([], $line, $events));
+    }
+
+    /** @return iterable<string, array{string, string, string, string, int}> */
+    public static function admissions(): iterable
+    {
+        $now = '2027-01-01T04:31:17.487000Z';
+        yield 'cancelled just before' => ['admit', 'task-2', 'ActivityCancelled', $now, 0];
+        yield 'another activity was cancelled' => ['admit', 'task-3', 'ActivityCancelled', $now, 1];
+        yield 'not cancelled' => ['admit', 'task-2', 'ActivityTimedOut', $now, 1];
+        yield 'cancelled long before' => ['admit', 'task-2', 'ActivityCancelled', '2027-01-01T04:31:16.100000Z', 1];
+        yield 'cancelled after the answer' => ['admit', 'task-2', 'ActivityCancelled', '2027-01-01T04:31:17.900000Z', 1];
+        yield 'another request' => ['complete', 'task-2', 'ActivityCancelled', $now, 1];
+    }
+
     /**
      * @param list<array<string, mixed>> $driver
      * @param array<string, mixed> $line what the worker `a` logged
