@@ -499,6 +499,12 @@ final class WorkflowContext
         }
     }
 
+    /** @internal The number of shields around the current call. */
+    public function cancellationShieldDepth(): int
+    {
+        return $this->cancellationShieldDepth;
+    }
+
     /** @internal Whether the scope's body is still running. */
     public function isInScope(string $scopeId): bool
     {
@@ -1123,10 +1129,11 @@ final class WorkflowContext
     /**
      * @internal Start a select() member that didn't start with the others, because one of them had already won. It belongs to the
      * scope of the race: if that was cancelled, nothing starts, also not in a cleanup, and the scope's cancellation arrives.
+     * A shield around the race itself holds the cancellation back here too.
      */
-    public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation, string $scopeOfTheRace): mixed
+    public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation, string $scopeOfTheRace, int $shieldsAroundTheRace): mixed
     {
-        $this->endWithACancelledScope($scopeOfTheRace);
+        $this->endWithACancelledScope($scopeOfTheRace, $shieldsAroundTheRace);
         // It starts here, so it belongs to the scope that is current here.
         $this->stepScope();
 
@@ -1134,7 +1141,7 @@ final class WorkflowContext
     }
 
     /** The Server delivers a scope's cancellation only at a wait in it, so the workflow goes back into the scope for one. */
-    private function endWithACancelledScope(string $scopeId): void
+    private function endWithACancelledScope(string $scopeId, int $shieldsAroundTheRace): void
     {
         $delivered = $this->deliveredScopeCancellations[$scopeId] ?? null;
         if ($delivered !== null) {
@@ -1145,7 +1152,7 @@ final class WorkflowContext
         }
         /** @var list<string> $cancelled the scope and those around it, up to the one with the request */
         $cancelled = WorkflowFiberSuspension::suspend(new WorkflowCommand('find_scope_request', 'cancellation_scope', ['scope_id' => $scopeId]));
-        if ($cancelled === []) {
+        if ($cancelled === [] || $shieldsAroundTheRace > ($this->scopeShieldDepths[end($cancelled)] ?? PHP_INT_MAX)) {
             return;
         }
         $author = $this->cancellationScopeId;

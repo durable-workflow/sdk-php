@@ -22,6 +22,8 @@ final class NeverStartedMemberWorkflow
         'in the cleanup of the scope' => ['cancelled', 'cancelled'],
         'in the cleanup of the scope around it' => ['cancelled', 'cancelled'],
         'outside, after the scope around it had its cancellation' => ['cancelled', 'cancelled'],
+        'in the cleanup in which the race is' => ['result', 'result'],
+        'in the cleanup in which the race is, in a scope of its own' => ['result', 'result'],
         'outside, from a shielded scope' => ['result', 'result'],
         'outside, without a cancellation' => ['result', 'result'],
     ];
@@ -64,8 +66,25 @@ final class NeverStartedMemberWorkflow
                     'outside, after the scope around it was cancelled', 'in the cleanup of the scope around it',
                     'outside, after the scope around it had its cancellation' => $context->cancellationScope($race),
                     'outside, from a shielded scope' => $context->cancellationScope($race, true),
+                    'in the cleanup in which the race is', 'in the cleanup in which the race is, in a scope of its own' => null,
                     default => $race(),
                 };
+                if (str_starts_with($where, 'in the cleanup in which the race is')) {
+                    try {
+                        $context->cancellationScope(static function (CancellationScope $inner) use ($context): void {
+                            $inner->cancel('enough', 60);
+                            $context->sleep(5);
+                        });
+                    } catch (WorkflowCancelled) {
+                        $scope->cancel('enough', 60);
+                        $context->cancellationShield(static function () use ($context, $where, $race, $await): void {
+                            str_ends_with($where, 'of its own') ? $context->cancellationScope($race) : $race();
+                            $await();
+                        });
+                    }
+
+                    return;
+                }
                 if ($where !== 'outside, without a cancellation') {
                     $scope->cancel('enough', 60);
                 }
