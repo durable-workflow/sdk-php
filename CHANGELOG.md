@@ -11,6 +11,11 @@ project follows [Semantic Versioning](https://semver.org/).
 - If an activity is cancelled just before it begins, the worker doesn't run it and says so at the level `info`. Before, this
   ordinary case was a warning (`worker.activity_delivery_abandoned`).
 
+### Fixed
+
+- If a `finally` block uses a value that the workflow still waits for, PHP's warning about it no longer reaches your log when the worker frees the waiting
+  workflow. It still does if the workflow itself gets there.
+
 ## [3.78.0] - 2027-01-01
 
 This version needs Server 3.84.0. Update both together.

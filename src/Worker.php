@@ -75,6 +75,7 @@ use DurableWorkflow\Worker\HandlerDefinition;
 use DurableWorkflow\Worker\WorkflowDefinitionFingerprint;
 use DurableWorkflow\Worker\HandlerResolver;
 use DurableWorkflow\Worker\PollResponse;
+use DurableWorkflow\Worker\HeldFiber;
 use DurableWorkflow\Worker\HistoryPages;
 use DurableWorkflow\Worker\Interceptor\ActivityInterceptorContext;
 use DurableWorkflow\Worker\Interceptor\QueryTaskInterceptorContext;
@@ -5451,17 +5452,17 @@ final class Worker
         array $arguments,
     ): mixed {
         $needed = true;
-        $fiber = new \Fiber(static function () use ($validator, $context, $arguments, &$needed): mixed {
+        $held = new HeldFiber(new \Fiber(static function () use ($validator, $context, $arguments, &$needed): mixed {
             return WorkflowFiberSuspension::run(static fn (): mixed => $validator($context, ...$arguments), static function () use (&$needed): bool {
                 return $needed;
             });
-        });
-        $suspended = $fiber->start();
+        }));
+        $suspended = $held->fiber()->start();
         $needed = false;
-        if (!$fiber->isTerminated()) {
+        if (!$held->fiber()->isTerminated()) {
             throw new UpdateValidatorCommandRefused($workflowType, $updateName, get_debug_type($suspended));
         }
-        $result = $fiber->getReturn();
+        $result = $held->fiber()->getReturn();
         if ($result instanceof DeferredWorkflowOperation) {
             throw new UpdateValidatorCommandRefused($workflowType, $updateName, DeferredWorkflowOperation::class);
         }
