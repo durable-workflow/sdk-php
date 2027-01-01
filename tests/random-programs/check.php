@@ -119,7 +119,7 @@ function explained(array $line, array $history, array $earlier, array $ended, ar
         str_ends_with($line['why'] ?? '', ' activity_execution_budget_expired') =>
             $line['at'] - ($worker['mute'] ?? INF) >= 3 && $line['at'] - $worker['mute'] < 6 ? 'an activity without a heartbeat reached its limit' : null,
         $reason === 'run_closed' && str_contains($line['path'] ?? '', '/workflow-tasks/') && ($line['answer']['run_status'] ?? null) === 'terminated' =>
-            abs($line['at'] - ($ended[$line['run'] ?? ''] ?? INF)) < 5 ? 'the run was terminated with its parent during the task' : null,
+            abs($line['at'] - ($ended[$line['run'] ?? $line['answer']['run_id'] ?? ''] ?? INF)) < 5 ? 'the run was terminated with its parent during the task' : null,
         str_contains($line['why'] ?? '', 'the PHP process that keeps its workflow task could not start') =>
             ($worker['told'] ?? INF) <= $line['at'] ? 'its worker had been told to stop' : null,
         str_ends_with($line['why'] ?? '', ' worker_shutdown') => ($worker['told'] ?? INF) <= $line['at'] ? 'its worker had been told to stop' : null,

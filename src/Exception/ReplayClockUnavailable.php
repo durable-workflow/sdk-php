@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Exception;
 
-/** The current invocation has no authoritative consumed business-clock boundary. */
+/** Conditions, queries and updates have no time. */
 final class ReplayClockUnavailable extends DurableWorkflowException
 {
 }

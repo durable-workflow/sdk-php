@@ -36,37 +36,27 @@ use WeakReference;
 final class WorkflowContext
 {
     /**
-     * The recorded time at this invocation's consumed replay boundary. Step
-     * times come from history. Before the first resume the value is the run's
-     * entry instant: a redrive start that history proves, otherwise the
-     * workflow task's `replay_clock` when the Server supplies a valid one. With
-     * neither, entry is unavailable. Any resume replaces the entry value,
-     * including sideEffect() and version markers, which leave the clock
-     * unavailable until the next supported boundary. While a value is
-     * available, repeated reads before the next resume return the same value.
-     * An unhandled ReplayClockUnavailable fails the workflow task, and the run
-     * goes on once the code is corrected. Order emitted
-     * events by stream offset, outbox sequence or a workflow-local counter, not
-     * by this timestamp.
+     * The time in the workflow: the start of the run at first, then when the last wait ended. It comes from history, so
+     * every replay reads the same. What waits for nothing, such as sideEffect(), leaves it as it is, and so does a local
+     * activity. It never goes back.
+     *
+     * Conditions, queries and updates have no time. Order emitted events by stream offset, outbox sequence or a
+     * workflow-local counter, not by this timestamp.
+     *
+     * @throws ReplayClockUnavailable in a condition
      */
     public function replayNow(): DateTimeImmutable
     {
-        if (!$this->isInItsFiber() || $this->isCapturing()
-            || $this->cancellationRequested || $this->deliveredCancellationRequestId !== null || $this->cancellationContext() !== null
-            || $this->businessReplayClock === null) {
-            $this->businessReplayClock?->noteUnavailableRead();
-            if ($this->isInItsFiber()) {
-                $this->leaveToTheTask();
-            }
-            throw new ReplayClockUnavailable('Business replay time requires an active, validated consumed boundary.');
+        if (!$this->isInItsFiber()) {
+            throw new ReplayClockUnavailable('replayNow() works only in the code of the workflow itself, and not in a condition.');
+        }
+        $time = $this->businessReplayClock?->time();
+        if ($time === null) {
+            $this->leaveToTheTask();
+            throw new ReplayClockUnavailable('The history and the workflow task say no time for this place.');
         }
 
-        try {
-            return $this->businessReplayClock->time();
-        } catch (ReplayClockUnavailable $unavailable) {
-            $this->leaveToTheTask();
-            throw $unavailable;
-        }
+        return $time;
     }
 
     /**

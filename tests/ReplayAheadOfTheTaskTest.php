@@ -242,7 +242,7 @@ final class ReplayAheadOfTheTaskTest extends TestCase
             return [];
         }
 
-        return $replayer->lastReplayReadUnavailableTime() || $replay->terminalFailure !== null || $replay->messageStreamCursors !== []
+        return $replay->terminalFailure !== null || $replay->messageStreamCursors !== []
             || $replay->messageStreamWaits !== [] ? [] : $replay->commands;
     }
 

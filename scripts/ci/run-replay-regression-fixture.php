@@ -972,7 +972,7 @@ final class ReplayRegressionConsumer
                 self::taskAttributes($workflowType));
             $pagedHistory[$taskId] = $layout === 'paginated' ? $history : [];
         }
-        $parallelFailurePolicies = in_array($workflowType, ['golden.parallel-failure-policy', 'golden.explicit-parallel-failure-clock'], true);
+        $parallelFailurePolicies = $workflowType === 'golden.parallel-failure-policy';
         $transport = new ReplayRegressionTransport(
             $tasks,
             $pagedHistory,
@@ -1423,24 +1423,6 @@ final class ReplayRegressionConsumer
                     return 'booked';
                 });
             },
-            'golden.explicit-parallel-failure-clock' => static function (WorkflowContext $context): array {
-                try {
-                    $context->all([
-                        $context->deferActivity('clock-a'),
-                        $context->deferActivity('clock-b'),
-                    ], failurePolicy: 'propagate');
-                } catch (ActivityFailed $failure) {
-                    try {
-                        $time = $context->replayNow()->format('Y-m-d\TH:i:s.uP');
-                    } catch (\DurableWorkflow\Exception\ReplayClockUnavailable) {
-                        $time = null;
-                    }
-
-                    return ['activity' => $failure->activityType, 'failure_time' => $time];
-                }
-
-                return ['unexpected' => 'parallel group did not fail'];
-            },
             'golden.parallel-failure-policy' => static function (WorkflowContext $context, string $policy): array {
                 try {
                     $outcomes = $context->all([
@@ -1588,48 +1570,6 @@ final class ReplayRegressionConsumer
 
                 return $context->activity('Tests\\Fixtures\\V2\\TestRedriveFirstActivity', [$name, $token, $version]);
             },
-            'golden.business-replay-clock-selection' => static function (WorkflowContext $context): array {
-                $selection = $context->select([
-                    'first' => $context->deferActivity('golden.activity-one'),
-                    'second' => $context->deferActivity('golden.activity-two'),
-                ]);
-                try { $time = $context->replayNow()->format(self::CLOCK_FORMAT); }
-                catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
-
-                return ['winner' => $selection->key, 'time' => $time];
-            },
-            'golden.business-replay-clock-group-failure' => static function (WorkflowContext $context): array {
-                try { $context->all([$context->deferActivity('first'), $context->deferActivity('second')]); }
-                catch (\DurableWorkflow\Exception\ActivityFailed $failure) { $message = $failure->getMessage(); }
-                try { $failedTime = $context->replayNow()->format(self::CLOCK_FORMAT); }
-                catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $failedTime = null; }
-                $context->all([$context->deferActivity('first'), $context->deferTimer(2)]);
-                try { $time = $context->replayNow()->format(self::CLOCK_FORMAT); }
-                catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
-
-                return ['failure' => $message ?? 'missing', 'failed_time' => $failedTime, 'time' => $time];
-            },
-            'golden.business-replay-clock-group-condition' => static function (WorkflowContext $context): array {
-                $values = $context->all([$context->deferCondition(static fn (): bool => true, 'clock-condition'), $context->deferTimer(2)]);
-                try { $time = $context->replayNow()->format(self::CLOCK_FORMAT); }
-                catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
-
-                return ['values' => $values, 'time' => $time];
-            },
-            'golden.business-replay-clock-group-child' => static function (WorkflowContext $context): array {
-                $values = $context->all([$context->deferChildWorkflow('clock-child'), $context->deferTimer(2)]);
-                try { $time = $context->replayNow()->format(self::CLOCK_FORMAT); }
-                catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
-
-                return ['values' => $values, 'time' => $time];
-            },
-            'golden.business-replay-clock-group' => static function (WorkflowContext $context): array {
-                $values = $context->all([$context->deferActivity('first'), $context->deferTimer(2)]);
-                try { $time = $context->replayNow()->format(self::CLOCK_FORMAT); }
-                catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
-
-                return ['values' => $values, 'time' => $time];
-            },
             'golden.activity-continuation-untimed-result' => static function (WorkflowContext $context): array {
                 // Server #1078: a speculative result has no server-assigned time, so
                 // business time at its boundary is unavailable; earlier boundaries keep theirs.
@@ -1642,33 +1582,6 @@ final class ReplayRegressionConsumer
                 $second = $context->activity('continuation.second');
 
                 return ['first' => $first, 'first_time' => $firstTime, 'second' => $second, 'second_time' => $time()];
-            },
-            'golden.business-replay-clock-child' => static function (WorkflowContext $context, int $count = 4): array {
-                $outcomes = [];
-                for ($index = 0; $index < $count; ++$index) {
-                    try { $value = $context->childWorkflow('clock-child'); }
-                    catch (\DurableWorkflow\Exception\ChildWorkflowFailed $failure) { $value = $failure->failureType; }
-                    try { $time = $context->replayNow()->format(self::CLOCK_FORMAT); }
-                    catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { $time = null; }
-                    $outcomes[] = ['outcome' => $value, 'time' => $time];
-                }
-
-                return $outcomes;
-            },
-            'golden.business-replay-clock' => static function (WorkflowContext $context, mixed $name, mixed $seconds): array {
-                // Test-only compatibility observation: an old product has no accessor.
-                $read = static function () use ($context): ?string {
-                    if (!method_exists($context, 'replayNow')) { return null; }
-                    try { return $context->replayNow()->format(self::CLOCK_FORMAT); }
-                    catch (\DurableWorkflow\Exception\ReplayClockUnavailable) { return null; }
-                };
-                $times = [$read()];
-                $context->activity('Tests\\Fixtures\\V2\\TestRedriveFirstActivity', [$name]);
-                $times[] = $read();
-                $context->sleep((int) $seconds);
-                $times[] = $read();
-
-                return $times;
             },
             'golden.redrive-reused-timer' => static function (WorkflowContext $context, mixed $name, mixed $seconds): mixed {
                 $greeting = $context->activity('Tests\\Fixtures\\V2\\TestRedriveFirstActivity', [$name]);

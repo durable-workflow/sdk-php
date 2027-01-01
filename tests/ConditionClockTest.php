@@ -117,11 +117,8 @@ final class ConditionClockTest extends TestCase
                 'all' => $context->all($withTimer ? [$condition(), $context->deferTimer(5)] : [$condition()])[0],
                 default => $context->select(['ready' => $condition(), 'timer' => $context->deferTimer(60)])->value,
             };
-            try {
-                return [$value, $context->replayNow()->format(self::FORMAT)];
-            } catch (ReplayClockUnavailable) {
-                return [$value, null];
-            }
+
+            return [$value, $context->replayNow()->format(self::FORMAT)];
         };
     }
 

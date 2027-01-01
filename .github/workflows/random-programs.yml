@@ -5,6 +5,10 @@ on:
   schedule:
     - cron: '11 2 * * *'
   workflow_dispatch:
+    inputs:
+      number:
+        description: Repeat the programs of the run with this number
+        default: ''
 
 permissions:
   contents: read
@@ -28,6 +32,7 @@ jobs:
       MIX: ${{ matrix.mix }}
       COLD: ${{ matrix.cold }}
       PROCESSES: ${{ matrix.processes }}
+      NUMBER: ${{ inputs.number || github.run_number }}
       N: "70"
       FOR: "240"
       REST: "240"
@@ -69,7 +74,7 @@ jobs:
           for _ in $(seq 60); do curl -fs http://127.0.0.1:8080/api/ready > /dev/null && break; sleep 1; done
       - name: Run the programs while their workers are stopped, killed and frozen
         run: |
-          FROM="$(( (GITHUB_RUN_NUMBER * 12 + ${{ strategy.job-index }}) * 1000 ))"
+          FROM="$(( (NUMBER * 12 + ${{ strategy.job-index }}) * 1000 ))"
           mkdir -p random-programs-out
           php=(docker run --rm --init --network host --user "$(id -u):$(id -g)" --env HOME=/tmp --env "FROM=$FROM" --env MIX --env COLD --env PROCESSES
             --env N --env FOR --env REST --env WORKERS --env LOGDIR --env DW_SERVER_URL --volume "$PWD:$PWD" --workdir "$PWD" "$SDK_PHP_CI_IMAGE" php)

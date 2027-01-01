@@ -1309,25 +1309,21 @@ documented handling.
 
 ## Workflow time and the replay clock
 
-`WorkflowContext::replayNow()` returns a replay-safe UTC `DateTimeImmutable`
-that advances with consumed history. Every replay of the same history returns
-the same values, so workflow code can use it for deadlines and elapsed time.
+`WorkflowContext::replayNow()` is the time in the workflow, a `DateTimeImmutable`
+in UTC. Every replay of the same history reads the same values, so workflow code
+can use it for deadlines and elapsed time.
 
-- **At workflow entry**, before any durable step, it returns the run's start
-  from the workflow task's `replay_clock` carrier (`WorkerReplayClock` v1). A redrive successor whose history proves the
-  original start uses that start.
-- **After a supported durable step** (an activity, a plain timer, a child
-  workflow or a validated all-group of those) it returns that step's recorded
-  time. After `select()`, it returns the recorded time of the validated
-  selection decision.
-- **After `await()` on a handle**, it is the recorded time at which the awaited
-  step ended, or stays as it was if that is later. It never goes back.
-- **After `waitCondition()`** returns `true`, it is the time when the workflow
-  task began that found the condition true. The Server records it as
-  `resolved_at`, so every replay reads the same instant.
-- **After a condition's time limit**, it is the recorded time at which the limit
-  ended the wait.
-- **Repeated reads** between two durable steps return the same value.
+- It begins with the start of the run. A redriven run keeps the start of the run
+  that it repeats.
+- **When a wait ends**, it becomes the recorded time of the event that ended the
+  wait: an activity, a timer, a child workflow, the last member of a group, the
+  decision of a race, a condition's time limit or a cancellation.
+- **When a condition is true**, that is the time when the workflow task began that
+  found it true. The Server records it as `resolved_at`.
+- **Whatever doesn't wait leaves it as it is**: `sideEffect()`, `getVersion()`, a
+  local activity, a started child, or a change of memos or search attributes.
+- **It never goes back.** If you `await()` a step that ended earlier, the time
+  stays as it was.
 
 A deadline loop around a durable timer therefore terminates, and the difference
 between two reads taken after two durable steps is their recorded elapsed time:
@@ -1344,26 +1340,10 @@ while ($context->replayNow() < $deadline) {
 return 'timed out';
 ```
 
-Where the SDK cannot prove a time, `replayNow()` throws
-`DurableWorkflow\Exception\ReplayClockUnavailable` instead of using wall time or
-any other value. An unhandled `ReplayClockUnavailable` fails the workflow task. The
-run stays open and goes on once the code is corrected. The clock is unavailable:
-
-- at entry when the Server cannot prove the run's start;
-- after inline and local operations: `sideEffect()`, version markers
-  (`getVersion()`), local activities, memo or search-attribute upserts and any
-  other command that is not a supported durable step (for example the
-  `startChildWorkflow()` handle). These stay unavailable until the platform
-  defines a persisted time for those steps;
-- inside `waitCondition()` predicates and `parallel()`/`all()` builder
-  closures;
-- after other group modes and when the selection decision has no valid recorded time;
-- inside query, update and update-validator handlers;
-- once cancellation is requested, and inside a cancellation scope.
-
-Queries, updates and update validators read history snapshots and never re-run
-the workflow body, so a body that reads the clock at entry cannot diverge from
-what its workflow task computed.
+Only the workflow's own code has a time. In the predicate of a condition, in a
+query, and in an update or its validator, `replayNow()` throws
+`DurableWorkflow\Exception\ReplayClockUnavailable`. If a predicate doesn't catch
+it, the workflow task fails, and the run goes on once the code is corrected.
 
 Do not use timestamps to order emitted events. Order them by stream offset,
 outbox sequence or a workflow-local counter.

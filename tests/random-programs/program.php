@@ -5,7 +5,6 @@ declare(strict_types=1);
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\DurableOperationCancelled;
-use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -191,7 +190,7 @@ final class Interpreter
         $signals = static fn (int $n): \Closure => static fn (): bool => count($context->signals('go')) >= $n;
 
         return match ($step['t']) {
-            'act' => $context->activity('a', [$name], $activity),
+            'act' => $context->activity('a', $this->named($name), $activity),
             'local' => $context->localActivity('a', [$name]),
             'sleep' => $context->sleep(1),
             'child' => $context->childWorkflow('kid', [$o], $child),
@@ -201,10 +200,10 @@ final class Interpreter
             'ver' => $context->getVersion('v'.$o % 3, -1, 1),
             'patch' => $context->getVersion("p{$name}", -1, 1),
             'memo' => $context->upsertMemo(['at' => $name]),
-            'saga' => $context->saga()->run(static function ($saga) use ($context, $name): string {
+            'saga' => $context->saga()->run(function ($saga) use ($context, $name): string {
                 $saga->addCompensation('a', ["undo {$name}"]);
 
-                return $context->activity('a', [$name]);
+                return $context->activity('a', $this->named($name));
             }),
             'all' => $this->all($step, $name, $activity, $child),
             'race' => $this->race($step, $name, $activity, $child, $signals($step['n'])),
@@ -384,7 +383,7 @@ final class Interpreter
             }
             $this->clean($step['c']);
             $this->cleaning = false;
-            $context->activity('a', ['guard done']);
+            $context->activity('a', $this->named('guard done'));
             throw $cancelled;
         }
     }
@@ -398,7 +397,7 @@ final class Interpreter
             $scope->cancel('cut');
             try {
                 match ($step['w']) {
-                    'act' => $context->activity('a', [$name], $activity),
+                    'act' => $context->activity('a', $this->named($name), $activity),
                     'child' => $context->childWorkflow('kid', [$step['o']]),
                     'all' => $context->all([$context->deferActivity('a', [$name]), $context->deferTimer(2)]),
                     'race' => $context->select(['x' => $context->deferTimer(2), 'y' => $context->deferActivity('a', [$name])]),
@@ -408,7 +407,7 @@ final class Interpreter
             } catch (WorkflowCancelled $cancelled) {
                 if ($step['z'] === 'shield') {
                     $context->cancellationShield(fn (): mixed => match ($step['o'] % 3) {
-                        0 => $context->activity('a', ["{$name} clean"]),
+                        0 => $context->activity('a', $this->named("{$name} clean")),
                         1 => $context->localActivity('a', ["{$name} clean"]),
                         2 => $context->all([static fn (): mixed => $context->localActivity('a', ["{$name} clean"]),
                             static fn (): mixed => $context->localActivity('a', ["{$name} clean too"])]),
@@ -497,14 +496,16 @@ final class Interpreter
         }
     }
 
+    /** An activity's arguments: every replay compares the time in them with the recorded one. */
+    private function named(string $name): array
+    {
+        return [$name, $this->time?->format('i:s.u')];
+    }
+
     private function see(string $name, mixed $what): void
     {
         $this->seen[] = "{$name}: ".self::text($what);
-        try {
-            $now = $this->context->replayNow();
-        } catch (ReplayClockUnavailable) {
-            return;
-        }
+        $now = $this->context->replayNow();
         if ($now < $this->time) {
             throw new \LogicException("FAULT the time went back after {$name}");
         }

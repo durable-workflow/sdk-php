@@ -75,7 +75,7 @@ $worker->registerActivity('stop', static function (ActivityContext $context, str
         client()->cancelWorkflow($id, 'stop', cleanupTimeoutSeconds: 600);
     }
 });
-$worker->registerActivity('a', static function (ActivityContext $context, string $x) use ($log): string {
+$worker->registerActivity('a', static function (ActivityContext $context, string $x, ?string $time = null) use ($log): string {
     $call = bin2hex(random_bytes(6));
     // Some activities send no heartbeat, so the Server may give them to another worker.
     $mute = random_int(0, 99) < 5;

@@ -52,6 +52,16 @@ final class RandomProgramsCheckTest extends TestCase
         yield 'completed by itself' => ['child-1', 'terminate', $now, 'completed', 1];
     }
 
+    #[DataProvider('heartbeats')]
+    public function testATaskOfAnUnknownRunCountsOnlyIfTheAnswerNamesARunThatEndedWithItsParent(string $child, string $policy, string $at, string $status, int $faults): void
+    {
+        $line = ['ev' => '409', 'path' => '/api/worker/workflow-tasks/t1/complete', 'current' => 'w', 'run' => null, 'reason' => 'run_closed',
+            'answer' => ['reason' => 'run_closed', 'run_status' => $status, 'run_id' => 'child-1']];
+        $end = ['type' => 'ParentClosePolicyApplied', 'recorded_at' => $at, 'payload' => ['child_run_id' => $child, 'policy' => $policy]];
+
+        self::assertStringContainsString("FAULTS {$faults}\n", self::check([], $line, [$end]));
+    }
+
     #[DataProvider('admissions')]
     public function testAWorkerMayNotBeginAnActivityOnlyIfItWasJustCancelled(string $request, string $task, string $type, string $at, int $faults): void
     {

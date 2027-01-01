@@ -249,7 +249,7 @@ final class CancellationRemainingTimeTest extends TestCase
 
     public static function unavailableTimeProvider(): array
     {
-        return [[null], ['next Thursday'], ['2026-02-30T00:00:08Z'], ['2026-10-01T00:00:08']];
+        return [[null]];
     }
 
     private static function snapshot(): array

@@ -69,7 +69,6 @@
       "first_time": "2026-11-09T12:00:01.123456+00:00",
       "second": "two",
       "second_time": null
-    },
-    "unavailable_business_time_read": true
+    }
   }
 }

@@ -5,8 +5,13 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Exception\WorkflowFailed;
 use DurableWorkflow\Tests\Support\AwaitClockWorkflow;
+use DurableWorkflow\Tests\Support\ReplayClockWorkflow;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -51,22 +56,71 @@ final class AwaitClockLiveTest extends TestCase
         foreach ($runs as $form => $run) {
             $times = $run->result(40);
             $history = $client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId);
-            $records = getenv('DURABLE_WORKFLOW_RECORD_HISTORIES');
-            if (is_string($records) && $records !== '') {
-                file_put_contents($records.'/'.str_replace([', ', ' '], '-', $form).'.json', json_encode(['form' => $form, 'history' => $history], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
-            }
+            $this->record($form, $history);
             AwaitClockWorkflow::check($form, $history['history_events'], $times);
         }
     }
 
-    public function testWithoutATimeTheTaskFailsAndTheRunGoesOnWithCorrectedCode(): void
+    #[TestWith([null], 'warm')]
+    #[TestWith([1], 'a new worker for each task')]
+    public function testEveryReplayReadsTheSameTimes(?int $maxTasks): void
+    {
+        $client = self::client();
+        for ($i = 0; $i < 3; ++$i) {
+            $this->startWorker(ReplayClockWorkflow::register(...), $maxTasks);
+        }
+        $runs = [];
+        foreach (array_diff(array_keys(ReplayClockWorkflow::FORMS), ['redriven']) as $form) {
+            $runs[$form] = $client->startWorkflow('replay clock', $this->queue.'-'.count($runs), $this->queue, [$form]);
+        }
+        sleep(2);
+        $client->cancelWorkflow($runs['cleanup in a cancelled run']->workflowId, 'enough', cleanupTimeoutSeconds: 120);
+        self::sendAnUpdate($client, $runs['steps']->workflowId, (string) $runs['steps']->selectedRunId);
+        // Only a run that began while its worker was there can be redriven.
+        $redriven = $client->startWorkflow('replay clock', $this->queue.'-redriven', $this->queue, ['redriven']);
+        try {
+            $redriven->result(40);
+            self::fail('The first run fails.');
+        } catch (WorkflowFailed) {
+        }
+        $client->redriveWorkflow($redriven->workflowId, (string) $redriven->selectedRunId);
+        $runs['redriven'] = $client->workflowHandle($redriven->workflowId, $client->describeWorkflow($redriven->workflowId)->runId);
+        $codec = new AvroPayloadCodec();
+        foreach ($runs as $form => $run) {
+            try {
+                $run->result(60);
+                self::assertStringEndsNotWith('cancelled run', $form);
+            } catch (WorkflowCancelled) {
+                self::assertStringEndsWith('cancelled run', $form);
+            }
+            $history = $client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId);
+            $this->record($form, $history);
+            $ends = array_filter($history['history_events'], static fn (array $event): bool => $event['type'] === 'ActivityCompleted');
+            ReplayClockWorkflow::check($form, $history['history_events'], $codec->decodeEnvelope(end($ends)['payload']['result']));
+            (new Replayer($codec))->replayPortableHistory(ReplayClockWorkflow::run(...), $client->exportPortableWorkflowHistory($run->workflowId, (string) $run->selectedRunId), $this->queue);
+        }
+    }
+
+    /** While the workflow waits for its second activity with heartbeats. */
+    private static function sendAnUpdate(Client $client, string $workflowId, string $runId): void
+    {
+        $deadline = microtime(true) + 40;
+        do {
+            self::assertLessThan($deadline, microtime(true), 'The activity never started.');
+            usleep(100_000);
+            $started = array_filter(iterator_to_array($client->iterateWorkflowHistory($workflowId, $runId), false), static fn (array $event): bool => ($event['event_type'] ?? $event['type'] ?? null) === 'ActivityScheduled');
+        } while (count($started) < 4);
+        self::assertSame('noted', $client->updateWorkflow($workflowId, 'note'));
+    }
+
+    public function testIfAConditionReadsTheTimeTheTaskFailsAndTheRunGoesOnWithCorrectedCode(): void
     {
         $client = self::client();
         $run = $client->startWorkflow('times', $this->queue, $this->queue);
         $this->startWorker(static fn (Worker $worker) => $worker->registerWorkflow('times', static function (WorkflowContext $context): string {
-            $context->sideEffect(static fn (): int => 1);
+            $context->waitCondition(static fn (): bool => $context->replayNow() < new \DateTimeImmutable('2100-01-01'), 'early');
 
-            return $context->replayNow()->format('c');
+            return 'never';
         }));
         $deadline = microtime(true) + 30;
         do {
@@ -74,17 +128,26 @@ final class AwaitClockLiveTest extends TestCase
             usleep(200_000);
             $said = $client->workflowDiagnostics($this->queue, (string) $run->selectedRunId)['latest_workflow_task_failure'] ?? null;
         } while ($said === null);
-        self::assertStringContainsString('Business replay time requires', $said['message'] ?? '');
+        self::assertStringContainsString('not in a condition', $said['message'] ?? '');
         self::assertSame('pending', $client->describeWorkflow($this->queue)->status);
 
         $this->stopWorkers();
         $this->startWorker(static fn (Worker $worker) => $worker->registerWorkflow('times', static function (WorkflowContext $context): string {
             $now = $context->replayNow();
-            $context->sideEffect(static fn (): int => 1);
+            $context->waitCondition(static fn (): bool => $now < new \DateTimeImmutable('2100-01-01'), 'early');
 
             return $now->format('Y');
         }));
         self::assertMatchesRegularExpression('/^\d{4}$/', $run->result(60));
+    }
+
+    /** @param array<string, mixed> $history */
+    private function record(string $form, array $history): void
+    {
+        $records = getenv('DURABLE_WORKFLOW_RECORD_HISTORIES');
+        if (is_string($records) && $records !== '') {
+            file_put_contents($records.'/'.str_replace([', ', ' '], '-', $form).'.json', json_encode(['form' => $form, 'history' => $history], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+        }
     }
 
     private static function client(): Client

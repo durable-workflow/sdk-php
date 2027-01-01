@@ -13,7 +13,6 @@ use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\NonDeterministicWorkflow;
-use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -1345,13 +1344,6 @@ final class ReplayerTest extends TestCase
                     $context->sleep(5);
                 },
             ]);
-            try {
-                $time = $context->replayNow()->format('Y-m-d\TH:i:s.uP');
-                $sameRead = $context->replayNow()->format('Y-m-d\TH:i:s.uP') === $time;
-            } catch (ReplayClockUnavailable) {
-                $time = null;
-                $sameRead = true;
-            }
 
             return [
                 'key' => $selected->key,
@@ -1359,8 +1351,7 @@ final class ReplayerTest extends TestCase
                 'identity' => $selected->identity,
                 'value' => $selected->result(),
                 'remaining' => array_keys($selected->remaining()),
-                'time' => $time,
-                'stable' => $sameRead,
+                'time' => $context->replayNow()->format('Y-m-d\TH:i:s.uP'),
             ];
         };
 
@@ -1371,22 +1362,10 @@ final class ReplayerTest extends TestCase
             'value' => 'answer',
             'remaining' => ['deadline'],
             'time' => '2026-11-01T00:00:04.123456+00:00',
-            'stable' => true,
         ];
         $task = ['workflow_id' => 'workflow', 'run_id' => 'run'];
         $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers', $task);
         self::assertSame($expected, $codec->decodeEnvelope($result->commands[0]['result']));
-
-        // A recognized public timestamp is authoritative even when malformed.
-        $invalid = $history;
-        $invalid[3]['timestamp'] = 'unknown';
-        $result = (new Replayer($codec))->replay($workflow, $invalid, [], 'php-workers', $task);
-        self::assertSame(array_replace($expected, ['time' => null]), $codec->decodeEnvelope($result->commands[0]['result']));
-
-        // The legacy outcome can replay, but a marker that precedes its winner proves no clock.
-        [$history[2], $history[3]] = [$history[3], $history[2]];
-        $result = (new Replayer($codec))->replay($workflow, $history, [], 'php-workers', $task);
-        self::assertSame(array_replace($expected, ['time' => null]), $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
     public function testColdReplayWaitsForSelectionResolutionMarkerThenUsesExactRecordedWinner(): void
