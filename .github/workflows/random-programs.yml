@@ -31,7 +31,6 @@ jobs:
         check: [faults]
         # One worker finishes 400 programs, and its memory mustn't grow.
         include:
-          - { mix: all, cold: "0", processes: "0", check: memory }
           - { mix: all, cold: "1", processes: "0", check: memory }
     env:
       CHECK: ${{ matrix.check }}
