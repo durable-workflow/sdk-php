@@ -12,9 +12,8 @@ use RuntimeException;
 /**
  * Activities with the Abandon policy in a cancellation scope, on Native 3.67.0 and
  * later (sdk-php#741, durable-workflow/server#1808). The scope's delivery leaves an
- * abandoned activity running. Awaiting it returns its outcome when history records
- * that outcome before CancellationScopeDelivered, and raises the scope's cancellation
- * otherwise.
+ * abandoned activity running. The activity at which the workflow gets the cancellation
+ * counts as open, even if it had just ended, so its await gives the cancellation.
  */
 final class NativeScopedAbandonScenario
 {
@@ -49,9 +48,8 @@ final class NativeScopedAbandonScenario
     /**
      * The scope awaits a slow activity until the `stop` update cancels the scope. The modes:
      * - `before`: an Abandon activity that completes between the delivery's preparation
-     *   and the delivery itself. The await returns its result, and the scope returns it.
-     * - `before-next`: as `before`, but the scope then starts a timer. The timer's call
-     *   raises the scope's cancellation, and nothing is scheduled.
+     *   and the delivery itself. The await raises the scope's cancellation.
+     * - `before-prepared`: as `before`, but the activity completes before the preparation.
      * - `after`: an Abandon activity that completes after the delivery, while the run
      *   waits for `finish`. The await raises the scope's cancellation; the late result
      *   changes nothing.
@@ -72,10 +70,6 @@ final class NativeScopedAbandonScenario
                     'schedule_to_close_timeout' => 120,
                     'retry_policy' => ['max_attempts' => 1],
                 ]);
-                if ($mode === 'before-next') {
-                    $events[] = 'returned '.$result;
-                    $context->sleep(1);
-                }
 
                 return 'returned '.$result;
             });

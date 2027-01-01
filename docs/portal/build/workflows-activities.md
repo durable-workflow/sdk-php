@@ -155,8 +155,9 @@ The result is rounded up to whole seconds. Text accepts these units, in upper or
 - **A month has 4 weeks and a year has 12 such months**, as in Carbon. For a date in the calendar, calculate the seconds yourself, for example with
   `$start->diffInSeconds($end)`.
 - **Whole numbers only** for months and longer units: `'1.5 months'` is refused.
-- **Not accepted:** negative times, `'next weekday'`, and ISO texts such as `'PT30M'`. Put an ISO text into a `DateInterval`.
-- **Zero** is fine for `sleep()` and conditions. Activities and child workflows need at least one second.
+- **Not accepted:** infinity and NaN, `'next weekday'`, and ISO texts such as `'PT30M'`. Put an ISO text into a `DateInterval`.
+- **Zero** is fine for `sleep()` and conditions, and a time below zero counts as zero there: the timer fires at once, and the wait ends at
+  once if its condition isn't true. Activities and child workflows need at least one second.
 
 You can change a time while runs are open. A step that's already waiting keeps its old one.
 

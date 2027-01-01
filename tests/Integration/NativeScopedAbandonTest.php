@@ -23,7 +23,7 @@ use PHPUnit\Framework\TestCase;
  * The workflow and the activity run in separate forked workers. A file next to the task queue's
  * name releases the activity, so each test decides where its outcome lands in history. For
  * `before`, the workflow worker holds its `deliver` request until the activity has completed;
- * for `before-try-cancel` it holds `prepare`.
+ * for `before-prepared` and `before-try-cancel` it holds `prepare`.
  */
 final class NativeScopedAbandonTest extends TestCase
 {
@@ -43,28 +43,18 @@ final class NativeScopedAbandonTest extends TestCase
         $this->workers = [];
     }
 
-    public function testAnOutcomeRecordedBeforeTheDeliveryIsReturned(): void
+    public function testAnActivityThatHadJustEndedGivesTheCancellation(): void
     {
-        [$client, $queue, $run] = $this->start('before');
+        foreach (['before' => ['CancellationScopeDeliveryPrepared', 'ActivityCompleted'],
+            'before-prepared' => ['ActivityCompleted', 'CancellationScopeDeliveryPrepared']] as $mode => $order) {
+            [$client, $queue, $run] = $this->start($mode);
 
-        self::assertSame(['scope opened', 'returned done before', 'after'], $this->outcome($client, $queue, $run));
-        $events = $this->history($client, $queue, $run);
-        $this->assertNotFenced($events);
-        $this->assertOrder($events, ['ScopeCancellationRequested', 'CancellationScopeDeliveryPrepared', 'ActivityCompleted',
-            'CancellationScopeDelivered', 'WorkflowCompleted']);
-        $this->export($client, $queue, $run, 'before');
-    }
-
-    public function testTheScopesNextCallAfterAReturnedOutcomeRaisesTheCancellation(): void
-    {
-        [$client, $queue, $run] = $this->start('before-next');
-
-        self::assertSame(['scope opened', 'returned done before-next', self::CANCELLED, 'after'], $this->outcome($client, $queue, $run));
-        $events = $this->history($client, $queue, $run);
-        $this->assertNotFenced($events);
-        self::assertNotContains('TimerScheduled', array_column($events, 'event_type'));
-        $this->assertOrder($events, ['CancellationScopeDeliveryPrepared', 'ActivityCompleted', 'CancellationScopeDelivered', 'WorkflowCompleted']);
-        $this->export($client, $queue, $run, 'before-next');
+            self::assertSame(['scope opened', self::CANCELLED, 'after'], $this->outcome($client, $queue, $run), $mode);
+            $events = $this->history($client, $queue, $run);
+            $this->assertNotFenced($events);
+            $this->assertOrder($events, ['ScopeCancellationRequested', ...$order, 'CancellationScopeDelivered', 'WorkflowCompleted']);
+            $this->export($client, $queue, $run, $mode);
+        }
     }
 
     public function testAnOutcomeRecordedAfterTheDeliveryDoesNotChangeTheCancellation(): void
@@ -262,8 +252,8 @@ final class NativeScopedAbandonTest extends TestCase
         try {
             $release = $this->release($queue);
             $route = match ($mode) {
-                'before', 'before-next' => '/cancellation-scopes/deliver',
-                'before-try-cancel' => '/cancellation-scopes/prepare',
+                'before' => '/cancellation-scopes/deliver',
+                'before-prepared', 'before-try-cancel' => '/cancellation-scopes/prepare',
                 default => null,
             };
             $hold = null;

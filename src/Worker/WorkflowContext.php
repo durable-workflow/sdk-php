@@ -336,14 +336,6 @@ final class WorkflowContext
     /** @var array<int, ScopedCancellationContext> the cancellations of their scopes that the workflow got when it awaited such a step */
     private array $cancelledAwaits = [];
 
-    /**
-     * A scope cancellation delivered at an await that returned an Abandon activity's earlier outcome
-     * (durable-workflow/server#1808), raised once at the next call in any scope the delivery reached.
-     *
-     * @var array{cancelled: WorkflowCancelled, scopes: array<string, true>}|null
-     */
-    private ?array $pendingScopeCancellation = null;
-
     /** How many steps ended at once in a cancelled scope since the last recorded step. */
     private int $endedSteps = 0;
 
@@ -454,7 +446,6 @@ final class WorkflowContext
             return $this->cancellationShield(fn (): mixed => $this->cancellationScope($body, true)); // The cleanup of a cancelled scope.
         }
         $this->leaveToTheTask();
-        $this->raisePendingScopeCancellation();
         if ($this->isCapturing()) {
             $this->refuse(new WorkflowClaimAborted('cancellation_scope_opening_inside_group_not_supported: open the scope before capturing its operations.'));
         }
@@ -729,9 +720,9 @@ final class WorkflowContext
      *
      * Accepts int or float seconds, a duration string such as "30 minutes" or "1h 30m", or a
      * DateInterval or CarbonInterval. Every form rounds up to whole seconds once, so equivalent
-     * values record identical history.
+     * values record identical history. A duration below 0 counts as 0: the timer fires at once.
      *
-     * @throws \InvalidArgumentException when a string or interval is unparseable or negative
+     * @throws \InvalidArgumentException when the duration is infinite, NaN or can't be read
      */
     public function sleep(int|float|string|\DateInterval $seconds): void
     {
@@ -751,10 +742,10 @@ final class WorkflowContext
      * The result is true only when the condition was satisfied and false only when it timed out.
      * Give repeated or otherwise ambiguous waits a stable key so replay can identify them.
      * The timeout accepts int or float seconds, a duration string such as "30 minutes", or a
-     * DateInterval or CarbonInterval, and rounds up to whole seconds.
+     * DateInterval or CarbonInterval, and rounds up to whole seconds. Below 0 counts as 0.
      *
      * @param callable(): bool $predicate
-     * @throws \InvalidArgumentException when a string or interval timeout is unparseable or negative
+     * @throws \InvalidArgumentException when the timeout is infinite, NaN or can't be read
      */
     public function waitCondition(
         callable $predicate,
@@ -762,7 +753,6 @@ final class WorkflowContext
         int|float|string|\DateInterval|null $timeout = null,
     ): bool {
         $this->assertActiveFiber();
-        $this->raisePendingScopeCancellation();
         if (!$this->isCapturing() && $this->isInACancelledScope() && $predicate() === true) {
             return true; // The Server takes no step there any more, but this one has nothing to wait for.
         }
@@ -779,7 +769,7 @@ final class WorkflowContext
     /**
      * Prepare a deterministic condition or signal-derived wait for a durable group.
      *
-     * @throws \InvalidArgumentException when a string or interval timeout is unparseable or negative
+     * @throws \InvalidArgumentException when the timeout is infinite, NaN or can't be read
      * @phpstan-pure Preparing a step starts nothing, so PHPStan reports a call whose result is unused.
      */
     public function deferCondition(
@@ -789,17 +779,12 @@ final class WorkflowContext
     ): DeferredWorkflowOperation {
         $this->assertActiveFiber();
         $condition = Closure::fromCallable($predicate);
-        $timeoutSeconds = match (true) {
-            $timeout === null => null,
-            is_int($timeout), is_float($timeout) => max(0, (int) ceil($timeout)),
-            default => WorkflowDuration::seconds($timeout, 'condition wait timeout'),
-        };
 
         return $this->prepared(new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::conditionWait(
             $condition,
             self::conditionKey($key),
             ConditionWaitDefinition::fingerprint($condition),
-            $timeoutSeconds,
+            $timeout === null ? null : WorkflowDuration::ofAWait($timeout, 'condition wait timeout'),
         ))));
     }
 
@@ -941,11 +926,8 @@ final class WorkflowContext
     public function deferTimer(int|float|string|\DateInterval $seconds): DeferredWorkflowOperation
     {
         $this->assertActiveFiber();
-        $seconds = is_int($seconds) || is_float($seconds)
-            ? (int) ceil($seconds)
-            : WorkflowDuration::seconds($seconds, 'timer');
 
-        return $this->prepared(new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::timer($seconds))));
+        return $this->prepared(new DeferredWorkflowOperation($this->withCancellationScope(WorkflowCommand::timer(WorkflowDuration::ofAWait($seconds, 'timer')))));
     }
 
     /**
@@ -1410,31 +1392,6 @@ final class WorkflowContext
         }
     }
 
-    /**
-     * @internal A committed scope delivery landed at an await that returns an Abandon activity's
-     * earlier outcome. The next call in any scope the delivery reached raises the cancellation instead.
-     *
-     * @param list<string> $scopeIds
-     */
-    public function raiseScopeCancellationAtNextCall(WorkflowCancelled $cancelled, array $scopeIds): void
-    {
-        if (!isset($this->deliveredScopeCancellations[$this->cancellationScopeId])
-            || array_diff($scopeIds, array_keys($this->deliveredScopeCancellations)) !== []) {
-            throw new LogicException('Only a committed scope delivery can defer its cancellation.');
-        }
-        $this->pendingScopeCancellation = ['cancelled' => $cancelled, 'scopes' => array_fill_keys($scopeIds, true)];
-    }
-
-    private function raisePendingScopeCancellation(): void
-    {
-        $pending = $this->pendingScopeCancellation;
-        if ($pending !== null && isset($pending['scopes'][$this->cancellationScopeId])
-            && !$this->isShieldedFrom($this->deliveredScopeCancellations[$this->cancellationScopeId]->rootScopeId)) {
-            $this->pendingScopeCancellation = null;
-            throw $pending['cancelled'];
-        }
-    }
-
     /** @internal Only a committed delivery marker authorizes this state change. */
     public function deliveredCancellation(string $requestId, CancellationContext|ScopedCancellationContext|null $context = null,
         ?string $waitScopeId = null): WorkflowCancelled
@@ -1827,7 +1784,6 @@ final class WorkflowContext
     private function suspend(WorkflowCommand|ParallelWorkflowCommand $command): mixed
     {
         $this->assertActiveFiber();
-        $this->raisePendingScopeCancellation();
         $author = $this->cancellationScopeId;
         $delivered = $this->deliveredScopeCancellations[$author] ?? null;
         if ($delivered !== null
@@ -1897,7 +1853,6 @@ final class WorkflowContext
 
     private function withCancellationScope(WorkflowCommand $command, bool $preparedLocal = false): WorkflowCommand
     {
-        $this->raisePendingScopeCancellation();
         if (array_key_exists('cancellation_scope_id', $command->attributes)) {
             throw new \InvalidArgumentException('Operation scope membership is assigned by the workflow authoring boundary.');
         }

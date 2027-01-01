@@ -32,7 +32,8 @@ use Throwable;
  * seconds there and here. A string must consist only of Carbon duration parts (optionally joined by
  * "and"). Parts must not be negative, have more than 15 integer digits, reach 2^53 seconds alone or
  * together (Carbon's integer arithmetic could wrap them), or use a fraction with a calendar unit
- * (months, quarters, years, decades, centuries, millennia), which Carbon truncates.
+ * (months, quarters, years, decades, centuries, millennia), which Carbon truncates. Only the
+ * duration of a timer or of a wait can be below 0 as a whole: it counts as 0.
  * ISO 8601 strings must be passed as a DateInterval. Intervals must not be negative or relative
  * (weekday or "first/last day of" `DateInterval::createFromDateString()` expressions).
  *
@@ -95,24 +96,40 @@ final class WorkflowDuration
     }
 
     /**
-     * Convert a duration string or interval to whole seconds, rounding up like integer and float seconds.
+     * The whole seconds of a timer or of the time limit of a wait, rounded up. A duration below 0 counts as 0. Infinity and NaN
+     * are refused.
      *
-     * A numeric string converts like the int or float it coerced to before string durations were
-     * accepted: `max(0, (int) ceil((float) $duration))`.
-     *
-     * @param string $parameter the parameter or option name reported in validation errors
-     * @param int<0, 1> $minimum 0 where zero is a valid duration, 1 where at least one second is required
+     * @param string $parameter the name for the error
      */
-    public static function seconds(string|DateInterval $duration, string $parameter, int $minimum = 0): int
+    public static function ofAWait(int|float|string|DateInterval $duration, string $parameter): int
     {
         if (is_string($duration) && is_numeric($duration)) {
-            return max(0, (int) ceil((float) $duration));
+            $duration = (float) $duration;
+        }
+        if (is_float($duration) && (!is_finite($duration) || $duration >= self::MAX_SECONDS)) {
+            throw self::invalid($parameter, $duration, is_nan($duration) ? "it isn't a number" : 'it is too large');
+        }
+        if (is_int($duration) || is_float($duration)) {
+            return max(0, (int) ceil($duration));
         }
         if (is_string($duration)) {
-            return self::fromString($duration, $parameter, $minimum);
+            $positive = preg_replace('/\A\s*-(?=\h*\d)/', '', $duration) ?? $duration;
+            $seconds = self::fromString($positive, $parameter, 0);
+
+            return $positive === $duration ? $seconds : 0;
         }
 
-        return self::fromInterval($duration, $parameter, $minimum);
+        return self::isBelowZero($duration) ? 0 : self::fromInterval($duration, $parameter, 0);
+    }
+
+    private static function isBelowZero(DateInterval $interval): bool
+    {
+        $seconds = $interval->f;
+        foreach ([$interval->y, $interval->m, $interval->d, $interval->h, $interval->i, $interval->s] as $index => $value) {
+            $seconds += $value * self::FIELD_SECONDS[$index];
+        }
+
+        return !self::isRelative($interval) && ($interval->invert === 1 ? -$seconds : $seconds) < 0;
     }
 
     /**
@@ -127,7 +144,7 @@ final class WorkflowDuration
             return self::wholeNumber($value) ?? throw self::invalid($parameter, $value, "it isn't a whole number");
         }
         if (is_string($value) || $value instanceof DateInterval) {
-            return self::seconds($value, $parameter, $minimum);
+            return is_string($value) ? self::fromString($value, $parameter, $minimum) : self::fromInterval($value, $parameter, $minimum);
         }
 
         return is_float($value) && is_finite($value) ? (int) ceil($value) : $value;
@@ -273,13 +290,15 @@ final class WorkflowDuration
 
     private static function invalid(
         string $parameter,
-        string|DateInterval $duration,
+        string|float|DateInterval $duration,
         string $reason,
         ?Throwable $previous = null,
     ): InvalidArgumentException {
-        $shown = is_string($duration)
-            ? json_encode($duration, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)
-            : $duration::class.' '.self::describeInterval($duration);
+        $shown = match (true) {
+            is_string($duration) => json_encode($duration, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
+            is_float($duration) => (string) $duration,
+            default => $duration::class.' '.self::describeInterval($duration),
+        };
 
         return new InvalidArgumentException(
             "Invalid {$parameter} duration {$shown}: {$reason}. ".self::ACCEPTED_FORMS,
