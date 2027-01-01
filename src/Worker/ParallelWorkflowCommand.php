@@ -489,7 +489,7 @@ class ParallelWorkflowCommand
     public function decidedResult(int $winnerIndex, mixed $value, WorkflowContext $context): SelectionResult
     {
         $handles = [];
-        $scope = $context->currentCancellationScopeId();
+        $scope = $context->openScopeId();
         $shields = $context->cancellationShieldDepth();
         foreach ($this->operations as $index => $operation) {
             $key = $this->keys[$index];
