@@ -910,7 +910,7 @@ final class Replayer
                                 $call = $this->preparedLocalCall($command, $baseSequence + $offset, false,
                                     $history, $cancellation, $context, $cancellationConsumed);
                                 $preparedCalls[] = $call;
-                                $groupCommands[] = $this->encoded($command, fn (): array => [...$call->descriptor($this->codec), 'type' => 'prepare_local_activity']);
+                                $groupCommands[] = $this->preparation($call);
                             } else {
                                 $this->appendWorkflowCommand($groupCommands, $command, $taskQueue);
                             }
@@ -1289,9 +1289,10 @@ final class Replayer
                 }
                 if ($suspended->type === 'record_local_activity') {
                     if ($suspended->isPreparedLocalActivity()) {
-                        return $this->result($commands, $context, preparedLocalActivity: $this->preparedLocalCall(
-                            $suspended, $nextSequence, false, $history, $cancellation, $context, $cancellationConsumed,
-                        ));
+                        $call = $this->preparedLocalCall($suspended, $nextSequence, false, $history, $cancellation, $context, $cancellationConsumed);
+                        $this->preparation($call); // Without this, a text that JSON can't hold would show only when the worker sends it.
+
+                        return $this->result($commands, $context, preparedLocalActivity: $call);
                     }
                     $limits = $this->payloadLimits === null ? null : ($this->payloadLimits)();
                     if (self::recordsFirst($commands, $size, $limits)) {
@@ -2091,6 +2092,12 @@ final class Replayer
     private function appendWorkflowCommand(array &$commands, WorkflowCommand $command, string $taskQueue): void
     {
         $commands[] = $this->encoded($command, fn (): array => $command->toWire($this->codec, $taskQueue));
+    }
+
+    /** @return array<string, mixed> */
+    private function preparation(PreparedLocalActivityCall $call): array
+    {
+        return $this->encoded($call->command, fn (): array => [...$call->descriptor($this->codec), 'type' => 'prepare_local_activity']);
     }
 
     /**

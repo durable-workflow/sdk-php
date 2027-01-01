@@ -6354,15 +6354,6 @@ final class Worker
                 };
                 $message = trim($classification?->cause->getMessage() ?? $exception->getMessage());
                 $invalidFailureMetadata = false;
-                // The report repairs a message that isn't UTF-8. Its text never decides whether the activity is tried again.
-                if (preg_match('//u', $type) !== 1) {
-                    $invalidFailureMetadata = true;
-                    $message = 'Local activity failure metadata could not be encoded for the HTTP JSON wire boundary.';
-                    $type = InvalidLocalActivityReport::class;
-                    $timedOut = false;
-                    $cancelled = false;
-                    $timeoutKind = null;
-                }
                 if (strlen($type) > self::MAX_LOCAL_ACTIVITY_EXCEPTION_TYPE_BYTES) {
                     $invalidFailureMetadata = true;
                     $message = 'Local activity failure metadata exceeded the published exception type limit.';
@@ -6386,7 +6377,7 @@ final class Worker
                     $retry = false;
                     $backoffSeconds = 0;
                 }
-                ['message' => $message, 'type' => $type] = FailureText::withoutNul(['message' => ReportedMessage::of($message, $type), 'type' => $type]);
+                ['message' => $message, 'type' => $type] = FailureText::storable(['message' => ReportedMessage::of($message, $type), 'type' => $type]);
                 $sourceBytes = $exception instanceof ActivityExecutionFailure
                     ? ($exception->originalDiagnostics['truncation']['fields']['message']['original_bytes'] ?? null) : null;
                 $localFailureSizes['attempts'][$attemptNumber - 1] = is_int($sourceBytes)

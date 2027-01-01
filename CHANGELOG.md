@@ -24,6 +24,9 @@ project follows [Semantic Versioning](https://semver.org/).
   with `json_encode`, the replay said that its result differs.
 - **A NUL character in the reason of a scope's cancellation fails only the call.** Before, the Server refused the whole task each time, so the run stood still. If an update
   handler passed on such a text from its caller, other updates got no answer either. Now only this update fails.
+- **If the name or an option of a local activity isn't UTF-8, the waiting run says so.** In a cancellation scope, or with a `cancellation_policy`, the run stood still
+  without a recorded reason. It now has `payload_encode_failed`, as for any other step. For a name or an option, that reason now names the field, for example `queue`.
+- **An error whose class name isn't UTF-8 is reported.** Before, no report of it reached the Server, so its activity ran until its time limit, and a workflow never ended.
 
 ## [3.79.0] - 2027-01-01
 
