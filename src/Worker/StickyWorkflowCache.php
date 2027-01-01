@@ -10,12 +10,18 @@ namespace DurableWorkflow\Worker;
  * Values are complete durable histories, never correctness state. A miss,
  * expiry, eviction, worker replacement, or build mismatch therefore falls
  * back to the history supplied by the runtime and a full replay.
+ *
+ * The histories are in a static property, and only the one that is needed is ever touched. In an object, PHP's cycle
+ * collector would walk all of them each time the worker frees a workflow ({@see HeldFiber}).
  */
 final class StickyWorkflowCache
 {
     public const MAX_TTL_SECONDS = 3600;
 
-    /** @var array<string, array{history: list<array<string, mixed>>, expires_at: float, touched_at: float, context?: array<string, mixed>}> */
+    /** @var array<string, array{history: list<array<string, mixed>>, context?: array<string, mixed>}> for all caches of this process */
+    private static array $histories = [];
+
+    /** @var array<string, array{expires_at: float, touched_at: float}> */
     private array $entries = [];
 
     /** @var array{hit: int, miss: int, eviction: int, forced_cold_replay: int} */
@@ -26,7 +32,7 @@ final class StickyWorkflowCache
 
     public function __construct(
         private readonly int $capacity = 100,
-        private readonly int $ttlSeconds = 300,
+        public readonly int $ttlSeconds = 300,
         ?\Closure $clock = null,
     ) {
         if ($capacity < 1 || $ttlSeconds < 1) {
@@ -39,22 +45,20 @@ final class StickyWorkflowCache
         $this->clock = $clock ?? static fn (): float => microtime(true);
     }
 
+    public function __destruct()
+    {
+        $this->clear();
+    }
+
     /**
      * @param list<array<string, mixed>> $durableHistory
      */
     public function remember(string $workflowId, string $runId, string $buildId, array $durableHistory): void
     {
         $now = ($this->clock)();
-        $key = self::key($workflowId, $runId, $buildId);
-        $context = $this->entries[$key]['context'] ?? null;
-        $this->entries[$key] = [
-            'history' => $durableHistory,
-            'expires_at' => $now + $this->ttlSeconds,
-            'touched_at' => $now,
-        ];
-        if ($context !== null) {
-            $this->entries[$key]['context'] = $context;
-        }
+        $key = $this->key($workflowId, $runId, $buildId);
+        self::$histories[$key]['history'] = $durableHistory;
+        $this->entries[$key] = ['expires_at' => $now + $this->ttlSeconds, 'touched_at' => $now];
         $this->evictExpired($now);
         while (count($this->entries) > $this->capacity) {
             $this->dropOldest();
@@ -68,7 +72,8 @@ final class StickyWorkflowCache
             return false;
         }
         uasort($this->entries, static fn (array $left, array $right): int => $left['touched_at'] <=> $right['touched_at']);
-        array_shift($this->entries);
+        $key = (string) array_key_first($this->entries);
+        unset($this->entries[$key], self::$histories[$key]);
         ++$this->metrics['eviction'];
 
         return true;
@@ -84,9 +89,9 @@ final class StickyWorkflowCache
     public function history(string $workflowId, string $runId, string $buildId, array $suffix, int $after, ?int $last): ?array
     {
         $history = $this->continued($workflowId, $runId, $buildId, $suffix, $after, $last);
-        $key = self::key($workflowId, $runId, $buildId);
+        $key = $this->key($workflowId, $runId, $buildId);
         if ($history === null) {
-            unset($this->entries[$key]);
+            unset($this->entries[$key], self::$histories[$key]);
             $this->missed(true);
 
             return null;
@@ -131,24 +136,22 @@ final class StickyWorkflowCache
     {
         $now = ($this->clock)();
         $this->evictExpired($now);
-        $key = self::key($workflowId, $runId, $buildId);
-        $entry = $this->entries[$key] ?? null;
-        if ($entry === null) {
+        $key = $this->key($workflowId, $runId, $buildId);
+        $history = self::$histories[$key]['history'] ?? null;
+        if ($history === null) {
             return false;
         }
-        $history = $entry['history'];
         $cachedLast = $history === [] ? null : self::sequenceOf($history[array_key_last($history)]);
         if ($cachedLast !== $afterSequence || !self::startsWithWorkflowStart($history)
             || !self::continues($events, $afterSequence, $lastSequence)) {
-            unset($this->entries[$key]);
+            unset($this->entries[$key], self::$histories[$key]);
             ++$this->metrics['eviction'];
 
             return false;
         }
-        $this->entries[$key]['history'] = array_merge($history, $events);
+        self::$histories[$key]['history'] = array_merge($history, $events);
         // The tail is the run's latest workflow task, so the entry lives as long as remember() keeps it.
-        $this->entries[$key]['expires_at'] = $now + $this->ttlSeconds;
-        $this->entries[$key]['touched_at'] = $now;
+        $this->entries[$key] = ['expires_at' => $now + $this->ttlSeconds, 'touched_at' => $now];
 
         return true;
     }
@@ -162,7 +165,7 @@ final class StickyWorkflowCache
     {
         $this->evictExpired(($this->clock)());
 
-        return $this->entries[self::key($workflowId, $runId, $buildId)]['history'] ?? null;
+        return self::$histories[$this->key($workflowId, $runId, $buildId)]['history'] ?? null;
     }
 
     /**
@@ -173,9 +176,9 @@ final class StickyWorkflowCache
      */
     public function rememberContext(string $workflowId, string $runId, string $buildId, array $context): void
     {
-        $key = self::key($workflowId, $runId, $buildId);
+        $key = $this->key($workflowId, $runId, $buildId);
         if (isset($this->entries[$key])) {
-            $this->entries[$key]['context'] = $context;
+            self::$histories[$key]['context'] = $context;
         }
     }
 
@@ -185,15 +188,15 @@ final class StickyWorkflowCache
      */
     public function context(string $workflowId, string $runId, string $buildId): ?array
     {
-        return $this->entries[self::key($workflowId, $runId, $buildId)]['context'] ?? null;
+        return self::$histories[$this->key($workflowId, $runId, $buildId)]['context'] ?? null;
     }
 
     /** @internal Drop this run's entry, for example when the Server says the cache no longer matches. */
     public function forget(string $workflowId, string $runId, string $buildId): void
     {
-        $key = self::key($workflowId, $runId, $buildId);
+        $key = $this->key($workflowId, $runId, $buildId);
         if (isset($this->entries[$key])) {
-            unset($this->entries[$key]);
+            unset($this->entries[$key], self::$histories[$key]);
             ++$this->metrics['eviction'];
         }
     }
@@ -227,7 +230,7 @@ final class StickyWorkflowCache
     /** The last sequence of the cached history for this run, or null when none is cached or it has no sequences. */
     public function lastSequence(string $workflowId, string $runId, string $buildId): ?int
     {
-        $history = $this->entries[self::key($workflowId, $runId, $buildId)]['history'] ?? [];
+        $history = self::$histories[$this->key($workflowId, $runId, $buildId)]['history'] ?? [];
 
         return $history === [] ? null : self::sequenceOf($history[array_key_last($history)]);
     }
@@ -238,13 +241,11 @@ final class StickyWorkflowCache
         return $this->metrics;
     }
 
-    public function ttlSeconds(): int
-    {
-        return $this->ttlSeconds;
-    }
-
     public function clear(): void
     {
+        foreach (array_keys($this->entries) as $key) {
+            unset(self::$histories[$key]);
+        }
         $this->entries = [];
     }
 
@@ -252,7 +253,7 @@ final class StickyWorkflowCache
     {
         foreach ($this->entries as $key => $entry) {
             if ($entry['expires_at'] <= $now) {
-                unset($this->entries[$key]);
+                unset($this->entries[$key], self::$histories[$key]);
                 ++$this->metrics['eviction'];
             }
         }
@@ -277,12 +278,12 @@ final class StickyWorkflowCache
             && ($second['event_type'] ?? $second['type'] ?? null) === 'WorkflowStarted';
     }
 
-    private static function key(string $workflowId, string $runId, string $buildId): string
+    private function key(string $workflowId, string $runId, string $buildId): string
     {
         if ($workflowId === '' || $runId === '' || $buildId === '') {
             throw new \InvalidArgumentException('Sticky cache keys require workflow, run, and build identities.');
         }
 
-        return hash('sha256', $workflowId."\0".$runId."\0".$buildId);
+        return spl_object_id($this).' '.hash('sha256', $workflowId."\0".$runId."\0".$buildId);
     }
 }
