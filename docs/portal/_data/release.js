@@ -32,11 +32,6 @@ const serverSeries = serverVersion.split('.').slice(0, 2).join('.');
 const serverChannel = serverSeries;
 
 const phpVersion = /^[\^>=]*(\d+\.\d+)/.exec(composer.require.php)[1];
-// The published pages of releases up to 3.68.0 still print this.
-const serverImageCommand = `export DW_SERVER_IMAGE="$(
-  curl -fsSL https://php.durable-workflow.com/quickstart-contract.json \\
-    | php -r '$contract = json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR); echo $contract["runtime_targets"]["server"]["image"];'
-)"`;
 
 module.exports = Object.freeze({
   sdkVersion,
@@ -49,7 +44,6 @@ module.exports = Object.freeze({
   composerCommand: `composer require ${quickstart.package.name}:${quickstart.package.onboarding_requirement}`,
   phpVersion,
   serverImage: quickstart.runtime_targets.server.image,
-  serverImageCommand,
   channel,
   quickstart,
 });

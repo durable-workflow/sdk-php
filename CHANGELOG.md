@@ -34,6 +34,7 @@ project follows [Semantic Versioning](https://semver.org/).
   request, so a workflow task with one could never complete. For large values, set up external payload storage in the Server.
 - `Client::deregisterWorkerRegistration()` without the token of the registration. The client remembers the token of a worker that it runs. For any other
   worker, pass the one that its registration returned.
+- `ActivityFailed::SERVER_LEASE_LOST_TYPE`. Every Server that this SDK works with records the reason, and `leaseLossReason()` returns it.
 
 ## [3.76.0] - 2026-12-31
 
