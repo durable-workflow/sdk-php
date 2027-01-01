@@ -9,7 +9,14 @@ use DateTimeImmutable;
 use DateTimeZone;
 use Throwable;
 
-/** @internal One original activity grant. Runtime renewal never supplies user progress. */
+/**
+ * One original activity grant. Runtime renewal never supplies user progress.
+ *
+ * Two Servers can answer for one activity, and their clocks differ. So each time in an answer counts from that answer's own
+ * `server_time`, and the newest request decides, by this worker's clock.
+ *
+ * @internal
+ */
 final class ActivityLeaseAuthority
 {
     /** The reason when the Server cancelled the attempt. */
@@ -19,14 +26,13 @@ final class ActivityLeaseAuthority
     private array $identity;
     private float $leaseUntil;
     private float $leaseExpiry;
-    private float $serverTime;
     private ?float $businessUntil;
     private ?float $heartbeatUntil;
     private ?float $heartbeatTime;
-    private ?float $heartbeatDeadline;
+    /** When the newest requests that changed the lease and the heartbeat went out. */
+    private float $leaseSent = -INF;
+    private float $heartbeatSent = -INF;
     private ?int $heartbeatInterval;
-    /** @var array{float, float, float}|null */
-    private ?array $lastRenewal = null;
     private ?ActivityLeaseSession $session;
     private bool $atItsCeiling = false;
     private ?string $lostReason = null;
@@ -50,12 +56,12 @@ final class ActivityLeaseAuthority
         $this->clock = $clock ?? static fn (): float => hrtime(true) / 1e9;
         try {
             $this->identity = $this->originalIdentity($task, $namespace, $owner, $queue);
-            $this->serverTime = self::timestamp($serverTime);
+            $server = self::timestamp($serverTime);
             $this->leaseExpiry = self::timestamp($task['lease_expires_at'] ?? null);
-            $this->leaseUntil = $capturedAt + self::duration($this->leaseExpiry, $this->serverTime);
-            $this->captureDeadlines($task);
+            $this->leaseUntil = $capturedAt + self::duration($this->leaseExpiry, $server);
+            $this->captureDeadlines($task, $server);
             $this->session = isset($task['worker_session'])
-                ? new ActivityLeaseSession($task['worker_session'], $namespace, $owner, $this->serverTime, $capturedAt)
+                ? new ActivityLeaseSession($task['worker_session'], $namespace, $owner, $server, $capturedAt)
                 : null;
         } catch (Throwable $error) {
             throw new WorkflowClaimRevoked('invalid_activity_claim', 'Activity delivery lacks valid original authority.', previous: $error);
@@ -123,7 +129,7 @@ final class ActivityLeaseAuthority
     }
 
     /** @param array<string, mixed> $task */
-    private function captureDeadlines(array $task): void
+    private function captureDeadlines(array $task, float $server): void
     {
         $deadlines = $task['deadlines'] ?? [];
         if (!is_array($deadlines)) {
@@ -133,22 +139,19 @@ final class ActivityLeaseAuthority
         $bounds = [];
         foreach (['start_to_close', 'schedule_to_close', 'run', 'execution'] as $key) {
             if (isset($deadlines[$key])) {
-                $bounds[] = $from + self::timestamp($deadlines[$key]) - $this->serverTime;
+                $bounds[] = $from + self::timestamp($deadlines[$key]) - $server;
             }
         }
         $this->businessUntil = $bounds === [] ? null : min($bounds);
         $policy = $task['retry_policy'] ?? null;
         $interval = is_array($policy) ? ($policy['heartbeat_timeout'] ?? null) : null;
         $this->heartbeatInterval = is_int($interval) && $interval > 0 ? $interval : null;
-        $this->heartbeatDeadline = isset($deadlines['heartbeat']) ? self::timestamp($deadlines['heartbeat']) : null;
-        if ($this->heartbeatDeadline !== null && ($this->heartbeatInterval === null
-            || $this->heartbeatDeadline - $this->serverTime > $this->heartbeatInterval)) {
+        $heartbeat = isset($deadlines['heartbeat']) ? self::timestamp($deadlines['heartbeat']) : null;
+        if ($heartbeat !== null && ($this->heartbeatInterval === null || $heartbeat - $server > $this->heartbeatInterval)) {
             throw new \UnexpectedValueException('Missing original heartbeat policy.');
         }
-        $this->heartbeatUntil = $this->heartbeatDeadline === null ? null
-            : $from + $this->heartbeatDeadline - $this->serverTime;
-        $this->heartbeatTime = $this->heartbeatDeadline === null ? null
-            : $this->heartbeatDeadline - $this->heartbeatInterval;
+        $this->heartbeatUntil = $heartbeat === null ? null : $from + $heartbeat - $server;
+        $this->heartbeatTime = $heartbeat === null ? null : $heartbeat - $this->heartbeatInterval;
     }
 
     public function remaining(): float
@@ -194,31 +197,16 @@ final class ActivityLeaseAuthority
             $server = self::timestamp($reply['server_time'] ?? null);
             $expiry = self::timestamp($reply['lease_expires_at'] ?? null);
             $until = $started + self::duration($expiry, $server);
+            if ($started <= $this->leaseSent) {
+                return; // An application heartbeat has overtaken it, or the answer came twice.
+            }
             if ($until <= $received) {
                 throw new \UnexpectedValueException('The renewed lease was consumed by transport.');
-            }
-            // An application heartbeat can overtake an in-flight runtime ping.
-            // That older ping grants nothing and must not undo actual progress.
-            if ($this->heartbeatTime !== null && $server < $this->heartbeatTime && $expiry <= $this->leaseExpiry) {
-                return;
-            }
-            if ($server < $this->serverTime || $expiry < $this->leaseExpiry) {
-                throw new \UnexpectedValueException('Renewal predates the confirmed activity grant.');
-            }
-            $confirmation = [$server, $expiry, $started];
-            if ($this->lastRenewal !== null && $server <= $this->lastRenewal[0]) {
-                if ($confirmation === $this->lastRenewal) {
-                    return;
-                }
-                throw new \UnexpectedValueException('Replayed activity renewal.');
             }
             $this->observeProgress($reply, $server, $started);
             $this->acknowledgeRequiredSession($reply, $server, $started);
             $this->atItsCeiling = $expiry === $this->leaseExpiry;
-            $this->leaseUntil = max($this->leaseUntil, $until);
-            $this->serverTime = $server;
-            $this->leaseExpiry = $expiry;
-            $this->lastRenewal = $confirmation;
+            [$this->leaseSent, $this->leaseUntil, $this->leaseExpiry] = [$started, $until, $expiry];
         } catch (Throwable $error) {
             $this->lose($this->cancels($reply) ? self::CANCELLED : 'invalid_activity_renewal', $error);
         }
@@ -274,12 +262,13 @@ final class ActivityLeaseAuthority
             $progress = self::timestamp($reply['last_heartbeat_at'] ?? null);
             $expiry = self::timestamp($reply['lease_expires_at'] ?? null);
             $until = $started + self::duration($expiry, $progress);
+            if ($started <= $this->heartbeatSent) {
+                return;
+            }
             if ($until <= $received) {
                 throw new \UnexpectedValueException('The heartbeat grant was consumed by transport.');
             }
-            if ($this->heartbeatTime !== null && $progress <= $this->heartbeatTime) {
-                return;
-            }
+            $this->heartbeatSent = $started;
             if ($this->heartbeatInterval !== null) {
                 // Released Servers record progress + heartbeat_timeout without echoing
                 // it. An absent deadline is that original interval; a stated one must match.
@@ -289,12 +278,12 @@ final class ActivityLeaseAuthority
                 if (abs($deadline - $progress - $this->heartbeatInterval) > 0.000001) {
                     throw new \UnexpectedValueException('Heartbeat changed the recorded progress interval.');
                 }
-                $this->heartbeatUntil = max($this->heartbeatUntil ?? 0, $started + $this->heartbeatInterval);
-                $this->heartbeatDeadline = $deadline;
+                $this->heartbeatUntil = $started + $this->heartbeatInterval;
             }
             $this->heartbeatTime = $progress;
-            $this->leaseUntil = max($this->leaseUntil, $until);
-            $this->leaseExpiry = max($this->leaseExpiry, $expiry);
+            if ($started > $this->leaseSent) {
+                [$this->leaseSent, $this->leaseUntil, $this->leaseExpiry] = [$started, $until, $expiry];
+            }
         } catch (Throwable $error) {
             $this->lose($this->cancels($reply) ? self::CANCELLED : 'invalid_activity_heartbeat', $error);
         }
@@ -382,14 +371,12 @@ final class ActivityLeaseAuthority
         }
         $progress = self::timestamp($reply['last_heartbeat_at']);
         $deadline = self::timestamp($reply['heartbeat_deadline_at'] ?? null);
-        if ($progress > $server || abs($deadline - $progress - $this->heartbeatInterval) > 0.000001) {
+        if (abs($deadline - $progress - $this->heartbeatInterval) > 0.000001) {
             throw new \UnexpectedValueException('Runtime renewal changed application progress policy.');
         }
         $bound = $started + $deadline - $server;
-        $this->heartbeatUntil = $progress > $this->heartbeatTime
-            ? max($this->heartbeatUntil, $bound) : min($this->heartbeatUntil, $bound);
-        $this->heartbeatTime = max($this->heartbeatTime ?? 0, $progress);
-        $this->heartbeatDeadline = $deadline;
+        $this->heartbeatUntil = $progress === $this->heartbeatTime ? min($this->heartbeatUntil, $bound) : $bound;
+        $this->heartbeatTime = $progress;
     }
 
     private function lose(string $reason, Throwable $error): never

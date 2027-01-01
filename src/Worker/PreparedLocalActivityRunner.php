@@ -26,7 +26,6 @@ final class PreparedLocalActivityRunner
     private float $authorityDeadline = INF;
     /** @var array<string, array{string, float}> The function's limits: the Server's time, and when it is here. */
     private array $limits = [];
-    private readonly float $clockOrigin;
     private float $nextControl = 0.0;
     private CancellationContext|ScopedCancellationContext|null $stopRequest = null;
     private bool $stopAcknowledged = false;
@@ -48,7 +47,6 @@ final class PreparedLocalActivityRunner
         private readonly Closure $started,
         private readonly Closure $keepAlive,
     ) {
-        $this->clockOrigin = $requestStartedAt - (float) (new DateTimeImmutable($admission['server_time']))->format('U.u');
         $this->acceptDeadlines($admission, $requestStartedAt);
     }
 
@@ -384,7 +382,7 @@ final class PreparedLocalActivityRunner
             // A lease that lasts until the cancelled run closes needs no reserve: no other worker gets the task after it.
             if ($epoch < $cleanup) {
                 // Count the entire request's elapsed time. Clock skew on this host grants no extra budget.
-                $this->authorityDeadline = min($this->authorityDeadline, $this->clockOrigin + $epoch, $started + $epoch - $server);
+                $this->authorityDeadline = min($this->authorityDeadline, $started + $epoch - $server);
             }
         }
         // A limit counts from the answer, so it is never over before the Server's own. Only a heartbeat moves one.

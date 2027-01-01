@@ -11,6 +11,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - **An activity with a time limit of one second runs.** With `start_to_close_timeout`, `schedule_to_close_timeout` or `heartbeat_timeout` of 1, its function never started: the
   worker gave up each attempt at once, because it couldn't renew the lease in the last second of the limit. Now an activity starts without that renewal if its limit ends
   before the lease. This also holds for a longer limit if the renewal doesn't get through. A refusal by the Server still ends the attempt.
+- **With several Servers, a small difference between their clocks no longer ends an activity.** If one Server handed out the activity and another one, whose clock was a
+  little behind, answered the renewal of its lease, the worker refused that answer. Then the activity never started, or its running function was dropped. That also happened to
+  a local activity with a `heartbeat_timeout`. Now each time in an answer counts only from that answer's own `server_time`.
 - **An answer that comes just after the time limit of a local activity no longer fails the workflow task.** This is about local activities in a group, in a scope or with a
   `cancellation_policy`. The Server goes by when a request arrives, so it can still say yes after the limit. The worker refused such an answer. If it was the one to the start
   of the activity, the run even waited until the task's lease was over. Now the activity gets its timeout, as at any other limit.

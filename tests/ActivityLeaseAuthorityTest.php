@@ -7,6 +7,7 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Worker\ActivityLeaseAuthority;
 use DurableWorkflow\Worker\WorkflowClaimRevoked;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class ActivityLeaseAuthorityTest extends TestCase
@@ -132,8 +133,89 @@ final class ActivityLeaseAuthorityTest extends TestCase
         $this->now = 102;
         $authority->acknowledge($reply, 100);
         self::assertSame(17.0, $authority->remaining());
-        $this->expectException(WorkflowClaimRevoked::class);
-        $authority->acknowledge($reply, 102);
+    }
+
+    /** One Server hands out the activity, and another one, whose clock is 2 seconds behind, answers from then on. */
+    public function testAnAnswerCountsOnlyFromItsOwnServersClock(): void
+    {
+        $authority = $this->authority(['worker_session' => self::session(), 'deadlines' => ['heartbeat' => self::stamp(4)],
+            'retry_policy' => ['heartbeat_timeout' => 4]]);
+        $this->now = 101;
+        $authority->acknowledge(self::renewal(-1, 9) + ['last_heartbeat_at' => null,
+            'worker_session' => ['lease_expires_at' => self::stamp(3)] + self::session()], 101);
+        self::assertSame(3.0, $authority->remaining(), 'Until the first heartbeat is due.');
+        $this->now = 102;
+        $authority->acknowledgeProgress(self::progress(0, 4, 10), 102);
+        $this->now = 103;
+        $authority->acknowledge(self::renewal(1, 11) + ['last_heartbeat_at' => self::stamp(0), 'heartbeat_deadline_at' => self::stamp(4),
+            'worker_session' => ['lease_expires_at' => self::stamp(5)] + self::session()], 103);
+        self::assertSame(3.0, $authority->remaining());
+    }
+
+    /** The Server that answers next is 2 seconds behind the one that recorded the last heartbeat. */
+    public function testAHeartbeatCanBeRecordedByAServerThatIsAhead(): void
+    {
+        $authority = $this->heartbeatAuthority();
+        $this->now = 101;
+        $authority->acknowledgeProgress(self::progress(3, 7, 13), 101);
+        $this->now = 102;
+        $authority->acknowledge(self::renewal(2, 12) + ['last_heartbeat_at' => self::stamp(3), 'heartbeat_deadline_at' => self::stamp(7)], 102);
+        $authority->acknowledgeProgress(self::progress(2, 6, 12), 102);
+        self::assertSame(4.0, $authority->remaining());
+    }
+
+    /** As at the cancellation of its run, which sets the end of the cleanup. */
+    public function testALeaseThatTheServerShortensEndsEarlier(): void
+    {
+        $authority = $this->authority();
+        $this->now = 101;
+        $authority->acknowledge(self::renewal(1, 11), 101);
+        $this->now = 102;
+        $authority->acknowledge(self::renewal(2, 5), 102);
+        self::assertSame(3.0, $authority->remaining());
+
+        $authority = $this->authority(['worker_session' => self::session()]);
+        $authority->acknowledgeSession(['lease_expires_at' => self::stamp(3), 'server_time' => self::stamp(2)] + self::session(), 102);
+        self::assertSame(1.0, $authority->remaining());
+    }
+
+    /** @param list<string> $order */
+    #[TestWith([['new', 'old']])]
+    #[TestWith([['new', 'old', 'new', 'old', 'heartbeat', 'heartbeat']])]
+    public function testAnOlderOrRepeatedAnswerChangesNothing(array $order): void
+    {
+        $session = static fn (int $expiry): array => ['worker_session' => ['lease_expires_at' => self::stamp($expiry), 'ttl_expires_at' => self::stamp(50)] + self::session()];
+        $authority = $this->authority($session(20) + ['deadlines' => ['heartbeat' => self::stamp(4)], 'retry_policy' => ['heartbeat_timeout' => 4]]);
+        $this->now = 102;
+        $authority->acknowledgeProgress(self::progress(2, 6, 12), 101.5);
+        $heartbeat = ['last_heartbeat_at' => self::stamp(2), 'heartbeat_deadline_at' => self::stamp(6)];
+        $this->now = 105;
+        foreach ($order as $answer) {
+            match ($answer) {
+                'new' => $authority->acknowledge(self::renewal(3, 13) + $heartbeat + $session(20), 102.5),
+                // Its lease of 3 seconds would be over by now.
+                'old' => $authority->acknowledge(self::renewal(1, 4) + ['last_heartbeat_at' => self::stamp(0), 'heartbeat_deadline_at' => self::stamp(4)] + $session(4), 101),
+                'heartbeat' => $authority->acknowledgeProgress(self::progress(2, 6, 12), 101.5),
+            };
+            self::assertSame(0.5, $authority->remaining());
+        }
+    }
+
+    /** The Server that refuses can be the one that is behind. */
+    public function testARefusalByAnotherServerStaysFinal(): void
+    {
+        $authority = $this->authority();
+        $this->now = 102;
+        $authority->acknowledge(self::renewal(4, 14), 102);
+        foreach ([['can_continue' => false] + self::renewal(1, 11), self::renewal(5, 15)] as $i => $answer) {
+            try {
+                $authority->acknowledge($answer, 102 + $i);
+                self::fail('The activity went on after a refusal.');
+            } catch (WorkflowClaimRevoked $error) {
+                self::assertSame('invalid_activity_renewal', $error->reason);
+            }
+            $this->now = 103;
+        }
     }
 
     public function testRuntimeRenewalDoesNotPretendToBeApplicationProgress(): void
@@ -236,8 +318,8 @@ final class ActivityLeaseAuthorityTest extends TestCase
         $this->now = 104;
         $authority->acknowledge(self::renewal(4, 20) + ['last_heartbeat_at' => null], 103);
         self::assertSame(1.0, $authority->remaining());
-        // The recorded progress instant is unchanged, so its replay is still stale.
-        $authority->acknowledgeProgress(self::progress(2, 6, 12), 103);
+        // The same answer once more gives no time.
+        $authority->acknowledgeProgress(self::progress(2, 6, 12), 101);
         self::assertSame(1.0, $authority->remaining());
         // A stated deadline without progress can only shorten the bound, here by the round trip.
         $authority->acknowledge(self::renewal(5, 20) + ['last_heartbeat_at' => null,
@@ -275,8 +357,6 @@ final class ActivityLeaseAuthorityTest extends TestCase
         yield 'empty deadline' => [['last_heartbeat_at' => null, 'heartbeat_deadline_at' => '']];
         yield 'numeric deadline' => [['last_heartbeat_at' => null, 'heartbeat_deadline_at' => 4]];
         yield 'progress without deadline' => [['last_heartbeat_at' => self::stamp(0)]];
-        yield 'progress after server time' => [['last_heartbeat_at' => self::stamp(3),
-            'heartbeat_deadline_at' => self::stamp(7)]];
         yield 'changed interval' => [['last_heartbeat_at' => self::stamp(0),
             'heartbeat_deadline_at' => self::stamp(5)]];
     }
@@ -383,8 +463,8 @@ final class ActivityLeaseAuthorityTest extends TestCase
         $authority = $this->authority(['worker_session' => self::session()]);
         $this->now = 101;
         $reply = array_replace(array_reverse(self::session(), true), ['server_time' => self::stamp(1)]);
-        $authority->acknowledgeSession($reply, 100);
-        self::assertSame(2.0, $authority->remaining());
+        $authority->acknowledgeSession($reply, 100.5);
+        self::assertSame(2.5, $authority->remaining());
     }
 
     private function heartbeatAuthority(): ActivityLeaseAuthority
