@@ -95,6 +95,8 @@ Options go into the third argument of `activity()`. All times accept the [forms 
 | `queue`, `connection` | where it runs |
 | `worker_session` | [the same worker for several activities](/build/workers/#run-a-series-of-activities-on-one-worker) |
 
+The first two limits and `heartbeat_timeout` also include the way to the Server: an activity is in time if its result or its heartbeat arrives before the limit.
+
 **When the workflow is cancelled**, a running activity learns of it at its next heartbeat: `heartbeat()` throws `ActivityCancelled`. With
 
 - `try_cancel`, the default, the workflow doesn't wait for the activity to stop.

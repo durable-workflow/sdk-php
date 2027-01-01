@@ -32,6 +32,11 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A local activity no longer starts again without end if its next attempt is more than about 30 seconds away.** The worker told the Server nothing during that wait, so the Server
   gave the workflow task away, and it began with the first attempt again. The run never went on, and the activity ran more often than its policy allows. In a cancelled run,
   a wait of 15 seconds could be enough. Now the worker keeps its task during the wait, and a cancellation ends the wait at once.
+- **A local activity in a group, in a scope or with a `cancellation_policy` may run until its time limit.** Before, the worker stopped it a second earlier and dropped its result, so
+  it ran again. With a limit of one second, it never ran at all. That holds for `start_to_close_timeout`, `schedule_to_close_timeout`, `heartbeat_timeout` and the end of the
+  cleanup time of a cancelled run.
+- **If such a local activity does take too long, the workflow task goes on,** and the workflow gets the timeout or the next attempt starts. Before, the workflow task failed with
+  "Prepared local execution lost trustworthy callback authority", and the run waited until the lease was over.
 - **A run no longer waits up to 60 seconds for the retry of a local activity.** That happened to a local activity with a `cancellation_policy`, in a group or in a scope, if another
   step ended while it failed. The Server gave a workflow task before the retry was due, and the worker kept that task until its lease was over. Now the worker says that the
   workflow waits, and the retry runs when it's due.

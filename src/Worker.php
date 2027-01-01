@@ -4501,7 +4501,7 @@ final class Worker
 
                 return $refreshed;
             }
-            $member = $this->prepareLocalCallback($task, $call);
+            $member = $this->prepareLocalCallback($task, $call, $history);
             $outcome = $member['runner']->execute($member['callback'],
                 $this->activityProcesses ? null : $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client));
             if ($outcome['claim_released']) {
@@ -4554,16 +4554,20 @@ final class Worker
     }
 
     /** @param array<string, mixed> $task
+     * @param list<array<string, mixed>> $history
      * @return array{runner: PreparedLocalActivityRunner, callback: \Closure}
      */
-    private function prepareLocalCallback(array $task, PreparedLocalActivityCall $call): array
+    private function prepareLocalCallback(array $task, PreparedLocalActivityCall $call, array $history): array
     {
         $taskId = (string) $task['task_id'];
         $runId = (string) $task['run_id'];
         $owner = (string) ($task['lease_owner'] ?? $this->workerId);
         $epoch = (int) ($task['workflow_task_attempt'] ?? 1);
         $descriptor = $call->descriptor($this->client->payloadCodec());
-        $nonce = hash('sha256', json_encode([$taskId, $runId, $owner, $epoch, $call->sequence], JSON_THROW_ON_ERROR));
+        // A retry can run in the task of the attempt before it.
+        $earlier = count(array_filter($history, static fn (array $event): bool => ($event['event_type'] ?? $event['type'] ?? null) === 'ActivityStarted'
+            && ($event['payload']['sequence'] ?? null) === $call->sequence));
+        $nonce = hash('sha256', json_encode([$taskId, $runId, $owner, $epoch, $call->sequence, $earlier], JSON_THROW_ON_ERROR));
         $started = hrtime(true) / 1e9;
         $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'prepare', [
             'sequence' => $call->sequence, 'worker_attempt_id' => $nonce, 'descriptor' => $descriptor,

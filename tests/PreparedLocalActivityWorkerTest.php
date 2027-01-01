@@ -618,6 +618,124 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         }
     }
 
+    /** @return iterable<string, array{string, int, int, bool}> */
+    public static function functionsThatEndInTime(): iterable
+    {
+        foreach (['start_to_close_timeout', 'schedule_to_close_timeout', 'heartbeat_timeout'] as $limit) {
+            foreach ([[1, 200_000], [2, 1_200_000]] as [$seconds, $microseconds]) {
+                yield "{$limit} of {$seconds} s, in a group" => [$limit, $seconds, $microseconds, true];
+                yield "{$limit} of {$seconds} s, with a policy" => [$limit, $seconds, $microseconds, false];
+            }
+        }
+    }
+
+    #[DataProvider('functionsThatEndInTime')]
+    public function testAFunctionMayRunUntilItsLimit(string $limit, int $seconds, int $microseconds, bool $group): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $worker = $this->worker($transport);
+        $worker->registerWorkflow('prepared', static function (WorkflowContext $context) use ($limit, $seconds, $group): mixed {
+            $call = static fn (): mixed => $context->localActivity('effect', options: [$limit => $seconds] + ($group ? [] : ['cancellation_policy' => 'try_cancel']));
+
+            return $group ? $context->all([$call]) : $call();
+        });
+        $calls = $this->directory.'/calls';
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($microseconds, $calls): string {
+            file_put_contents($calls, '.', FILE_APPEND);
+            usleep($microseconds);
+
+            return 'done';
+        });
+        $worker->run(0);
+
+        self::assertSame([], $transport->failures);
+        self::assertSame(['completed'], array_column(array_column(array_column($transport->operations('outcome'), 'body'), 'report'), 'outcome'));
+        self::assertSame('.', file_get_contents($calls));
+        self::assertSame(['complete_workflow'], array_column($transport->completions[0]['commands'], 'type'));
+    }
+
+    /** The lease of a cancelled run's task ends with its cleanup, and no worker gets the task after that. */
+    public function testACleanupMayRunUntilTheEndOfItsTime(): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->cancelAfterFile = $this->directory.'/entered';
+        $transport->cleanupDeadline = '2026-10-02T00:00:02.000000Z';
+        $worker = $this->worker($transport);
+        $entered = $this->directory.'/entered';
+        $worker->registerWorkflow('prepared', static function (WorkflowContext $context): void {
+            try {
+                $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']);
+            } finally {
+                $context->cancellationShield(static fn (): mixed => $context->localActivity('cleanup', options: ['cancellation_policy' => 'try_cancel']));
+            }
+        });
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered): void { file_put_contents($entered, (string) getmypid()); sleep(60); });
+        $worker->registerActivity('cleanup', static function (ActivityContext $context): string { usleep(1_200_000); return 'clean'; });
+        $worker->run(0);
+
+        $reports = array_column(array_column($transport->operations('outcome'), 'body'), 'report');
+        self::assertSame(['completed'], array_column($reports, 'outcome'));
+        self::assertSame('clean', (new AvroPayloadCodec())->decodeEnvelope($reports[0]['result']));
+    }
+
+    /** The Server looks for ended limits too, and can come before the worker. */
+    #[\PHPUnit\Framework\Attributes\TestWith([1])]
+    #[\PHPUnit\Framework\Attributes\TestWith([2])]
+    public function testTheTaskGoesOnIfTheServerEndedTheAttemptFirst(int $attempts): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->endsAttemptsWithin = $attempts;
+        $worker = $this->worker($transport);
+        $worker->registerWorkflow('prepared', static function (WorkflowContext $context) use ($attempts): string {
+            try {
+                return $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel', 'start_to_close_timeout' => 1,
+                    'retry_policy' => ['max_attempts' => $attempts]]);
+            } catch (\DurableWorkflow\Exception\ActivityTimedOut) {
+                return 'timed out';
+            }
+        });
+        $called = $this->directory.'/called';
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($called): string {
+            if (!is_file($called)) {
+                touch($called);
+                sleep(60);
+            }
+
+            return 'done';
+        });
+        $worker->run(0);
+
+        self::assertSame([], $transport->failures);
+        self::assertSame($attempts === 1 ? 'timed out' : 'done', (new AvroPayloadCodec())->decodeEnvelope($transport->completions[0]['commands'][0]['result']));
+        $started = array_column(array_column($transport->operations('prepare'), 'body'), 'worker_attempt_id');
+        self::assertCount($attempts, $started);
+        self::assertSame($started, array_unique($started), 'The Server refuses an identity that an earlier attempt had.');
+    }
+
+    public function testTheWorkerAsksAgainIfTheServersClockWasSetBack(): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->timeoutsNotDue = 2;
+        $worker = $this->worker($transport);
+        $worker->registerWorkflow('prepared', static function (WorkflowContext $context): string {
+            try {
+                return $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel', 'start_to_close_timeout' => 1]);
+            } catch (\DurableWorkflow\Exception\ActivityTimedOut) {
+                return 'timed out';
+            }
+        });
+        $worker->registerActivity('effect', static function (ActivityContext $context): void { sleep(60); });
+        $worker->run(0);
+
+        self::assertSame([], $transport->failures);
+        self::assertCount(3, $transport->operations('outcome'));
+        self::assertSame('timed out', (new AvroPayloadCodec())->decodeEnvelope($transport->completions[0]['commands'][0]['result']));
+    }
+
     public function test_fixed_server_deadline_stops_a_blocked_callback_despite_repeated_live_controls(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -633,13 +751,14 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         });
         $started = hrtime(true) / 1e9;
         $worker->tick(0);
-        self::assertLessThan(2, hrtime(true) / 1e9 - $started);
+        self::assertEqualsWithDelta(2.5, hrtime(true) / 1e9 - $started, 0.5);
         self::assertFileExists($entered);
         self::assertFalse(posix_kill((int) file_get_contents($entered), 0));
         self::assertFileDoesNotExist($late);
-        self::assertCount(0, $transport->operations('outcome'));
+        self::assertSame([['outcome' => 'timed_out']], array_column(array_column($transport->operations('outcome'), 'body'), 'report'));
         self::assertCount(0, $transport->operations('acknowledge-cancellation'));
-        self::assertSame([], $transport->completions);
+        self::assertSame([], $transport->failures);
+        self::assertSame(['fail_workflow'], array_column($transport->completions[0]['commands'], 'type'), 'The workflow gets the timeout.');
     }
 
     private function worker(PreparedWorkerTransport $transport, ?\Closure $listener = null): Worker
@@ -677,6 +796,11 @@ final class PreparedWorkerTransport implements BoundedTransport
         'recover' => [422, 'validation_failed'],
     ];
 
+    public string $cleanupDeadline = '2026-10-02T00:00:30.000000Z';
+    /** With so many attempts allowed, the Server ends the first one at its limit. */
+    public int $endsAttemptsWithin = 0;
+    public int $timeoutsNotDue = 0;
+
     public ?string $refused = null;
     /** @var ?array{int, string} instead of the usual one */
     public ?array $refusal = null;
@@ -694,6 +818,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     private int $attemptCount = 0;
     private array $scheduledMembers = [];
     private array $attemptSequences = [];
+    private float $preparedAt = 0.0;
 
     public function supportsBoundedRequests(): bool { return true; }
 
@@ -799,24 +924,30 @@ final class PreparedWorkerTransport implements BoundedTransport
                 }
                 $this->sequence = $body['sequence'];
                 ++$this->attemptCount;
+                $this->preparedAt = hrtime(true) / 1e9;
                 $cleanup = isset($descriptor['cancellation_cleanup']) ? [
                     ...$descriptor['cancellation_cleanup'], 'root_request_id' => 'root-request',
-                    'cleanup_deadline_at' => '2026-10-02T00:00:30.000000Z',
+                    'cleanup_deadline_at' => $this->cleanupDeadline,
                 ] : null;
                 $this->attempt = ['prepared' => true, 'duplicate' => false, 'reason' => null,
                     'workflow_task_id' => 'task', 'workflow_task_attempt' => $this->epoch, 'lease_owner' => 'original',
                     'worker_attempt_id' => $body['worker_attempt_id'], 'attempt_number' => 1,
                     'activity_execution_id' => $this->scheduledMembers[$this->sequence]['activity_execution_id'] ?? 'backend-execution-'.$this->attemptCount,
                     'activity_attempt_id' => 'backend-attempt-'.$this->attemptCount,
-                    'server_time' => '2026-10-02T00:00:00.000000Z', 'lease_expires_at' => '2026-10-02T00:00:10.000000Z',
+                    'server_time' => '2026-10-02T00:00:00.000000Z',
+                    'lease_expires_at' => self::boundedDeadline('2026-10-02T00:00:00.000000Z', 10, $cleanup['cleanup_deadline_at'] ?? null),
                     // Like the prepared-local contract (Workflow PortableLocalActivityCleanup::bound),
                     // the attempt deadline is server time plus the authored start-to-close, capped
                     // by any cancellation cleanup deadline.
                     'start_to_close_deadline_at' => isset($descriptor['start_to_close_timeout'])
                         ? self::boundedDeadline('2026-10-02T00:00:00.000000Z', (int) $descriptor['start_to_close_timeout'], $cleanup['cleanup_deadline_at'] ?? null)
                         : ($cleanup['cleanup_deadline_at'] ?? null),
-                    'schedule_to_close_deadline_at' => $cleanup['cleanup_deadline_at'] ?? null,
-                    'heartbeat_deadline_at' => isset($descriptor['heartbeat_timeout']) ? '2026-10-02T00:00:08.000000Z' : ($cleanup['cleanup_deadline_at'] ?? null),
+                    'schedule_to_close_deadline_at' => isset($descriptor['schedule_to_close_timeout'])
+                        ? self::boundedDeadline('2026-10-02T00:00:00.000000Z', (int) $descriptor['schedule_to_close_timeout'], $cleanup['cleanup_deadline_at'] ?? null)
+                        : ($cleanup['cleanup_deadline_at'] ?? null),
+                    'heartbeat_deadline_at' => isset($descriptor['heartbeat_timeout'])
+                        ? self::boundedDeadline('2026-10-02T00:00:00.000000Z', (int) $descriptor['heartbeat_timeout'], $cleanup['cleanup_deadline_at'] ?? null)
+                        : ($cleanup['cleanup_deadline_at'] ?? null),
                     'cancellation_cleanup' => $cleanup];
                 $this->attempts[$this->attempt['activity_attempt_id']] = $this->attempt;
                 $this->attemptSequences[$this->attempt['activity_attempt_id']] = $this->sequence;
@@ -841,14 +972,25 @@ final class PreparedWorkerTransport implements BoundedTransport
                 $this->callbacksAliveAtStopAcknowledgment[] = $this->callbackAliveAtStopAcknowledgment;
                 return ['acknowledged' => true, 'duplicate' => false, 'reason' => null, 'history_event_id' => 'joined-stop', ...$cursor];
             }
+            if ($this->endsAttemptsWithin > 0 && $attemptNumber === 1 && hrtime(true) / 1e9 >= $this->preparedAt + 1) {
+                $kind = $this->endsAttemptsWithin > 1 ? 'ActivityRetryScheduled' : 'ActivityTimedOut';
+                if (!in_array($kind, array_column($this->history, 'event_type'), true)) {
+                    $this->event($kind, [...$member, 'message' => 'Too late.', 'timeout_kind' => 'start_to_close'], 'sweep');
+                }
+                throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'stale_activity_attempt', $cursor);
+            }
             if (str_ends_with($uri, '/outcome')) {
+                if ($body['report']['outcome'] === 'timed_out' && $this->timeoutsNotDue-- > 0) {
+                    throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'local_activity_timeout_not_due', $cursor);
+                }
                 if ($this->cancelAtOutcome && $attempt['cancellation_cleanup'] === null) {
                     $this->requestCancellation();
                     throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'cancellation_requested');
                 }
                 $retry = $this->retryOutcome && !($this->keepsTheTask && $attemptNumber > 1);
-                $kind = $retry ? 'ActivityRetryScheduled' : 'ActivityCompleted';
-                $this->event($kind, [...$member, 'result' => $body['report']['result'] ?? null], 'outcome-'.$attemptNumber);
+                $late = $body['report']['outcome'] === 'timed_out';
+                $kind = $retry ? 'ActivityRetryScheduled' : ($late ? 'ActivityTimedOut' : 'ActivityCompleted');
+                $this->event($kind, [...$member, ...($late ? ['message' => 'Too late.', 'timeout_kind' => 'start_to_close'] : ['result' => $body['report']['result'] ?? null])], 'outcome-'.$attemptNumber);
                 if ($this->outcomeFile !== null) { file_put_contents($this->outcomeFile, $attempt['activity_attempt_id']); }
                 if ($this->loseOutcomeAck) { $this->loseOutcomeAck = false; throw new TransportException('Lost committed outcome acknowledgment.'); }
                 return [...$attempt, 'recorded' => true, 'workflow_run_id' => 'run', 'event_id' => 'outcome-'.$attemptNumber,
@@ -886,7 +1028,7 @@ final class PreparedWorkerTransport implements BoundedTransport
             'request_id' => 'root-request', 'root_request_id' => 'root-request',
             'root_workflow_instance_id' => 'workflow', 'root_workflow_run_id' => 'run', 'parent_request_id' => null,
             'reason' => 'operator request', 'requester' => ['type' => 'test'], 'source' => 'control_plane',
-            'requested_at' => '2026-10-02T00:00:00.000000Z', 'cleanup_deadline_at' => '2026-10-02T00:00:30.000000Z',
+            'requested_at' => '2026-10-02T00:00:00.000000Z', 'cleanup_deadline_at' => $this->cleanupDeadline,
             'lineage' => [['request_id' => 'root-request', 'workflow_instance_id' => 'workflow', 'workflow_run_id' => 'run']]];
         $this->event('CooperativeCancellationRequested', ['workflow_run_id' => 'run', 'workflow_command_id' => 'root-request',
             'cleanup_deadline_at' => $this->cancellation['cleanup_deadline_at'], 'reason' => 'operator request',
