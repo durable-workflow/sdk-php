@@ -176,9 +176,12 @@ try {
 
 Workflow `finally` blocks can await cleanup activities, timers, and metadata
 writes after success or a handled failure. Replay reconstructs those commands
-from history. Discarding a suspended replay Fiber does not schedule cleanup or
-complete the workflow; PHP may still unwind local `finally` code, so put external
-effects in activities rather than directly in the workflow body.
+from history.
+
+PHP also runs a `finally` block when the worker frees a workflow that still waits.
+Steps, log lines and errors from there don't count. Put external effects in
+activities, because the block's own code can run more than once. Don't loop around
+a step in `finally` until it succeeds: let its [retry policy](#how-often-an-activity-is-tried) do that.
 
 [`cancel()`](/build/workers/#let-a-cancelled-workflow-clean-up) lets a workflow
 clean up within a time limit. The limit stays the same for its children and

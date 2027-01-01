@@ -18,6 +18,7 @@ $processes = setting('PROCESSES') === '1';
 // The run that this worker replays right now. Sometimes the worker cancels it just as it prepares the delivery of a scope's
 // cancellation: no driver would hit that moment.
 $current = '';
+$tasks = []; // The Server refuses some requests before the workflow's code runs, so the run of a refusal comes from its task.
 $client = client(static function (string $path, bool $before) use (&$current, $log): void {
     if (str_ends_with($path, '/cancellation-scopes/prepare') && random_int(0, 99) < 15) {
         $log(['ev' => 'cancels', 'id' => $current, 'before' => $before]);
@@ -27,10 +28,13 @@ $client = client(static function (string $path, bool $before) use (&$current, $l
             $log(['ev' => 'refused', 'why' => mb_substr($error->getMessage(), 0, 300)]);
         }
     }
-}, static function (string $path, array $answer) use (&$current, $log): void {
+}, static function (string $path, array $answer) use (&$current, &$tasks, $log): void {
     // The worker reports only some refusals, and goes on after others without a word.
-    $log(['ev' => '409', 'path' => $path, 'current' => str_contains($path, '/workflow-tasks/') ? $current : null, 'reason' => $answer['reason'] ?? null,
+    $task = preg_match('~/workflow-tasks/([^/]+)/~', $path, $match) === 1 ? $tasks[$match[1]] ?? [$current, null] : [null, null];
+    $log(['ev' => '409', 'path' => $path, 'current' => $task[0], 'run' => $task[1], 'reason' => $answer['reason'] ?? null,
         'answer' => array_diff_key($answer, ['history_events' => 1, 'server_capabilities' => 1])]);
+}, static function (array $task) use (&$tasks): void {
+    $tasks = array_slice($tasks, -20, null, true) + [$task['task_id'] => [$task['workflow_id'], $task['run_id']]];
 });
 $worker = new Worker($client, QUEUE, stickyCacheCapacity: setting('COLD') === '1' ? 1 : 100,
     diagnosticListener: static function (string $event, array $fields) use (&$current, $log): void {

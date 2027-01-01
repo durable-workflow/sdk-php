@@ -68,7 +68,7 @@ function recordedAt(array $event): float
  * @param array<string, mixed> $line
  * @param list<array<string, mixed>> $history
  * @param list<array<string, mixed>> $earlier What the Server refused the same worker for the same task before this.
- * @param array<string, float> $ended When the Server ended each attempt of an activity, by the attempt's ID.
+ * @param array<string, float> $ended When the Server ended each attempt of an activity, or a run together with its parent, by the ID.
  * @param array<string, mixed> $worker When it was told to stop, and when its last activity began if that sends no heartbeat.
  * @param \Closure(float): bool $lostSince Whether a worker that had this run was killed or frozen since then.
  */
@@ -113,6 +113,10 @@ function explained(array $line, array $history, array $earlier, array $ended, ar
                 ? 'the activity was cancelled before it began' : null,
         str_ends_with($line['why'] ?? '', ' activity_execution_budget_expired') =>
             $line['at'] - ($worker['mute'] ?? INF) >= 3 && $line['at'] - $worker['mute'] < 6 ? 'an activity without a heartbeat reached its limit' : null,
+        $reason === 'run_closed' && str_contains($line['path'] ?? '', '/workflow-tasks/') && ($line['answer']['run_status'] ?? null) === 'terminated' =>
+            abs($line['at'] - ($ended[$line['run'] ?? ''] ?? INF)) < 5 ? 'the run was terminated with its parent during the task' : null,
+        str_contains($line['why'] ?? '', 'the PHP process that keeps its workflow task could not start') =>
+            ($worker['told'] ?? INF) <= $line['at'] ? 'its worker had been told to stop' : null,
         str_ends_with($line['why'] ?? '', ' worker_shutdown') => ($worker['told'] ?? INF) <= $line['at'] ? 'its worker had been told to stop' : null,
         default => null,
     };
@@ -160,6 +164,9 @@ foreach (array_slice($argv, 1) as $dir) {
         foreach ($run['history'] as $event) {
             if (in_array($event['type'], ['ActivityCancelled', 'ActivityTimedOut', 'ActivityRetryScheduled'], true) && isset($event['payload']['activity_attempt_id'])) {
                 $ended[$event['payload']['activity_attempt_id']] ??= recordedAt($event);
+            }
+            if ($event['type'] === 'ParentClosePolicyApplied' && $event['payload']['policy'] === 'terminate') {
+                $ended[$event['payload']['child_run_id']] = recordedAt($event);
             }
             if ($event['type'] === 'ChildCancellationRequested') { // The history of a child isn't exported.
                 $byRun[$event['payload']['child_workflow_instance_id']][] = ['type' => 'CooperativeCancellationRequested'] + $event;

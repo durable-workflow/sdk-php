@@ -6,6 +6,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.78.0] - 2027-01-01
+
+This version needs Server 3.84.0. Update both together.
+
 ### Changed
 
 - **With payload protection, the Server also learns why a run waits** (durable-workflow/.github#1095). If workflow code no longer fits its history, or the worker
@@ -17,12 +21,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **An activity could run twice, or a worker could end, because of another run** (#1013). If a workflow waits inside a `try`, PHP also runs its `finally` block
+  when the worker frees that workflow. A value that the block uses may not be there yet, as in
+  `try { $booking = $context->activity('book'); } finally { $booking->release(); }`. PHP threw the block's error wherever the worker was at that moment: in an
+  activity of another run, which failed and ran again, or between two tasks, where the worker left a task or ended. Now such an error is dropped. It counts
+  only when the workflow itself gets there.
 - **A worker's memory no longer grows with the number of finished runs** (#1012). If a workflow took a step in a `finally` block while an error was on
   its way out, or a cancellation left a scope, the worker could keep the history of that run for good. Over random programs, that was about 65 KB for each.
-- **An error in a `finally` block no longer reaches another run while its own workflow only waits** (#1013). PHP runs the block when the worker frees the
-  waiting workflow, and a value that the block uses may not be there yet, as in `try { $booking = $context->activity('book'); } finally { $booking->release(); }`.
-  The error could fail another run's activity, which then ran again, or make the worker leave a task. Such an error is dropped now. It counts only
-  when the workflow itself gets there.
 - **A run no longer stands still if a scope is cancelled and then a scope inside it,** before a worker has delivered the first cancellation (#1014). If a step
   ended between the two, the worker chose a place for the outer cancellation that the workflow had already passed. A run whose history has that place stays
   where it is: terminate it and start it again.
