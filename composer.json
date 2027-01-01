@@ -97,7 +97,7 @@
             }
         },
         "durable-workflow": {
-            "product-train": "3.76.0",
+            "product-train": "3.77.0",
             "minimum-server-version": "3.84.0",
             "worker-protocol-version": "1.20",
             "control-plane-version": "2",
