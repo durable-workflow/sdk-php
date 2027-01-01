@@ -29,6 +29,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A scope with `shieldParent` holds the run's cancellation back where the workflow awaits a child workflow from outside the scope** (#1052). Before, that await threw the run's
   cancellation and the child was asked to stop, so a cleanup in such a scope could lose its remaining steps. Now the await gives the child's result, and the cancellation arrives
   after the scope, as with any other step.
+- **A local activity no longer starts again without end if its next attempt is more than about 30 seconds away.** The worker told the Server nothing during that wait, so the Server
+  gave the workflow task away, and it began with the first attempt again. The run never went on, and the activity ran more often than its policy allows. In a cancelled run,
+  a wait of 15 seconds could be enough. Now the worker keeps its task during the wait, and a cancellation ends the wait at once.
 - **A run no longer waits up to 60 seconds for the retry of a local activity.** That happened to a local activity with a `cancellation_policy`, in a group or in a scope, if another
   step ended while it failed. The Server gave a workflow task before the retry was due, and the worker kept that task until its lease was over. Now the worker says that the
   workflow waits, and the retry runs when it's due.

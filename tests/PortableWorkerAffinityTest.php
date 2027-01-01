@@ -1108,7 +1108,9 @@ final class PortableWorkerAffinityTest extends TestCase
         $now = 0.0;
         $calls = 0;
         $worker = new Worker(
-            new Client('https://server.example', transport: FakeTransport::forWorker()),
+            new Client('https://server.example', transport: FakeTransport::forWorker([
+                ['task_id' => 'workflow-task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'php-worker-1', 'renewed' => true],
+            ])),
             'php-workers',
             clock: static function () use (&$now): float {
                 return $now;

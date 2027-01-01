@@ -6274,11 +6274,7 @@ final class Worker
                         if ($scheduleToClose !== null && $now - $executionStartedAt > $scheduleToClose) {
                             throw new LocalActivityTimedOut('schedule_to_close', 'Local activity schedule-to-close timeout elapsed.');
                         }
-                        try {
-                            $this->heartbeatIfDue();
-                        } catch (Throwable $error) {
-                            throw new WorkflowClaimAborted('Worker registration heartbeat failed during local execution.', previous: $error);
-                        }
+                        $this->keepRegistrationDuringLocalActivity();
                     };
                     $result = (new CooperativeActivityExecutor(
                         $this->client->payloadCodec(), local: true,
@@ -6414,16 +6410,10 @@ final class Worker
                 }
                 $attempts[] = $attempt;
                 if ($retry) {
-                    if ($backoffSeconds > 0) {
-                        if ($this->activityProcesses) {
-                            $until = hrtime(true) / 1e9 + $backoffSeconds;
-                            while (hrtime(true) / 1e9 < $until) {
-                                $this->assertLocalWorkflowClaimActive($task);
-                                usleep((int) min(1_000_000, max(1, ($until - hrtime(true) / 1e9) * 1_000_000)));
-                            }
-                        } else {
-                            ($this->sleeper)($backoffSeconds * 1_000_000);
-                        }
+                    for ($left = $backoffSeconds; $left > 0; --$left) {
+                        $this->assertLocalWorkflowClaimActive($task);
+                        $this->keepRegistrationDuringLocalActivity();
+                        ($this->sleeper)(1_000_000);
                     }
                     continue;
                 }
@@ -6489,6 +6479,15 @@ final class Worker
         }
         $this->assertCancellationDeadline();
         $this->assertNoCancellationToDeliver();
+    }
+
+    private function keepRegistrationDuringLocalActivity(): void
+    {
+        try {
+            $this->heartbeatIfDue();
+        } catch (Throwable $error) {
+            throw new WorkflowClaimAborted('Worker registration heartbeat failed during local execution.', previous: $error);
+        }
     }
 
     private function assertNoCancellationToDeliver(): void
