@@ -407,7 +407,7 @@ final class Replayer
             return ((int) $stepCursor).':'.$authored;
         };
         // The only reference that keeps the Fiber. It ends with this method, and so does the Fiber.
-        $fiber = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $localActivityExecutor, $replaying, $allowNewSideEffects, $declaredSignals, &$context): mixed {
+        $held = new HeldFiber(new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $localActivityExecutor, $replaying, $allowNewSideEffects, $declaredSignals, &$context): mixed {
             $context = new WorkflowContext(
                 (string) ($task['workflow_id'] ?? ''),
                 (string) ($task['run_id'] ?? ''),
@@ -446,7 +446,7 @@ final class Replayer
             }
 
             return WorkflowFiberSuspension::run(static fn (): mixed => $handler($context, ...$input), $businessReplayClock->runs(...));
-        }));
+        })));
 
         $stepCursor = 0;
         $commands = [];
@@ -463,7 +463,7 @@ final class Replayer
         }, $steps === [] ? null : max(array_column($steps, 'recorded_order')));
         /** @var array<string, array{version: int, sequence: ?int}> $versionDecisions */
         $versionDecisions = [];
-        $execution = new ReplayFiber($fiber);
+        $execution = new ReplayFiber($held->fiber());
         try {
             $suspended = $this->advance($businessReplayClock, $execution->start(...));
         } catch (Throwable $failure) {
@@ -1368,7 +1368,7 @@ final class Replayer
                 return $waits();
             }
         } catch (NonDeterministicWorkflow $mismatch) {
-            $source = WorkflowFiberSuspension::workflowSource($fiber);
+            $source = WorkflowFiberSuspension::workflowSource($held->fiber());
             if ($source !== null) {
                 $mismatch->recordWorkflowSource($source);
             }
@@ -1430,7 +1430,7 @@ final class Replayer
             throw $undeclared;
         }
         $this->assertNoForgottenSteps($context, $history);
-        $result = $fiber->getReturn();
+        $result = $held->fiber()->getReturn();
         if ($result instanceof \Generator) {
             throw new LogicException(
                 'Workflow handlers must call WorkflowContext operations directly; Generator results are not supported.',

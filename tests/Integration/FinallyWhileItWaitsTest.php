@@ -13,7 +13,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * A `finally` block uses a value that the workflow still waits for. PHP runs the block when the worker frees the waiting
- * workflow. The error must not reach the run, another run on the same worker, or the worker.
+ * workflow. The error must not reach the run, another run on the same worker, or the worker. Its warning must not reach the log.
  */
 final class FinallyWhileItWaitsTest extends TestCase
 {
@@ -37,9 +37,10 @@ final class FinallyWhileItWaitsTest extends TestCase
                 self::assertSame(1, $this->waitFor($client, $run, 'ActivityStarted'));
                 $this->waitFor($client, $run, 'ConditionWaitOpened');
             }
+            $activities = 0;
             foreach ($runs as $name => $run) {
                 $client->signalWorkflow("{$queue}-{$name}", 'pay', [5]);
-                self::assertSame(3, $run->result(30));
+                self::assertSame([3, array_fill(0, ++$activities, 'from the activity')], $run->result(30));
                 self::assertNull($client->workflowDiagnostics("{$queue}-{$name}", $run->selectedRunId)['latest_workflow_task_failure'] ?? null);
                 self::assertSame(1, $this->waitFor($client, $run, 'ActivityStarted'), 'The activity ran again.');
             }
@@ -53,23 +54,30 @@ final class FinallyWhileItWaitsTest extends TestCase
     private function work(string $url, string $queue): void
     {
         $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
-        $worker->registerWorkflow('booking', static function (WorkflowContext $context): int {
-            $booking = $paid = null;
+        $warnings = [];
+        set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+            $warnings[] = $message;
+
+            return true;
+        });
+        $worker->registerWorkflow('booking', static function (WorkflowContext $context): array {
             try {
-                $booking = new \ArrayObject($context->activity('book'));
+                $seen = $context->activity('book');
+                $booking = new \ArrayObject(['room' => 7]);
                 $context->waitCondition(static fn (): bool => $context->signals('pay') !== [], 'pay');
                 $paid = $context->signals('pay')[0][0];
             } finally {
                 $result = $booking->count() + intdiv(10, (int) $paid);
             }
 
-            return $result;
+            return [$result, $seen];
         });
         $worker->declareSignal('booking', 'pay', static function (int $amount): void {});
-        $worker->registerActivity('book', static function (ActivityContext $context): array {
+        $worker->registerActivity('book', static function (ActivityContext $context) use (&$warnings): array {
             gc_collect_cycles(); // PHP does that by itself at any place.
+            trigger_error('from the activity', E_USER_WARNING);
 
-            return ['room' => 7];
+            return $warnings;
         });
         $worker->run(1);
     }

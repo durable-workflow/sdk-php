@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\NonDeterministicWorkflow;
 use DurableWorkflow\Worker\DeferredWorkflowOperation;
 use DurableWorkflow\Worker\DurableOperationHandle;
 use DurableWorkflow\Worker\Replayer;
@@ -139,6 +140,48 @@ final class FinallyCleanupTest extends TestCase
     {
         yield 'success' => [false];
         yield 'handled failure' => [true];
+    }
+
+    /** @return iterable<string, array{list<array<string, mixed>>, list<string>}> */
+    public static function warningsOfAFinallyBlock(): iterable
+    {
+        $scheduled = ['event_type' => 'TimerScheduled', 'payload' => ['sequence' => 1, 'delay_seconds' => 30]];
+        yield 'first task' => [[], ['from the code']];
+        yield 'later task' => [[$scheduled], ['from the code']];
+        yield 'replay that fails' => [[['event_type' => 'ActivityScheduled', 'payload' => ['sequence' => 1, 'activity_type' => 'other']]], ['from the code']];
+        yield 'the workflow gets there' => [[$scheduled, ['event_type' => 'TimerFired', 'payload' => ['sequence' => 1, 'delay_seconds' => 30]]],
+            ['from the code', 'Undefined variable $booking']];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $history
+     * @param list<string> $expected
+     */
+    #[DataProvider('warningsOfAFinallyBlock')]
+    public function testAFinallyBlockWarnsOnlyWhenTheWorkflowGetsThere(array $history, array $expected): void
+    {
+        $seen = [];
+        set_error_handler(static function (int $level, string $message) use (&$seen): bool {
+            $seen[] = $message;
+
+            return true;
+        });
+        try {
+            (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context): void {
+                trigger_error('from the code', E_USER_WARNING);
+                try {
+                    $context->sleep(30);
+                } finally {
+                    $name = $booking;
+                }
+            }, $history, [], 'cleanup-queue');
+        } catch (NonDeterministicWorkflow) {
+        } finally {
+            trigger_error('after the replay', E_USER_WARNING);
+            restore_error_handler();
+        }
+
+        self::assertSame([...$expected, 'after the replay'], $seen);
     }
 
     #[DataProvider('outcomes')]
