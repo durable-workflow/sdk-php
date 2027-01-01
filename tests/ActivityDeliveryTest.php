@@ -48,7 +48,7 @@ final class ActivityDeliveryTest extends TestCase
     private array $receipt = [];
     /** @var list<array<string, mixed>|\Closure(): array<string, mixed>> activity poll answers, then `stopped` */
     private array $activityPolls = [];
-    /** @var list<array<string, mixed>|\Throwable> admit answers, then a valid grant */
+    /** @var list<array<string, mixed>|\Throwable|\Closure(): \Throwable> admit answers, then a valid grant */
     private array $admits = [];
     private ?Worker $worker = null;
     private bool $stopOnPoll = false;
@@ -110,6 +110,9 @@ final class ActivityDeliveryTest extends TestCase
             }
             if ($path === '/worker/activity-tasks/at-1/admit') {
                 $answer = array_shift($this->admits);
+                if ($answer instanceof \Closure) {
+                    $answer = $answer();
+                }
                 if ($answer instanceof \Throwable) {
                     throw $answer;
                 }
@@ -188,7 +191,7 @@ final class ActivityDeliveryTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\TestWith([1])]
-    #[\PHPUnit\Framework\Attributes\TestWith([4])]
+    #[\PHPUnit\Framework\Attributes\TestWith([6])]
     public function testAnAmbiguousAdmitIsRetriedWithTheSameFence(int $lost): void
     {
         $this->activityPolls = [self::reservation()];
@@ -200,6 +203,43 @@ final class ActivityDeliveryTest extends TestCase
         self::assertCount($lost + 1, $admits);
         self::assertCount(1, array_unique(array_map(static fn (array $admit): string => json_encode($admit['body'], JSON_THROW_ON_ERROR), $admits)));
         self::assertSame(['b', 'a'], $seen);
+    }
+
+    public function testAStoppingWorkerAsksForAnAnswerOnlyAFewTimes(): void
+    {
+        $this->activityPolls = [self::reservation()];
+        $lost = new TransportException('reset', transientConnectionFailure: true);
+        $this->admits = [function () use ($lost): \Throwable {
+            $this->worker?->requestShutdown();
+
+            return $lost;
+        }, ...array_fill(0, 20, $lost)];
+        $this->runWorker($this->client());
+
+        self::assertCount(5, $this->sent('/worker/activity-tasks/at-1/admit'));
+        self::assertSame([], $this->sent('/worker/activity-tasks/at-1/complete'));
+    }
+
+    /** @return iterable<string, array{?\Throwable, int}> */
+    public static function laterAnswers(): iterable
+    {
+        yield 'the Server had started the attempt' => [null, 1];
+        yield 'the Server never got the request' => [new TransportException('refused', 409, ['reason' => 'stale_activity_delivery']), 0];
+    }
+
+    #[DataProvider('laterAnswers')]
+    public function testAnAdmissionWithoutAnAnswerIsRepeatedAfterTheReservation(?\Throwable $second, int $runs): void
+    {
+        $this->activityPolls = [static fn (): array => self::reservation(['lease_expires_at' => self::now(0.3)])];
+        $this->admits = [static function (): \Throwable {
+            usleep(400_000);
+
+            return new TransportException('timed out', transientConnectionFailure: true);
+        }, ...($second === null ? [] : [$second])];
+        $this->runWorker($this->client());
+
+        self::assertCount(2, $this->sent('/worker/activity-tasks/at-1/admit'));
+        self::assertCount($runs, $this->sent('/worker/activity-tasks/at-1/complete'));
     }
 
     /** @return iterable<string, array{string}> */
