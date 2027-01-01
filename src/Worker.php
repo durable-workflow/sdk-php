@@ -7515,7 +7515,7 @@ final class Worker
         }
     }
 
-    private static function workflowTaskFailureReason(Throwable $failure): ?string
+    private static function workflowTaskFailureReason(Throwable $failure): string
     {
         return match (true) {
             $failure instanceof NonDeterministicWorkflow, $failure instanceof WorkflowEntryArgumentsMismatch, $failure instanceof StepNeverStarted,
@@ -7524,17 +7524,22 @@ final class Worker
             $failure instanceof HistoryPayloadTypeMismatch => $failure::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
             $failure instanceof ServerException => TaskFaults::REFUSED,
-            default => null,
+            // Without a reason, the Server looks for words in the message and takes an ordinary error for a replay error.
+            default => 'workflow_task_failure',
         };
     }
 
     private function workflowTaskFailureMessage(Throwable $failure): string
     {
         // The name of a signal or a step is no protected value: history has it.
-        if ($this->client->payloadProtection() === null || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep
-            || $failure instanceof InvalidSignalArguments) {
-            return 'PHP workflow task execution failed: '
-                .($failure instanceof ServerException ? TaskFaults::describe($failure) : $failure->getMessage());
+        $protected = $this->client->payloadProtection() !== null;
+        if (!$protected || $failure instanceof UndeclaredSignal || $failure instanceof UnencodableStep
+            || $failure instanceof HistoryPayloadTypeMismatch || $failure instanceof NonDeterministicWorkflow) {
+            return 'PHP workflow task execution failed: '.match (true) {
+                $failure instanceof ServerException => TaskFaults::describe($failure),
+                $protected && $failure instanceof NonDeterministicWorkflow => $failure->withoutValues(),
+                default => $failure->getMessage(),
+            };
         }
         if ($failure instanceof ActivityResultTypeMismatch && ActivityResultKind::tryFrom($failure->expected) !== null) {
             return "Protected activity result could not be bound to declared kind {$failure->expected}.";

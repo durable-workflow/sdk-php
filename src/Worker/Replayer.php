@@ -4074,7 +4074,7 @@ final class Replayer
 
         $step = $steps[$stepCursor];
         throw new NonDeterministicWorkflow(
-            "Workflow reached {$terminalCommand} before consuming its recorded durable history.",
+            "History contains {$step['shape']} at step {$step['sequence']} but the workflow reached {$terminalCommand}.",
             $step['sequence'],
             $step['shape'],
             $terminalCommand,
@@ -4210,6 +4210,7 @@ final class Replayer
                 'the recorded arguments',
                 'different arguments',
                 'external_signal_mismatch',
+                withoutValues: 'A replayed signal to another workflow changed its arguments.',
             );
         }
     }
@@ -4311,7 +4312,7 @@ final class Replayer
         }
         if ($step['shape'] !== $command->historyShape) {
             throw new NonDeterministicWorkflow(
-                "History contains {$step['shape']} but workflow scheduled {$command->historyShape}.",
+                "History contains {$step['shape']} at step {$step['sequence']} but workflow scheduled {$command->historyShape}.",
                 $step['sequence'],
                 $step['shape'],
                 $command->historyShape,
@@ -4362,7 +4363,8 @@ final class Replayer
             && $actualDetail !== null
             && $step['detail'] !== $actualDetail) {
             throw new NonDeterministicWorkflow(
-                "Recorded {$step['shape']} detail changed from {$step['detail']} to {$actualDetail}.",
+                // The detail of a memo is its whole content.
+                "Recorded {$step['shape']} at step {$step['sequence']} changed".($step['shape'] === 'memo' ? '.' : " from {$step['detail']} to {$actualDetail}."),
                 $step['sequence'],
                 $step['detail'],
                 $actualDetail,

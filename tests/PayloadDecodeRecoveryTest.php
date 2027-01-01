@@ -158,18 +158,16 @@ final class PayloadDecodeRecoveryTest extends TestCase
     }
 
     #[DataProvider('cases')]
-    public function testProtectedFaultKeepsItsTextFixed(string $id): void
+    public function testAProtectedFaultNamesTheEventAndNoValue(string $id): void
     {
         $case = self::caseById($id);
         $protection = new PayloadProtection(['unit' => str_repeat('k', 32)], 'unit');
         $requests = $this->runTask($case, self::faultTaskThrough($case), compatible: false, protection: $protection);
 
         $this->assertFencedFault($case, $requests, 'owner-incompatible', 2);
-        self::assertSame(
-            $id === 'activity_result' ? 'Protected activity result could not be bound to declared kind long.'
-                : 'Protected PHP workflow task execution failed.',
-            self::faults($requests)[0]['body']['failure']['message'],
-        );
+        $message = self::faults($requests)[0]['body']['failure']['message'];
+        $id === 'activity_result' ? self::assertSame('Protected activity result could not be bound to declared kind long.', $message)
+            : self::assertMatchesRegularExpression('/^PHP workflow task execution failed: \w+ payload at history sequence \d+ could not be decoded by this worker\.$/', $message);
     }
 
     public function testUnreadableResultBytesFaultTheTaskInsteadOfFailingTheWorkflow(): void

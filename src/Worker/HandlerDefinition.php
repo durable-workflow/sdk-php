@@ -42,6 +42,7 @@ final class HandlerDefinition
                     throw new NonDeterministicWorkflow(
                         'Workflow instance construction failed: '.$exception->getMessage(),
                         reason: 'workflow_instance_factory_invalid',
+                        withoutValues: 'Workflow instance construction failed with '.$exception::class.'.',
                     );
                 }
 

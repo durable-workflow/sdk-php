@@ -200,14 +200,8 @@ final class UpdateArgumentDecodeRecoveryTest extends TestCase
 
         $this->assertFencedFault($requests, self::$fixture['expected']['committed_history']);
         $failure = self::faults($requests)[0]['body']['failure'];
-        if ($protection === null) {
-            self::assertSame(
-                'PHP workflow task execution failed: UpdateAccepted payload at history sequence 7 could not be decoded by this worker.',
-                $failure['message'],
-            );
-        } else {
-            self::assertSame('Protected PHP workflow task execution failed.', $failure['message']);
-        }
+        self::assertSame('PHP workflow task execution failed: UpdateAccepted payload at history sequence 7 could not be decoded by this worker.',
+            $failure['message']);
         self::assertFixedFaultText($requests);
     }
 
