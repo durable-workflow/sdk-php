@@ -131,6 +131,22 @@ final class WorkflowLoggerTest extends TestCase
         self::assertSame([], $replayer->takeWorkflowLogs());
     }
 
+    public function testAFinallyBlockLogsNothingWhenOnlyTheReplayEnds(): void
+    {
+        $replayer = new Replayer(new AvroPayloadCodec());
+        $replayer->useWorkflowLogger(new WorkflowLogRecorder(), 'payments');
+        $replayer->replay(static function (WorkflowContext $context): void {
+            $context->logger()->info('waits');
+            try {
+                $context->sleep(30);
+            } finally {
+                $context->logger()->info('cleans up');
+            }
+        }, [], [], 'php-workers');
+
+        self::assertSame(['waits'], array_column($replayer->takeWorkflowLogs(), 'message'));
+    }
+
     public function testCodeBeforeAwaitingAStartedChildLogsOnce(): void
     {
         $codec = new AvroPayloadCodec();

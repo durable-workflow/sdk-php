@@ -23,7 +23,8 @@ use WeakReference;
 /**
  * A replay leaves nothing behind, whatever the workflow waits for. PHP's garbage
  * collector can't free a Fiber that is reachable from the value it suspended with,
- * so the worker kept every history of a workflow that waited on its own context.
+ * or from an error that waits for a `finally` block. So the worker kept the history
+ * of such a workflow for good.
  */
 final class WorkflowFiberMemoryTest extends TestCase
 {
@@ -40,6 +41,8 @@ final class WorkflowFiberMemoryTest extends TestCase
 
             return $workflow($context);
         };
+        // PHP's own default. With it, an error keeps the arguments of every call in its trace.
+        $ignored = ini_set('zend.exception_ignore_args', '0');
         $replayer = new Replayer(new AvroPayloadCodec());
         for ($replay = 0; $replay < 5; ++$replay) {
             try {
@@ -49,6 +52,7 @@ final class WorkflowFiberMemoryTest extends TestCase
                 // The failed run.
             }
         }
+        ini_set('zend.exception_ignore_args', (string) $ignored);
         unset($replayer);
         gc_collect_cycles();
 
@@ -129,6 +133,41 @@ final class WorkflowFiberMemoryTest extends TestCase
                 $context->activity('cleanup', []);
             }
         }];
+        $failing = static fn (WorkflowContext $context) => throw new \DomainException('failed');
+        yield 'error that waits for a finally block' => [static function (WorkflowContext $context) use ($failing): void {
+            try {
+                $failing($context);
+            } finally {
+                $context->activity('cleanup', []);
+            }
+        }];
+        yield 'error that waits for a finally block in a later task' => [static function (WorkflowContext $context) use ($failing): void {
+            try {
+                $context->activity('work', []);
+                $failing($context);
+            } finally {
+                $context->activity('cleanup', []);
+            }
+        }, [self::event('ActivityCompleted', ['sequence' => 1, 'activity_type' => 'work', 'result' => (new AvroPayloadCodec())->envelope(1)])]];
+    }
+
+    /** The garbage collector comes late, so the history of a finished replay must not wait for it. */
+    public function testTheFiberEndsWithTheReplay(): void
+    {
+        $fiber = null;
+        $replayer = new Replayer(new AvroPayloadCodec());
+        gc_disable();
+        try {
+            $replayer->replay(static function (WorkflowContext $context) use (&$fiber): void {
+                $fiber = WeakReference::create(\Fiber::getCurrent());
+                $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go');
+            }, [], [], 'php-workers', ['run_id' => 'run-1']);
+
+            self::assertNotNull($fiber);
+            self::assertNull($fiber->get());
+        } finally {
+            gc_enable();
+        }
     }
 
     /** @param Closure(int): void $task */
@@ -242,8 +281,8 @@ final class WorkflowFiberMemoryTest extends TestCase
         ksort($found);
 
         self::assertSame([
-            'WorkflowFiberSuspension.php' => ['new SuspendedCommand($command))'],
-        ], $found, 'Suspend with WorkflowFiberSuspension::suspend(). PHP never frees a Fiber that its suspended value leads back to.');
+            'WorkflowFiberSuspension.php' => ['$command)'],
+        ], $found, 'Suspend with WorkflowFiberSuspension::suspend(), which ends the `finally` blocks of a finished replay.');
     }
 
     /** @param Closure(WorkflowContext): mixed $race

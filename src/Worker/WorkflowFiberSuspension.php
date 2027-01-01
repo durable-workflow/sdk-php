@@ -4,37 +4,35 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Worker;
 
-use DurableWorkflow\Exception\WorkflowFiberDiscarded;
+use Closure;
 use Fiber;
-use FiberError;
 use ReflectionFiber;
+use Throwable;
 
 /** @internal The common suspension boundary for workflow commands and handles. */
 final class WorkflowFiberSuspension
 {
     public static function suspend(mixed $command): mixed
     {
-        try {
-            return Fiber::suspend(new SuspendedCommand($command));
-        } catch (FiberError $error) {
-            // PHP unwinds finally during disposal but exposes no closing-state
-            // query. Only the native error from this call identifies teardown.
-            $origin = $error->getTrace()[0] ?? [];
-            if ($error->getMessage() !== 'Cannot suspend in a force-closed fiber'
-                || ($origin['class'] ?? null) !== Fiber::class
-                || $origin['function'] !== 'suspend'
-                || ($origin['file'] ?? null) !== __FILE__) {
-                throw $error;
-            }
-
-            throw new WorkflowFiberDiscarded(previous: $error);
-        }
+        return Fiber::suspend($command);
     }
 
-    /** What the workflow suspended with, from the return value of start(), resume() or throw(). */
-    public static function command(mixed $suspended): mixed
+    /**
+     * Runs the code of a Fiber. If the Fiber is no longer needed while the code waits, PHP runs the `finally` blocks
+     * around that call. What they throw then belongs to nobody, so it's dropped.
+     *
+     * @template T
+     * @param Closure(): T $code
+     * @param Closure(): bool $needed
+     * @return T|null
+     */
+    public static function run(Closure $code, Closure $needed): mixed
     {
-        return $suspended instanceof SuspendedCommand ? $suspended->take() : $suspended;
+        try {
+            return $code();
+        } catch (Throwable $error) {
+            return $needed() ? throw $error : null;
+        }
     }
 
     /**

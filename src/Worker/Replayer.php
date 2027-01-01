@@ -22,7 +22,6 @@ use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\StepNeverStarted;
 use DurableWorkflow\Exception\WorkflowCancelled;
-use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
 use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
@@ -127,9 +126,6 @@ final class Replayer
     /** @var list<array<string, mixed>> the history that $argumentCheck reads */
     private array $argumentHistory = [];
 
-    /** @var Fiber<mixed, mixed, mixed, mixed>|null */
-    private ?Fiber $lastExecution = null;
-
     /** @var ?\WeakReference<WorkflowContext> weak, so that a finished run doesn't stay in memory (sdk-php#795) */
     private ?\WeakReference $replayedContext = null;
 
@@ -175,9 +171,8 @@ final class Replayer
     {
         $records = $this->workflowLogRecords;
         $this->workflowLogRecords = [];
-        $parked = $this->lastExecution !== null && !$this->lastExecution->isTerminated()
-            && ($this->lastSuspended instanceof DurableOperationHandle
-                || ($this->lastSuspended instanceof WorkflowCommand && $this->lastSuspended->type === 'await_child_workflow'));
+        $parked = $this->lastSuspended instanceof DurableOperationHandle
+            || ($this->lastSuspended instanceof WorkflowCommand && $this->lastSuspended->type === 'await_child_workflow');
         $progress = $this->durableProgress === null ? '' : ($this->durableProgress)();
 
         return array_values(array_map(
@@ -308,7 +303,6 @@ final class Replayer
         $this->durableProgress = null;
         $this->unrecorded = null;
         $this->lastSuspended = null;
-        $this->lastExecution = null;
         $this->argumentCheck = $argumentCheck;
         $this->argumentHistory = $history = AppliedMessages::withoutWithdrawn($history);
         $input = WorkflowEntryArguments::validate($handler, $input, (string) ($task['workflow_type'] ?? ''));
@@ -412,18 +406,15 @@ final class Replayer
 
             return ((int) $stepCursor).':'.$authored;
         };
-        $execution = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $localActivityExecutor, $replaying, $allowNewSideEffects, $declaredSignals, &$context): mixed {
-            $current = Fiber::getCurrent();
-            if ($current === null) {
-                throw new LogicException('Workflow execution did not start inside its Fiber.');
-            }
+        // The only reference that keeps the Fiber. It ends with this method, and so does the Fiber.
+        $fiber = new Fiber(ExecutionTelemetry::bind(function () use ($handler, $history, $input, $task, $businessReplayClock, $messages, $cancellation, $localActivityExecutor, $replaying, $allowNewSideEffects, $declaredSignals, &$context): mixed {
             $context = new WorkflowContext(
                 (string) ($task['workflow_id'] ?? ''),
                 (string) ($task['run_id'] ?? ''),
                 $history,
                 $this->codec,
                 $cancellation->request === null && (bool) ($task['cancel_requested'] ?? false),
-                $current,
+                Fiber::getCurrent(), // not in a variable, because the Fiber would then hold itself
                 isset($task['workflow_command_id']) && (string) $task['workflow_command_id'] !== ''
                     ? (string) $task['workflow_command_id']
                     : (isset($task['task_id']) ? (string) $task['task_id'] : null),
@@ -436,7 +427,12 @@ final class Replayer
             );
 
             $this->replayedContext = \WeakReference::create($context);
-            $context->bindReplayObservation($replaying, $this->collectWorkflowLog(...), [
+            $context->bindReplayObservation($replaying, function (mixed $level, string $message, array $fields) use ($businessReplayClock): void {
+                // When the replay ends, PHP runs the `finally` blocks around the call that the workflow waits for.
+                if ($businessReplayClock->runs()) {
+                    $this->collectWorkflowLog($level, $message, $fields);
+                }
+            }, [
                 'namespace' => $this->workflowLogNamespace,
                 'workflow_type' => isset($task['workflow_type']) ? (string) $task['workflow_type'] : null,
             ]);
@@ -449,12 +445,7 @@ final class Replayer
                 $context->runAheadOfTheTask();
             }
 
-            try {
-                return $handler($context, ...$input);
-            } catch (WorkflowFiberDiscarded) {
-                // No executor observes a return from a force-closed Fiber.
-                return null;
-            }
+            return WorkflowFiberSuspension::run(static fn (): mixed => $handler($context, ...$input), $businessReplayClock->runs(...));
         }));
 
         $stepCursor = 0;
@@ -472,9 +463,9 @@ final class Replayer
         }, $steps === [] ? null : max(array_column($steps, 'recorded_order')));
         /** @var array<string, array{version: int, sequence: ?int}> $versionDecisions */
         $versionDecisions = [];
-        $this->lastExecution = $execution;
+        $execution = new ReplayFiber($fiber);
         try {
-            $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke($execution->start(...)));
+            $suspended = $this->advance($businessReplayClock, $execution->start(...));
         } catch (Throwable $failure) {
             throw $context?->historyPayloadFault() ?? $context?->undeclaredSignal() ?? $this->forgottenStepBehind($failure, $execution, $context, $history)
                 ?? self::taskFault($context) ?? $failure;
@@ -499,7 +490,7 @@ final class Replayer
                         throw $suspended->refusal;
                     }
                     // This local activity is in history already. No step lies in between, so the clock stays.
-                    $suspended = $this->lastSuspended = WorkflowFiberSuspension::command($businessReplayClock->invoke(static fn (): mixed => $execution->resume()));
+                    $suspended = $this->resume($execution, $businessReplayClock, null);
                     continue;
                 }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'receive_run_cancellation') {
@@ -1376,7 +1367,7 @@ final class Replayer
                 return $waits();
             }
         } catch (NonDeterministicWorkflow $mismatch) {
-            $source = WorkflowFiberSuspension::workflowSource($execution);
+            $source = WorkflowFiberSuspension::workflowSource($fiber);
             if ($source !== null) {
                 $mismatch->recordWorkflowSource($source);
             }
@@ -1438,7 +1429,7 @@ final class Replayer
             throw $undeclared;
         }
         $this->assertNoForgottenSteps($context, $history);
-        $result = $execution->getReturn();
+        $result = $fiber->getReturn();
         if ($result instanceof \Generator) {
             throw new LogicException(
                 'Workflow handlers must call WorkflowContext operations directly; Generator results are not supported.',
@@ -1737,10 +1728,9 @@ final class Replayer
      * corrected code. Any other exception stays the result: a workflow may prepare a step and then fail before it
      * starts the step, for example because an activity failed. The worker logs the step that didn't start.
      *
-     * @param Fiber<mixed, mixed, mixed, mixed> $execution
      * @param list<array<string, mixed>> $history
      */
-    private function forgottenStepBehind(Throwable $failure, Fiber $execution, ?WorkflowContext $context, array $history): ?StepNeverStarted
+    private function forgottenStepBehind(Throwable $failure, ReplayFiber $execution, ?WorkflowContext $context, array $history): ?StepNeverStarted
     {
         $forgotten = $execution->isTerminated() && !self::endedInHistory($history) ? $context?->forgottenSteps($failure) : null;
         if ($failure instanceof \Error
@@ -3784,17 +3774,16 @@ final class Replayer
     }
 
     /**
-     * @param Fiber<mixed, mixed, mixed, mixed> $execution
      * @param array<string, mixed>|null $step
      */
-    private function resumeExecution(Fiber $execution, BusinessReplayClock $clock, mixed $value, ?array $step = null): mixed
+    private function resumeExecution(ReplayFiber $execution, BusinessReplayClock $clock, mixed $value, ?array $step = null): mixed
     {
         if ($step !== null) {
             $this->replayedContext?->get()?->passedRecordedStep();
         }
         $clock->consume($step);
 
-        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
+        return $this->advance($clock, static fn (): mixed => $execution->resume($value));
     }
 
     /** @param list<array<string, mixed>> $history */
@@ -3812,10 +3801,9 @@ final class Replayer
     /**
      * Resume after a wait that ends in this task. The Server records the time of the task's claim for its end.
      *
-     * @param Fiber<mixed, mixed, mixed, mixed> $execution
      * @param array<string, mixed> $task
      */
-    private function resumeInThisTask(Fiber $execution, BusinessReplayClock $clock, WorkflowContext $context, array $task, mixed $value): mixed
+    private function resumeInThisTask(ReplayFiber $execution, BusinessReplayClock $clock, WorkflowContext $context, array $task, mixed $value): mixed
     {
         $startedAt = $task['started_at'] ?? null;
         if (is_string($startedAt)) {
@@ -3828,41 +3816,51 @@ final class Replayer
         return $this->resume($execution, $clock, $value);
     }
 
-    /** @param Fiber<mixed, mixed, mixed, mixed> $execution */
-    private function resume(Fiber $execution, BusinessReplayClock $clock, mixed $value): mixed
+    /**
+     * Lets the workflow go on to its next call, or to its end.
+     *
+     * @param Closure(): mixed $step
+     */
+    private function advance(BusinessReplayClock $clock, Closure $step): mixed
     {
-        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
+        $this->lastSuspended = null;
+
+        return $this->lastSuspended = $clock->invoke($step);
+    }
+
+    private function resume(ReplayFiber $execution, BusinessReplayClock $clock, mixed $value): mixed
+    {
+        return $this->advance($clock, static fn (): mixed => $execution->resume($value));
     }
 
     /**
-     * @param Fiber<mixed, mixed, mixed, mixed> $execution
      * @param array<string, mixed>|null $step
      */
-    private function throwIntoExecution(Fiber $execution, BusinessReplayClock $clock, Throwable $failure, ?array $step = null): mixed
+    private function throwIntoExecution(ReplayFiber $execution, BusinessReplayClock $clock, Throwable $failure, ?array $step = null): mixed
     {
         $clock->consume($step);
 
-        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->throw($failure)));
+        return $this->advance($clock, static fn (): mixed => $execution->throw($failure));
     }
 
-    /** @param Fiber<mixed, mixed, mixed, mixed> $execution
+    /**
      * @param list<array{step: array<string, mixed>, path: list<array<string, mixed>>, offset: int}> $members
      */
-    private function resumeGroupExecution(Fiber $execution, BusinessReplayClock $clock, mixed $value, array $members, int $size): mixed
+    private function resumeGroupExecution(ReplayFiber $execution, BusinessReplayClock $clock, mixed $value, array $members, int $size): mixed
     {
         $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...));
 
-        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->resume($value)));
+        return $this->advance($clock, static fn (): mixed => $execution->resume($value));
     }
 
-    /** @param Fiber<mixed, mixed, mixed, mixed> $execution
+    /**
      * @param list<array{step: array<string, mixed>, path: list<array<string, mixed>>, offset: int}> $members
      */
-    private function throwGroupIntoExecution(Fiber $execution, BusinessReplayClock $clock, Throwable $failure, array $members, int $size, int $order): mixed
+    private function throwGroupIntoExecution(ReplayFiber $execution, BusinessReplayClock $clock, Throwable $failure, array $members, int $size, int $order): mixed
     {
         $clock->consumeGroup($members, $size, $this->groupClockPathMatches(...), $order);
 
-        return $this->lastSuspended = WorkflowFiberSuspension::command($clock->invoke(static fn (): mixed => $execution->throw($failure)));
+        return $this->advance($clock, static fn (): mixed => $execution->throw($failure));
     }
 
     /** @param array<string, mixed> $body

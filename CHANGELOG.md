@@ -17,6 +17,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A worker's memory no longer grows with the number of finished runs** (#1012). If a workflow took a step in a `finally` block while an error was on
+  its way out, or a cancellation left a scope, the worker could keep the history of that run for good. Over random programs, that was about 65 KB for each.
+- **An error in a `finally` block no longer reaches another run while its own workflow only waits** (#1013). PHP runs the block when the worker frees the
+  waiting workflow, and a value that the block uses may not be there yet, as in `try { $booking = $context->activity('book'); } finally { $booking->release(); }`.
+  The error could fail another run's activity, which then ran again, or make the worker leave a task. Such an error is dropped now. It counts only
+  when the workflow itself gets there.
 - **An ordinary error of a workflow task no longer counts as a replay error.** Without a reason, the Server searched the message for words such as
   `InvalidArgument`, and then waited up to five minutes before the next try. The worker now always sends a reason, `workflow_task_failure` if there is no other.
 - **A start input that the worker can't read has the reason `payload_type_mismatch`,** like a recorded value (durable-workflow/server#2372): the codec, the bytes

@@ -81,7 +81,8 @@ final class RefusedStepTest extends TestCase
         } catch (WorkflowClaimAborted $refusal) {
             self::assertStringContainsString($message, $refusal->getMessage());
         }
-        self::assertSame([], $seen);
+        // No error. PHP runs the `finally` block when the replay has ended, as after any call that waits.
+        self::assertSame($place === 'finally' ? ['finally'] : [], $seen);
     }
 
     /**

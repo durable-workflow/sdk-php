@@ -107,6 +107,12 @@ final class BusinessReplayClock
         return $this->unavailableReads;
     }
 
+    /** Whether the workflow runs now, and not just its `finally` blocks because the replay has ended. */
+    public function runs(): bool
+    {
+        return $this->active;
+    }
+
     /** The engine leaves this scope before suspension teardown can run finally.
      * @template TResult
      * @param callable(): TResult $callback

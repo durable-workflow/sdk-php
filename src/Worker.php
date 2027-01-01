@@ -5450,8 +5450,14 @@ final class Worker
         QueryContext $context,
         array $arguments,
     ): mixed {
-        $fiber = new \Fiber(static fn (): mixed => $validator($context, ...$arguments));
-        $suspended = WorkflowFiberSuspension::command($fiber->start());
+        $needed = true;
+        $fiber = new \Fiber(static function () use ($validator, $context, $arguments, &$needed): mixed {
+            return WorkflowFiberSuspension::run(static fn (): mixed => $validator($context, ...$arguments), static function () use (&$needed): bool {
+                return $needed;
+            });
+        });
+        $suspended = $fiber->start();
+        $needed = false;
         if (!$fiber->isTerminated()) {
             throw new UpdateValidatorCommandRefused($workflowType, $updateName, get_debug_type($suspended));
         }
