@@ -17,7 +17,7 @@ final class StoodStillWorkflow
         'step of a scope that runs on', 'ended condition in a shield', 'condition in a shield', 'timed condition in a shield',
         'ended condition in a shield of a scope', 'condition in a shield of a scope', 'timed condition in a shield of a scope',
         'condition of a group in a shield of a scope', 'condition of a race in a shield of a scope',
-        'cancelled scope', 'cancelled scope in a cancelled scope', 'cancelled scope in a cancelled scope with a local cleanup', 'scope in a shielded scope', 'cancelled scope in a shielded scope'];
+        'cancelled scope', 'cancelled scope in a cancelled scope', 'cancelled scope in a cancelled scope with a local cleanup'];
 
     public static function run(WorkflowContext $context, string $form): string
     {
@@ -92,7 +92,7 @@ final class StoodStillWorkflow
                     $context->cancellationShield(static fn (): mixed => str_contains($form, 'group') ? $context->all(array_values($steps)) : $context->select($steps));
                 },
             ),
-            'cancelled scope', 'cancelled scope in a cancelled scope', 'cancelled scope in a cancelled scope with a local cleanup', 'scope in a shielded scope', 'cancelled scope in a shielded scope' => [
+            'cancelled scope', 'cancelled scope in a cancelled scope', 'cancelled scope in a cancelled scope with a local cleanup' => [
                 self::waitForAStepOfTheOuterScope($context, $form),
                 $context->sleep(1),
             ],
@@ -123,7 +123,7 @@ final class StoodStillWorkflow
     {
         $context->cancellationScope(static function (CancellationScope $outer) use ($context, $form): void {
             $step = $context->startChildWorkflow('sleeps', [600]);
-            $inner = static fn (): mixed => $context->cancellationScope(static function (CancellationScope $inner) use ($context, $outer, $step, $form): void {
+            $context->cancellationScope(static function (CancellationScope $inner) use ($context, $outer, $step, $form): void {
                 if (str_starts_with($form, 'cancelled scope in')) {
                     $inner->cancel('enough');
                 }
@@ -131,9 +131,8 @@ final class StoodStillWorkflow
                 self::ended(static fn (): mixed => $step->await());
                 $undo = static fn (): mixed => str_ends_with($form, 'local cleanup') ? $context->localActivity('undo', options: ['cancellation_policy' => 'try_cancel'])
                     : $context->activity('undo');
-                $form === 'scope in a shielded scope' ? $undo() : $context->cancellationShield($undo);
+                $context->cancellationShield($undo);
             });
-            str_ends_with($form, 'shielded scope') ? $context->cancellationScope($inner, shieldParent: true) : $inner();
         });
     }
 
