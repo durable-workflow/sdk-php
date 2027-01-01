@@ -4466,7 +4466,7 @@ final class Worker
                     || $receipt['activity_attempt_id'] !== ($original['activity_attempt_id'] ?? null)
                     || ($receipt['callback_stop_state'] ?? null) !== 'unknown'
                     || !in_array($kind, ['ActivityRetryScheduled', 'ActivityFailed', 'ActivityTimedOut'], true)
-                    || ($receipt['claim_released'] ?? null) !== ($kind === 'ActivityRetryScheduled')
+                    || !is_bool($receipt['claim_released'] ?? null) || ($receipt['claim_released'] && $kind !== 'ActivityRetryScheduled')
                     || !is_array($receipt['created_task_ids'] ?? null) || !array_is_list($receipt['created_task_ids'])
                     || count($receipt['created_task_ids']) !== ($kind === 'ActivityRetryScheduled' ? 1 : 0)
                     || !is_string($receipt['event_id'] ?? null) || trim($receipt['event_id']) === '') {

@@ -285,7 +285,8 @@ final class PreparedLocalActivityAttempt
             || ($response['worker_attempt_id'] ?? null) !== $this->workerAttemptId
             || !array_key_exists('reason', $response) || $response['reason'] !== null
             || !in_array($kind, ['ActivityCompleted', 'ActivityFailed', 'ActivityTimedOut', 'ActivityRetryScheduled'], true)
-            || ($response['claim_released'] ?? null) !== ($kind === 'ActivityRetryScheduled')
+            // Before a retry, the worker keeps its task if another attempt of it still runs.
+            || !is_bool($response['claim_released'] ?? null) || ($response['claim_released'] && $kind !== 'ActivityRetryScheduled')
             || !is_array($response['created_task_ids'] ?? null) || !array_is_list($response['created_task_ids'])
             || count($response['created_task_ids']) !== ($kind === 'ActivityRetryScheduled' ? 1 : 0)) {
             throw new InvalidArgumentException('Local outcome does not prove a canonical receipt for the original attempt.');

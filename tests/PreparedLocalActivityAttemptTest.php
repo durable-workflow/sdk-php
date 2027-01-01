@@ -173,15 +173,14 @@ final class PreparedLocalActivityAttemptTest extends TestCase
                 'authority_deadline_at' => '2026-10-04T00:00:15.123456Z']];
     }
 
-    public function test_durable_retry_receipt_releases_exactly_one_hosting_claim(): void
+    public function testOnlyARetryCanReleaseTheTask(): void
     {
-        self::attempt()->validateOutcome([...self::outcome(), 'event_type' => 'ActivityRetryScheduled',
-            'claim_released' => true, 'created_task_ids' => ['durable-retry-task'],
-        ]);
+        $retry = [...self::outcome(), 'event_type' => 'ActivityRetryScheduled'];
+        self::attempt()->validateOutcome([...$retry, 'claim_released' => true, 'created_task_ids' => ['durable-retry-task']]);
+        // Another attempt of this task still runs.
+        self::attempt()->validateOutcome([...$retry, 'claim_released' => false, 'created_task_ids' => ['durable-retry-task']]);
         $this->expectException(InvalidArgumentException::class);
-        self::attempt()->validateOutcome([...self::outcome(), 'event_type' => 'ActivityRetryScheduled',
-            'claim_released' => false, 'created_task_ids' => [],
-        ]);
+        self::attempt()->validateOutcome([...self::outcome(), 'claim_released' => true]);
     }
 
     public function test_only_a_canonical_application_heartbeat_receipt_advances_its_deadline(): void
