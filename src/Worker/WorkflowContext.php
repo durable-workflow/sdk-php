@@ -330,6 +330,9 @@ final class WorkflowContext
     /** @var array<string, ScopedCancellationContext> */
     private array $deliveredScopeCancellations = [];
 
+    /** @var array<int, ScopedCancellationContext> the cancellations that the workflow got at the await of a handle, by the step's sequence */
+    private array $cancelledAwaits = [];
+
     /**
      * A scope cancellation delivered at an await that returned an Abandon activity's earlier outcome
      * (durable-workflow/server#1808), raised once at the next call in any scope the delivery reached.
@@ -900,7 +903,7 @@ final class WorkflowContext
             throw new LogicException('A child workflow handle cannot be awaited inside an all() or parallel() group.');
         }
 
-        return $this->outcome(WorkflowCommand::awaitChildWorkflow($handle->sequence, $resultKind));
+        return $this->outcomeOfAStep(WorkflowCommand::awaitChildWorkflow($handle->sequence, $resultKind), $handle->sequence);
     }
 
     /**
@@ -1087,7 +1090,27 @@ final class WorkflowContext
     /** @internal Called by DurableOperationHandle::await(). */
     public function awaitHandle(DurableOperationHandle $handle): mixed
     {
-        return $this->outcome($handle);
+        return $this->outcomeOfAStep($handle, $handle->baseSequence);
+    }
+
+    /**
+     * If the cancellation of the step's scope arrives at its await, the step counts as open, even if it had just ended. So each
+     * later await gives that cancellation too, and never the step's own result.
+     */
+    private function outcomeOfAStep(WorkflowCommand|DurableOperationHandle $awaited, int $sequence): mixed
+    {
+        $cancelled = $this->cancelledAwaits[$sequence] ?? null;
+        if ($cancelled !== null) {
+            throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($cancelled->requestId, $cancelled));
+        }
+        try {
+            return $this->outcome($awaited);
+        } catch (WorkflowCancelled $error) {
+            if ($error->context instanceof ScopedCancellationContext) {
+                $this->cancelledAwaits[$sequence] = $error->context;
+            }
+            throw $error;
+        }
     }
 
     /**
