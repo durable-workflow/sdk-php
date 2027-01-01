@@ -32,7 +32,7 @@ final class StickyWorkflowCache
 
     public function __construct(
         private readonly int $capacity = 100,
-        private readonly int $ttlSeconds = 300,
+        public readonly int $ttlSeconds = 300,
         ?\Closure $clock = null,
     ) {
         if ($capacity < 1 || $ttlSeconds < 1) {
@@ -72,7 +72,9 @@ final class StickyWorkflowCache
             return false;
         }
         uasort($this->entries, static fn (array $left, array $right): int => $left['touched_at'] <=> $right['touched_at']);
-        $this->drop((string) array_key_first($this->entries));
+        $key = (string) array_key_first($this->entries);
+        unset($this->entries[$key], self::$histories[$key]);
+        ++$this->metrics['eviction'];
 
         return true;
     }
@@ -142,7 +144,8 @@ final class StickyWorkflowCache
         $cachedLast = $history === [] ? null : self::sequenceOf($history[array_key_last($history)]);
         if ($cachedLast !== $afterSequence || !self::startsWithWorkflowStart($history)
             || !self::continues($events, $afterSequence, $lastSequence)) {
-            $this->drop($key);
+            unset($this->entries[$key], self::$histories[$key]);
+            ++$this->metrics['eviction'];
 
             return false;
         }
@@ -193,14 +196,9 @@ final class StickyWorkflowCache
     {
         $key = $this->key($workflowId, $runId, $buildId);
         if (isset($this->entries[$key])) {
-            $this->drop($key);
+            unset($this->entries[$key], self::$histories[$key]);
+            ++$this->metrics['eviction'];
         }
-    }
-
-    private function drop(string $key): void
-    {
-        unset($this->entries[$key], self::$histories[$key]);
-        ++$this->metrics['eviction'];
     }
 
     /**
@@ -243,11 +241,6 @@ final class StickyWorkflowCache
         return $this->metrics;
     }
 
-    public function ttlSeconds(): int
-    {
-        return $this->ttlSeconds;
-    }
-
     public function clear(): void
     {
         foreach (array_keys($this->entries) as $key) {
@@ -260,7 +253,8 @@ final class StickyWorkflowCache
     {
         foreach ($this->entries as $key => $entry) {
             if ($entry['expires_at'] <= $now) {
-                $this->drop($key);
+                unset($this->entries[$key], self::$histories[$key]);
+                ++$this->metrics['eviction'];
             }
         }
     }

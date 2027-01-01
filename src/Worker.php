@@ -6548,7 +6548,7 @@ final class Worker
             'workflow_id' => (string) $task['workflow_id'],
             'run_id' => (string) $task['run_id'],
             'build_id' => $this->effectiveBuildId(),
-            'ttl_seconds' => $this->stickyCache->ttlSeconds(),
+            'ttl_seconds' => $this->stickyCache->ttlSeconds,
             'metrics' => $this->stickyCache->metrics(),
         ];
         // sticky_history_suffix v1 (server#1017): the Server sends the next suffix after exactly this sequence.

@@ -896,7 +896,7 @@ final class PortableWorkerAffinityTest extends TestCase
     {
         $cache = new StickyWorkflowCache(capacity: 1, ttlSeconds: 3600);
 
-        self::assertSame(3600, $cache->ttlSeconds());
+        self::assertSame(3600, $cache->ttlSeconds);
 
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('Sticky cache TTL must not exceed 3600 seconds.');
