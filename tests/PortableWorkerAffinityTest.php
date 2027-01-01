@@ -288,7 +288,7 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertSame(['number' => 100], $heartbeats[1][9]['details'], 'The last one is the newest.');
     }
 
-    public function testJsonUnsafeThrownFailureDoesNotRetryAndColdReplayDoesNotRepeatIt(): void
+    public function testAnErrorTextThatIsNotUtf8KeepsItsRetriesAndColdReplayDoesNotRepeatThem(): void
     {
         $calls = 0;
         $worker = new Worker(
@@ -311,15 +311,12 @@ final class PortableWorkerAffinityTest extends TestCase
             'retry_policy' => ['max_attempts' => 3, 'backoff_seconds' => [0, 0]],
         ]);
 
-        self::assertSame(1, $calls, 'A JSON-unsafe thrown failure must not retry the local side effect.');
+        self::assertSame(3, $calls, 'The text of an error never decides about a retry.');
         self::assertSame('failed', $outcome['outcome']);
-        self::assertTrue($outcome['non_retryable']);
-        self::assertCount(1, $outcome['attempts']);
-        self::assertSame(
-            \DurableWorkflow\Exception\InvalidLocalActivityReport::class,
-            $outcome['exception_type'],
-        );
-        self::assertStringContainsString('HTTP JSON wire boundary', $outcome['message']);
+        self::assertFalse($outcome['non_retryable']);
+        self::assertCount(3, $outcome['attempts']);
+        self::assertSame(\RuntimeException::class, $outcome['exception_type']);
+        self::assertStringStartsWith('unsafe failure', $outcome['message']);
 
         $codec = new AvroPayloadCodec();
         $workflow = static fn (WorkflowContext $context): mixed => $context->localActivity(
@@ -338,7 +335,7 @@ final class PortableWorkerAffinityTest extends TestCase
         $record = $initial->commands[0];
 
         self::assertSame('record_local_activity', $record['type']);
-        self::assertTrue($record['non_retryable']);
+        self::assertSame($outcome['message'], $record['message']);
         self::assertJson(json_encode($record, JSON_THROW_ON_ERROR));
 
         $history = [
@@ -378,10 +375,10 @@ final class PortableWorkerAffinityTest extends TestCase
             );
             self::fail('Cold replay must restore the recorded JSON-safe local activity failure.');
         } catch (\DurableWorkflow\Exception\ActivityFailed $exception) {
-            self::assertTrue($exception->nonRetryable);
+            self::assertSame($outcome['message'], $exception->getMessage());
         }
 
-        self::assertSame(1, $calls, 'Cold replay must not repeat the recorded local side effect.');
+        self::assertSame(3, $calls, 'Cold replay must not repeat the recorded local side effect.');
     }
 
     public function testOverlongThrownFailureIsBoundedAndColdReplayDoesNotRepeatIt(): void

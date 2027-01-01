@@ -360,7 +360,7 @@ final class CooperativeActivityExecutor
             ? null : ActivityFailureClassification::fromThrowable($error);
         $typed = $classification?->cause;
         $message = $encoding ? UnencodableStep::ofResult($error) : ($typed?->getMessage() ?? $error->getMessage());
-        $invalid = $error instanceof InvalidLocalActivityReport || preg_match('//u', $message) !== 1;
+        $invalid = $error instanceof InvalidLocalActivityReport;
         $details = null;
         $localFailureDetails = null;
         if ($this->local) {

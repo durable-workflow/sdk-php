@@ -16,6 +16,8 @@ project follows [Semantic Versioning](https://semver.org/).
   its result, and the cancellation came at the next call.
 - **A step that was open when the run was cancelled gives the workflow that cancellation at each later `await()`,** as with the cancellation of a scope. Before, the cleanup
   got the step's own result if the step had ended by then. That also holds for an abandoned step of a scope that the workflow has left.
+- **A local activity keeps its retries if its error text isn't UTF-8.** Such a text can come from the output of a program. Before, the first failure was final, and the workflow
+  got a message about failure metadata in place of the error's own type and text. Now the text is repaired in the report, as for an ordinary activity.
 - **The duration of a timer and the time limit of a condition take any number.** A text or an interval below 0 counts as 0, as a number below 0 did already. Infinity and
   NaN are refused. Before, `sleep(INF)` returned at once.
 - **The replay of an exported history gives a workflow the fields of a failure in the recorded order.** Before, they were sorted. If the workflow made text of them, for example
