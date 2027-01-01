@@ -20,8 +20,8 @@ PACKAGE_KEY = "durable-workflow-sdk"
 # from one to the other while runs are open. Both are the same if the SDK's minimum Server hasn't changed.
 NATIVE_VERSION = "3.84.0"
 NATIVE_INDEX = "sha256:6f57029626360f48dca98889061546c93b708ffc876591e73514463ef6046573"
-PREVIOUS_NATIVE_VERSION = "3.83.0"
-PREVIOUS_NATIVE_INDEX = "sha256:3b73033f94a0ee55791f378e422cad6b39cd0df593cd9e757e00ffa241693cfe"
+PREVIOUS_NATIVE_VERSION = "3.84.0"
+PREVIOUS_NATIVE_INDEX = "sha256:6f57029626360f48dca98889061546c93b708ffc876591e73514463ef6046573"
 REORDER = "reorder-after-restart"
 MANIFEST = "manifest.json"
 
