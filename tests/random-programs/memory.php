@@ -8,6 +8,7 @@ declare(strict_types=1);
 require __DIR__.'/shared.php';
 
 const RESTS = [50, 200, 400];
+// With the cache off, SDK 3.80.0 took 0.3 MB more for the last 200 programs, and the SDK before #1013, which leaked, took 11.8 MB.
 const LIMIT_MB = 2;
 
 $dir = setting('LOGDIR', 'random-programs-out');
