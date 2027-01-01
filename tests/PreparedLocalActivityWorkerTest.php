@@ -715,6 +715,27 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame($started, array_unique($started), 'The Server refuses an identity that an earlier attempt had.');
     }
 
+    public function testTheWorkerAsksAgainIfTheServersClockWasSetBack(): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->timeoutsNotDue = 2;
+        $worker = $this->worker($transport);
+        $worker->registerWorkflow('prepared', static function (WorkflowContext $context): string {
+            try {
+                return $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel', 'start_to_close_timeout' => 1]);
+            } catch (\DurableWorkflow\Exception\ActivityTimedOut) {
+                return 'timed out';
+            }
+        });
+        $worker->registerActivity('effect', static function (ActivityContext $context): void { sleep(60); });
+        $worker->run(0);
+
+        self::assertSame([], $transport->failures);
+        self::assertCount(3, $transport->operations('outcome'));
+        self::assertSame('timed out', (new AvroPayloadCodec())->decodeEnvelope($transport->completions[0]['commands'][0]['result']));
+    }
+
     public function test_fixed_server_deadline_stops_a_blocked_callback_despite_repeated_live_controls(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -778,6 +799,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     public string $cleanupDeadline = '2026-10-02T00:00:30.000000Z';
     /** With so many attempts allowed, the Server ends the first one at its limit. */
     public int $endsAttemptsWithin = 0;
+    public int $timeoutsNotDue = 0;
 
     public ?string $refused = null;
     /** @var ?array{int, string} instead of the usual one */
@@ -958,6 +980,9 @@ final class PreparedWorkerTransport implements BoundedTransport
                 throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'stale_activity_attempt', $cursor);
             }
             if (str_ends_with($uri, '/outcome')) {
+                if ($body['report']['outcome'] === 'timed_out' && $this->timeoutsNotDue-- > 0) {
+                    throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'local_activity_timeout_not_due', $cursor);
+                }
                 if ($this->cancelAtOutcome && $attempt['cancellation_cleanup'] === null) {
                     $this->requestCancellation();
                     throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'cancellation_requested');

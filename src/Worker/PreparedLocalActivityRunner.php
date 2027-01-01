@@ -196,6 +196,12 @@ final class PreparedLocalActivityRunner
                     if ($this->endedByTheServer($cause->reason) && is_string($token)) {
                         return ['claim_released' => false, 'history_refresh_page_token' => $token];
                     }
+                    if ($cause->reason === 'local_activity_timeout_not_due') {
+                        // The Server's clock was set back. The function has stopped, so only the report waits.
+                        usleep(500_000);
+
+                        return $this->publish($report);
+                    }
                 }
                 if ($report['outcome'] !== 'completed' || !$cause instanceof ServerException || !ActivityResultTooLarge::matches($cause)) {
                     throw $refused;
