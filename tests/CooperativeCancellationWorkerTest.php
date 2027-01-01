@@ -1003,7 +1003,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
             ['business', CooperativeBusinessFailure::class, 'failed', true],
             ['cancelled', \DurableWorkflow\Exception\ActivityCancelled::class, 'cancelled', true],
             ['timeout', \DurableWorkflow\Exception\LocalActivityTimedOut::class, 'timed_out', false],
-            ['invalid utf8', \DurableWorkflow\Exception\InvalidLocalActivityReport::class, 'failed', true],
+            ['invalid utf8', \RuntimeException::class, 'failed', false],
             ['unencodable', \DurableWorkflow\Exception\ActivityCodecError::FAILURE_TYPE, 'failed', true],
         ];
     }

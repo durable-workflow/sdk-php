@@ -6354,12 +6354,8 @@ final class Worker
                 };
                 $message = trim($classification?->cause->getMessage() ?? $exception->getMessage());
                 $invalidFailureMetadata = false;
-                try {
-                    json_encode([
-                        'message' => $message,
-                        'exception_type' => $type,
-                    ], JSON_THROW_ON_ERROR);
-                } catch (Throwable) {
+                // The report repairs a message that isn't UTF-8. Its text never decides whether the activity is tried again.
+                if (preg_match('//u', $type) !== 1) {
                     $invalidFailureMetadata = true;
                     $message = 'Local activity failure metadata could not be encoded for the HTTP JSON wire boundary.';
                     $type = InvalidLocalActivityReport::class;
