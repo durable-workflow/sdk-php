@@ -9,6 +9,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use DurableWorkflow\WorkflowHandle;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -19,18 +20,7 @@ final class FinallyWhileItWaitsTest extends TestCase
 {
     public function testRunsWaitAndComplete(): void
     {
-        $url = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
-        if (!is_string($url) || !function_exists('pcntl_fork') || !function_exists('posix_kill')) {
-            self::markTestSkipped('Requires DURABLE_WORKFLOW_RUNTIME_URL, pcntl and posix.');
-        }
-        $queue = 'finally-'.bin2hex(random_bytes(6));
-        $worker = pcntl_fork();
-        if ($worker === 0) {
-            $this->work($url, $queue);
-            exit(0);
-        }
-        try {
-            $client = new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
+        $this->withWorker(false, function (Client $client, string $queue): void {
             $runs = [];
             foreach (['first', 'second', 'third'] as $name) {
                 $run = $runs[$name] = $client->startWorkflow('booking', "{$queue}-{$name}", $queue);
@@ -44,6 +34,46 @@ final class FinallyWhileItWaitsTest extends TestCase
                 self::assertNull($client->workflowDiagnostics("{$queue}-{$name}", $run->selectedRunId)['latest_workflow_task_failure'] ?? null);
                 self::assertSame(1, $this->waitFor($client, $run, 'ActivityStarted'), 'The activity ran again.');
             }
+        });
+    }
+
+    /** An object that keeps its own generator belongs to a cycle, which PHP frees at any later moment (#1019). */
+    #[TestWith([false], 'in the worker')]
+    #[TestWith([true], 'in its own process')]
+    public function testTheActivityOfAnotherRunIsntTouched(bool $activityProcesses): void
+    {
+        $this->withWorker($activityProcesses, function (Client $client, string $queue): void {
+            $rows = [$client->startWorkflow('rows', "{$queue}-before", $queue)];
+            $this->waitFor($client, $rows[0], 'ConditionWaitOpened');
+            $other = $client->startWorkflow('other', "{$queue}-other", $queue);
+            $this->waitFor($client, $other, 'ActivityStarted');
+            $rows[] = $client->startWorkflow('rows', "{$queue}-during", $queue);
+            $this->waitFor($client, $rows[1], 'ConditionWaitOpened');
+
+            self::assertSame(['from the activity'], $other->result(30));
+            self::assertSame(1, $this->waitFor($client, $other, 'ActivityStarted'), 'The activity ran again.');
+            foreach ($rows as $run) {
+                $client->signalWorkflow($run->workflowId, 'go', []);
+                self::assertSame(3, $run->result(30));
+            }
+        });
+    }
+
+    /** @param \Closure(Client, string): void $test */
+    private function withWorker(bool $activityProcesses, \Closure $test): void
+    {
+        $url = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
+        if (!is_string($url) || !function_exists('pcntl_fork') || !function_exists('posix_kill')) {
+            self::markTestSkipped('Requires DURABLE_WORKFLOW_RUNTIME_URL, pcntl and posix.');
+        }
+        $queue = 'finally-'.bin2hex(random_bytes(6));
+        $worker = pcntl_fork();
+        if ($worker === 0) {
+            $this->work($url, $queue, $activityProcesses);
+            exit(0);
+        }
+        try {
+            $test(new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client'), $queue);
             self::assertSame(0, pcntl_waitpid($worker, $status, WNOHANG), 'The worker has ended.');
         } finally {
             posix_kill($worker, SIGKILL);
@@ -51,9 +81,9 @@ final class FinallyWhileItWaitsTest extends TestCase
         }
     }
 
-    private function work(string $url, string $queue): void
+    private function work(string $url, string $queue, bool $activityProcesses): void
     {
-        $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
+        $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue, activityProcesses: $activityProcesses);
         $warnings = [];
         set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
             $warnings[] = $message;
@@ -76,6 +106,46 @@ final class FinallyWhileItWaitsTest extends TestCase
         $worker->registerActivity('book', static function (ActivityContext $context) use (&$warnings): array {
             gc_collect_cycles(); // PHP does that by itself at any place.
             trigger_error('from the activity', E_USER_WARNING);
+
+            return $warnings;
+        });
+        $worker->registerWorkflow('rows', static fn (WorkflowContext $context): int => (new class($context) {
+            private ?\Generator $open = null;
+
+            public function __construct(private WorkflowContext $context)
+            {
+            }
+
+            public function sum(): int
+            {
+                $sum = 0;
+                $this->open = $this->rows();
+                foreach ($this->open as $row) {
+                    $this->context->waitCondition(fn (): bool => $this->context->signals('go') !== [], 'go');
+                    $sum += $row;
+                }
+
+                return $sum;
+            }
+
+            /** @return \Generator<int> */
+            private function rows(): \Generator
+            {
+                try {
+                    yield 1;
+                    $file = new \SplTempFileObject();
+                    yield 2;
+                } finally {
+                    $file->fflush();
+                }
+            }
+        })->sum());
+        $worker->declareSignal('rows', 'go', static function (): void {});
+        $worker->registerWorkflow('other', static fn (WorkflowContext $context): mixed => $context->activity('work'));
+        $worker->registerActivity('work', static function (ActivityContext $context) use (&$warnings): array {
+            gc_collect_cycles();
+            trigger_error('from the activity', E_USER_WARNING);
+            sleep(2);
 
             return $warnings;
         });

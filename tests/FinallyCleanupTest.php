@@ -184,6 +184,71 @@ final class FinallyCleanupTest extends TestCase
         self::assertSame([...$expected, 'after the replay'], $seen);
     }
 
+    /** @return iterable<string, array{\Closure(WorkflowContext): mixed}> */
+    public static function blocksOfAGenerator(): iterable
+    {
+        yield 'fails' => [static fn (): int => intdiv(1, 0)];
+        yield 'starts an activity' => [static fn (WorkflowContext $context): mixed => $context->activity('extra')];
+        yield 'starts a timer' => [static fn (WorkflowContext $context): mixed => $context->sleep(1)];
+        yield 'awaits a started step' => [static fn (): mixed => self::handle()->await()];
+        yield 'cancels a started step' => [static fn (): mixed => self::handle()->cancel()];
+    }
+
+    /**
+     * Two objects that keep their own generator end with the replay of their run. So their `finally` blocks can't run while
+     * another run is active (#1019).
+     *
+     * @param \Closure(WorkflowContext): mixed $block
+     */
+    #[DataProvider('blocksOfAGenerator')]
+    public function testObjectsThatKeepTheirGeneratorEndWithTheReplay(\Closure $block): void
+    {
+        $ran = 0;
+        $keeper = static function (WorkflowContext $context) use ($block, &$ran): object { return new class($context, $block, $ran) {
+            private ?\Generator $open = null;
+
+            public function __construct(private WorkflowContext $context, private \Closure $block, private int &$ran)
+            {
+            }
+
+            public function next(): mixed
+            {
+                $this->open ??= $this->rows();
+                $this->open->next();
+
+                return $this->open->current();
+            }
+
+            private function rows(): \Generator
+            {
+                try {
+                    yield 1;
+                    yield 2;
+                } finally {
+                    ++$this->ran;
+                    ($this->block)($this->context);
+                }
+            }
+        }; };
+        $replayer = new Replayer(new AvroPayloadCodec());
+        $waiting = $replayer->replay(static function (WorkflowContext $context) use ($keeper): void {
+            $first = $keeper($context);
+            $second = $keeper($context);
+            $first->next();
+            $second->next();
+            $context->sleep(30);
+        }, [], [], 'cleanup-queue');
+        self::assertSame(2, $ran, 'The blocks would run while another run is active. Two errors in its Fiber can crash PHP.');
+        $other = $replayer->replay(static function (WorkflowContext $context): mixed {
+            gc_collect_cycles(); // PHP does that by itself at any place.
+
+            return $context->activity('work');
+        }, [], [], 'cleanup-queue');
+
+        self::assertSame(['start_timer'], array_column($waiting->commands, 'type'));
+        self::assertSame(['work'], array_column($other->commands, 'activity_type'));
+    }
+
     #[DataProvider('outcomes')]
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]

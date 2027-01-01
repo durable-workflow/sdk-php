@@ -13,6 +13,9 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The worker frees a waiting workflow completely, before it does anything else** (#1019). If an object kept its own generator and the workflow waited between
+  two of its items, PHP ran the generator's `finally` block at any later moment. If the block failed, an activity of another run failed with it and ran
+  twice. Two such objects could even crash the worker.
 - If a `finally` block uses a value that the workflow still waits for, PHP's warning about it no longer reaches your log when the worker frees the waiting
   workflow. It still does if the workflow itself gets there.
 
