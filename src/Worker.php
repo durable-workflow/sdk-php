@@ -7524,7 +7524,8 @@ final class Worker
             $failure instanceof HistoryPayloadTypeMismatch => $failure::REASON,
             $failure instanceof PromotedBuildUnavailable => PromotedBuildUnavailable::REASON,
             $failure instanceof ServerException => TaskFaults::REFUSED,
-            // Without a reason, the Server looks for words in the message and takes an ordinary error for a replay error.
+            // The start input or another value of the run. A value that can't be written has an exception of its own.
+            $failure instanceof CodecException, $failure instanceof PayloadProtectionException => HistoryPayloadTypeMismatch::REASON,
             default => 'workflow_task_failure',
         };
     }

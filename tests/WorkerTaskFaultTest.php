@@ -216,6 +216,23 @@ final class WorkerTaskFaultTest extends TestCase
         self::assertSame('workflow_task_failure', $failure['reason'], 'Without it the Server takes this name for a replay error.');
     }
 
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function unreadableStartInputs(): iterable
+    {
+        yield 'another codec' => [['payload_codec' => 'json']];
+        yield 'bytes that are no Avro' => [['arguments' => ['codec' => 'avro', 'blob' => base64_encode('no Avro')]]];
+    }
+
+    /** @param array<string, mixed> $input */
+    #[DataProvider('unreadableStartInputs')]
+    public function testAStartInputThatCantBeReadHasTheReasonOfARecordedValue(array $input): void
+    {
+        $this->tasks['workflow'] = [$input + ['workflow_type' => 'healthy'] + self::workflow('faulty')];
+        $this->runBesideAHealthyWorkflow();
+
+        self::assertSame('payload_type_mismatch', $this->sent('/workflow-tasks/faulty/fail')[0]['failure']['reason']);
+    }
+
     /** @return iterable<string, array{int, array<string, mixed>, string}> */
     public static function tooMuchTogether(): iterable
     {

@@ -3405,15 +3405,17 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?array $cancellationPoint = null,
     ): array {
         if ($commands === []) {
-            return $this->failWorkflowTask(
-                $taskId,
-                $leaseOwner,
-                $attempt,
-                self::WORKFLOW_TASK_WAITING_FOR_HISTORY_MESSAGE,
-                self::WORKFLOW_TASK_WAITING_FOR_HISTORY_TYPE,
-                selectionChildAwait: $selectionChildAwait,
-                cancellationPoint: $cancellationPoint,
-            );
+            // No failure: the Server knows it by its type, and the run goes on with the next event.
+            return $this->worker('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/fail', [
+                'lease_owner' => $leaseOwner,
+                'workflow_task_attempt' => $attempt,
+                'failure' => [
+                    'message' => self::WORKFLOW_TASK_WAITING_FOR_HISTORY_MESSAGE,
+                    'type' => self::WORKFLOW_TASK_WAITING_FOR_HISTORY_TYPE,
+                    ...($selectionChildAwait === null ? [] : ['selection_handle' => $selectionChildAwait]),
+                ],
+                ...($cancellationPoint === null ? [] : ['cancellation_point' => $cancellationPoint]),
+            ]);
         }
 
         $client = $this;
@@ -3458,8 +3460,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /**
-     * @param array<string, int|string>|null $selectionChildAwait
-     * @param array<string, int|string>|null $cancellationPoint
+     * The Server tries the task again after every failure.
+     *
+     * @param string $reason `workflow_task_failure` for an ordinary error. If the code doesn't fit the history, or a value can't be read,
+     *     a more specific one: then the Server marks the run as blocked.
      * @return array<string, mixed>
      */
     public function failWorkflowTask(
@@ -3467,13 +3471,11 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         string $leaseOwner,
         int $attempt,
         string $message,
-        string $failureType = 'PhpWorkflowTaskFailure',
-        ?string $reason = null,
+        string $failureType,
+        string $reason,
         ?int $sequence = null,
         ?string $stackTrace = null,
-        ?array $selectionChildAwait = null,
         ?string $codecError = null,
-        ?array $cancellationPoint = null,
     ): array {
         $client = $this;
         if ($reason === PromotedBuildUnavailable::REASON) {
@@ -3489,10 +3491,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
                 'reason' => $reason,
                 'sequence' => $sequence,
                 'stack_trace' => $stackTrace,
-                'selection_handle' => $selectionChildAwait,
                 'codec_error' => HistoryPayloadTypeMismatch::normalizeCodecError($codecError),
             ], static fn (mixed $value): bool => $value !== null),
-            ...($cancellationPoint === null ? [] : ['cancellation_point' => $cancellationPoint]),
         ]);
     }
 
