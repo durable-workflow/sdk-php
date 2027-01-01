@@ -8,6 +8,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Nothing starts in a cancelled scope after the workflow has left it** (#1028). If a race in `select()` is won at once, its other members don't start. `await()` on such a
+  member started it even if the scope of the race had been cancelled. Now it throws the scope's `WorkflowCancelled`.
 - **The replay of an exported history gives a workflow the fields of a failure in the recorded order.** Before, they were sorted. If the workflow made text of them, for example
   with `json_encode`, the replay said that its result differs.
 
