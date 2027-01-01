@@ -204,6 +204,9 @@ step out on purpose, call its `cancel()`.
 `select()` in a [cancellation scope](#cancel-part-of-a-workflow-with-a-scope) and cancel the scope. A step that is already decided when `select()` begins, such as a condition
 that is true, wins at once, and nothing else starts.
 
+A condition that loses can be awaited again with `await()` on its handle. That is always a new wait: its `timeout` starts again, and if the condition is
+true by then, the workflow goes on at once.
+
 Don't change the number, order or kind of the steps in a group while a run can still get there.
 [Version markers](#evolve-workflow-code-with-version-markers) help here too.
 

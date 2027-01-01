@@ -8,11 +8,16 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **If a condition lost its race in `select()`, `await()` on its handle is always a new wait** (#1022). Its `timeout` starts again, and if the condition is true by
+  then, the workflow goes on at once. Before, `await()` returned `false` if the first time limit had passed, even if the condition was true by then.
 - If an activity is cancelled just before it begins, the worker doesn't run it and says so at the level `info`. Before, this
   ordinary case was a warning (`worker.activity_delivery_abandoned`).
 
 ### Fixed
 
+- **A run no longer stands still after `await()` on a condition from `select()`** (#1022). It happened if the condition had lost and its time limit passed just
+  while the worker started the new wait, and if the condition had won in the same workflow task. The run then failed every task with
+  `History contains condition_wait at step …`.
 - **The worker frees a waiting workflow completely, before it does anything else** (#1019). If an object kept its own generator and the workflow waited between
   two of its items, PHP ran the generator's `finally` block at any later moment. If the block failed, an activity of another run failed with it and ran
   twice. Two such objects could even crash the worker.

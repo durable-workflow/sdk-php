@@ -438,6 +438,7 @@ class ParallelWorkflowCommand
                 $operation,
                 $workflowId,
                 $runId,
+                lost: $index !== $winnerIndex,
             );
             $cursor += $size;
         }
