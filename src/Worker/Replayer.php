@@ -536,8 +536,8 @@ final class Replayer
                     $suspended = $condition->inScope($context->openScopeId());
                 }
                 if ($suspended instanceof ParallelWorkflowCommand && $suspended->mode === 'select' && $recordedStep !== null
-                    && !isset($cancelledCalls[$nextSequence])) {
-                    $won = $this->recordedWinner($suspended, array_slice($steps, $stepCursor, $suspended->leafCount()),
+                    && (!isset($cancelledCalls[$nextSequence]) || $recordedStep['sequence'] === $nextSequence)) {
+                    $won = $this->recordedMember($suspended, array_slice($steps, $stepCursor, $suspended->leafCount()),
                         $strictSequences ? $nextSequence : $recordedStep['sequence']);
                     if ($won !== null) {
                         $suspended = $this->resume($execution, $businessReplayClock, $won);
@@ -1921,9 +1921,7 @@ final class Replayer
         if ($steps !== [] && ConditionSteps::recordsGroup($race->leafDescriptors($sequence), $steps)) {
             return null;
         }
-        $members = self::members($race, $sequence);
-        $recorded = array_filter($members, static fn (array $leaves): bool => ConditionSteps::recordsConditions($leaves, $steps));
-        foreach ($recorded === [] ? $members : $recorded as $index => $leaves) {
+        foreach (self::members($race, $sequence) as $index => $leaves) {
             $waiting = array_filter($leaves, fn (array $leaf): bool => $leaf['operation']->command->type !== 'open_condition_wait'
                 || (($leaf['operation']->command->attributes['timeout_seconds'] ?? null) !== 0
                     && !$leaf['operation']->command->conditionSatisfied()));
@@ -1932,21 +1930,20 @@ final class Replayer
             }
         }
 
-        return array_key_first($recorded);
+        return null;
     }
 
     /**
-     * The member that decided a race when it began, if the end of its wait is recorded. The race is over then, so a
-     * cancellation that history shows later doesn't belong to it.
+     * The member that decided a race when it began, if history has its wait. From then on the workflow awaits only that
+     * member, so a cancellation belongs to its wait and not to the race.
      *
      * @param list<array<string, mixed>> $steps the recorded steps from here on
      * @return int|null its position in the race
      */
-    private function recordedWinner(ParallelWorkflowCommand $race, array $steps, int $sequence): ?int
+    private function recordedMember(ParallelWorkflowCommand $race, array $steps, int $sequence): ?int
     {
         foreach (self::members($race, $sequence) as $index => $leaves) {
-            if (ConditionSteps::recordsConditions($leaves, $steps)
-                && !in_array(false, array_column(array_slice($steps, 0, count($leaves)), 'resolved'), true)) {
+            if (ConditionSteps::recordsConditions($leaves, $steps)) {
                 return $index;
             }
         }
