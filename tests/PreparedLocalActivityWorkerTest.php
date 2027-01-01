@@ -285,6 +285,30 @@ final class PreparedLocalActivityWorkerTest extends TestCase
             || str_contains($transport->failures[0]['failure']['message'], "didn't run."));
     }
 
+    /** The retry of a local activity isn't due yet, for example. The worker kept the task, and the run stood still until the lease was over. */
+    #[\PHPUnit\Framework\Attributes\TestWith(['local_activity_retry_not_due', true])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['local_activity_previous_attempt_unresolved', true])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['workflow_claim_expired', false])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['run_closed', false])]
+    public function testOnlyALostTaskIsNotReported(string $reason, bool $reported): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->refused = 'prepare';
+        $transport->refusal = [409, $reason];
+        $lost = [];
+        $worker = $this->worker($transport, static function (string $event, array $fields) use (&$lost): void {
+            $event === 'worker.claim_aborted' && $lost[] = $fields['reason'];
+        });
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']));
+        $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
+        $worker->run(0);
+
+        self::assertSame($reported ? [] : [$reason], $lost);
+        self::assertSame($reported ? ["PHP workflow task execution failed: The Server didn't accept the local activity, so it didn't run. The Server answered {$reason}: Refused."] : [],
+            array_map(static fn (array $request): string => $request['failure']['message'], $transport->failures));
+    }
+
     /** @return iterable<string, array{string}> */
     public static function requestsBeforeACallback(): iterable
     {
@@ -325,18 +349,13 @@ final class PreparedLocalActivityWorkerTest extends TestCase
 
     /** The first refusal can be a race with a cancellation. The worker asked again without end, and said nothing. */
     #[DataProvider('refusedCleanups')]
-    public function test_a_local_activity_that_is_refused_again_ends_the_claim(bool $group): void
+    public function test_a_local_activity_that_is_refused_again_fails_the_task(bool $group): void
     {
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
         $transport->cancelOnSecondPreparation = true;
         $transport->refuseCleanup = true;
-        $aborted = [];
-        $worker = $this->worker($transport, static function (string $event, array $fields) use (&$aborted): void {
-            if ($event === 'worker.claim_aborted') {
-                $aborted[] = $fields['reason'];
-            }
-        });
+        $worker = $this->worker($transport);
         $worker->registerWorkflow('prepared', static function (WorkflowContext $context) use ($group): void {
             $two = static fn (string $type): array => $context->all([
                 static fn () => $context->localActivity($type), static fn () => $context->localActivity($type),
@@ -352,8 +371,8 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $worker->run(0);
 
         self::assertCount(2, array_filter($transport->operations('prepare'), static fn (array $request): bool => isset($request['body']['descriptor']['cancellation_cleanup'])));
-        self::assertSame(['cancellation_requested'], $aborted);
-        self::assertSame([[], []], [$transport->completions, $transport->failures]);
+        self::assertSame([], $transport->completions);
+        self::assertStringEndsWith('twice because of a cancellation.', $transport->failures[0]['failure']['message']);
         self::assertFileDoesNotExist($entered);
     }
 
@@ -609,6 +628,8 @@ final class PreparedWorkerTransport implements BoundedTransport
     ];
 
     public ?string $refused = null;
+    /** @var ?array{int, string} instead of the usual one */
+    public ?array $refusal = null;
     public bool $cancelOnSecondPreparation = false;
     public bool $refuseCleanup = false;
     public bool $cancelAtOutcome = false;
@@ -674,7 +695,7 @@ final class PreparedWorkerTransport implements BoundedTransport
         if (str_contains($uri, '/local-activities/') || str_ends_with($uri, '/checkpoint')) {
             $this->localRequests[] = compact('uri', 'body');
             if ($this->refused !== null && str_ends_with($uri, '/'.$this->refused)) {
-                throw new \DurableWorkflow\Exception\ServerException('Refused.', ...self::REFUSALS[$this->refused]);
+                throw new \DurableWorkflow\Exception\ServerException('Refused.', ...($this->refusal ?? self::REFUSALS[$this->refused]));
             }
             $cursor = ['history_refresh_page_token' => 'opaque-origin'];
             if (str_ends_with($uri, '/checkpoint-group')) {
