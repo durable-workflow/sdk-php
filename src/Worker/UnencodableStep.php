@@ -19,11 +19,12 @@ final class UnencodableStep extends WorkflowClaimAborted
 
     public readonly string $reason;
 
-    public function __construct(string $step, Throwable $failure)
+    /** @param string|null $field the field of the step that JSON can't hold, null if it's a payload */
+    public function __construct(string $step, Throwable $failure, ?string $field = null)
     {
         $this->reason = 'payload_encode_failed';
-        parent::__construct(sprintf("%s can't be sent, because a payload can't hold its value: %s. The run waits, and goes on with corrected code.",
-            $step, self::why($failure)), previous: $failure);
+        parent::__construct(sprintf("%s can't be sent, because %s: %s. The run waits, and goes on with corrected code.",
+            $step, $field === null ? "a payload can't hold its value" : "JSON can't hold its field {$field}", self::why($failure)), previous: $failure);
     }
 
     /** The message of an activity whose result no payload can hold. It has run, so that is a failed attempt. */
@@ -57,6 +58,27 @@ final class UnencodableStep extends WorkflowClaimAborted
             'record_local_activity' => 'local activity',
             'start_child_workflow' => 'child workflow',
             default => 'step '.$step->type,
-        }.(is_string($name) && preg_match('//u', $name) === 1 ? " \"{$name}\"" : ''), $failure);
+        }.(is_string($name) && preg_match('//u', $name) === 1 ? " \"{$name}\"" : ''), $failure, $failure instanceof \JsonException
+            // What goes into a payload has no field of its own.
+            ? self::field(array_filter($step->attributes, static fn (string $name): bool => !str_ends_with($name, '_value'), ARRAY_FILTER_USE_KEY)) : null);
+    }
+
+    /**
+     * The path of the first value that JSON can't hold, such as `retry_policy.non_retryable_error_types.0`. A name that it
+     * can't hold itself is left out: then the path ends at the field that has the name in it.
+     *
+     * @param array<array-key, mixed> $fields
+     */
+    private static function field(array $fields): ?string
+    {
+        foreach ($fields as $name => $value) {
+            if (json_encode([$name => $value]) === false) {
+                $inner = is_array($value) ? self::field($value) : null;
+
+                return json_encode($name) === false ? null : $name.($inner === null ? '' : '.'.$inner);
+            }
+        }
+
+        return null;
     }
 }

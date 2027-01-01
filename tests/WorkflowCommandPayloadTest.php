@@ -62,6 +62,30 @@ final class WorkflowCommandPayloadTest extends TestCase
         }
     }
 
+    /** @return iterable<string, array{Closure(WorkflowContext, string): mixed, string}> */
+    public static function fields(): iterable
+    {
+        $retries = static fn (string $text): array => ['retry_policy' => ['max_attempts' => 2, 'non_retryable_error_types' => ['Declined', $text]]];
+        yield 'activity' => [static fn (WorkflowContext $context, string $text): mixed => $context->activity('pay', [], ['queue' => $text]), 'The activity "pay" can\'t be sent, because JSON can\'t hold its field queue:'];
+        yield 'local activity' => [static fn (WorkflowContext $context, string $text): mixed => $context->localActivity('pay', [], $retries($text)),
+            'The local activity "pay" can\'t be sent, because JSON can\'t hold its field retry_policy.non_retryable_error_types.1:'];
+        yield 'prepared local activity' => [static fn (WorkflowContext $context, string $text): mixed => $context->localActivity('pay', [], ['cancellation_policy' => 'try_cancel', ...$retries($text)]),
+            'The local activity "pay" can\'t be sent, because JSON can\'t hold its field retry_policy.non_retryable_error_types.1:'];
+        yield 'group of local activities' => [static fn (WorkflowContext $context, string $text): mixed => $context->all([static fn (): mixed => $context->localActivity($text)]),
+            'The local activity can\'t be sent, because JSON can\'t hold its field activity_type:'];
+        yield 'the name of an attribute' => [static fn (WorkflowContext $context, string $text): mixed => $context->upsertSearchAttributes([$text => 'x']),
+            'The step upsert_search_attributes can\'t be sent, because JSON can\'t hold its field attributes:'];
+    }
+
+    /** @param Closure(WorkflowContext, string): mixed $step */
+    #[DataProvider('fields')]
+    public function testATextThatJsonCannotHoldFailsTheTaskAndNamesItsField(Closure $step, string $message): void
+    {
+        $refused = self::refusal(static fn (WorkflowContext $context): mixed => $step($context, "caf\xe9"));
+        self::assertStringStartsWith($message, $refused->getMessage());
+        self::assertSame('payload_encode_failed', $refused->reason);
+    }
+
     public function testTheWorkflowsResultFailsTheTaskToo(): void
     {
         self::assertStringStartsWith("The workflow's result", self::refusal(static fn (WorkflowContext $context): object => new \stdClass())->getMessage());

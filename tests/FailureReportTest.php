@@ -269,4 +269,19 @@ final class FailureReportTest extends TestCase
         }
         self::assertSame($type, $client->normalizeLocalFailure($attempt)['exception_type']);
     }
+
+    /** PHP takes any byte above 127 in the name of a class. JSON doesn't, and then no report reached the Server. */
+    public function testTheNameOfAClassIsReportedAsUtf8(): void
+    {
+        $type = "Kein_Caf\xe9";
+        $client = new Client('http://recording.invalid', transport: $transport = new FakeTransport([['failed' => true], ['completed' => true]]));
+        $client->failActivityTask('task', 'attempt', 'owner', 'closed', $type, failureClass: $type);
+        $client->completeWorkflowTask('task', 'owner', 1, [['type' => 'fail_workflow', 'message' => 'closed', 'exception_type' => $type]]);
+
+        $failure = $transport->requests[0]['body']['failure'];
+        self::assertSame(['closed', "Kein_Caf\u{fffd}", "Kein_Caf\u{fffd}"], [$failure['message'], $failure['type'], $failure['class']]);
+        self::assertSame("Kein_Caf\u{fffd}", $transport->requests[1]['body']['commands'][0]['exception_type']);
+        $inAProcess = (new FailureReportLimiter(new FailureReportLimits()))->activityEnvelope(['failure' => ['message' => 'closed', 'type' => $type]]);
+        self::assertSame("Kein_Caf\u{fffd}", $inAProcess['failure']['type']);
+    }
 }

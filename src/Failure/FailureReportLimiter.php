@@ -28,17 +28,17 @@ final class FailureReportLimiter
             return $body;
         }
         if ($kind === 'prepared') {
-            $body['report'] = FailureText::withoutNul($body['report']);
+            $body['report'] = FailureText::storable($body['report']);
 
             return $this->preparedOutcome($path, $body);
         }
         $carrier = null;
         if ($kind === 'commands') {
             $body['commands'] = array_map(fn (mixed $command): mixed => is_array($command) && $this->isFailureCommand($command)
-                ? FailureText::withoutNul($command) : $command, $body['commands']);
+                ? FailureText::storable($command) : $command, $body['commands']);
         }
         if ($kind === 'failure') {
-            $body['failure'] = FailureText::withoutNul($body['failure']);
+            $body['failure'] = FailureText::storable($body['failure']);
             $carrier = str_contains($path, '/activity-tasks/') ? 'diagnostics' : 'stack_trace';
         }
         $limit = $kind === 'commands' ? $this->completionLimit() : $this->effectiveLimit();
@@ -150,6 +150,8 @@ final class FailureReportLimiter
      */
     public function activityEnvelope(array $body): array
     {
+        $body['failure'] = FailureText::storable($body['failure']);
+
         return $this->bound($body, 'diagnostics', false, $this->limits->requestBytes, 0);
     }
 

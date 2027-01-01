@@ -1359,16 +1359,14 @@ final class PortableWorkerAffinityTest extends TestCase
         self::assertSame(\RuntimeException::class, $replayed[0]['exception_type'] ?? null);
     }
 
-    public function testJsonUnsafeWorkflowFailureTypeExplicitlyRefusesBeforeChangingIdentity(): void
+    public function testAWorkflowEndsWithAnErrorWhoseClassNameIsNotUtf8(): void
     {
         $calls = 0;
         $now = 0.0;
-        $this->expectException(\DurableWorkflow\Exception\FailureReportRefused::class);
-        try {
-            $this->runTerminalLocalActivityWorkflow('completed_then_json_unsafe_workflow_failed', [], $calls, $now);
-        } finally {
-            self::assertSame(1, $calls);
-        }
+        $commands = $this->runTerminalLocalActivityWorkflow('completed_then_json_unsafe_workflow_failed', [], $calls, $now);
+        self::assertSame(1, $calls);
+        self::assertSame(['record_local_activity', 'fail_workflow'], array_column($commands, 'type'));
+        self::assertStringEndsWith("JsonUnsafe\u{fffd}Failure", $commands[1]['exception_type']);
     }
 
     public function testTypedWorkerSessionLifecycleIsIdempotentAndSupportsReacquisition(): void
