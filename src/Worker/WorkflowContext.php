@@ -330,6 +330,12 @@ final class WorkflowContext
     /** @var array<string, ScopedCancellationContext> */
     private array $deliveredScopeCancellations = [];
 
+    /** @var array<int, string> the scopes of the steps that the workflow has a handle for, by their sequence */
+    private array $scopesOfHandles = [];
+
+    /** @var array<int, ScopedCancellationContext> the cancellations of their scopes that the workflow got when it awaited such a step */
+    private array $cancelledAwaits = [];
+
     /**
      * A scope cancellation delivered at an await that returned an Abandon activity's earlier outcome
      * (durable-workflow/server#1808), raised once at the next call in any scope the delivery reached.
@@ -849,6 +855,7 @@ final class WorkflowContext
         if (!$handle instanceof ChildWorkflowHandle) {
             throw new LogicException('A started child workflow must resume with its committed handle.');
         }
+        $this->scopesOfHandles[$handle->sequence] = $this->openScopeId();
 
         return $handle;
     }
@@ -900,7 +907,7 @@ final class WorkflowContext
             throw new LogicException('A child workflow handle cannot be awaited inside an all() or parallel() group.');
         }
 
-        return $this->outcome(WorkflowCommand::awaitChildWorkflow($handle->sequence, $resultKind));
+        return $this->outcomeOfAStep(WorkflowCommand::awaitChildWorkflow($handle->sequence, $resultKind), $handle->sequence);
     }
 
     /**
@@ -1079,6 +1086,7 @@ final class WorkflowContext
         assert($result instanceof SelectionResult);
         foreach ($result->handles as $handle) {
             $handle->in($this);
+            $this->scopesOfHandles[$handle->baseSequence] = $this->openScopeId();
         }
 
         return $result;
@@ -1087,7 +1095,29 @@ final class WorkflowContext
     /** @internal Called by DurableOperationHandle::await(). */
     public function awaitHandle(DurableOperationHandle $handle): mixed
     {
-        return $this->outcome($handle);
+        return $this->outcomeOfAStep($handle, $handle->baseSequence);
+    }
+
+    /**
+     * If the cancellation of the step's scope arrives at its await, the step counts as open, even if it had just ended. So each
+     * later await gives that cancellation too, and never the step's own result. The cancellation of an inner scope, in which the
+     * workflow awaits the step, leaves the step alone.
+     */
+    private function outcomeOfAStep(WorkflowCommand|DurableOperationHandle $awaited, int $sequence): mixed
+    {
+        $cancelled = $this->cancelledAwaits[$sequence] ?? null;
+        if ($cancelled !== null) {
+            throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($cancelled->requestId, $cancelled));
+        }
+        try {
+            return $this->outcome($awaited);
+        } catch (WorkflowCancelled $error) {
+            $cancelled = $this->deliveredScopeCancellations[$this->scopesOfHandles[$sequence]] ?? null;
+            if ($cancelled !== null && $cancelled->rootScopeId === ($error->context->rootScopeId ?? null)) {
+                $this->cancelledAwaits[$sequence] = $cancelled;
+            }
+            throw $error;
+        }
     }
 
     /**

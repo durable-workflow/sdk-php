@@ -21,7 +21,9 @@ namespace DurableWorkflow\Worker;
  *
  * What needs no waiting goes on, also in a cancelled scope: a step that ended
  * before the cancellation gives its result or its error, and a condition that
- * is already true returns.
+ * is already true returns. But the step at whose await the workflow got the
+ * cancellation counts as open, even if it had just ended: each later await of
+ * it gives the cancellation too.
  */
 final class CancellationScope
 {
