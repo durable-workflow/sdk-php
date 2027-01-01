@@ -557,7 +557,8 @@ final class Replayer
                 if ($waitScopeId !== $current && !$goesOn) {
                     // The cancellation of the scope in which the workflow awaits a step from outside ends the wait, not the step.
                     $there = isset($consumedScopeDeliveries[$nextSequence]) ? null : $committedScopes->scopesReachedAt($nextSequence);
-                    if ($there !== null ? !isset($there[$waitScopeId]) && isset($there[$current]) : !$runCancelled
+                    $runFirst = $waitScopeId === 'root' && $runCancelled && !$cancellationConsumed && !$context->isCancellationShielded();
+                    if ($there !== null ? !isset($there[$waitScopeId]) && isset($there[$current]) : !$runFirst
                         && $this->pendingScopeRequest($context, $waitScopeId, $committedScopes, $scopes, $steps, $stepCursor, $nextSequence, $nextSequence, $now) === null) {
                         $waitScopeId = $current;
                     }
