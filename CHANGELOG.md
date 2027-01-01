@@ -31,6 +31,8 @@ This version needs Server 3.84.0. Update both together.
   `try { $booking = $context->activity('book'); } finally { $booking->release(); }`. PHP threw the block's error wherever the worker was at that moment: in an
   activity of another run, which failed and ran again, or between two tasks, where the worker left a task or ended. Now such an error is dropped. It counts
   only when the workflow itself gets there.
+  One form isn't covered: if an object keeps its own generator and the workflow waits between two of its items, the generator's `finally` block can still fail
+  in another run's activity, which then runs twice (#1019). The next version covers it.
 - **A worker's memory no longer grows with the number of finished runs** (#1012). If a workflow took a step in a `finally` block while an error was on
   its way out, or a cancellation left a scope, the worker could keep the history of that run for good. Over random programs, that was about 65 KB for each.
 - **A run no longer stands still if a scope is cancelled and then a scope inside it,** before a worker has delivered the first cancellation (#1014). If a step
