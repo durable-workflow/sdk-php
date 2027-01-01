@@ -11,6 +11,12 @@ final class UpdateFailed extends ServerException
 {
     use CarriesCommandRequestId;
 
+    /**
+     * The type of the error in the update's handler or validator, or null if none was reported. A PHP worker reports the
+     * error's class.
+     */
+    public readonly ?string $failureType;
+
     /** @param array<string, mixed>|list<mixed>|null $details */
     public function __construct(
         string $message,
@@ -22,6 +28,8 @@ final class UpdateFailed extends ServerException
     ) {
         parent::__construct($message, $status, $reason, $details, $previous);
         $this->requestId = $requestId;
+        $type = $details['failure_type'] ?? null;
+        $this->failureType = is_string($type) ? $type : null;
     }
 
     /**

@@ -25,6 +25,7 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
 use DurableWorkflow\Worker\QueryContext;
+use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -212,6 +213,70 @@ final class ClientPayloadProtectionTest extends TestCase
             'non_retryable' => true,
         ], $request['body']['failure']);
         self::assertStringNotContainsString($privateInput, json_encode($request['body'], JSON_THROW_ON_ERROR));
+    }
+
+    /** Every kind of task reports a failure with its own code. Without protection the value shows that this test would see it. */
+    #[DataProvider('failingTasks')]
+    public function testAFailureThatQuotesAValueSendsNothingOfIt(string $method, string $kind, array $task): void
+    {
+        $private = 'K7-4711'; // A trace has only the first 15 characters of an argument.
+        $arguments = ini_set('zend.exception_ignore_args', '0');
+        try {
+            foreach ([true, false] as $protected) {
+                $transport = new FakeTransport(handler: static fn (): array => ['can_continue' => true, 'cancel_requested' => false,
+                    'task_id' => 'claim', 'lease_owner' => 'worker-1', 'workflow_task_attempt' => 2, 'renewed' => true, 'recorded' => true]);
+                $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $protected ? $this->protection() : null);
+                $worker = new Worker($client, 'orders', workerId: 'worker-1');
+                $fail = static function (string $value) use ($kind): never {
+                    $cause = new \RuntimeException("No row for {$value}.");
+                    throw match ($kind) {
+                        'activity' => new ActivityFailure('orders.invalid', "Can't copy {$value}.", [$value], previous: $cause),
+                        'workflow task' => new WorkflowClaimAborted("Can't read {$value}.", previous: $cause),
+                        default => new \RuntimeException("Can't use {$value}.", previous: $cause),
+                    };
+                };
+                $answer = static fn (QueryContext $context, string $value): string => $fail($value);
+                $worker->registerWorkflow('orders', static fn (WorkflowContext $context, string $value = ''): string => $value === '' ? 'waiting' : $fail($value));
+                $worker->registerActivity('fail', static fn (ActivityContext $context, string $value): string => $fail($value));
+                $worker->registerQuery('orders', 'fail', $answer);
+                $worker->registerUpdate('orders', 'fail', $answer);
+                $worker->registerUpdateValidator('orders', 'fail', $answer);
+                $input = static fn (string $boundary): array => $client->payloadProtection() === null
+                    ? $client->payloadCodec()->envelope([$private]) : $client->encodePayload([$private], $boundary);
+
+                (new \ReflectionMethod($worker, $method))->invoke($worker, $task + match ($kind) {
+                    'activity' => ['activity_type' => 'fail', 'arguments' => $input('activity_input')],
+                    'query' => ['query_arguments' => $input('query_input')] + FakeTransport::queryClaim('orders', 'worker-1'),
+                    'update validation' => ['update_arguments' => $input('update_input')],
+                    'update' => ['arguments' => $client->payloadProtection() === null
+                        ? $client->payloadCodec()->envelope([]) : $client->encodePayload([], 'workflow_input'),
+                        'history_events' => [['event_type' => 'UpdateApplied', 'payload' => ['update_id' => 'change', 'update_name' => 'fail',
+                            'arguments' => $input('update_input')]]]],
+                    default => ['arguments' => $input('workflow_input')],
+                } + ['lease_owner' => 'worker-1', 'workflow_id' => 'wf', 'run_id' => 'run', 'workflow_type' => 'orders',
+                    'payload_codec' => 'avro', 'history_events' => []]);
+
+                $last = $transport->requests[array_key_last($transport->requests)];
+                self::assertStringContainsString('fail', json_encode([$last['uri'], $last['body']], JSON_THROW_ON_ERROR));
+                $sent = json_encode($transport->requests, JSON_THROW_ON_ERROR);
+                $protected ? self::assertStringNotContainsString($private, $sent) : self::assertStringContainsString($private, $sent);
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $arguments);
+        }
+    }
+
+    /** @return iterable<string, array{string, string, array<string, mixed>}> */
+    public static function failingTasks(): iterable
+    {
+        $claim = ['task_id' => 'claim', 'workflow_task_attempt' => 2];
+        yield 'workflow task' => ['executeWorkflowTask', 'workflow task', $claim];
+        yield 'workflow' => ['executeWorkflowTask', 'workflow', $claim];
+        yield 'update' => ['executeWorkflowTask', 'update', $claim];
+        yield 'activity' => ['executeActivityTask', 'activity', ['task_id' => 'claim', 'activity_attempt_id' => 'attempt']];
+        yield 'query' => ['executeQueryTask', 'query', ['query_task_id' => 'claim', 'query_task_attempt' => 1, 'query_name' => 'fail']];
+        yield 'update validation' => ['executeUpdateValidationTask', 'update validation', ['task_kind' => 'update_validation',
+            'update_validation_task_id' => 'claim', 'update_validation_attempt' => 1, 'update_name' => 'fail']];
     }
 
     public function testDetailsOfAnActivityStayInTheWorkerAndThatIsLoggedOnce(): void

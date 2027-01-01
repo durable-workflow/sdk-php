@@ -177,7 +177,10 @@ final class QueryTaskAuthorityTest extends TestCase
             self::assertCount(1, $claims);
             $admitted = new \DateTimeImmutable($claims[0]['query_admitted_at']);
             $deadline = new \DateTimeImmutable($claims[0]['query_deadline_at']);
-            self::assertSame(4.0, (float) $deadline->format('U.u') - (float) $admitted->format('U.u'));
+            // The 4 seconds count from the request, so the wait for a place is part of them.
+            $budget = (float) $deadline->format('U.u') - (float) $admitted->format('U.u');
+            self::assertGreaterThan(3.0, $budget);
+            self::assertLessThanOrEqual(4.0, $budget);
             self::assertSame($before, $client->workflowHistory($namespace, $handle->selectedRunId));
             self::assertSame(in_array($mode, ['late-poll', 'loading-expiry'], true) ? 0 : 1,
                 count(array_filter($names, static fn (string $event): bool => $event === 'handler')));

@@ -28,7 +28,7 @@ use Psr\Http\Message\RequestInterface;
 final class RuntimePayloadUploadTest extends TestCase
 {
     /** Without payload protection. */
-    private const INLINE = ['start_child_workflow', 'continue_as_new', 'signal_external_workflow', 'complete_update', 'prepare_local_activity'];
+    private const INLINE = ['complete_update', 'prepare_local_activity'];
 
     public function testDiscoveryRetryClassificationRequiresAnExactPreSubmissionBackendEnvelope(): void
     {
@@ -768,7 +768,7 @@ final class RuntimePayloadUploadTest extends TestCase
             'checkpoint-group' => ['commands' => [['type' => 'prepare_local_activity', 'arguments' => $value]]]] as $operation => $body) {
             [, $http, $transport] = $this->client();
             self::assertSame($body, (new RuntimePayloadUploads($transport, 'https://runtime.test'))->request($body, 'POST',
-                '/worker/workflow-tasks/task/local-activities/'.$operation, true, []), 'The Server takes no reference there (server#2341).');
+                '/worker/workflow-tasks/task/local-activities/'.$operation, true, []), 'The same value always has the same form (server#2341).');
             self::assertSame([], $http->requests);
         }
     }

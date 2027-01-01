@@ -45,15 +45,10 @@ final class RuntimePayloadUploads
     ];
 
     /**
-     * The Server takes no reference to external storage in these commands, or only one below the limit for an inline value
-     * (durable-workflow/server#2341). A child's input and continue-as-new are only affected without payload protection.
+     * Their values always go inline. The Server takes no reference as an update's result. A prepared local activity can be sent
+     * again, and the Server takes the same arguments for others if they were inline before (durable-workflow/server#2341).
      */
-    private const INLINE_COMMANDS = ['signal_external_workflow', 'complete_update', 'prepare_local_activity'];
-
-    private static function isInline(mixed $type, bool $protected): bool
-    {
-        return in_array($type, self::INLINE_COMMANDS, true) || (!$protected && in_array($type, ['start_child_workflow', 'continue_as_new'], true));
-    }
+    private const INLINE_COMMANDS = ['complete_update', 'prepare_local_activity'];
 
     /** @var array<int, array{expires: int, policy: array<string, mixed>}> */
     private array $policies = [];
@@ -67,12 +62,12 @@ final class RuntimePayloadUploads
      *
      * @param array<array-key, mixed> $command
      */
-    public static function refusal(array $command, PayloadLimits $limits, bool $protected): ?string
+    public static function refusal(array $command, PayloadLimits $limits): ?string
     {
         $bytes = array_map(static fn (string $field): int => self::bytes($command[$field] ?? null), self::COMMAND_FIELDS[$command['type'] ?? ''] ?? []);
         $items = array_map(static fn (mixed $item): int => self::bytes(is_array($item) ? $item['payload'] ?? null : null), $command['workflow_stream']['items'] ?? []);
 
-        return $limits->inlineRefusal(max([0, ...$items])) ?? (self::isInline($command['type'] ?? null, $protected)
+        return $limits->inlineRefusal(max([0, ...$items])) ?? (in_array($command['type'] ?? null, self::INLINE_COMMANDS, true)
             ? $limits->inlineRefusal(max([0, ...$bytes])) : $limits->refusal(max([0, ...$bytes])));
     }
 
@@ -556,7 +551,7 @@ final class RuntimePayloadUploads
                     if (!is_array($command)) {
                         continue;
                     }
-                    foreach (self::isInline($command['type'] ?? null, $protectPayloads) ? [] : self::COMMAND_FIELDS[$command['type'] ?? ''] ?? [] as $field) {
+                    foreach (in_array($command['type'] ?? null, self::INLINE_COMMANDS, true) ? [] : self::COMMAND_FIELDS[$command['type'] ?? ''] ?? [] as $field) {
                         $paths[] = [...$prefix, $index, $field];
                     }
                     if (($command['type'] ?? null) === 'fail_workflow') {

@@ -86,7 +86,8 @@ final class UpdateOutcomeReadTest extends TestCase
     /** @return iterable<string, array{int, array<string, mixed>}> */
     public static function refusals(): iterable
     {
-        yield 'failed handler' => [422, ['update_id' => 'upd-1', 'update_status' => 'failed', 'reason' => 'update_failed', 'failure_message' => 'boom']];
+        yield 'failed handler' => [422, ['update_id' => 'upd-1', 'update_status' => 'failed', 'reason' => 'update_failed', 'failure_message' => 'boom', 'failure_type' => 'DomainException']];
+        yield 'failed handler without a type' => [422, ['update_id' => 'upd-1', 'update_status' => 'failed', 'reason' => 'update_failed', 'failure_message' => 'boom', 'failure_type' => null]];
         yield 'unknown or pruned update' => [404, ['reason' => 'update_not_found', 'message' => 'No retained update has this id.']];
     }
 
@@ -106,6 +107,7 @@ final class UpdateOutcomeReadTest extends TestCase
             self::assertSame($status, $error->status);
             self::assertSame($body['reason'], $error->reason);
             self::assertSame($body['failure_message'] ?? $body['message'], $error->getMessage());
+            self::assertSame($body['failure_type'] ?? null, $error->failureType);
         }
     }
 }
