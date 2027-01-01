@@ -489,7 +489,8 @@ class ParallelWorkflowCommand
     public function decidedResult(int $winnerIndex, mixed $value, WorkflowContext $context): SelectionResult
     {
         $handles = [];
-        $scope = $context->currentCancellationScopeId();
+        $scope = $context->openScopeId();
+        $shields = $context->cancellationShieldDepth();
         foreach ($this->operations as $index => $operation) {
             $key = $this->keys[$index];
             $handles[$key] = new DurableOperationHandle(
@@ -505,7 +506,7 @@ class ParallelWorkflowCommand
                 $context->runId,
                 new UnstartedOperation($index === $winnerIndex
                     ? static fn (): mixed => $value
-                    : static fn (): mixed => $context->startAfterSelection($operation, $scope)),
+                    : static fn (): mixed => $context->startAfterSelection($operation, $scope, $shields)),
             );
         }
         $winner = $handles[$this->keys[$winnerIndex]];
