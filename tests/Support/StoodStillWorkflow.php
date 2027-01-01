@@ -16,7 +16,8 @@ final class StoodStillWorkflow
         'record before the end of a scope', 'condition before the end of a scope', 'step that ended after its scope',
         'step of a scope that runs on', 'ended condition in a shield', 'condition in a shield', 'timed condition in a shield',
         'ended condition in a shield of a scope', 'condition in a shield of a scope', 'timed condition in a shield of a scope',
-        'condition of a group in a shield of a scope', 'condition of a race in a shield of a scope'];
+        'condition of a group in a shield of a scope', 'condition of a race in a shield of a scope',
+        'cancelled scope', 'cancelled scope in a cancelled scope', 'cancelled scope in a cancelled scope with a local cleanup', 'scope in a shielded scope', 'cancelled scope in a shielded scope'];
 
     public static function run(WorkflowContext $context, string $form): string
     {
@@ -91,6 +92,10 @@ final class StoodStillWorkflow
                     $context->cancellationShield(static fn (): mixed => str_contains($form, 'group') ? $context->all(array_values($steps)) : $context->select($steps));
                 },
             ),
+            'cancelled scope', 'cancelled scope in a cancelled scope', 'cancelled scope in a cancelled scope with a local cleanup', 'scope in a shielded scope', 'cancelled scope in a shielded scope' => [
+                self::waitForAStepOfTheOuterScope($context, $form),
+                $context->sleep(1),
+            ],
             'step that ended after its scope' => [
                 $step = $context->cancellationScope(static function (CancellationScope $scope) use ($context): mixed {
                     $step = $context->startChildWorkflow('sleeps', [1], ['cancellation_policy' => 'abandon']);
@@ -111,6 +116,25 @@ final class StoodStillWorkflow
             'local cleanup' => null,
             'local activity in a shield' => $context->cancellationShield(static fn (): mixed => [$context->sleep(8), $context->localActivity('quick', options: ['cancellation_policy' => 'try_cancel'])]),
         };
+    }
+
+    /** Scopes inside each other. The innermost one waits for a step of the outermost one, which is cancelled, and then cleans up. */
+    private static function waitForAStepOfTheOuterScope(WorkflowContext $context, string $form): void
+    {
+        $context->cancellationScope(static function (CancellationScope $outer) use ($context, $form): void {
+            $step = $context->startChildWorkflow('sleeps', [600]);
+            $inner = static fn (): mixed => $context->cancellationScope(static function (CancellationScope $inner) use ($context, $outer, $step, $form): void {
+                if (str_starts_with($form, 'cancelled scope in')) {
+                    $inner->cancel('enough');
+                }
+                $outer->cancel('enough');
+                self::ended(static fn (): mixed => $step->await());
+                $undo = static fn (): mixed => str_ends_with($form, 'local cleanup') ? $context->localActivity('undo', options: ['cancellation_policy' => 'try_cancel'])
+                    : $context->activity('undo');
+                $form === 'scope in a shielded scope' ? $undo() : $context->cancellationShield($undo);
+            });
+            str_ends_with($form, 'shielded scope') ? $context->cancellationScope($inner, shieldParent: true) : $inner();
+        });
     }
 
     /** The workflow awaits a condition that lost its race in a shield. The cancellation has to come at the next wait, which is a condition, too. */

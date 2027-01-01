@@ -102,6 +102,7 @@ final class StoodStillTest extends TestCase
             });
             $worker->registerActivity('quick', static fn (ActivityContext $context): string => 'done');
             $worker->registerActivity('cleanup', static fn (ActivityContext $context): string => 'cleaned up');
+            $worker->registerActivity('undo', static fn (ActivityContext $context): string => 'undone');
             $worker->run(1);
         } catch (\Throwable $failure) {
             fwrite(STDERR, "{$failure}\n");

@@ -318,6 +318,9 @@ final class WorkflowContext
     /** @var array<string, int> Shields that were running when each active scope opened, outermost scope first. */
     private array $scopeShieldDepths = [];
 
+    /** @var array<string, true> The active scopes that the cancellation of a scope around them doesn't reach. */
+    private array $shieldedScopes = [];
+
     private string $cancellationScopeId = 'root';
 
     private ?string $deliveredCancellationRequestId = null;
@@ -451,14 +454,16 @@ final class WorkflowContext
         }
         $author = $this->cancellationScopeId;
         $parent = $this->stepScope();
-        $scopeId = $this->suspend(new WorkflowCommand('open_cancellation_scope', 'cancellation_scope', [
-            'parent_scope_id' => $parent, 'shield_parent' => $shieldParent || $this->isShieldedFrom($parent),
-        ]));
+        $shielded = $shieldParent || $this->isShieldedFrom($parent);
+        $scopeId = $this->suspend(new WorkflowCommand('open_cancellation_scope', 'cancellation_scope', ['parent_scope_id' => $parent, 'shield_parent' => $shielded]));
         if (!is_string($scopeId) || $scopeId === '' || $scopeId === 'root') {
             $this->refuse(new WorkflowClaimAborted('Scope body requires its original canonical opening identity.'));
         }
         $this->cancellationScopeId = $scopeId;
         $this->scopeShieldDepths[$scopeId] = $this->cancellationShieldDepth;
+        if ($shielded) {
+            $this->shieldedScopes[$scopeId] = true;
+        }
         try {
             return $body(new CancellationScope($this, $scopeId, $parent, $shieldParent));
         } catch (Throwable $error) {
@@ -466,7 +471,7 @@ final class WorkflowContext
             throw $error;
         } finally {
             $this->cancellationScopeId = $author;
-            unset($this->scopeShieldDepths[$scopeId]);
+            unset($this->scopeShieldDepths[$scopeId], $this->shieldedScopes[$scopeId]);
             if (isset($left)) {
                 $this->receiveRunCancellationWith($left);
             }
@@ -1320,8 +1325,24 @@ final class WorkflowContext
             if ($scopeId === $active->scopeId) { continue; }
             $this->deliveredScopeCancellations[$scopeId] = $context;
         }
+        $this->cancelScopesInside();
 
         return $error;
+    }
+
+    /**
+     * The workflow can wait in an inner scope for a step of an outer one. If both are cancelled, each by its own request, only the
+     * outer one's cancellation arrives there. The inner scope then ends with it, because the Server takes no step in it any more.
+     */
+    private function cancelScopesInside(): void
+    {
+        $around = null;
+        foreach (array_keys($this->scopeShieldDepths) as $scopeId) {
+            $around = $this->deliveredScopeCancellations[$scopeId] ?? (isset($this->shieldedScopes[$scopeId]) ? null : $around);
+            if ($around !== null) {
+                $this->deliveredScopeCancellations[$scopeId] = $around;
+            }
+        }
     }
 
     /**
@@ -1743,8 +1764,9 @@ final class WorkflowContext
         $this->assertActiveFiber();
         $this->raisePendingScopeCancellation();
         $author = $this->cancellationScopeId;
-        if (isset($this->deliveredScopeCancellations[$author])
-            && !($command instanceof WorkflowCommand && (($command->isPreparedLocalActivity() && ($command->attributes['cancellation_scope_id'] ?? null) === $author) || self::belongsToNoScope($command)))) {
+        $delivered = $this->deliveredScopeCancellations[$author] ?? null;
+        if ($delivered !== null
+            && !($command instanceof WorkflowCommand && (($command->isPreparedLocalActivity() && ($command->attributes['cancellation_scope_id'] ?? null) === $delivered->scopeId) || self::belongsToNoScope($command)))) {
             $scope = $this->stepScope();
         }
 
@@ -1816,8 +1838,8 @@ final class WorkflowContext
         }
         // A prepared local activity in the cleanup of a cancelled scope stays in that scope, because the Server checks it
         // against the scope's cleanup time.
-        $scope = $preparedLocal && isset($this->deliveredScopeCancellations[$this->cancellationScopeId]) && $this->isShieldedFrom($this->cancellationScopeId)
-            ? $this->cancellationScopeId : $this->stepScope();
+        $delivered = $preparedLocal && $this->isShieldedFrom($this->cancellationScopeId) ? $this->deliveredScopeCancellations[$this->cancellationScopeId] ?? null : null;
+        $scope = $delivered === null ? $this->stepScope() : $delivered->scopeId;
 
         return $scope === 'root' ? $command : $command->withAttributes(['cancellation_scope_id' => $scope]);
     }

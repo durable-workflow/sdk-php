@@ -28,6 +28,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - **An uncaught `ReplayClockUnavailable` no longer ends the run** (#1024). The workflow task fails and says why, and the run goes on once the code is corrected.
 - **A run no longer stands still at a condition in a group or a race inside `cancellationShield()`** (#1032). It happened if the scope around the shield had been
   cancelled: the condition was never checked again, although its signals were there. A `waitCondition()` by itself worked.
+- **A run no longer stands still in the cleanup of a cancelled scope around another cancelled one** (#1033). It happened if the workflow waited in the inner scope for a step
+  of the outer one. The cleanup's steps then belonged to the inner scope, and the Server refused them at every attempt.
 - **The worker frees a waiting workflow completely, before it does anything else** (#1019). If an object kept its own generator and the workflow waited between
   two of its items, PHP ran the generator's `finally` block at any later moment. If the block failed, an activity of another run failed with it and ran
   twice. Two such objects could even crash the worker.
