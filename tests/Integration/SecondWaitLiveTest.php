@@ -5,8 +5,13 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Tests\Support\CancelledSecondWaitWorkflow;
 use DurableWorkflow\Tests\Support\SecondWaitWorkflow;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\QueryContext;
+use DurableWorkflow\WorkflowHandle;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
@@ -73,6 +78,52 @@ final class SecondWaitLiveTest extends TestCase
         }
     }
 
+    #[TestWith([null], 'warm')]
+    #[TestWith([1], 'a new worker for each task')]
+    public function testTheCleanupAwaitsTheConditionAgain(?int $maxTasks): void
+    {
+        $url = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
+        if (!is_string($url) || !function_exists('pcntl_fork')) {
+            self::markTestSkipped('Requires DURABLE_WORKFLOW_RUNTIME_URL and pcntl.');
+        }
+        $client = new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
+        $queue = 'cancelled-wait-'.bin2hex(random_bytes(6));
+        $workers = [$this->startWorker($url, $queue, $maxTasks), $this->startWorker($url, $queue, $maxTasks)];
+        $history = static fn (WorkflowHandle $run): array => $client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId);
+        $until = static function (WorkflowHandle $run, string $type, int $count) use ($history): array {
+            $deadline = microtime(true) + 30;
+            do {
+                self::assertLessThan($deadline, microtime(true), "{$type} is missing.");
+                usleep(200_000);
+                $events = array_filter($history($run)['history_events'], static fn (array $event): bool => $event['type'] === $type);
+            } while (count($events) < $count);
+
+            return end($events);
+        };
+        try {
+            foreach (CancelledSecondWaitWorkflow::SEEN as $cancelled => $seen) {
+                $run = $client->startWorkflow('cancelled second wait', "{$queue}-{$cancelled}", $queue, [$cancelled]);
+                $until($run, 'ConditionWaitOpened', 2);
+                if ($cancelled === 'scope') {
+                    $client->updateWorkflow($run->workflowId, 'stop', [$until($run, 'CancellationScopeOpened', 1)['payload']['scope_id']]);
+                } else {
+                    $client->cancelWorkflow($run->workflowId, 'enough', cleanupTimeoutSeconds: 60);
+                }
+                $until($run, $cancelled === 'scope' ? 'WorkflowCompleted' : 'WorkflowCancelled', 1);
+                self::assertSame($seen, (new AvroPayloadCodec())->decodeEnvelope($until($run, 'ActivityCompleted', 1)['payload']['result']), $cancelled);
+                $records = getenv('DURABLE_WORKFLOW_RECORD_HISTORIES');
+                if (is_string($records) && $records !== '') {
+                    file_put_contents("{$records}/{$cancelled}.json", json_encode(['history' => $history($run)], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+                }
+            }
+        } finally {
+            foreach ($workers as $worker) {
+                posix_kill($worker, SIGKILL);
+                pcntl_waitpid($worker, $status);
+            }
+        }
+    }
+
     private function startWorker(string $url, string $queue, ?int $maxTasks): int
     {
         $pid = pcntl_fork();
@@ -92,6 +143,9 @@ final class SecondWaitLiveTest extends TestCase
                 $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
                 $worker->registerWorkflow('second wait', SecondWaitWorkflow::run(...));
                 $worker->declareSignal('second wait', 'go', static function (): void {});
+                $worker->registerWorkflow('cancelled second wait', CancelledSecondWaitWorkflow::run(...));
+                $worker->registerUpdate('cancelled second wait', 'stop', static fn (QueryContext $context, string $scope): mixed => $context->requestScopeCancellation($scope, 'enough', 60));
+                $worker->registerActivity('note', static fn (ActivityContext $context, array $seen): array => $seen);
                 $worker->run(1, maxTasks: $maxTasks);
             } while ($maxTasks !== null);
         } catch (\Throwable $failure) {

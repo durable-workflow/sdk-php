@@ -77,6 +77,19 @@ final class PortableReplayHistoryTest extends TestCase
         $replayer->replayPortableHistory($echo, $changed, 'shared-echo');
     }
 
+    public function testTheWorkflowReadsTheStartOfTheRunBeforeItsFirstStep(): void
+    {
+        $export = (string) file_get_contents(__DIR__.'/Fixtures/HistoryExports/server-3.77.0-portable.json');
+        $started = null;
+        (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(static function (WorkflowContext $context, mixed $value) use (&$started): mixed {
+            $started = $context->replayNow()->format('Y-m-d\TH:i:s.u\Z');
+
+            return $value;
+        }, $export, 'shared-echo');
+
+        self::assertSame(json_decode($export, true, flags: JSON_THROW_ON_ERROR)['replay_body']['workflow']['started_at'], $started);
+    }
+
     public function testChangedOrAmbiguousEnvelopeIsRefusedBeforeTheCallback(): void
     {
         $export = self::fixture();
