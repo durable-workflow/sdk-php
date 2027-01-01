@@ -6993,7 +6993,7 @@ final class Worker
                 if (self::failureStatus($error) === 409) {
                     $this->diagnostic('worker.activity_delivery_abandoned', $context + [
                         'operation' => $release ? 'release' : 'admit',
-                        'reason' => $error instanceof ServerException ? $error->reason : null], 'warning');
+                        'reason' => $error instanceof ServerException ? $error->reason : null]);
 
                     return null;
                 }

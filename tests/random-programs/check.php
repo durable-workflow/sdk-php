@@ -68,7 +68,7 @@ function recordedAt(array $event): float
  * @param array<string, mixed> $line
  * @param list<array<string, mixed>> $history
  * @param list<array<string, mixed>> $earlier What the Server refused the same worker for the same task before this.
- * @param array<string, float> $ended When the Server ended each attempt of an activity, or a run together with its parent, by the ID.
+ * @param array<string, float> $ended When the Server ended each attempt of an activity, the task of an attempt that hadn't begun, or a run together with its parent, by the ID.
  * @param array<string, mixed> $worker When it was told to stop, and when its last activity began if that sends no heartbeat.
  * @param \Closure(float): bool $lostSince Whether a worker that had this run was killed or frozen since then.
  */
@@ -94,6 +94,9 @@ function explained(array $line, array $history, array $earlier, array $ended, ar
             $of($until($line['at'], 'ChildRunCompleted', 'ChildRunFailed', 'ChildRunCancelled', 'ChildRunTerminated'), 'child_workflow_run_id')) !== [] ? 'a child is still open' : null,
         $reason === 'cancellation_scope_activity_stop_not_acknowledged' => array_diff($of($before('ActivityCancelled'), 'activity_execution_id'),
             $of($before('ActivityCancellationAcknowledged'), 'activity_execution_id')) !== [] ? 'an activity still stops' : null,
+        // A worker asks before it begins an activity, and doesn't run it after a no.
+        $reason === 'task_not_leased' && preg_match('~/activity-tasks/([^/]+)/admit$~', $line['path'] ?? '', $task) === 1 =>
+            $line['at'] >= ($ended[$task[1]] ?? INF) && $line['at'] - $ended[$task[1]] < 1 ? 'the activity was cancelled before it began' : null,
         in_array($reason, ['task_not_leased', 'claim_released', 'cancellation_requested'], true) =>
             $recent($before('CooperativeCancellationRequested', 'CancelRequested')) ? 'the run was cancelled during the task' : null,
         $reason === 'condition_wait_ended' => 'a condition had ended',
@@ -159,11 +162,17 @@ foreach (array_slice($argv, 1) as $dir) {
     // Each history by its workflow ID and its run ID.
     $byRun = [];
     $ended = [];
+    $next = []; // The task of an activity's next attempt.
     foreach (json_decode((string) file_get_contents("{$dir}/runs.json"), true, flags: JSON_THROW_ON_ERROR) as $run) {
         $byRun[$run['id']] = $byRun[$run['history'][0]['payload']['workflow_run_id'] ?? ''] = $run['history'];
         foreach ($run['history'] as $event) {
             if (in_array($event['type'], ['ActivityCancelled', 'ActivityTimedOut', 'ActivityRetryScheduled'], true) && isset($event['payload']['activity_attempt_id'])) {
                 $ended[$event['payload']['activity_attempt_id']] ??= recordedAt($event);
+            }
+            if ($event['type'] === 'ActivityRetryScheduled') {
+                $next[$event['payload']['activity_execution_id']] = $event['payload']['retry_task_id'];
+            } elseif ($event['type'] === 'ActivityCancelled') {
+                $ended[$next[$event['payload']['activity_execution_id']] ?? $event['payload']['task']['id'] ?? ''] = recordedAt($event);
             }
             if ($event['type'] === 'ParentClosePolicyApplied' && $event['payload']['policy'] === 'terminate') {
                 $ended[$event['payload']['child_run_id']] = recordedAt($event);
