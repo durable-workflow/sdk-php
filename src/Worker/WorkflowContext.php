@@ -1392,7 +1392,13 @@ final class WorkflowContext
             if (!$workflow instanceof self) { throw new LogicException('Cancellation remaining() requires an active workflow.'); }
             $workflow->assertActiveFiber();
 
-            return ($workflow->cancellationReplayClock ??= new CancellationReplayClock())->time();
+            $time = $workflow->cancellationReplayClock?->time();
+            if ($time === null) {
+                $workflow->leaveToTheTask();
+                throw new LogicException('The history has no time for remaining() at this place.');
+            }
+
+            return $time;
         };
     }
 

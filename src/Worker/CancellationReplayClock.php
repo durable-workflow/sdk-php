@@ -5,9 +5,8 @@ declare(strict_types=1);
 namespace DurableWorkflow\Worker;
 
 use DateTimeImmutable;
-use LogicException;
 
-/** @internal Advances only when replay consumes a committed blocking boundary. */
+/** @internal The time for a cancellation's remaining(). Unlike the workflow's time, it also counts a local activity of the cleanup. */
 final class CancellationReplayClock
 {
     private ?DateTimeImmutable $time = null;
@@ -19,8 +18,8 @@ final class CancellationReplayClock
         $this->time = $time === null ? null : max($time, $this->time);
     }
 
-    public function time(): DateTimeImmutable
+    public function time(): ?DateTimeImmutable
     {
-        return $this->time ?? throw new LogicException('Cancellation remaining() requires a valid timestamp at the replayed boundary.');
+        return $this->time;
     }
 }

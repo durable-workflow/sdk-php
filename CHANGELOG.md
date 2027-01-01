@@ -23,6 +23,8 @@ project follows [Semantic Versioning](https://semver.org/).
   scope, in the cleanup after a cancellation, and after everything that doesn't wait, such as `sideEffect()` or a local activity. A loop with a deadline failed there.
 - **`replayNow()` stays the same in every replay and never goes back** (#1031). If the workflow awaited a child that was cancelled with its scope, the time changed once
   the child had ended, so code that decided by it no longer matched its history. After a condition that was true at once, it could be earlier than before.
+- **A cleanup that catches every error around `remaining()` no longer takes another way** (#1031). After an activity of the cleanup, the worker asked for the time before
+  the Server had given one.
 - **An uncaught `ReplayClockUnavailable` no longer ends the run** (#1024). The workflow task fails and says why, and the run goes on once the code is corrected.
 - **The worker frees a waiting workflow completely, before it does anything else** (#1019). If an object kept its own generator and the workflow waited between
   two of its items, PHP ran the generator's `finally` block at any later moment. If the block failed, an activity of another run failed with it and ran
