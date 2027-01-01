@@ -3933,8 +3933,7 @@ final class Worker
     {
         $refused = array_map(static fn (PreparedLocalActivityCall $call): array => [$call->sequence, $call->cleanupSnapshot()], $calls);
         if ($refused === $last) {
-            throw new WorkflowClaimRevoked('cancellation_requested',
-                "The Server refused the local activity at step {$refused[0][0]} twice because of a cancellation. The task is tried again after a pause.", previous: $error);
+            throw new WorkflowClaimAborted("The Server refused the local activity at step {$refused[0][0]} twice because of a cancellation.", previous: $error);
         }
 
         return $refused;
@@ -4119,6 +4118,13 @@ final class Worker
                 } catch (CooperativeCancellationObserved $error) {
                     $refusedLocal = self::refusedOnce($refusedLocal, $localCalls, $error);
                     $history = $this->refreshCancellationHistory($task);
+                } catch (WorkflowClaimRevoked $refused) {
+                    if ($refused->reason !== 'local_activity_retry_not_due') {
+                        throw $refused;
+                    }
+
+                    // Another step has ended, and that gave this task. The workflow still waits, and the retry has its own task.
+                    return new ReplayResult([], $replay->messageStreamCursors, $replay->messageStreamWaits);
                 }
                 $cancellationPasses = 0;
                 continue;
@@ -4288,10 +4294,17 @@ final class Worker
             nextSequence: ($replay->nextSequence ?? 1) - self::sequences(array_slice($replay->commands, $end)));
     }
 
-    /** Whether the Server says what is wrong with a local activity, or with a step beside it. Other answers mean a lost claim or an unknown outcome. */
-    private static function refusesTheContent(\DurableWorkflow\Exception\ServerException $error): bool
+    /**
+     * Whether the Server refused to start a local activity. The task then fails with the Server's reason, so that the run goes on with
+     * the next task: kept, it would stand still until the lease is over. That's no failure if the worker no longer has the task, if the
+     * run is at its end, if nobody knows what the Server did, or if the local activity only has to wait for its retry.
+     */
+    private static function refusesTheStart(\DurableWorkflow\Exception\ServerException $error): bool
     {
-        return $error->status === 422 || in_array($error->reason, ['invalid_local_activity_preparation', 'invalid_local_activity_checkpoint_commands'], true);
+        return in_array($error->status, [409, 422], true) && !TaskFaults::stopsWorker($error) && !in_array($error->reason, [
+            'workflow_claim_not_found', 'workflow_claim_mismatch', 'workflow_claim_expired',
+            'run_closed', 'run_deadline_expired', 'cancellation_deadline_expired', 'local_activity_retry_not_due',
+        ], true);
     }
 
     /** @param array<string, mixed> $task
@@ -4350,7 +4363,7 @@ final class Worker
                 // The arguments fit alone, but not together with the rest of the request.
                 throw UnencodableStep::of($group->calls[0]->command, new CodecException(UnencodableStep::PREFIX.$error->getMessage()));
             }
-            if (self::refusesTheContent($error)) {
+            if (self::refusesTheStart($error)) {
                 throw new WorkflowClaimAborted(ScopeRefusal::message("The Server didn't accept the group, so none of its local activities ran.", $error), previous: $error);
             }
             throw new WorkflowClaimRevoked($error->reason ?? 'prepared_local_group_unknown',
@@ -4507,7 +4520,7 @@ final class Worker
                 // The arguments fit alone, but not together with the rest of the request.
                 throw UnencodableStep::of($call->command, new CodecException(UnencodableStep::PREFIX.$error->getMessage()));
             }
-            if (!isset($member) && self::refusesTheContent($error)) {
+            if (!isset($member) && self::refusesTheStart($error)) {
                 // Before a recovery, an earlier try may have run it. Nobody knows how that ended.
                 throw new WorkflowClaimAborted(ScopeRefusal::message($call->recover ? "The Server didn't accept the recovery of the local activity."
                     : "The Server didn't accept the local activity, so it didn't run.", $error), previous: $error);
