@@ -68,7 +68,7 @@ final class FinallyCleanupTest extends TestCase
         yield 'exception' => [static fn (mixed $value): mixed => $value ?? throw new \DomainException('mine')];
         yield 'error' => [static fn (mixed $value): mixed => $value->format('Y')];
         yield 'warning as an exception' => [static function (mixed $value): mixed {
-            set_error_handler(static fn (int $level, string $message): never => throw new \ErrorException($message, 0, $level));
+            set_error_handler(static fn (int $level, string $message): bool => throw new \ErrorException($message, 0, $level));
             try {
                 return $value->year;
             } finally {
