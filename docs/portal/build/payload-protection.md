@@ -189,9 +189,11 @@ The worker leaves these values out and logs that once for each kind:
 ### What stays readable
 
 Identifiers, type and command names, queues, namespaces, searchable fields,
-and memo remain visible. Automatic worker failure reports use fixed text and
-omit PHP exception traces. Failure types, retry flags, and history sequences
-remain visible. The reason in `$client->cancelWorkflow($id, $reason)` isn't encrypted either:
+and memo remain visible. If your code throws an exception, the Server gets its type,
+whether it can be tried again, and a fixed sentence. Its message, the previous exceptions
+and the trace stay in the worker, and its log has the error. What the SDK reports itself has no values, so it stays
+readable: for example, which step of a run differs from its history, with the names of
+activities and signals. The reason in `$client->cancelWorkflow($id, $reason)` isn't encrypted either:
 operators read it in Waterline and `dw`. Keep sensitive data out of those fields and logs. Managed
 ingress and server-side projections have separate contracts and lie outside
 this scope. After an ambiguous signal or update response, retry a retained

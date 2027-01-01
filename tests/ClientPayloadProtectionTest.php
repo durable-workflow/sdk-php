@@ -24,6 +24,7 @@ use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
+use DurableWorkflow\Worker\ChangedArguments;
 use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -138,7 +139,7 @@ final class ClientPayloadProtectionTest extends TestCase
         $request = $transport->requests[array_key_last($transport->requests)];
         self::assertStringEndsWith('/worker/workflow-tasks/claim/fail', $request['uri']);
         self::assertSame([
-            'message' => 'Protected PHP workflow task execution failed.',
+            'message' => 'PHP workflow task execution failed: SignalReceived payload at history sequence 4 could not be decoded by this worker.',
             'type' => HistoryPayloadTypeMismatch::class,
             'reason' => HistoryPayloadTypeMismatch::REASON,
             'sequence' => 4,
@@ -226,7 +227,7 @@ final class ClientPayloadProtectionTest extends TestCase
                 $transport = new FakeTransport(handler: static fn (): array => ['can_continue' => true, 'cancel_requested' => false,
                     'task_id' => 'claim', 'lease_owner' => 'worker-1', 'workflow_task_attempt' => 2, 'renewed' => true, 'recorded' => true]);
                 $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $protected ? $this->protection() : null);
-                $worker = new Worker($client, 'orders', workerId: 'worker-1');
+                $worker = new Worker($client, 'orders', workerId: 'worker-1', changedArguments: ChangedArguments::Block);
                 $fail = static function (string $value) use ($kind): never {
                     $cause = new \RuntimeException("No row for {$value}.");
                     throw match ($kind) {
@@ -236,7 +237,11 @@ final class ClientPayloadProtectionTest extends TestCase
                     };
                 };
                 $answer = static fn (QueryContext $context, string $value): string => $fail($value);
-                $worker->registerWorkflow('orders', static fn (WorkflowContext $context, string $value = ''): string => $value === '' ? 'waiting' : $fail($value));
+                $worker->registerWorkflow('orders', static fn (WorkflowContext $context, string $value = ''): mixed => match (true) {
+                    $value === '' => 'waiting',
+                    $kind === 'changed arguments' => $context->activity('fail', [[$value => 2]]),
+                    default => $fail($value),
+                });
                 $worker->registerActivity('fail', static fn (ActivityContext $context, string $value): string => $fail($value));
                 $worker->registerQuery('orders', 'fail', $answer);
                 $worker->registerUpdate('orders', 'fail', $answer);
@@ -252,6 +257,9 @@ final class ClientPayloadProtectionTest extends TestCase
                         ? $client->payloadCodec()->envelope([]) : $client->encodePayload([], 'workflow_input'),
                         'history_events' => [['event_type' => 'UpdateApplied', 'payload' => ['update_id' => 'change', 'update_name' => 'fail',
                             'arguments' => $input('update_input')]]]],
+                    'changed arguments' => ['arguments' => $input('workflow_input'), 'history_events' => [['sequence' => 1, 'event_type' => 'ActivityScheduled',
+                        'payload' => ['sequence' => 1, 'activity_execution_id' => 'one', 'activity_type' => 'fail', 'activity' => ['arguments' => $protected
+                            ? $client->encodePayload([[$private => 1]], 'activity_input') : $client->payloadCodec()->envelope([[$private => 1]])]]]]],
                     default => ['arguments' => $input('workflow_input')],
                 } + ['lease_owner' => 'worker-1', 'workflow_id' => 'wf', 'run_id' => 'run', 'workflow_type' => 'orders',
                     'payload_codec' => 'avro', 'history_events' => []]);
@@ -260,10 +268,50 @@ final class ClientPayloadProtectionTest extends TestCase
                 self::assertStringContainsString('fail', json_encode([$last['uri'], $last['body']], JSON_THROW_ON_ERROR));
                 $sent = json_encode($transport->requests, JSON_THROW_ON_ERROR);
                 $protected ? self::assertStringNotContainsString($private, $sent) : self::assertStringContainsString($private, $sent);
+                if ($kind === 'changed arguments') {
+                    self::assertStringContainsString('The arguments of activity "fail" (step 1) differ from the recorded ones', $last['body']['failure']['message']);
+                }
             }
         } finally {
             ini_set('zend.exception_ignore_args', (string) $arguments);
         }
+    }
+
+    /** The run waits, so an operator has to see which step differs. */
+    public function testADifferenceFromHistoryNamesTheStep(): void
+    {
+        $transport = self::workflowFailureTransport();
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $worker->registerWorkflow('orders', static fn (WorkflowContext $context): mixed => $context->sleep(1));
+
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, ['history_events' => [['sequence' => 1, 'event_type' => 'ActivityScheduled',
+            'payload' => ['sequence' => 1, 'activity_execution_id' => 'one', 'activity_type' => 'charge']]]] + self::protectedWorkflowTask($client));
+
+        $failure = $transport->requests[array_key_last($transport->requests)]['body']['failure'];
+        self::assertStringStartsWith('PHP workflow task execution failed: History contains activity at step 1 but workflow scheduled timer.', $failure['message']);
+        self::assertSame(1, $failure['sequence']);
+    }
+
+    public function testASignalThatDoesNotFitIsNamedWithoutItsValue(): void
+    {
+        $transport = self::workflowFailureTransport();
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $worker->registerWorkflow('orders', static fn (WorkflowContext $context): mixed => $context->sleep(1));
+        $worker->declareSignal('orders', 'approve', static fn (bool $approved): mixed => null);
+        $signal = ['signal_id' => 'one', 'signal_name' => 'approve'];
+
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, ['history_events' => [
+            ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+            ['sequence' => 2, 'event_type' => 'SignalReceived', 'payload' => $signal + ['value' => $client->encodePayload(['private'], 'signal_input')]],
+            ['sequence' => 3, 'event_type' => 'SignalApplied', 'payload' => $signal],
+        ]] + self::protectedWorkflowTask($client));
+
+        $failure = $transport->requests[array_key_last($transport->requests)]['body']['failure'];
+        self::assertStringStartsWith('PHP workflow task execution failed: The signal "approve" doesn\'t fit the workflow: argument_type_mismatch', $failure['message']);
+        self::assertSame('invalid_signal_arguments', $failure['reason']);
+        self::assertStringNotContainsString('private', json_encode($transport->requests, JSON_THROW_ON_ERROR));
     }
 
     /** @return iterable<string, array{string, string, array<string, mixed>}> */
@@ -271,6 +319,7 @@ final class ClientPayloadProtectionTest extends TestCase
     {
         $claim = ['task_id' => 'claim', 'workflow_task_attempt' => 2];
         yield 'workflow task' => ['executeWorkflowTask', 'workflow task', $claim];
+        yield 'changed arguments' => ['executeWorkflowTask', 'changed arguments', $claim];
         yield 'workflow' => ['executeWorkflowTask', 'workflow', $claim];
         yield 'update' => ['executeWorkflowTask', 'update', $claim];
         yield 'activity' => ['executeActivityTask', 'activity', ['task_id' => 'claim', 'activity_attempt_id' => 'attempt']];

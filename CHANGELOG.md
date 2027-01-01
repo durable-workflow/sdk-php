@@ -6,6 +6,18 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **With payload protection, the Server also learns why a run waits** (durable-workflow/.github#1095). If workflow code no longer fits its history, or the worker
+  can't read a recorded value, `task_attention` now names the step, its kind, and the activity or signal. Before, it had one fixed sentence. The
+  messages of your own exceptions still stay in the worker, and so do all values and the keys of maps.
+- If a memo changed in a replay, the message names the step. Before, it had both complete memos as base64.
+
+### Fixed
+
+- **An ordinary error of a workflow task no longer counts as a replay error.** Without a reason, the Server searched the message for words such as
+  `InvalidArgument`, and then waited up to five minutes before the next try. The worker now always sends a reason, `workflow_task_failure` if there is no other.
+
 ## [3.77.0] - 2027-01-01
 
 This version needs Server 3.84.0. Update both together.

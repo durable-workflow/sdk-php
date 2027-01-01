@@ -62,15 +62,14 @@ final class ArgumentCheck
         }, true, $accepted);
     }
 
-    /** A running worker holds the run. The message names no values. */
+    /** A running worker holds the run. The message names no values, but the place can be the key of a map. */
     public static function block(): self
     {
         return new self(static function (string $kind, string $name, int $sequence, ArgumentComparison $found): never {
-            throw new NonDeterministicWorkflow(sprintf(
-                'The arguments of %s "%s" (step %d) differ from the recorded ones at %s. '
-                .'Deploy workflow code that passes the recorded arguments, and then repair the run.',
-                $kind, $name, $sequence, $found->paths(),
-            ), $sequence, 'the recorded arguments', 'different arguments', self::REASON);
+            $text = static fn (string $place): string => "The arguments of {$kind} \"{$name}\" (step {$sequence}) differ from the recorded ones{$place}. "
+                .'Deploy workflow code that passes the recorded arguments, and then repair the run.';
+            throw new NonDeterministicWorkflow($text(" at {$found->paths()}"), $sequence, 'the recorded arguments', 'different arguments',
+                self::REASON, withoutValues: $text(''));
         });
     }
 
