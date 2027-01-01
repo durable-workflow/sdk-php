@@ -92,6 +92,9 @@ final class Interpreter
     /** @var array<string, true> the places where this worker has been before */
     private static array $passed = [];
 
+    /** When this worker last took its time. */
+    private static float $slowAt = 0.0;
+
     /** @var list<string> */
     private array $seen = [];
     /** @var list<array{string, object}> */
@@ -286,11 +289,15 @@ final class Interpreter
         return self::text($this->caught(static fn (): mixed => $step['o'] % 2 === 0 ? $first->result() : $first->handles[$first->key]->await()));
     }
 
-    /** Sometimes the code takes longer than the time limit of a condition, so the limit passes while the worker has the task (sdk-php#1022). */
+    /**
+     * Sometimes the code takes longer than the time limit of a condition, so the limit passes while the worker has the task (sdk-php#1022).
+     * Not twice in 10 seconds: a replay from the start can pass several such places, and the Server waits only that long for a task.
+     */
     private function slow(string $name): void
     {
         $place = $this->context->runId.$name;
-        if (!isset(self::$passed[$place]) && random_int(0, 2) === 0) {
+        if (!isset(self::$passed[$place]) && random_int(0, 2) === 0 && microtime(true) - self::$slowAt > 10) {
+            self::$slowAt = microtime(true);
             usleep(self::LIMIT * 1_000_000 + 200_000);
         }
         self::$passed[$place] = true;
