@@ -20,16 +20,24 @@ final class NeverStartedMemberWorkflow
         'outside, after the scope around it was cancelled' => ['cancelled', 'cancelled'],
         'in a shield of the scope, in the same task' => ['cancelled', 'cancelled'],
         'in the cleanup of the scope' => ['cancelled', 'cancelled'],
+        'in the cleanup of the scope around it' => ['cancelled', 'cancelled'],
+        'outside, after the scope around it had its cancellation' => ['cancelled', 'cancelled'],
         'outside, from a shielded scope' => ['result', 'result'],
         'outside, without a cancellation' => ['result', 'result'],
     ];
+
+    /** @var (\Closure(string): void)|null what the worker does when the workflow comes to the first await, with the workflow's ID */
+    public static ?\Closure $atTheAwait = null;
 
     /** @return list<string> */
     public static function run(WorkflowContext $context, string $where, string $member): array
     {
         $late = null;
         $seen = [];
-        $await = static function () use (&$late, &$seen): void {
+        $await = static function () use ($context, &$late, &$seen): void {
+            if (self::$atTheAwait !== null) {
+                (self::$atTheAwait)($context->workflowId);
+            }
             for ($time = 0; $time < 2; ++$time) {
                 try {
                     $late->await();
@@ -53,7 +61,8 @@ final class NeverStartedMemberWorkflow
         try {
             $context->cancellationScope(static function (CancellationScope $scope) use ($context, $where, $race, $await): void {
                 match ($where) {
-                    'outside, after the scope around it was cancelled' => $context->cancellationScope($race),
+                    'outside, after the scope around it was cancelled', 'in the cleanup of the scope around it',
+                    'outside, after the scope around it had its cancellation' => $context->cancellationScope($race),
                     'outside, from a shielded scope' => $context->cancellationScope($race, true),
                     default => $race(),
                 };
@@ -62,7 +71,9 @@ final class NeverStartedMemberWorkflow
                 }
                 if ($where === 'in a shield of the scope, in the same task') {
                     $context->cancellationShield($await);
-                } elseif ($where === 'in the cleanup of the scope') {
+                } elseif ($where === 'outside, after the scope around it had its cancellation') {
+                    $context->sleep(5);
+                } elseif ($where === 'in the cleanup of the scope' || $where === 'in the cleanup of the scope around it') {
                     try {
                         $context->sleep(5);
                     } catch (WorkflowCancelled) {
