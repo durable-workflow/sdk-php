@@ -287,8 +287,10 @@ final class ActivityLeaseMaintainer
         // never outlasts the Server's lease. While it lasts, an unavailable
         // renewal is retried in the background instead of abandoning a claim
         // the Server still holds (sdk-php#445).
-        $conservative = ($this->start['conservative_poll_grant'] ?? false) === true
-            && $this->authority->remaining() >= 3;
+        // The same holds when a deadline of the activity comes before the end of
+        // the lease: no renewal could add time, and in the last second none is sent.
+        $conservative = (($this->start['conservative_poll_grant'] ?? false) === true
+            && $this->authority->remaining() >= 3) || $this->authority->atItsCeiling();
         $started = hrtime(true) / 1e9;
         try {
             $reply = $this->requestRenewal($conservative

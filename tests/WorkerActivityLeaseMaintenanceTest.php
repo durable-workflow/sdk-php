@@ -551,6 +551,32 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
         self::assertArrayHasKey('result', $state['outcomes'][0]);
     }
 
+    /**
+     * A limit that ends before the lease leaves a renewal nothing to add, so the activity starts without one: with a limit of one
+     * second none can go out, and it can be too slow or not get through.
+     */
+    #[TestWith([['business_seconds' => 1]])]
+    #[TestWith([['heartbeat_seconds' => 1]])]
+    #[TestWith([['business_seconds' => 2, 'delay_poll_delivery' => 1, 'poll_reply_delay_micros' => 1_100_000]])]
+    #[TestWith([['business_seconds' => 2, 'renew_delay_first' => 1, 'renew_delay_micros' => 1_100_000]])]
+    #[TestWith([['business_seconds' => 2, 'renew_unavailable_first' => 1000]])]
+    #[TestWith([['heartbeat_seconds' => 2, 'renew_unavailable_first' => 1000]])]
+    public function testAnActivityWithAShortLimitStartsWithoutARenewal(array $configuration): void
+    {
+        $worker = $this->worker(['lease_seconds' => 30] + $configuration);
+        $calls = 0;
+        $worker->registerActivity('slow', static function (ActivityContext $context) use (&$calls): string {
+            ++$calls;
+
+            return 'in time';
+        });
+        self::assertTrue($worker->tick(0));
+        self::assertSame(1, $calls);
+        $state = $this->state();
+        self::assertCount(1, $state['outcomes'] ?? []);
+        self::assertArrayHasKey('result', $state['outcomes'][0]);
+    }
+
     public function testASlowHelperDoesNotEndAnActivityWhoseLeaseLasts(): void
     {
         $worker = $this->worker(['lease_seconds' => 30]);
@@ -608,6 +634,7 @@ final class WorkerActivityLeaseMaintenanceTest extends TestCase
     public static function serverRefusals(): iterable
     {
         yield 'run cancelled before the callback starts' => [['renew_status' => 409, 'renew_refuse_reason' => 'run_cancelled'], 0];
+        yield 'run cancelled before an activity with a short limit starts' => [['business_seconds' => 2, 'renew_status' => 409, 'renew_refuse_reason' => 'run_cancelled'], 0];
         // The first renewal succeeds; the activity alone is then cancelled while its run stays open.
         yield 'activity cancelled while the callback runs' => [['renew_refuse_after' => 1, 'renew_refuse_reason' => 'activity_cancelled'], 1];
     }
