@@ -5451,7 +5451,7 @@ final class Worker
         array $arguments,
     ): mixed {
         $fiber = new \Fiber(static fn (): mixed => $validator($context, ...$arguments));
-        $suspended = WorkflowFiberSuspension::command($fiber->start());
+        $suspended = $fiber->start();
         if (!$fiber->isTerminated()) {
             throw new UpdateValidatorCommandRefused($workflowType, $updateName, get_debug_type($suspended));
         }

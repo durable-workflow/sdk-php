@@ -17,6 +17,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A worker's memory no longer grows with the number of finished runs** (#1012). If a workflow took a step in a `finally` block while an error was on
+  its way out, or a cancellation left a scope, the worker could keep the history of that run for good. Over random programs, that was about 65 KB for each.
 - **An ordinary error of a workflow task no longer counts as a replay error.** Without a reason, the Server searched the message for words such as
   `InvalidArgument`, and then waited up to five minutes before the next try. The worker now always sends a reason, `workflow_task_failure` if there is no other.
 - **A start input that the worker can't read has the reason `payload_type_mismatch`,** like a recorded value (durable-workflow/server#2372): the codec, the bytes

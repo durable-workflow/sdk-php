@@ -50,11 +50,11 @@ final class WorkflowContext
      */
     public function replayNow(): DateTimeImmutable
     {
-        if ($this->execution === null || Fiber::getCurrent() !== $this->execution || $this->isCapturing()
+        if (!$this->isInItsFiber() || $this->isCapturing()
             || $this->cancellationRequested || $this->deliveredCancellationRequestId !== null || $this->cancellationContext() !== null
             || $this->businessReplayClock === null) {
             $this->businessReplayClock?->noteUnavailableRead();
-            if ($this->execution !== null && Fiber::getCurrent() === $this->execution) {
+            if ($this->isInItsFiber()) {
                 $this->leaveToTheTask();
             }
             throw new ReplayClockUnavailable('Business replay time requires an active, validated consumed boundary.');
@@ -76,7 +76,7 @@ final class WorkflowContext
      */
     public function replayState(): WorkflowReplayState
     {
-        if ($this->replaying === null || $this->execution === null || Fiber::getCurrent() !== $this->execution) {
+        if ($this->replaying === null || !$this->isInItsFiber()) {
             return WorkflowReplayState::Unavailable;
         }
 
@@ -316,8 +316,8 @@ final class WorkflowContext
 
     private const MAX_VERSION = 2_147_483_647;
 
-    /** @var Fiber<mixed, mixed, mixed, mixed>|null */
-    private readonly ?Fiber $execution;
+    /** @var WeakReference<Fiber<mixed, mixed, mixed, mixed>>|null weak, see {@see ReplayFiber} */
+    private readonly ?WeakReference $execution;
 
     private int $workflowStreamCommandOrdinal = 0;
     private int $serviceOperationOrdinal = 0;
@@ -413,7 +413,7 @@ final class WorkflowContext
         private readonly string $payloadNamespace = 'default',
         private readonly ?HistoryBudget $taskHistoryBudget = null,
     ) {
-        $this->execution = $execution;
+        $this->execution = $execution === null ? null : WeakReference::create($execution);
         $this->messages = $messages ?? AppliedMessages::fromHistory($history);
     }
 
@@ -1831,9 +1831,16 @@ final class WorkflowContext
         return in_array($command->type, ['record_side_effect', 'record_version_marker', 'upsert_memo', 'upsert_search_attributes'], true);
     }
 
+    private function isInItsFiber(): bool
+    {
+        $current = Fiber::getCurrent();
+
+        return $current !== null && $current === $this->execution?->get();
+    }
+
     private function assertActiveFiber(): void
     {
-        if ($this->execution === null || Fiber::getCurrent() !== $this->execution) {
+        if (!$this->isInItsFiber()) {
             throw new LogicException('WorkflowContext operations may only be called by their active workflow Fiber.');
         }
     }
