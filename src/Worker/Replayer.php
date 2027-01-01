@@ -1075,16 +1075,17 @@ final class Replayer
                         }
                     }
                     if (!$resolution['resolved'] && $suspended->isWonCondition()) {
-                        $suspended = $this->resumeExecution($execution, $businessReplayClock, true);
+                        $suspended = $this->resume($execution, $businessReplayClock, true);
                         continue;
                     }
                     if (!$resolution['resolved']) {
                         return $waits();
                     }
                     $this->advanceCancellationClock($context, $history, $resolution['resolution_orders']);
+                    $businessReplayClock->consumeAwaited($suspended->baseSequence, $resolution['resolution_orders']);
                     $suspended = $resolution['failure'] instanceof Throwable
-                        ? $this->throwIntoExecution($execution, $businessReplayClock, $resolution['failure'])
-                        : $this->resumeExecution($execution, $businessReplayClock, ($resolution['value'])());
+                        ? $this->advance($businessReplayClock, static fn (): mixed => $execution->throw($resolution['failure']))
+                        : $this->resume($execution, $businessReplayClock, ($resolution['value'])());
                     continue;
                 }
 
@@ -1209,9 +1210,11 @@ final class Replayer
                         return $waits();
                     }
                     $this->advanceCancellationClock($context, $history, $this->blockingResolutionOrders($awaited));
+                    $context->passedRecordedStep();
+                    $businessReplayClock->consumeAwaited($awaited['sequence'], [$awaited['resolution_order']]);
                     $suspended = $awaited['failure'] instanceof Throwable
-                        ? $this->throwIntoExecution($execution, $businessReplayClock, $awaited['failure'], $awaited)
-                        : $this->resumeExecution($execution, $businessReplayClock, $this->bindRecordedResult($suspended, $awaited), $awaited);
+                        ? $this->advance($businessReplayClock, static fn (): mixed => $execution->throw($awaited['failure']))
+                        : $this->resume($execution, $businessReplayClock, $this->bindRecordedResult($suspended, $awaited));
                     continue;
                 }
 

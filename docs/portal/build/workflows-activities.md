@@ -471,9 +471,9 @@ That build has to accept the arguments. If no worker has it, the step is tried a
 ## Read the time and the schedule
 
 `$context->replayNow()` is the time in the workflow: the start of the run at first, then the time when the last step ended. It's the same on every replay. After `waitCondition()`, it's the time
-when the workflow went on.
+when the workflow went on. If you `await()` a step that ended earlier, the time stays as it is.
 
-It isn't available right after `sideEffect()`, a version marker, a local activity, or a change of search attributes or memos, nor in conditions, queries and updates. It then throws `ReplayClockUnavailable`. Read it
+It isn't available right after `sideEffect()`, a version marker, a local activity, or a change of search attributes or memos, nor in conditions, queries and updates. It then throws `ReplayClockUnavailable`. If you don't catch it, the workflow task fails, and the run goes on once the code is corrected. Read it
 before, or after the next activity or timer.
 
 If a schedule started the run, `$context->scheduleOrigin()?->occurrenceTime` is the time for which it was planned. Use it to choose the data to work on. Then a run that's made up for later works on the right day.

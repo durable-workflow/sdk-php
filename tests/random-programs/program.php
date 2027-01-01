@@ -5,6 +5,7 @@ declare(strict_types=1);
 use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\DurableOperationCancelled;
+use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\WorkflowContext;
@@ -96,6 +97,7 @@ final class Interpreter
     private array $seen = [];
     /** @var list<array{string, object}> */
     private array $held = [];
+    private ?\DateTimeImmutable $time = null;
     /** Whether the workflow has got its own cancellation, and so runs its cleanup. */
     private bool $cleaning = false;
 
@@ -498,6 +500,16 @@ final class Interpreter
     private function see(string $name, mixed $what): void
     {
         $this->seen[] = "{$name}: ".self::text($what);
+        try {
+            $now = $this->context->replayNow();
+        } catch (ReplayClockUnavailable) {
+            return;
+        }
+        if ($now < $this->time) {
+            throw new \LogicException("FAULT the time went back after {$name}");
+        }
+        $this->time = $now;
+        $this->seen[] = $now->format('i:s.u');
     }
 
     private static function text(mixed $value): string

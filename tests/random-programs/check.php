@@ -40,7 +40,9 @@ $replay = static function (array $run, array $history, ?int $length = null) use 
     $workflow = static fn (WorkflowContext $context, array $program): array => Interpreter::run($context, $program);
     try {
         $result = (new Replayer($codec))->replay($workflow, $history, [$run['program']], QUEUE,
-            ['workflow_id' => $start['workflow_instance_id'], 'workflow_type' => 'program', 'run_id' => $start['workflow_run_id']]);
+            ['workflow_id' => $start['workflow_instance_id'], 'workflow_type' => 'program', 'run_id' => $start['workflow_run_id'],
+                'replay_clock' => ['schema' => 'durable-workflow.worker-replay-clock/v1', 'source' => 'run_started_at',
+                    'started_at' => $start['command']['applied_at'], 'workflow_run_id' => $start['workflow_run_id']]]);
     } catch (Throwable $error) {
         return howItFailed($error);
     }
