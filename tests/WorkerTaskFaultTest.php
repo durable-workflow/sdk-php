@@ -206,6 +206,16 @@ final class WorkerTaskFaultTest extends TestCase
         self::assertNamesTheRun($this->event('worker.handler_failed'));
     }
 
+    public function testAnOrdinaryErrorHasAReasonOfItsOwn(): void
+    {
+        $this->tasks['workflow'] = [['workflow_type' => 'InvalidArgument'] + self::workflow('faulty')];
+        $this->runBesideAHealthyWorkflow();
+
+        $failure = $this->sent('/workflow-tasks/faulty/fail')[0]['failure'];
+        self::assertStringContainsString('InvalidArgument', $failure['message']);
+        self::assertSame('workflow_task_failure', $failure['reason'], 'Without it the Server takes this name for a replay error.');
+    }
+
     /** @return iterable<string, array{int, array<string, mixed>, string}> */
     public static function tooMuchTogether(): iterable
     {

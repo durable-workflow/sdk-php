@@ -199,7 +199,7 @@ final class SignalExternalWorkflowTest extends TestCase
         $workflow = static fn (WorkflowContext $context): mixed => $context->activity('notify');
 
         $this->expectException(NonDeterministicWorkflow::class);
-        $this->expectExceptionMessage('History contains external_signal but workflow scheduled activity');
+        $this->expectExceptionMessage('History contains external_signal at step 1 but workflow scheduled activity');
 
         (new Replayer($this->codec))->replay($workflow, $this->recorded($this->delivered()), [], 'php-workers');
     }

@@ -33,7 +33,7 @@ final class ImmediateConditionReplayTest extends TestCase
             return $context->activity('recorded');
         };
         $this->expectException(NonDeterministicWorkflow::class);
-        $this->expectExceptionMessage('History contains activity but workflow scheduled condition_wait.');
+        $this->expectExceptionMessage('History contains activity at step 1 but workflow scheduled condition_wait.');
         (new Replayer($codec))->replay($workflow, [self::completedActivity($codec, 1, 'recorded', 17)], [], 'php-workers');
     }
 
