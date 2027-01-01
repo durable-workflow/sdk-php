@@ -27,6 +27,8 @@ project follows [Semantic Versioning](https://semver.org/).
 - **If the name or an option of a local activity isn't UTF-8, the waiting run says so.** In a cancellation scope, or with a `cancellation_policy`, the run stood still
   without a recorded reason. It now has `payload_encode_failed`, as for any other step. For a name or an option, that reason now names the field, for example `queue`.
 - **An error whose class name isn't UTF-8 is reported.** Before, no report of it reached the Server, so its activity ran until its time limit, and a workflow never ended.
+- **An activity starts at once if the Server's answer to its start was lost.** If the worker then stood still, or the Server answered too late, the worker no longer asked again.
+  The Server had started the activity, but nobody ran it until its lease ended, usually after five minutes.
 
 ## [3.79.0] - 2027-01-01
 
