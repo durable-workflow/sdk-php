@@ -6870,11 +6870,9 @@ final class Worker
      * failure or retry. Otherwise the Worker admits it, which records
      * `ActivityStarted`, and continues with the grant's lease and deadlines,
      * whose maintenance is anchored at admission.
-     * The request is bounded by the provisional lease, and one ambiguous
-     * failure is retried with the same fence. A refusal (409: expired,
-     * released, cancelled or stale) or an expired reservation abandons the
-     * delivery without running it; the Server returns an unadmitted
-     * reservation to its queue when its provisional lease expires.
+     * A refusal (409: expired, released, cancelled or stale) or an expired
+     * reservation abandons the delivery without running it; the Server returns
+     * an unadmitted reservation to its queue when its provisional lease expires.
      *
      * @param array<string, mixed> $poll
      * @param array<string, mixed> $task
@@ -6955,9 +6953,10 @@ final class Worker
     }
 
     /**
-     * Admit or release a reservation within its provisional lease: one
-     * ambiguous failure is resent with the same fence, and a refusal or the
-     * lease's end gives the delivery up.
+     * Admit or release a reservation: no first request is sent once its provisional
+     * lease has ended, and a refusal gives the delivery up. A request without
+     * an answer is repeated with the same fence until the Server answers or the
+     * Worker stops: the attempt may have started, and only the answer says so.
      * @param array{string, string, string} $fence task id, attempt id and lease owner
      * @param array<string, mixed> $context
      * @return array<string, mixed>|null the receipt, or null when the delivery was given up
@@ -6967,7 +6966,7 @@ final class Worker
         [$taskId, $attemptId, $owner] = $fence;
         $bounded = $this->client->supportsBoundedWorkerRequests();
         for ($try = 0; ; ++$try) {
-            if (hrtime(true) / 1e9 >= $deadline) {
+            if ($try === 0 && hrtime(true) / 1e9 >= $deadline) {
                 $this->diagnostic('worker.activity_delivery_expired', $context, 'warning');
 
                 return null;
@@ -6986,19 +6985,17 @@ final class Worker
 
                     return null;
                 }
-                if ($try < self::TASK_REQUEST_TRIES - 1 && TransientFailure::is($error)) {
-                    // The Server answers a repeated admission of the same attempt with the same grant.
-                    if ($try > 0) {
-                        $this->waitForTransientRetry(TransientFailure::delay($try));
-                    }
-                    continue;
-                }
-                if (hrtime(true) / 1e9 < $deadline) {
+                $again = $try < self::TASK_REQUEST_TRIES - 1 || ($this->managedRun && !$this->shutdownRequested);
+                if (!$again || !TransientFailure::is($error)) {
                     throw $error;
                 }
-                $this->diagnostic('worker.activity_delivery_expired', $context + ['exception' => $error], 'warning');
-
-                return null;
+                // The Server answers a repeated admission of the same attempt with the same grant.
+                if ($try > 0) {
+                    $delay = TransientFailure::delay($try);
+                    $this->diagnostic('worker.retrying', $context + ['operation' => $release ? 'activity_release' : 'activity_admit',
+                        'attempt' => $try, 'delay_seconds' => $delay, 'exception' => $error], 'warning');
+                    $this->waitForTransientRetry($delay);
+                }
             }
         }
     }
