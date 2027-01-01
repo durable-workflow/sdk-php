@@ -215,6 +215,41 @@ final class PendingCancellationScopeBoundaryTest extends TestCase
         self::assertSame($requests['parent-scope'], $ancestor['context']->requestId);
     }
 
+    /** The outer scope was cancelled, then the timer in the inner scope fired, and then the inner scope was cancelled. */
+    public function test_an_outer_cancellation_comes_after_the_inner_scope_that_was_cancelled_later(): void
+    {
+        $history = array_map(static fn (array $event): array => $event + ['event_type' => $event['type'], 'namespace' => 'default'],
+            self::fixture('scope-cancelled-before-its-inner-scope.json'));
+        $start = $history[0]['payload'];
+        $refund = static fn (WorkflowContext $context, string $label): mixed => $context->cancellationShield(static fn (): mixed => $context->activity('matrix.refund', [$label, 1]));
+        $workflow = static function (WorkflowContext $context) use ($refund): mixed {
+            try {
+                $context->cancellationScope(static function () use ($context, $refund): void {
+                    try {
+                        $context->cancellationScope(static fn (): mixed => [$context->sleep(8), $context->sleep(600)]);
+                    } catch (WorkflowCancelled) {
+                        $refund($context, 'inner');
+                    }
+                    $context->sleep(600);
+                });
+            } catch (WorkflowCancelled) {
+                $refund($context, 'outer');
+            }
+
+            return $context->activity('matrix.step', ['after']);
+        };
+        $delivered = 0;
+        foreach ($history as $at => $event) {
+            if (in_array($event['event_type'], ['CancellationScopeDeliveryPrepared', 'CancellationScopeDelivered'], true)) {
+                $asked = $this->replay($workflow, ['history' => array_slice($history, 0, $at), 'task' => ['workflow_id' => $start['workflow_instance_id'],
+                    'run_id' => $start['workflow_run_id'], 'workflow_type' => 'matrix.overlap']])->cancellationScopeDelivery;
+                self::assertSame([$event['payload']['scope_id'], $event['payload']['sequence']], [$asked?->context->scopeId, $asked?->boundary->sequence]);
+                ++$delivered;
+            }
+        }
+        self::assertSame(4, $delivered);
+    }
+
     private function replay(callable $workflow, array $fixture): ReplayResult
     {
         return (new Replayer(new AvroPayloadCodec()))->replay($workflow, $fixture['history'], [], 'php-workers', $fixture['task'],

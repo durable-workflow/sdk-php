@@ -524,7 +524,8 @@ final class Replayer
                 if ($suspended instanceof DurableOperationHandle && ($cancelledCalls[$nextSequence] ?? null) !== 'selection_handle'
                     && $this->selectionCancellationForHandle($suspended, $selectionCancellations) === null
                     && ($condition = $this->lostCondition($suspended, $stepsBySequence[$suspended->baseSequence] ?? null, $recordedStep, $history,
-                        ($cancelledCalls[$nextSequence] ?? null) === 'condition')) !== null) {
+                        ($cancelledCalls[$nextSequence] ?? null) === 'condition'
+                            && !$this->isShieldedFromDelivery($context, $boundariesAt[$nextSequence], $committedScopes))) !== null) {
                     $this->assertDurableHandleExecutionIdentity($suspended, $context);
                     $race = $stepsBySequence[$suspended->baseSequence] ?? null;
                     if ($recordedStep !== null && !isset($cancelledCalls[$nextSequence]) && ($race['failure'] ?? null) instanceof WorkflowCancelled
@@ -1867,7 +1868,7 @@ final class Replayer
      * @param array<string, mixed>|null $step the condition's step in the race
      * @param array<string, mixed>|null $next the next recorded step
      * @param list<array<string, mixed>> $history
-     * @param bool $cancelledHere whether a cancellation was delivered at the await() of a condition here
+     * @param bool $cancelledHere whether a cancellation that no shield holds back was delivered to a condition here
      */
     private function lostCondition(DurableOperationHandle $handle, ?array $step, ?array $next, array $history, bool $cancelledHere): ?WorkflowCommand
     {
