@@ -18,9 +18,9 @@ env:
 
 jobs:
   programs:
-    name: ${{ matrix.mix }}, cache ${{ matrix.cold == '1' && 'off' || 'on' }}, activity processes ${{ matrix.processes == '1' && 'on' || 'off' }}
+    name: ${{ matrix.check == 'memory' && 'memory of ' || '' }}${{ matrix.mix }}, cache ${{ matrix.cold == '1' && 'off' || 'on' }}, activity processes ${{ matrix.processes == '1' && 'on' || 'off' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.check == 'memory' && 70 || 25 }}
     strategy:
       fail-fast: false
       max-parallel: 12
@@ -28,7 +28,13 @@ jobs:
         mix: [all, handles, scopes]
         cold: ["0", "1"]
         processes: ["0", "1"]
+        check: [faults]
+        # One worker finishes 400 programs, and its memory mustn't grow.
+        include:
+          - { mix: all, cold: "0", processes: "0", check: memory }
+          - { mix: all, cold: "1", processes: "0", check: memory }
     env:
+      CHECK: ${{ matrix.check }}
       MIX: ${{ matrix.mix }}
       COLD: ${{ matrix.cold }}
       PROCESSES: ${{ matrix.processes }}
@@ -78,6 +84,10 @@ jobs:
           mkdir -p random-programs-out
           php=(docker run --rm --init --network host --user "$(id -u):$(id -g)" --env HOME=/tmp --env "FROM=$FROM" --env MIX --env COLD --env PROCESSES
             --env N --env FOR --env REST --env WORKERS --env LOGDIR --env DW_SERVER_URL --volume "$PWD:$PWD" --workdir "$PWD" "$SDK_PHP_CI_IMAGE" php)
+          if [ "$CHECK" = memory ]; then
+            "${php[@]}" -d memory_limit=1G tests/random-programs/memory.php
+            exit
+          fi
           "${php[@]}" -d memory_limit=1G tests/random-programs/drive.php
           "${php[@]}" -d memory_limit=3G tests/random-programs/check.php random-programs-out | tee random-programs-out/result.txt
           grep -q '^FAULTS 0$' random-programs-out/result.txt
