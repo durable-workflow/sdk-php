@@ -160,7 +160,7 @@ final class FailureReportTest extends TestCase
             if ($kind === 'activity') {
                 $client->failActivityTask('task', 'attempt', 'owner', $large, stackTrace: $large);
             } else {
-                $client->failWorkflowTask('task', 'owner', 1, $large, stackTrace: $large);
+                $client->failWorkflowTask('task', 'owner', 1, $large, 'OriginalFailure', 'workflow_task_failure', stackTrace: $large);
             }
             self::assertCount(1, $transport->requests);
             self::assertLessThanOrEqual(512, JsonDocument::size($transport->requests[0]['body']));

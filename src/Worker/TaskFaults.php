@@ -19,9 +19,8 @@ use Throwable;
 final class TaskFaults
 {
     /**
-     * A refused request can quote any text, and the Server blocks a run whose
-     * failure text looks like a replay failure. This reason tells it to retry
-     * the task instead, with its growing delay.
+     * The Server refused a request of the task. That is no difference from the
+     * history, so it doesn't mark the run as blocked.
      */
     public const REFUSED = 'workflow_task_refused';
 

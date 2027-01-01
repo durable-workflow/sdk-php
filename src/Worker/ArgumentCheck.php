@@ -18,7 +18,7 @@ use Throwable;
  */
 final class ArgumentCheck
 {
-    /** The Server holds a run whose workflow task failed with this reason until it is repaired. */
+    /** The Server marks a run whose workflow task failed with this reason as blocked, and keeps trying. */
     public const REASON = 'activity_identity_mismatch';
 
     /** @var array<int, true> the changed steps that this replay named */
@@ -67,7 +67,7 @@ final class ArgumentCheck
     {
         return new self(static function (string $kind, string $name, int $sequence, ArgumentComparison $found): never {
             $text = static fn (string $place): string => "The arguments of {$kind} \"{$name}\" (step {$sequence}) differ from the recorded ones{$place}. "
-                .'Deploy workflow code that passes the recorded arguments, and then repair the run.';
+                .'Deploy workflow code that passes the recorded arguments, and the run goes on.';
             throw new NonDeterministicWorkflow($text(" at {$found->paths()}"), $sequence, 'the recorded arguments', 'different arguments',
                 self::REASON, withoutValues: $text(''));
         });

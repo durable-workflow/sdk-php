@@ -1349,7 +1349,7 @@ final class CooperativeCancellationTest extends TestCase
         $client->registerWorker($worker, $queue, ['tests.php-cooperative'], []);
         $task = $client->pollWorkflowTask($worker, $queue);
         self::assertNotNull($task);
-        $client->failWorkflowTask($task['task_id'], $worker, $task['workflow_task_attempt'], 'No step yet.', 'WorkflowTaskWaitingForHistory');
+        $client->completeWorkflowTask($task['task_id'], $worker, $task['workflow_task_attempt'], []); // no step yet
         $client->deregisterWorker($worker);
     }
 

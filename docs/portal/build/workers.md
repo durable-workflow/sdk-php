@@ -175,7 +175,7 @@ Once `run()` has claimed a task, an error in that task fails or skips only that 
 | --- | --- | --- |
 | An activity throws, also when its own `Client` call was refused | Fails the attempt | The activity's retry policy decides |
 | A query handler throws | Fails the query | The caller gets the error |
-| The workflow's code no longer matches its history | Fails the workflow task | The run waits. Deploy matching code, then [repair the run](https://durable-workflow.com/docs/failures-and-recovery) |
+| The workflow's code no longer matches its history | Fails the workflow task | The Server retries it after growing pauses. Deploy matching code, and the run continues. To try it at once, [repair the run](https://durable-workflow.com/docs/failures-and-recovery#repair) |
 | The Server refuses a workflow's commands, for example a queue name over 255 characters | Fails the workflow task | The Server retries it after about 1, 2, 4, 8, 16, 32 and then every 60 seconds. Fix the code and deploy it, and the run continues |
 | A stored payload of a task is missing or damaged | Fails the task | The Server retries it in the same way. An activity follows its retry policy |
 | An activity's attempt is already closed, or has a different result (409 `stale_attempt`, `conflicting_completion`) | Logs an error and reports nothing | The Server keeps what it has. For a different result, check whether two workers use the same worker ID |

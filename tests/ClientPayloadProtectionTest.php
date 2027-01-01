@@ -155,7 +155,7 @@ final class ClientPayloadProtectionTest extends TestCase
         $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
 
         $client->failWorkflowTask('claim', 'worker-1', 2, 'Protected PHP workflow task execution failed.',
-            reason: HistoryPayloadTypeMismatch::REASON, codecError: $privateInput);
+            HistoryPayloadTypeMismatch::class, HistoryPayloadTypeMismatch::REASON, codecError: $privateInput);
 
         self::assertCount(1, $transport->requests);
         self::assertArrayNotHasKey('codec_error', $transport->requests[0]['body']['failure']);

@@ -113,7 +113,7 @@ final class MetricsLabelCardinalityTest extends TestCase
                 static fn () => $client->terminateWorkflow($id, runId: $id),
                 static fn () => $client->registerWorker($id, 'bounded-queue', ['T'], []),
                 static fn () => $client->heartbeatActivityTask($id, $id, $id),
-                static fn () => $client->failWorkflowTask($id, $id, 1, 'failure'),
+                static fn () => $client->failWorkflowTask($id, $id, 1, 'failure', 'Failure', 'workflow_task_failure'),
                 static fn () => $client->closeWorkerSession($id, $id),
                 static fn () => $client->deregisterWorkerRegistration($id),
             ];

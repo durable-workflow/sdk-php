@@ -6,6 +6,7 @@ namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
 use DurableWorkflow\Model\WorkflowExecution;
+use DurableWorkflow\PayloadProtection;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityResultKind;
@@ -16,7 +17,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * A run has recorded a value that its worker can't decode. The run stays open and says why it
+ * A run has a start input or a recorded value that its worker can't decode. The run stays open and says why it
  * stands still, and it goes on once a worker that can decode the value takes over. Each worker is its
  * own process, so the second one replays the run from the start.
  */
@@ -92,6 +93,21 @@ final class UndecodableHistoryTest extends TestCase
         self::assertCount(1, array_keys(array_column($history, 'event_type'), $event));
     }
 
+    public function testARunWhoseStartInputCantBeReadGoesOnWithAWorkerThatHasTheKey(): void
+    {
+        $key = static fn (string $name): PayloadProtection => new PayloadProtection([$name => str_repeat($name[0], 32)], $name);
+        $client = new Client($this->url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client', payloadProtection: $key('used'));
+        $first = $this->worker('input', ActivityResultKind::Map, $key('other'));
+        $run = $client->startWorkflow('undecodable.input', $this->id, $this->id, [self::VALUE]);
+        $failure = $this->eventually(fn (): ?array => $client->workflowDiagnostics($this->id, $run->selectedRunId)['latest_workflow_task_failure'] ?? null,
+            'The worker read the input');
+        self::assertSame('payload_type_mismatch', $failure['reason']);
+
+        $this->stop($first);
+        $this->worker('input', ActivityResultKind::Map, $key('used'));
+        self::assertSame(self::VALUE, $run->result(90, 0.2));
+    }
+
     /** @return list<array<string, mixed>> */
     private function history(Client $client, WorkflowHandle $run): array
     {
@@ -128,16 +144,17 @@ final class UndecodableHistoryTest extends TestCase
         return $found;
     }
 
-    private function worker(string $value, ActivityResultKind $kind): int
+    private function worker(string $value, ActivityResultKind $kind, ?PayloadProtection $protection = null): int
     {
         $pid = pcntl_fork();
         self::assertGreaterThanOrEqual(0, $pid);
         if ($pid > 0) {
             return $this->workers[] = $pid;
         }
-        $client = new Client($this->url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker');
+        $client = new Client($this->url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker', payloadProtection: $protection);
         $worker = new Worker($client, $value === 'leaf' ? $this->id.'-leaf' : $this->id);
         $worker->registerWorkflow('undecodable.'.$value, match ($value) {
+            'input' => static fn (WorkflowContext $context, array $value): array => $value,
             'leaf' => static fn (WorkflowContext $context): array => self::VALUE,
             'signal' => static function (WorkflowContext $context) use ($kind): mixed {
                 $context->waitCondition(static fn (): bool => $context->signals('value', $kind) !== [], 'value');

@@ -14,8 +14,8 @@ enum ChangedArguments: string
     case Warn = 'warn';
 
     /**
-     * Fail the workflow task. The Server holds the run until you deploy workflow code
-     * that passes the recorded arguments and repair the run.
+     * Fail the workflow task. The Server keeps trying, and the run goes on once you
+     * deploy workflow code that passes the recorded arguments.
      */
     case Block = 'block';
 }

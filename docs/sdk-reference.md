@@ -1124,8 +1124,8 @@ places, never the values.
 
 When replay finds a mismatch at a suspended workflow call,
 `NonDeterministicWorkflow::workflowSource()` reports the authored function or
-method, source filename, and line. A blocked worker task includes the same
-location in its failure message.
+method, source filename, and line. The message of the failed workflow task names
+the same location.
 
 To inspect a captured history offline, pass its events, the original workflow
 arguments, and the current workflow callable to the replayer.

@@ -12,11 +12,17 @@ project follows [Semantic Versioning](https://semver.org/).
   can't read a recorded value, `task_attention` now names the step, its kind, and the activity or signal. Before, it had one fixed sentence. The
   messages of your own exceptions still stay in the worker, and so do all values and the keys of maps.
 - If a memo changed in a replay, the message names the step. Before, it had both complete memos as base64.
+- **`Client::failWorkflowTask()` needs a failure type and a reason.** If you wrote a worker of your own on it, pass `workflow_task_failure` for an ordinary error.
+  Its arguments `selectionChildAwait` and `cancellationPoint` are gone: they belong to a task without commands, and `completeWorkflowTask()` takes them.
 
 ### Fixed
 
 - **An ordinary error of a workflow task no longer counts as a replay error.** Without a reason, the Server searched the message for words such as
   `InvalidArgument`, and then waited up to five minutes before the next try. The worker now always sends a reason, `workflow_task_failure` if there is no other.
+- **A start input that the worker can't read has the reason `payload_type_mismatch`,** like a recorded value (durable-workflow/server#2372): the codec, the bytes
+  or the key don't fit. The run goes on by itself once a worker can read it.
+- Messages and guides no longer say that a run waits for a repair after you have corrected its code. The Server keeps trying, and a repair only makes it
+  try at once.
 
 ## [3.77.0] - 2027-01-01
 

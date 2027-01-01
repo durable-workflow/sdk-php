@@ -47,7 +47,7 @@ try {
         'worker-heartbeat' => $client->heartbeatWorker('test-worker'),
         'worker-activity-heartbeat' => $client->heartbeatActivityTask('test-task', 'test-attempt', 'test-worker'),
         'worker-complete-workflow' => $client->completeWorkflowTask('test-task', 'test-worker', 1, []),
-        'worker-fail-workflow' => $client->failWorkflowTask('test-task', 'test-worker', 1, 'test failure'),
+        'worker-fail-workflow' => $client->failWorkflowTask('test-task', 'test-worker', 1, 'test failure', 'TestFailure', 'workflow_task_failure'),
         'worker-complete-activity' => $client->completeActivityTask('test-task', 'test-attempt', 'test-worker', 'done'),
         'worker-fail-activity' => $client->failActivityTask('test-task', 'test-attempt', 'test-worker', 'test failure'),
         'worker-deregister' => $client->deregisterWorkerRegistration('test-worker', str_repeat('a', 32)),
