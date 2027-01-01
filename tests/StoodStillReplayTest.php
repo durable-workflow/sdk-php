@@ -12,6 +12,7 @@ use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /** The runs were recorded by tests/Integration/StoodStillTest.php. */
@@ -60,6 +61,16 @@ final class StoodStillReplayTest extends TestCase
         self::assertSame(['record_side_effect'], array_column($asked->commands, 'type'));
         self::assertSame($history[$at]['payload']['sequence'] + 1, $asked->nextSequence);
         self::assertLessThan($asked->nextSequence, $asked->cancellationScopeDelivery?->boundary->sequence);
+    }
+
+    #[TestWith(['group'])]
+    #[TestWith(['race'])]
+    public function testAConditionInAShieldIsCheckedAlthoughItsScopeIsCancelled(string $shape): void
+    {
+        [$form, $history] = iterator_to_array(self::runs())["condition-of-a-{$shape}-in-a-shield-of-a-scope"];
+        $asked = self::replay($form, array_slice($history, 0, self::first($history, 'ConditionWaitSatisfied')));
+
+        self::assertSame('resolve_condition_wait', $asked->commands[0]['type'] ?? null);
     }
 
     public function testACompletedRunReplaysAlthoughACancellationCameDuringItsLastTask(): void
