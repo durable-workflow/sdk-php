@@ -59,11 +59,12 @@ final class DependencyBoundaryTest extends TestCase
         self::assertSame('^'.$series.$channel, $quickstart['package']['onboarding_requirement']);
     }
 
-    /** The quickstart names the Server that the live tests use, so moving one moves the other too. */
+    /** The quickstart and the random programs name the Server that the live tests use, so moving one moves the others too. */
     public function testTheQuickstartStartsTheServerThatCiTests(): void
     {
         $workflow = (string) file_get_contents(dirname(__DIR__).'/.github/workflows/live-tests.yml');
-        self::assertSame(1, preg_match('/^  SERVER_IMAGE: ghcr\.io\/durable-workflow\/server:([^@]+)@sha256:/m', $workflow, $tested));
+        self::assertSame(1, preg_match('/^  SERVER_IMAGE: ghcr\.io\/durable-workflow\/server:([^@]+)@sha256:\w+$/m', $workflow, $tested));
+        self::assertStringContainsString($tested[0], (string) file_get_contents(dirname(__DIR__).'/.github/workflows/random-programs.yml'));
         self::assertSame(['server'], array_keys($this->quickstartContract()['runtime_targets']));
         self::assertSame('durableworkflow/server:'.$tested[1], $this->quickstartContract()['runtime_targets']['server']['image']);
     }
