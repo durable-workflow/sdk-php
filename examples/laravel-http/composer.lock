@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "d771cca1d818431567ad50afd2a0741e",
+    "content-hash": "574cdd16c80e4151893bafbbdba9f66b",
     "packages": [
         {
             "name": "brick/math",
@@ -526,16 +526,16 @@
         },
         {
             "name": "durable-workflow/sdk",
-            "version": "3.78.0",
+            "version": "3.79.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/durable-workflow/sdk-php.git",
-                "reference": "0233dedc07778627783585378e9167ae1ac6e573"
+                "reference": "f0b24b54cfae2c4bdef8df77e6c6ada8ac380825"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/durable-workflow/sdk-php/zipball/0233dedc07778627783585378e9167ae1ac6e573",
-                "reference": "0233dedc07778627783585378e9167ae1ac6e573",
+                "url": "https://api.github.com/repos/durable-workflow/sdk-php/zipball/f0b24b54cfae2c4bdef8df77e6c6ada8ac380825",
+                "reference": "f0b24b54cfae2c4bdef8df77e6c6ada8ac380825",
                 "shasum": ""
             },
             "require": {
@@ -589,7 +589,7 @@
                         "laravel": "^12.77.0|^13.46.0",
                         "symfony": "^6.4|^7.0|^8.0"
                     },
-                    "product-train": "3.78.0",
+                    "product-train": "3.79.0",
                     "payload-codecs": [
                         "avro"
                     ],
@@ -649,8 +649,8 @@
                 "issues": "https://github.com/durable-workflow/sdk-php/issues",
                 "source": "https://github.com/durable-workflow/sdk-php"
             },
-            "time": "2027-01-01T05:17:39+00:00",
-            "published-time": "2027-01-01T05:59:17+00:00"
+            "time": "2027-01-01T11:30:47+00:00",
+            "published-time": "2027-01-01T11:46:57+00:00"
         },
         {
             "name": "egulias/email-validator",
