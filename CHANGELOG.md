@@ -26,6 +26,9 @@ project follows [Semantic Versioning](https://semver.org/).
   with `json_encode`, the replay said that its result differs.
 - **A NUL character in the reason of a scope's cancellation fails only the call.** Before, the Server refused the whole task each time, so the run stood still. If an update
   handler passed on such a text from its caller, other updates got no answer either. Now only this update fails.
+- **A scope with `shieldParent` holds the run's cancellation back where the workflow awaits a child workflow from outside the scope** (#1052). Before, that await threw the run's
+  cancellation and the child was asked to stop, so a cleanup in such a scope could lose its remaining steps. Now the await gives the child's result, and the cancellation arrives
+  after the scope, as with any other step.
 - **A run no longer waits up to 60 seconds for the retry of a local activity.** That happened to a local activity with a `cancellation_policy`, in a group or in a scope, if another
   step ended while it failed. The Server gave a workflow task before the retry was due, and the worker kept that task until its lease was over. Now the worker says that the
   workflow waits, and the retry runs when it's due.

@@ -2304,8 +2304,8 @@ final class Replayer
         if ($command instanceof DurableOperationHandle && $scope !== 'root' && !$this->handleBelongsToScope($command, $scope, $stepsBySequence)) {
             $scope = 'root';
         }
-        if ($runCancelled && !$context->isCancellationShielded()
-            && ($command instanceof WorkflowCommand || $current === 'root' || ($scope === 'root' && self::reaches('root', $current, $scopes)))) {
+        if ($runCancelled && !$context->isCancellationShielded() && self::reaches('root', $current, $scopes)
+            && ($command instanceof WorkflowCommand || $current === 'root' || $scope === 'root')) {
             return $scope;
         }
 
