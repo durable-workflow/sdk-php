@@ -11,6 +11,7 @@ use DurableWorkflow\Exception\ActivityCancelled;
 use DurableWorkflow\Exception\ActivityCodecError;
 use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
+use DurableWorkflow\Exception\LocalActivityTimedOut;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Transport\RequestBudget;
 use Throwable;
@@ -18,7 +19,13 @@ use Throwable;
 /** @internal Executes one durably admitted callback. Native owns retries and timeouts. */
 final class PreparedLocalActivityRunner
 {
-    private float $authorityDeadline;
+    private const LIMITS = ['schedule_to_close' => 'schedule_to_close_deadline_at', 'heartbeat' => 'heartbeat_deadline_at',
+        'start_to_close' => 'start_to_close_deadline_at'];
+
+    /** Until when the worker holds its task. Before that, the function has to be stopped. */
+    private float $authorityDeadline = INF;
+    /** @var array<string, array{string, float}> The function's limits: the Server's time, and when it is here. */
+    private array $limits = [];
     private readonly float $clockOrigin;
     private float $nextControl = 0.0;
     private CancellationContext|ScopedCancellationContext|null $stopRequest = null;
@@ -42,14 +49,14 @@ final class PreparedLocalActivityRunner
         private readonly Closure $keepAlive,
     ) {
         $this->clockOrigin = $requestStartedAt - (float) (new DateTimeImmutable($admission['server_time']))->format('U.u');
-        $this->authorityDeadline = $this->deadline($admission, $requestStartedAt);
+        $this->acceptDeadlines($admission, $requestStartedAt);
     }
 
     /**
      * @param Closure(Closure(array<array-key, mixed>): mixed): mixed $callback
      * @param ?WorkflowLeaseHelper $lease Runs the callback in this process, while this helper renews the lease. Without it, the
      *     callback gets a process of its own.
-     * @return array<string, mixed> Canonical outcome receipt, never the callback's in-memory result.
+     * @return array<string, mixed> The Server's receipt, never the callback's in-memory result.
      */
     public function execute(Closure $callback, ?WorkflowLeaseHelper $lease = null): array
     {
@@ -67,6 +74,8 @@ final class PreparedLocalActivityRunner
             throw $error;
         } catch (WorkflowClaimAborted $error) {
             throw $error;
+        } catch (LocalActivityTimedOut) {
+            return $this->publish(['outcome' => 'timed_out']);
         } catch (ActivityExecutionFailure $error) {
             return $this->publishResult(null, $error);
         } catch (Throwable $error) {
@@ -164,8 +173,17 @@ final class PreparedLocalActivityRunner
                 },
                 'non_retryable' => $invalid || $error->nonRetryable];
         }
+
+        return $this->publish($report);
+    }
+
+    /** @param array<string, mixed> $report
+     * @return array<string, mixed>
+     */
+    private function publish(array $report): array
+    {
         try {
-            $this->check(true);
+            $this->checkCancellation();
             // Encoding and external-payload upload share this original authority budget.
             try {
                 $reply = $this->operation('outcome', ['report' => $report]);
@@ -173,9 +191,13 @@ final class PreparedLocalActivityRunner
                 $cause = $refused->getPrevious();
                 if ($cause instanceof ServerException && $cause->status === 409) {
                     // A cancellation may have arrived since the check above. If so, a second check ends the attempt as cancelled.
-                    $this->check(true);
+                    $this->checkCancellation();
+                    $token = $cause->details['history_refresh_page_token'] ?? null;
+                    if ($this->endedByTheServer($cause->reason) && is_string($token)) {
+                        return ['claim_released' => false, 'history_refresh_page_token' => $token];
+                    }
                 }
-                if ($error !== null || !$cause instanceof ServerException || !ActivityResultTooLarge::matches($cause)) {
+                if ($report['outcome'] !== 'completed' || !$cause instanceof ServerException || !ActivityResultTooLarge::matches($cause)) {
                     throw $refused;
                 }
 
@@ -197,22 +219,62 @@ final class PreparedLocalActivityRunner
         }
     }
 
+    /** The Server decides whether a report came in time. */
+    private function checkCancellation(): void
+    {
+        try {
+            $this->check(true);
+        } catch (LocalActivityTimedOut) {
+        }
+    }
+
     private function check(bool $force): void
     {
         if (($this->shutdown)()) {
             throw new WorkflowClaimRevoked('worker_shutdown', 'Worker stopped the prepared local callback.');
         }
         $this->budget()->remainingSeconds();
-        if (!$force && hrtime(true) / 1e9 < $this->nextControl) {
-            return;
+        if ($force || hrtime(true) / 1e9 >= $this->nextControl) {
+            $started = hrtime(true) / 1e9;
+            $reply = $this->operation('control', ['renew_lease' => true]);
+            $this->attempt->validateControl($reply, true);
+            $this->acceptControl($reply, $started);
+            $this->nextControl = hrtime(true) / 1e9 + 1;
+            ($this->keepAlive)($this->budget());
+            $this->budget()->remainingSeconds();
         }
-        $started = hrtime(true) / 1e9;
-        $reply = $this->operation('control', ['renew_lease' => true]);
-        $this->attempt->validateControl($reply, true);
-        $this->acceptControl($reply, $started);
-        $this->nextControl = hrtime(true) / 1e9 + 1;
-        ($this->keepAlive)($this->budget());
-        $this->budget()->remainingSeconds();
+        if ($this->isOverTime()) {
+            throw $this->timedOut();
+        }
+    }
+
+    /** @return array{string, float} Which limit ends first, and when. */
+    private function firstLimit(): array
+    {
+        $first = ['start_to_close', INF];
+        foreach ($this->limits as $kind => [, $until]) {
+            $first = $until < $first[1] ? [$kind, $until] : $first;
+        }
+
+        return $first;
+    }
+
+    private function isOverTime(): bool
+    {
+        return hrtime(true) / 1e9 >= $this->firstLimit()[1];
+    }
+
+    /** The Server ends an attempt at its limit too. If it came first, the attempt isn't the current one any more. */
+    private function endedByTheServer(?string $reason): bool
+    {
+        return $reason === 'stale_activity_attempt' && $this->isOverTime();
+    }
+
+    private function timedOut(?Throwable $refusal = null): LocalActivityTimedOut
+    {
+        [$kind] = $this->firstLimit();
+
+        return new LocalActivityTimedOut($kind, 'Local activity '.str_replace('_', '-', $kind).' timeout elapsed.', $refusal);
     }
 
     /** @param array<string, mixed> $reply */
@@ -255,7 +317,7 @@ final class PreparedLocalActivityRunner
             }
             throw new WorkflowClaimRevoked((string) $reply['reason'], 'Prepared local callback lost its original authority.');
         }
-        $this->authorityDeadline = $this->deadline($reply, $started);
+        $this->acceptDeadlines($reply, $started);
         $this->budget()->remainingSeconds();
     }
 
@@ -291,6 +353,9 @@ final class PreparedLocalActivityRunner
                 $this->attempt->workflowTaskAttempt, $operation, $body, $this->attempt->attemptId, $this->budget());
         } catch (Throwable $error) {
             $reason = $error instanceof ServerException ? $error->reason : null;
+            if ($operation !== 'outcome' && ($reason === 'local_activity_deadline_expired' || $this->endedByTheServer($reason))) {
+                throw $this->timedOut($error);
+            }
             throw new WorkflowClaimAborted('Prepared local '.$operation.' could not prove its original authority'
                 .($reason === null ? '.' : ': '.$reason.'.'), previous: $error);
         }
@@ -298,28 +363,33 @@ final class PreparedLocalActivityRunner
 
     private function budget(): RequestBudget
     {
-        return new RequestBudget(5, $this->authorityDeadline);
+        return new RequestBudget(5, is_finite($this->authorityDeadline) ? $this->authorityDeadline : null);
     }
 
     /** @param array<string, mixed> $receipt */
-    private function deadline(array $receipt, float $started): float
+    private function acceptDeadlines(array $receipt, float $started): void
     {
-        $server = (float) (new DateTimeImmutable($receipt['server_time']))->format('U.u');
-        $deadline = INF;
-        foreach (['lease_expires_at', 'workflow_lease_expires_at', 'start_to_close_deadline_at',
-            'schedule_to_close_deadline_at', 'heartbeat_deadline_at'] as $field) {
-            if (($receipt[$field] ?? null) !== null) {
-                $epoch = (float) (new DateTimeImmutable($receipt[$field]))->format('U.u');
-                $deadline = min($deadline, $this->clockOrigin + $epoch, $started + $epoch - $server);
+        $seconds = static fn (?string $at): float => $at === null ? INF : (float) (new DateTimeImmutable($at))->format('U.u');
+        $server = $seconds($receipt['server_time']);
+        // The date of a cancelled scope doesn't limit its cleanup (server#2054).
+        $cleanup = isset($receipt['cancellation_cleanup']['scope_id']) ? INF : $seconds($receipt['cancellation_cleanup']['cleanup_deadline_at'] ?? null);
+        $this->authorityDeadline = INF;
+        foreach (['lease_expires_at', 'workflow_lease_expires_at'] as $field) {
+            $epoch = $seconds($receipt[$field] ?? null);
+            // A lease that lasts until the cancelled run closes needs no reserve: no other worker gets the task after it.
+            if ($epoch < $cleanup) {
+                // Count the entire request's elapsed time. Clock skew on this host grants no extra budget.
+                $this->authorityDeadline = min($this->authorityDeadline, $this->clockOrigin + $epoch, $started + $epoch - $server);
             }
         }
-        // The date of a cancelled scope doesn't limit its cleanup (server#2054).
-        $cleanup = isset($receipt['cancellation_cleanup']['scope_id']) ? null : ($receipt['cancellation_cleanup']['cleanup_deadline_at'] ?? null);
-        if ($cleanup !== null) {
-            $epoch = (float) (new DateTimeImmutable($cleanup))->format('U.u');
-            $deadline = min($deadline, $this->clockOrigin + $epoch, $started + $epoch - $server);
+        // A limit counts from the answer, so it is never over before the Server's own. Only a heartbeat moves one.
+        $received = hrtime(true) / 1e9;
+        foreach (self::LIMITS as $kind => $field) {
+            $at = $receipt[$field] ?? null;
+            [$known, $until] = $this->limits[$kind] ?? [null, INF];
+            if ($at !== null) {
+                $this->limits[$kind] = [$at, min($received + $seconds($at) - $server, $at === $known ? $until : INF)];
+            }
         }
-        // Count the entire request's elapsed time. Clock skew on this host grants no extra budget.
-        return $deadline;
     }
 }
