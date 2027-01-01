@@ -183,14 +183,13 @@ final class PreparedLocalActivityRunner
     private function publish(array $report): array
     {
         try {
-            $this->checkCancellation();
-            // Encoding and external-payload upload share this original authority budget.
+            // Nothing is asked before: a result that is ready in time has to reach the Server in time.
             try {
                 $reply = $this->operation('outcome', ['report' => $report]);
             } catch (WorkflowClaimAborted $refused) {
                 $cause = $refused->getPrevious();
                 if ($cause instanceof ServerException && $cause->status === 409) {
-                    // A cancellation may have arrived since the check above. If so, a second check ends the attempt as cancelled.
+                    // A cancellation may have arrived. If so, this check ends the attempt as cancelled.
                     $this->checkCancellation();
                     $token = $cause->details['history_refresh_page_token'] ?? null;
                     if ($this->endedByTheServer($cause->reason) && is_string($token)) {
