@@ -102,10 +102,11 @@ $worker->registerActivity('a', static function (ActivityContext $context, string
         $log(['ev' => 'end', 'call' => $call, 'how' => $how]);
     }
 });
-// The driver asks a worker that doesn't end why.
+// The driver asks a worker that doesn't end why, and memory.php asks what the worker still holds.
 pcntl_signal(SIGUSR2, static function () use ($worker, $log): void {
     $of = static fn (string $name): mixed => (new ReflectionProperty(Worker::class, $name))->getValue($worker);
-    $log(['ev' => 'asked', 'shutdownRequested' => $of('shutdownRequested'), 'shutdownByRequest' => $of('shutdownByRequest'), 'at' => microtime(true), 'requestedAt' => $of('shutdownRequestedAt'),
+    gc_collect_cycles();
+    $log(['ev' => 'asked', 'memory' => memory_get_usage(), 'shutdownRequested' => $of('shutdownRequested'), 'shutdownByRequest' => $of('shutdownByRequest'), 'at' => microtime(true), 'requestedAt' => $of('shutdownRequestedAt'),
         'now' => hrtime(true) / 1e9, 'draining' => $of('drainingCarriedLease'), 'stale' => $of('staleRegistrationObserved'), 'handler' => get_debug_type(pcntl_signal_get_handler(SIGTERM)),
         'trace' => array_map(static fn (array $frame): string => ($frame['function'] ?? '').':'.($frame['line'] ?? ''), debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS))]);
 });
