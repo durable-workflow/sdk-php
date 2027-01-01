@@ -23,6 +23,11 @@ final class ScopeInACancelledRunWorkflow
         'loser, run cancelled in a shield' => ['cancelled', 'ended'],
         'child, run cancelled in a shielded scope' => ['cancelled', 'ended'],
         'loser, run cancelled in a shielded scope' => ['cancelled', 'ended'],
+        // The step is of a scope around the shielded one. Cancelled: the workflow has cancelled that one as well.
+        'child of a scope around it' => ['cancelled', 'ended'],
+        'loser of a scope around it' => ['cancelled', 'ended'],
+        'child of a cancelled scope around it' => ['cancelled', 'ended'],
+        'loser of a cancelled scope around it' => ['cancelled', 'ended'],
         // The cancellation of the run arrives at the same await. It comes first, and the step was open then.
         'child of the run, run cancelled before the scope' => ['cancelled', 'cancelled'],
         'loser of the run, run cancelled before the scope' => ['cancelled', 'cancelled'],
@@ -57,13 +62,31 @@ final class ScopeInACancelledRunWorkflow
 
             return;
         }
-        $body = static function () use ($context, $start, $cancelledScope, $after): void {
-            $step = $start();
+        $body = static function ($step) use ($context, $cancelledScope, $after): void {
             $context->sleep(3);
             $cancelledScope($step);
             $after($step);
         };
-        $shielded = static fn () => str_contains($form, 'shielded scope') ? $context->cancellationScope($body, true) : $context->cancellationShield($body);
+        if (str_contains($form, 'scope around it')) {
+            try {
+                $context->cancellationScope(static function (CancellationScope $around) use ($context, $form, $start, $body): void {
+                    $step = $start();
+                    if (str_contains($form, 'cancelled scope')) {
+                        $around->cancel('enough', 60);
+                    }
+                    $context->cancellationScope(static fn () => $body($step), true);
+                    $context->sleep(600);
+                });
+            } catch (WorkflowCancelled $cancelled) {
+                if (!str_contains($form, 'cancelled scope')) {
+                    throw $cancelled;
+                }
+                $context->sleep(600); // The run's own cancellation.
+            }
+        }
+        $shielded = static fn () => str_contains($form, 'shielded scope')
+            ? $context->cancellationScope(static fn () => $body($start()), true)
+            : $context->cancellationShield(static fn () => $body($start()));
         if (!str_contains($form, 'cleanup')) {
             $shielded();
             $context->sleep(600);
