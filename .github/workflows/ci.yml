@@ -1297,7 +1297,7 @@ jobs:
         with:
           repository: durable-workflow/.github
           # Advance after the retained set for the newly published release merges.
-          ref: f86ccc3cf38cad4e965afeb9c2fe62ac572fd2a8
+          ref: 3173f2f55386cd7a400c6bc34f0e98769299c6e0
           path: .cross-release-corpus
           sparse-checkout: conformance/cross-release-replay
           persist-credentials: false
@@ -1310,7 +1310,7 @@ jobs:
           REPLAY_MODE: ${{ steps.replay.outputs.mode }}
           REPLAY_VERSION: ${{ steps.replay.outputs.version }}
           REPLAY_REVISION: ${{ steps.replay.outputs.revision }}
-          CORPUS_REVISION: f86ccc3cf38cad4e965afeb9c2fe62ac572fd2a8
+          CORPUS_REVISION: 3173f2f55386cd7a400c6bc34f0e98769299c6e0
           SDK_PHP_CI_CONTAINER_PREFIX: sdk-rust-php-replay
         run: |
           set -euo pipefail

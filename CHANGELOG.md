@@ -6,6 +6,8 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.80.0] - 2027-01-02
+
 This version needs Server 3.85.0. Update both together.
 
 ### Changed
