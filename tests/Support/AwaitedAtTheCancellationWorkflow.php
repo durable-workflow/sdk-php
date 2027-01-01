@@ -8,14 +8,20 @@ use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\WorkflowContext;
 
-/** A child ends by itself just before the cancellation of a scope arrives. The workflow awaits it in the scope, in the cleanup and after the scope. */
+/** A scope is cancelled, and the workflow awaits a step: in the scope, in its cleanup, and after the scope. */
 final class AwaitedAtTheCancellationWorkflow
 {
-    /** What these three awaits gave. */
+    /** What these three awaits gave. The step is a child workflow, or one that lost a race. It ends just before the first await, or later. */
     public const SEEN = [
-        'the workflow waits for the child' => ['cancelled', 'cancelled', 'cancelled'],
-        'the workflow waits for a child that lost a race' => ['cancelled', 'cancelled', 'cancelled'],
-        'the workflow waits for a timer' => ['cancelled', 'ended', 'ended'],
+        'child of the scope, ended' => ['cancelled', 'cancelled', 'cancelled'],
+        'loser of the scope, ended' => ['cancelled', 'cancelled', 'cancelled'],
+        'child of the scope, ended, while the workflow waits for a timer' => ['cancelled', 'ended', 'ended'],
+        'child of the run, ended' => ['ended', 'ended', 'ended'],
+        'loser of the run, ended' => ['ended', 'ended', 'ended'],
+        'child of the run, open' => ['ended', 'ended', 'ended'],
+        'loser of the run, open' => ['ended', 'ended', 'ended'],
+        'child of the scope around it, open' => ['ended', 'ended', 'ended'],
+        'loser of the scope around it, open' => ['ended', 'ended', 'ended'],
     ];
 
     /** @var int<0, max> in microseconds */
@@ -32,23 +38,49 @@ final class AwaitedAtTheCancellationWorkflow
                 $seen[] = 'cancelled';
             }
         };
-        $child = null;
-        try {
-            $context->cancellationScope(static function (CancellationScope $scope) use ($context, $form, $see, &$child): void {
-                $scope->cancel('enough', 60);
-                $context->cancellationShield(static function () use ($context, $form, &$child): void {
-                    $child = $form === 'the workflow waits for a child that lost a race'
-                        ? $context->select(['child' => $context->deferChildWorkflow('brief'), 'timer' => $context->deferTimer(1)])->handles['child']
-                        : $context->startChildWorkflow('brief');
-                    $context->sleep(1);
-                });
-                usleep(self::$pause); // The child ends in another worker while this task runs.
-                $see(static fn (): mixed => $form === 'the workflow waits for a timer' ? $context->sleep(30) : $child->await());
-                $context->cancellationShield(static fn () => $see(static fn (): mixed => $child->await()));
+        $step = null;
+        $start = static function () use ($context, $form, &$step): void {
+            $seconds = match (true) {
+                !str_contains($form, 'ended') => 7,
+                str_starts_with($form, 'loser') => 3, // The race takes a second.
+                default => 2,
+            };
+            $step = str_starts_with($form, 'loser')
+                ? $context->select(['child' => $context->deferChildWorkflow('brief', [$seconds]), 'timer' => $context->deferTimer(1)])->handles['child']
+                : $context->startChildWorkflow('brief', [$seconds]);
+        };
+        $body = static function (CancellationScope $scope) use ($context, $form, $see, $start, &$step): void {
+            $scope->cancel('enough', 60);
+            $context->cancellationShield(static function () use ($context, $form, $start): void {
+                if (str_contains($form, 'of the scope,')) {
+                    $start();
+                }
+                $context->sleep(1);
             });
-        } catch (WorkflowCancelled) {
+            if (str_contains($form, 'ended')) {
+                usleep(self::$pause); // The child ends in another worker while this task runs.
+            }
+            $see(static fn (): mixed => str_ends_with($form, 'timer') ? $context->sleep(30) : $step->await());
+            $context->cancellationShield(static fn () => $see(static fn (): mixed => $step->await()));
+        };
+        if (str_contains($form, 'of the run')) {
+            $start();
         }
-        $see(static fn (): mixed => $child->await());
+        $inner = static function () use ($context, $body): void {
+            try {
+                $context->cancellationScope($body);
+            } catch (WorkflowCancelled) {
+            }
+        };
+        if (str_contains($form, 'around it')) {
+            $context->cancellationScope(static function () use ($start, $inner): void {
+                $start();
+                $inner();
+            });
+        } else {
+            $inner();
+        }
+        $see(static fn (): mixed => $step->await());
 
         return $seen;
     }

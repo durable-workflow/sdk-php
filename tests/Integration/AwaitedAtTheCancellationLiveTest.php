@@ -11,7 +11,10 @@ use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
-/** The step at whose await the workflow gets the cancellation of its scope counts as open, even if it had just ended. */
+/**
+ * The step at whose await the workflow gets the cancellation of its scope counts as open, even if it had just ended. A step from
+ * outside that scope keeps its own result.
+ */
 final class AwaitedAtTheCancellationLiveTest extends TestCase
 {
     #[TestWith([null], 'warm')]
@@ -26,7 +29,7 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
         $queue = 'awaited-'.bin2hex(random_bytes(6));
         $workers = $runs = $results = $histories = [];
         try {
-            for ($worker = 0; $worker < 5; ++$worker) { // Three can be busy with a parent.
+            for ($worker = 0; $worker < 7; ++$worker) { // Five can be busy with a parent.
                 $workers[] = $this->startWorker($url, $queue, $maxTasks);
             }
             foreach (array_keys(AwaitedAtTheCancellationWorkflow::SEEN) as $form) {
@@ -46,6 +49,11 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
         self::assertSame(AwaitedAtTheCancellationWorkflow::SEEN, $results);
         foreach ($histories as $form => $history) {
             $types = array_column($history, 'type');
+            if (!str_contains($form, 'of the scope,')) {
+                self::assertNotContains('CancellationScopeDelivered', $types, $form);
+                unset($histories[$form]);
+                continue;
+            }
             self::assertLessThan(array_search('CancellationScopeDelivered', $types, true), array_search('ChildRunCompleted', $types, true),
                 "{$form}: The child has to end before the cancellation arrives.");
         }
@@ -66,8 +74,8 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
             do {
                 $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
                 $worker->registerWorkflow('awaited', AwaitedAtTheCancellationWorkflow::run(...));
-                $worker->registerWorkflow('brief', static function (WorkflowContext $context): string {
-                    $context->sleep(2);
+                $worker->registerWorkflow('brief', static function (WorkflowContext $context, int $seconds): string {
+                    $context->sleep($seconds);
 
                     return 'ended';
                 });

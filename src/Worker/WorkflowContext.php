@@ -330,7 +330,10 @@ final class WorkflowContext
     /** @var array<string, ScopedCancellationContext> */
     private array $deliveredScopeCancellations = [];
 
-    /** @var array<int, ScopedCancellationContext> the cancellations that the workflow got at the await of a handle, by the step's sequence */
+    /** @var array<int, string> the scopes of the steps that the workflow has a handle for, by their sequence */
+    private array $scopesOfHandles = [];
+
+    /** @var array<int, ScopedCancellationContext> the cancellations of their scopes that the workflow got when it awaited such a step */
     private array $cancelledAwaits = [];
 
     /**
@@ -852,6 +855,7 @@ final class WorkflowContext
         if (!$handle instanceof ChildWorkflowHandle) {
             throw new LogicException('A started child workflow must resume with its committed handle.');
         }
+        $this->scopesOfHandles[$handle->sequence] = $this->openScopeId();
 
         return $handle;
     }
@@ -1082,6 +1086,7 @@ final class WorkflowContext
         assert($result instanceof SelectionResult);
         foreach ($result->handles as $handle) {
             $handle->in($this);
+            $this->scopesOfHandles[$handle->baseSequence] = $this->openScopeId();
         }
 
         return $result;
@@ -1095,7 +1100,8 @@ final class WorkflowContext
 
     /**
      * If the cancellation of the step's scope arrives at its await, the step counts as open, even if it had just ended. So each
-     * later await gives that cancellation too, and never the step's own result.
+     * later await gives that cancellation too, and never the step's own result. The cancellation of an inner scope, in which the
+     * workflow awaits the step, leaves the step alone.
      */
     private function outcomeOfAStep(WorkflowCommand|DurableOperationHandle $awaited, int $sequence): mixed
     {
@@ -1106,8 +1112,9 @@ final class WorkflowContext
         try {
             return $this->outcome($awaited);
         } catch (WorkflowCancelled $error) {
-            if ($error->context instanceof ScopedCancellationContext) {
-                $this->cancelledAwaits[$sequence] = $error->context;
+            $cancelled = $this->deliveredScopeCancellations[$this->scopesOfHandles[$sequence]] ?? null;
+            if ($cancelled !== null && $cancelled->rootScopeId === ($error->context->rootScopeId ?? null)) {
+                $this->cancelledAwaits[$sequence] = $cancelled;
             }
             throw $error;
         }
