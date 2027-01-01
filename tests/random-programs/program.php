@@ -141,7 +141,7 @@ final class Interpreter
         foreach ($steps as $step) {
             $name = $step['t'].$step['k'];
             try {
-                $this->see($name, $this->step($step, $name));
+                $this->see($name, $step['o'] % 3 === 0 ? $this->inFinally($step, $name) : $this->step($step, $name));
             } catch (WorkflowCancelled $cancelled) {
                 throw $cancelled;
             } catch (ActivityFailed|ChildWorkflowFailed|DurableOperationCancelled $error) {
@@ -151,6 +151,26 @@ final class Interpreter
                 }
                 $this->see($name, 'caught '.$error::class);
             }
+        }
+    }
+
+    /**
+     * A `finally` block that needs how the step ended. While the workflow waits for the step, that value is missing, and PHP
+     * runs the block all the same when the worker frees the workflow. Its error must not reach anybody (sdk-php#1013).
+     */
+    private function inFinally(array $step, string $name): mixed
+    {
+        $end = null;
+        try {
+            $value = $this->step($step, $name);
+            $end = new \ArrayObject();
+
+            return $value;
+        } catch (\Throwable $error) {
+            $end = new \ArrayObject();
+            throw $error;
+        } finally {
+            $end->count();
         }
     }
 

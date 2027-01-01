@@ -1,0 +1,80 @@
+<?php
+
+declare(strict_types=1);
+
+namespace DurableWorkflow\Tests;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/** tests/random-programs/check.php explains a refusal only if the record shows its reason. */
+final class RandomProgramsCheckTest extends TestCase
+{
+    private const AT = 1798777877.5;
+
+    /** @param list<array<string, mixed>> $driver */
+    #[DataProvider('starts')]
+    public function testALocalActivityMayNotStartOnlyInAWorkerThatWasToldToStop(array $driver, int $faults): void
+    {
+        $line = ['ev' => 'log', 'event' => 'worker.handler_failed', 'run' => 'r', 'current' => 'w', 'why' => '  DurableWorkflow\Worker\WorkflowClaimAborted: '
+            .'The local activity was not started, because the PHP process that keeps its workflow task could not start. The Server gives the task out again.'];
+
+        self::assertStringContainsString("FAULTS {$faults}\n", self::check($driver, $line, []));
+    }
+
+    /** @return iterable<string, array{list<array<string, mixed>>, int}> */
+    public static function starts(): iterable
+    {
+        yield 'told before' => [[['at' => self::AT - 0.002, 'ev' => 'term', 'who' => 'a']], 0];
+        yield 'told later' => [[['at' => self::AT + 1, 'ev' => 'term', 'who' => 'a']], 1];
+        yield 'another worker told' => [[['at' => self::AT - 0.002, 'ev' => 'term', 'who' => 'b']], 1];
+        yield 'never told' => [[], 1];
+    }
+
+    #[DataProvider('heartbeats')]
+    public function testAHeartbeatMayFindAClosedRunOnlyIfItsParentHadItTerminated(string $child, string $policy, string $at, string $status, int $faults): void
+    {
+        $line = ['ev' => '409', 'path' => '/api/worker/workflow-tasks/t1/heartbeat', 'current' => 'w', 'run' => 'child-1', 'reason' => 'run_closed',
+            'answer' => ['reason' => 'run_closed', 'run_status' => $status]];
+        $end = ['type' => 'ParentClosePolicyApplied', 'recorded_at' => $at, 'payload' => ['child_run_id' => $child, 'policy' => $policy]];
+
+        self::assertStringContainsString("FAULTS {$faults}\n", self::check([], $line, [$end]));
+    }
+
+    /** @return iterable<string, array{string, string, string, string, int}> */
+    public static function heartbeats(): iterable
+    {
+        $now = '2027-01-01T04:31:17.493000Z';
+        yield 'terminated with its parent' => ['child-1', 'terminate', $now, 'terminated', 0];
+        yield 'another run was terminated' => ['child-2', 'terminate', $now, 'terminated', 1];
+        yield 'only asked to cancel' => ['child-1', 'request_cancel', $now, 'terminated', 1];
+        yield 'terminated long before' => ['child-1', 'terminate', '2027-01-01T04:31:02.000000Z', 'terminated', 1];
+        yield 'completed by itself' => ['child-1', 'terminate', $now, 'completed', 1];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $driver
+     * @param array<string, mixed> $line what the worker `a` logged
+     * @param list<array<string, mixed>> $events more events of the only run
+     */
+    private static function check(array $driver, array $line, array $events): string
+    {
+        $dir = sys_get_temp_dir().'/random-programs-'.bin2hex(random_bytes(6));
+        mkdir($dir);
+        $lines = static fn (array $rows): string => implode('', array_map(static fn (array $row): string => json_encode($row, JSON_THROW_ON_ERROR)."\n", $rows));
+        $time = '2027-01-01T04:31:17.000000Z';
+        $history = [['type' => 'WorkflowStarted', 'recorded_at' => $time, 'payload' => ['workflow_run_id' => 'parent']], ...$events,
+            ['type' => 'WorkflowTerminated', 'recorded_at' => $time, 'payload' => []]];
+        file_put_contents("{$dir}/driver.jsonl", $lines($driver));
+        file_put_contents("{$dir}/worker-a.jsonl", $lines([['at' => self::AT, 'who' => 'a'] + $line]));
+        file_put_contents("{$dir}/runs.json", json_encode([['id' => 'parent', 'stuck' => false, 'history' => $history, 'program' => []]], JSON_THROW_ON_ERROR));
+        try {
+            exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__DIR__.'/random-programs/check.php').' '.escapeshellarg($dir).' 2>&1', $output);
+        } finally {
+            array_map(unlink(...), glob("{$dir}/*") ?: []);
+            rmdir($dir);
+        }
+
+        return implode("\n", $output)."\n";
+    }
+}

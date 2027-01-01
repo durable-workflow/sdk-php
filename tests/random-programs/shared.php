@@ -19,8 +19,9 @@ function setting(string $name, string $default = ''): string
 /**
  * @param (Closure(string, bool): void)|null $around hears of every request, once before and once after it
  * @param (Closure(string, array<string, mixed>): void)|null $refused gets the path and the answer of every request that the Server refused with 409
+ * @param (Closure(array<string, mixed>): void)|null $given gets every workflow task that the Server gives out
  */
-function client(?Closure $around = null, ?Closure $refused = null): Client
+function client(?Closure $around = null, ?Closure $refused = null, ?Closure $given = null): Client
 {
     $token = setting('DW_SERVER_TOKEN', 'ci-token');
     $client = new Client(setting('DW_SERVER_URL', 'http://127.0.0.1:8080'), controlToken: $token, workerToken: $token);
@@ -44,9 +45,11 @@ function client(?Closure $around = null, ?Closure $refused = null): Client
         $http = (new ReflectionProperty(Client::class, 'transport'))->getValue($client);
         $http = (new ReflectionProperty($http, 'client'))->getValue($http);
         $config = new ReflectionProperty(GuzzleHttp\Client::class, 'config');
-        $config->setValue($http, ['on_stats' => static function (GuzzleHttp\TransferStats $stats) use ($refused): void {
+        $config->setValue($http, ['on_stats' => static function (GuzzleHttp\TransferStats $stats) use ($refused, $given): void {
             $answer = $stats->getResponse();
-            if ($answer?->getStatusCode() !== 409) {
+            $path = $stats->getEffectiveUri()->getPath();
+            $gives = $answer?->getStatusCode() === 200 && preg_match('~-tasks/(poll$|[^/]+/)~', $path) === 1;
+            if (!$gives && $answer?->getStatusCode() !== 409) {
                 return;
             }
             $body = '';
@@ -55,7 +58,17 @@ function client(?Closure $around = null, ?Closure $refused = null): Client
                 $answer->getBody()->rewind();
             }
             $body = str_starts_with($body, "\x1f\x8b") ? (string) gzdecode($body) : $body;
-            $refused($stats->getEffectiveUri()->getPath(), json_decode($body, true) ?: ['reason' => null, 'raw' => mb_substr($body, 0, 300)]);
+            $said = json_decode($body, true);
+            if (!$gives) {
+                $refused($path, $said ?: ['reason' => null, 'raw' => mb_substr($body, 0, 300)]);
+            } elseif ($given !== null) {
+                // An answer to a completion can carry the next task, under several names.
+                foreach ([$said, ...array_filter($said ?? [], is_array(...))] as $part) {
+                    foreach ([$part, $part['task'] ?? null] as $task) {
+                        isset($task['task_id'], $task['workflow_id'], $task['run_id']) && $given($task);
+                    }
+                }
+            }
         }] + $config->getValue($http));
     }
 
