@@ -24,6 +24,8 @@ use PHPUnit\Framework\TestCase;
 final class UnprotectedStepTest extends TestCase
 {
     private const PRIVATE_TEXT = 'Customer Ada Example asked for it';
+    /** With a space, so it can't be in base64 by chance. A stack trace has only the first 15 characters of an argument. */
+    private const SEARCHED = 'Customer Ada';
 
     private int $worker = 0;
 
@@ -52,7 +54,7 @@ final class UnprotectedStepTest extends TestCase
         $failed = $events[array_key_last($events)];
         self::assertSame($message, $failed['payload']['message'] ?? null, json_encode($failed, JSON_THROW_ON_ERROR));
         self::assertCount(1, $this->completions(), 'The task must not be tried again.');
-        self::assertStringNotContainsString('Ada', (string) file_get_contents($this->requests));
+        self::assertStringNotContainsString(self::SEARCHED, (string) file_get_contents($this->requests));
     }
 
     /** @return iterable<string, array{string, string}> */
@@ -159,7 +161,7 @@ final class UnprotectedStepTest extends TestCase
         if ($protected) {
             self::assertArrayNotHasKey('reason', $commands[0]);
             self::assertNull($requested['reason'] ?? null);
-            self::assertStringNotContainsString('Ada', (string) file_get_contents($this->requests));
+            self::assertStringNotContainsString(self::SEARCHED, (string) file_get_contents($this->requests));
         } else {
             self::assertSame(self::PRIVATE_TEXT, $commands[0]['reason']);
             self::assertSame(self::PRIVATE_TEXT, $requested['reason']);
