@@ -74,12 +74,11 @@ final class PreparedLocalActivityAttempt
         }
         $deadlines = [];
         foreach ([...self::DEADLINES, 'heartbeat_deadline_at'] as $field) {
-            if (!array_key_exists($field, $response) || ($response[$field] !== null && !is_string($response[$field]))
-                || ($response[$field] !== null && self::timestamp($response[$field]) <= $serverTime)) {
-                throw new InvalidArgumentException('Local admission has an absent or elapsed execution deadline.');
+            if (!array_key_exists($field, $response)) {
+                throw new InvalidArgumentException('Local admission lacks an execution deadline.');
             }
-            if ($cleanupDeadline !== null && $response[$field] !== null
-                && self::timestamp($response[$field]) > $cleanupDeadline) {
+            $until = $response[$field] === null ? null : self::timestamp($response[$field]);
+            if ($cleanupDeadline !== null && $until !== null && $until > $cleanupDeadline) {
                 throw new InvalidArgumentException('Local admission exceeds the original cancellation deadline.');
             }
             $deadlines[$field] = $response[$field];
@@ -173,7 +172,11 @@ final class PreparedLocalActivityAttempt
         }
     }
 
-    /** @param array<string, mixed> $response */
+    /**
+     * The Server decides a time limit by when a request arrives, so the time in its answer can be past the limit.
+     *
+     * @param array<string, mixed> $response
+     */
     private function validateObservation(array $response, bool $renew, bool $applicationHeartbeat): void
     {
         $this->validateIdentity($response);
@@ -202,8 +205,7 @@ final class PreparedLocalActivityAttempt
         $heartbeatDeadline = $response['heartbeat_deadline_at'];
         if ($applicationHeartbeat && $response['active'] && $this->heartbeatTimeout !== null) {
             $updated = self::timestamp($heartbeatDeadline);
-            if (self::timestamp($this->heartbeatDeadline) <= $serverTime
-                || $updated < self::timestamp($this->heartbeatDeadline)
+            if ($updated < self::timestamp($this->heartbeatDeadline)
                 || $updated > $serverTime->modify('+'.$this->heartbeatTimeout.' seconds')
                 || ($cleanupDeadline !== null && $updated > $cleanupDeadline)) {
                 throw new InvalidArgumentException('Application heartbeat changed a fixed budget or exceeded its timeout.');
@@ -220,11 +222,6 @@ final class PreparedLocalActivityAttempt
             }
             if ($cleanupDeadline !== null && (self::timestamp($response['lease_expires_at']) > $cleanupDeadline || $cleanupDeadline <= $serverTime)) {
                 throw new InvalidArgumentException('Local control exceeds its original cleanup authority ceiling.');
-            }
-            foreach ([...array_values($this->deadlines), $heartbeatDeadline] as $deadline) {
-                if ($deadline !== null && self::timestamp($deadline) <= $serverTime) {
-                    throw new InvalidArgumentException('Local control returned active after an execution deadline.');
-                }
             }
         }
     }

@@ -468,7 +468,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame('2026-10-02T00:00:30.000000Z', $transport->attempt['cancellation_cleanup']['cleanup_deadline_at']);
     }
 
-    /** The cancellation arrives between the last look at the claim and the report of the result. */
+    /** The cancellation arrives while the function runs, and the Server refuses the result because of it. */
     public function test_a_cancellation_that_refuses_the_outcome_is_delivered_in_the_same_task(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -492,6 +492,29 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame(['x', 'x'], [file_get_contents($this->directory.'/effect'), file_get_contents($this->directory.'/cleanup')]);
         self::assertCount(1, $transport->operations('acknowledge-cancellation'));
         self::assertSame(WorkflowCancelled::class, $transport->completions[0]['commands'][0]['exception_type']);
+    }
+
+    /** Another worker took the task over while the function ran. The result isn't recorded, and nothing else is reported. */
+    #[\PHPUnit\Framework\Attributes\TestWith(['workflow_claim_mismatch'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['workflow_claim_expired'])]
+    public function testARefusedResultEndsATaskThatWasLost(string $reason): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->lostAtOutcome = $reason;
+        $lost = [];
+        $worker = $this->worker($transport, static function (string $event, array $fields) use (&$lost): void {
+            $event === 'worker.claim_aborted' && $lost[] = $fields['reason'];
+        });
+        $calls = $this->directory.'/calls';
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']));
+        $worker->registerActivity('effect', static fn (ActivityContext $context): mixed => file_put_contents($calls, 'x', FILE_APPEND));
+        $worker->run(0);
+
+        self::assertSame([$reason], $lost);
+        self::assertSame('x', file_get_contents($calls));
+        self::assertCount(1, $transport->operations('outcome'));
+        self::assertSame([[], []], [$transport->completions, $transport->failures]);
     }
 
     public function test_refused_admission_never_starts_a_callback(): void
@@ -807,6 +830,9 @@ final class PreparedWorkerTransport implements BoundedTransport
     public bool $cancelOnSecondPreparation = false;
     public bool $refuseCleanup = false;
     public bool $cancelAtOutcome = false;
+    /** Why the Server refuses the result and every later request of this task. */
+    public ?string $lostAtOutcome = null;
+    private bool $lost = false;
     public array $attempts = [];
     public array $cancelAfterFiles = [];
     public array $callbacksAliveAtStopAcknowledgment = [];
@@ -987,6 +1013,10 @@ final class PreparedWorkerTransport implements BoundedTransport
                     $this->requestCancellation();
                     throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'cancellation_requested');
                 }
+                if ($this->lostAtOutcome !== null) {
+                    $this->lost = true;
+                    throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, $this->lostAtOutcome, $cursor);
+                }
                 $retry = $this->retryOutcome && !($this->keepsTheTask && $attemptNumber > 1);
                 $late = $body['report']['outcome'] === 'timed_out';
                 $kind = $retry ? 'ActivityRetryScheduled' : ($late ? 'ActivityTimedOut' : 'ActivityCompleted');
@@ -1001,6 +1031,9 @@ final class PreparedWorkerTransport implements BoundedTransport
                 'workflow_lease_expires_at' => '2026-10-02T00:00:10.000000Z',
                 'heartbeat_recorded' => str_ends_with($uri, '/heartbeat'),
                 'heartbeat_history_event_id' => str_ends_with($uri, '/heartbeat') ? 'heartbeat-event' : null, ...$cursor];
+            if ($this->lost) {
+                return [...$reply, 'active' => false, 'renewed' => false, 'stop_required' => true, 'reason' => $this->lostAtOutcome];
+            }
             $cancelFiles = $this->cancelAfterFiles !== [] ? $this->cancelAfterFiles : ($this->cancelAfterFile === null ? [] : [$this->cancelAfterFile]);
             $cancel = $cancelFiles !== [] && count(array_filter($cancelFiles, 'is_file')) === count($cancelFiles);
             if (($cancel || $this->cancellation !== null) && $attempt['cancellation_cleanup'] === null) {

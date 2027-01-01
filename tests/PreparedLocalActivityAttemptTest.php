@@ -37,7 +37,7 @@ final class PreparedLocalActivityAttemptTest extends TestCase
             'workflow_task_id' => 'other', 'workflow_task_attempt' => 5, 'lease_owner' => 'replacement',
             'worker_attempt_id' => 'other-nonce', 'attempt_number' => '2', 'activity_attempt_id' => '',
             'server_time' => 'tomorrow', 'lease_expires_at' => '2026-10-02T00:00:00Z',
-            'start_to_close_deadline_at' => '2026-10-01T23:59:59Z',
+            'start_to_close_deadline_at' => 'soon',
             'schedule_to_close_deadline_at' => '2026-02-30T01:00:00Z',
         ] as $field => $value) {
             $cases[$field] = [[$field => $value]];
@@ -74,6 +74,17 @@ final class PreparedLocalActivityAttemptTest extends TestCase
         $attempt->validateControl([...self::control(), 'server_time' => '2026-10-02T00:00:05Z',
             'lease_expires_at' => '2026-10-02T00:00:15Z', 'workflow_lease_expires_at' => '2026-10-02T00:00:15Z',
         ], true);
+        self::expectNotToPerformAssertions();
+    }
+
+    /** The Server decides a limit by when a request arrives, so the time in its answer can be past it. */
+    public function testAnAnswerCanComeAfterALimit(): void
+    {
+        $late = ['server_time' => '2026-10-02T00:00:09Z'];
+        $limits = ['start_to_close_deadline_at' => '2026-10-02T00:00:08Z', 'schedule_to_close_deadline_at' => '2026-10-02T00:00:08Z'];
+        self::attempt([...self::preparation(), ...$limits, ...$late])->validateControl([...self::control(), ...$limits, ...$late], true);
+        self::heartbeatAttempt()->validateHeartbeat([...self::heartbeat(), ...$late, 'heartbeat_deadline_at' => '2026-10-02T00:00:16Z']);
+        self::heartbeatAttempt()->validateControl([...self::control(), ...$late, 'heartbeat_deadline_at' => '2026-10-02T00:00:08Z'], true);
         self::expectNotToPerformAssertions();
     }
 
@@ -224,7 +235,6 @@ final class PreparedLocalActivityAttemptTest extends TestCase
         }
         $cases['backwards deadline'] = [['heartbeat_deadline_at' => '2026-10-02T00:00:07Z']];
         $cases['missing deadline'] = [['heartbeat_deadline_at' => null]];
-        $cases['elapsed original heartbeat deadline'] = [['server_time' => '2026-10-02T00:00:08Z']];
         return $cases;
     }
 
