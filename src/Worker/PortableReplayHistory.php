@@ -80,7 +80,8 @@ final class PortableReplayHistory
         }
         self::verify($canonical, $integrity, $signingKey, $requireKeyForSignature);
 
-        return [$envelope->replay_body, json_decode($canonical, true, 512, JSON_THROW_ON_ERROR)['replay_body']];
+        // Not from the canonical text: its keys are sorted, and a worker reads them as they were recorded.
+        return [$envelope->replay_body, json_decode($json, true, 512, JSON_THROW_ON_ERROR)['replay_body']];
     }
 
     private static function completeWorkflow(stdClass $body): stdClass
