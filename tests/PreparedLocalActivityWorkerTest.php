@@ -508,6 +508,40 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertCount(0, $transport->operations('outcome'));
     }
 
+    /** The Server lets the worker keep the task before a retry if another attempt of that task still runs. */
+    #[\PHPUnit\Framework\Attributes\TestWith([false, true], 'the retry is due')]
+    #[\PHPUnit\Framework\Attributes\TestWith([false, false], 'the retry is not due')]
+    #[\PHPUnit\Framework\Attributes\TestWith([true, true], 'a recovered attempt, and the retry is due')]
+    #[\PHPUnit\Framework\Attributes\TestWith([true, false], 'a recovered attempt, and the retry is not due')]
+    public function testATaskThatTheWorkerKeepsBeforeARetryGoesOn(bool $recovered, bool $due): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->keepsTheTask = true;
+        $transport->retryIsDue = $due;
+        if ($recovered) {
+            $transport->event('ActivityScheduled', ['sequence' => 1, 'activity_type' => 'effect', 'execution_mode' => 'local', 'cancellation_policy' => 'try_cancel']);
+            $transport->event('ActivityStarted', ['sequence' => 1, 'activity_execution_id' => 'old-execution', 'activity_attempt_id' => 'old-attempt']);
+        } else {
+            $transport->retryOutcome = true;
+        }
+        $worker = $this->worker($transport);
+        $calls = $this->directory.'/calls';
+        file_put_contents($calls, $recovered ? 'x' : '');
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', options: [
+            'cancellation_policy' => 'try_cancel', 'retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [60]],
+        ]));
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($calls): string {
+            file_put_contents($calls, 'x', FILE_APPEND);
+
+            return file_get_contents($calls) === 'x' ? throw new \RuntimeException('retry me') : 'done';
+        });
+        $worker->tick(0);
+
+        self::assertSame($due ? 'xx' : 'x', file_get_contents($calls));
+        self::assertSame($due ? ['complete_workflow'] : [], array_column($transport->completions[0]['commands'] ?? [], 'type'));
+        self::assertSame($due ? [] : ['WorkflowTaskWaitingForHistory'], array_map(static fn (array $request): string => $request['failure']['type'], $transport->failures));
+    }
+
     public function test_retry_is_durably_scheduled_without_inline_callback_or_backoff(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -630,6 +664,8 @@ final class PreparedWorkerTransport implements BoundedTransport
     public int $epoch = 4;
     public bool $malformedAdmission = false;
     public bool $retryOutcome = false;
+    public bool $keepsTheTask = false;
+    public bool $retryIsDue = true;
     public bool $loseOutcomeAck = false;
     public bool $stopAuxiliaryPolls = false;
     public bool $malformedGroupReceipt = false;
@@ -740,13 +776,20 @@ final class PreparedWorkerTransport implements BoundedTransport
                     'next_sequence' => $body['start_sequence'] + count($body['commands']), ...$cursor];
             }
             if (str_ends_with($uri, '/recover')) {
+                if ($this->keepsTheTask) {
+                    $this->event('ActivityRetryScheduled', ['sequence' => $body['sequence'], 'activity_execution_id' => 'old-execution', 'activity_attempt_id' => 'old-attempt',
+                        'local_recovery' => ['workflow_task_id' => 'task', 'workflow_task_attempt' => $this->epoch, 'lease_owner' => 'original', 'callback_stop_state' => 'unknown']], 'recovery');
+                }
                 return ['recovered' => true, 'duplicate' => false, 'reason' => null, 'workflow_task_id' => 'task',
                     'activity_execution_id' => 'old-execution', 'activity_attempt_id' => 'old-attempt',
                     'callback_stop_state' => 'unknown', 'event_id' => 'recovery', 'event_type' => 'ActivityRetryScheduled',
-                    'claim_released' => true, 'created_task_ids' => ['retry'], ...$cursor];
+                    'claim_released' => !$this->keepsTheTask, 'created_task_ids' => ['retry'], ...$cursor];
             }
             if (str_ends_with($uri, '/prepare')) {
                 $descriptor = $body['descriptor'];
+                if (!$this->retryIsDue && in_array('ActivityRetryScheduled', array_column($this->history, 'event_type'), true)) {
+                    throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'local_activity_retry_not_due');
+                }
                 if ($this->cancelOnSecondPreparation && count($this->attempts) === 1 && !isset($descriptor['cancellation_cleanup'])) {
                     $this->requestCancellation();
                     throw new \DurableWorkflow\Exception\ServerException('Cancellation fenced group admission.', 409, 'cancellation_requested');
@@ -803,13 +846,14 @@ final class PreparedWorkerTransport implements BoundedTransport
                     $this->requestCancellation();
                     throw new \DurableWorkflow\Exception\ServerException('Refused.', 409, 'cancellation_requested');
                 }
-                $kind = $this->retryOutcome ? 'ActivityRetryScheduled' : 'ActivityCompleted';
+                $retry = $this->retryOutcome && !($this->keepsTheTask && $attemptNumber > 1);
+                $kind = $retry ? 'ActivityRetryScheduled' : 'ActivityCompleted';
                 $this->event($kind, [...$member, 'result' => $body['report']['result'] ?? null], 'outcome-'.$attemptNumber);
                 if ($this->outcomeFile !== null) { file_put_contents($this->outcomeFile, $attempt['activity_attempt_id']); }
                 if ($this->loseOutcomeAck) { $this->loseOutcomeAck = false; throw new TransportException('Lost committed outcome acknowledgment.'); }
                 return [...$attempt, 'recorded' => true, 'workflow_run_id' => 'run', 'event_id' => 'outcome-'.$attemptNumber,
                     'event_type' => $kind, 'recorded_at' => '2026-10-02T00:00:00.000000Z',
-                    'claim_released' => $this->retryOutcome, 'created_task_ids' => $this->retryOutcome ? ['retry'] : [], ...$cursor];
+                    'claim_released' => $retry && !$this->keepsTheTask, 'created_task_ids' => $retry ? ['retry'] : [], ...$cursor];
             }
             $reply = [...$attempt, 'active' => true, 'renewed' => $body['renew_lease'] ?? false, 'stop_required' => false,
                 'workflow_lease_expires_at' => '2026-10-02T00:00:10.000000Z',
