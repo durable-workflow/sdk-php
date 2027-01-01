@@ -15,7 +15,7 @@ for every release which Server it needs, what is gone and what to use instead.
 
 ## Update the Server and the workers
 
-Update PHP SDK 3.76.0 together with Server 3.83.0: stop the workers, update the Server, and start the new workers. If "How to upgrade" in the
+Update PHP SDK 3.77.0 together with Server 3.84.0: stop the workers, update the Server, and start the new workers. If "How to upgrade" in the
 changelog names changes to your workflow code, deploy them with the new workers.
 
 The new workers continue the runs that are open.
