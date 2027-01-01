@@ -442,8 +442,8 @@ final class WorkflowCommand
             throw new InvalidArgumentException('Scope cancellation names an opened scope, never root.');
         }
         $characters = $reason === null ? 0 : preg_match_all('/./su', $reason);
-        if ($characters === false || $characters > 1000) {
-            throw new InvalidArgumentException('Scope cancellation reason must be valid UTF-8 of at most 1000 characters.');
+        if ($characters === false || $characters > 1000 || str_contains($reason ?? '', "\0")) {
+            throw new InvalidArgumentException('Scope cancellation reason must be valid UTF-8 of at most 1000 characters, without NUL.');
         }
         if ($cleanupTimeoutSeconds !== null && ($cleanupTimeoutSeconds < 1 || $cleanupTimeoutSeconds > 3600)) {
             throw new InvalidArgumentException('Scope cancellation cleanup_timeout_seconds must be from 1 to 3600.');
