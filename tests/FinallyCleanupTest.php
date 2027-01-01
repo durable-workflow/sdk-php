@@ -62,6 +62,78 @@ final class FinallyCleanupTest extends TestCase
         self::assertNull($result->terminalFailure);
     }
 
+    /** @return iterable<string, array{\Closure(mixed): mixed}> */
+    public static function errorsInAFinallyBlock(): iterable
+    {
+        yield 'exception' => [static fn (mixed $value): mixed => $value ?? throw new \DomainException('mine')];
+        yield 'error' => [static fn (mixed $value): mixed => $value->format('Y')];
+        yield 'warning as an exception' => [static function (mixed $value): mixed {
+            set_error_handler(static fn (int $level, string $message): never => throw new \ErrorException($message, 0, $level));
+            try {
+                return $value->year;
+            } finally {
+                restore_error_handler();
+            }
+        }];
+    }
+
+    /** PHP runs the block when the replay ends, and the value isn't there yet. The run only waits, so the error isn't its own. */
+    #[DataProvider('errorsInAFinallyBlock')]
+    public function testAnErrorInAFinallyBlockDoesNotCountWhileTheWorkflowWaits(\Closure $use): void
+    {
+        $codec = new AvroPayloadCodec();
+        $ran = 0;
+        $workflow = static function (WorkflowContext $context) use ($use, &$ran): string {
+            $context->activity('first');
+            $value = null;
+            try {
+                $context->sleep(30);
+                $value = new class extends \DateTimeImmutable { public int $year = 2027; };
+            } finally {
+                ++$ran;
+                $use($value);
+            }
+
+            return 'done';
+        };
+        $history = [
+            ['event_type' => 'ActivityCompleted', 'payload' => ['sequence' => 1, 'activity_type' => 'first', 'result' => $codec->envelope(1)]],
+            ['event_type' => 'TimerScheduled', 'payload' => ['sequence' => 2, 'delay_seconds' => 30]],
+            ['event_type' => 'TimerFired', 'payload' => ['sequence' => 2, 'delay_seconds' => 30]],
+        ];
+        $commands = static fn (\Closure $workflow, int $events): array => array_column(
+            (new Replayer($codec))->replay($workflow, array_slice($history, 0, $events), [], 'cleanup-queue')->commands, 'type');
+
+        self::assertSame(['start_timer'], $commands(static function (WorkflowContext $context) use ($use): void {
+            $value = null;
+            try {
+                $context->sleep(30);
+            } finally {
+                $use($value);
+            }
+        }, 0), 'in the first task');
+        self::assertSame(['start_timer'], $commands($workflow, 1), 'in a later task');
+        self::assertSame(1, $ran);
+        self::assertSame(['complete_workflow'], $commands($workflow, 3));
+    }
+
+    #[DataProvider('errorsInAFinallyBlock')]
+    public function testAnErrorInAFinallyBlockCountsWhenTheWorkflowGetsThere(\Closure $use): void
+    {
+        $this->expectException(\Throwable::class);
+        $this->expectExceptionMessageMatches('/^mine$|on null$/');
+        (new Replayer(new AvroPayloadCodec()))->replay(static function (WorkflowContext $context) use ($use): void {
+            try {
+                $context->sleep(30);
+            } finally {
+                $use(null);
+            }
+        }, [
+            ['event_type' => 'TimerScheduled', 'payload' => ['sequence' => 1, 'delay_seconds' => 30]],
+            ['event_type' => 'TimerFired', 'payload' => ['sequence' => 1, 'delay_seconds' => 30]],
+        ], [], 'cleanup-queue');
+    }
+
     /** @return iterable<string, array{bool}> */
     public static function outcomes(): iterable
     {

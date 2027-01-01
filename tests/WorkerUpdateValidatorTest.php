@@ -104,7 +104,11 @@ final class WorkerUpdateValidatorTest extends TestCase
             static fn (QueryContext $context, int $amount): int => $amount,
             static function (QueryContext $context, int $amount): void {
                 // Workflow operations suspend the running Fiber to emit a command.
-                \Fiber::suspend(['type' => 'schedule_activity', 'activity_type' => 'charge']);
+                try {
+                    \Fiber::suspend(['type' => 'schedule_activity', 'activity_type' => 'charge']);
+                } finally {
+                    throw new \DomainException('PHP comes here when it frees the Fiber.');
+                }
             },
         );
 

@@ -22,7 +22,6 @@ use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\StepNeverStarted;
 use DurableWorkflow\Exception\WorkflowCancelled;
-use DurableWorkflow\Exception\WorkflowFiberDiscarded;
 use DurableWorkflow\Model\ExternalSignalOutcome;
 use DurableWorkflow\Model\ExternalSignalResult;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
@@ -446,12 +445,7 @@ final class Replayer
                 $context->runAheadOfTheTask();
             }
 
-            try {
-                return $handler($context, ...$input);
-            } catch (WorkflowFiberDiscarded) {
-                // No executor observes a return from a force-closed Fiber.
-                return null;
-            }
+            return WorkflowFiberSuspension::run(static fn (): mixed => $handler($context, ...$input), $businessReplayClock->runs(...));
         }));
 
         $stepCursor = 0;
