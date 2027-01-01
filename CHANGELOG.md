@@ -12,6 +12,10 @@ project follows [Semantic Versioning](https://semver.org/).
   member started it even if the scope of the race had been cancelled. Now it throws the scope's `WorkflowCancelled`.
 - **If a scope's cancellation arrives while the workflow awaits a handle, each later `await()` on it gives that cancellation too.** Before, a child workflow or a loser of
   `select()` that had just ended gave its own result there, for example in the cleanup.
+- **An activity with the policy `abandon` at which the workflow gets the cancellation of its scope counts as open,** even if it had just ended. Before, its await gave
+  its result, and the cancellation came at the next call.
+- **The duration of a timer and the time limit of a condition take any number.** A text or an interval below 0 counts as 0, as a number below 0 did already. Infinity and
+  NaN are refused. Before, `sleep(INF)` returned at once.
 - **The replay of an exported history gives a workflow the fields of a failure in the recorded order.** Before, they were sorted. If the workflow made text of them, for example
   with `json_encode`, the replay said that its result differs.
 

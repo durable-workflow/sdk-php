@@ -42,11 +42,9 @@ final class StepCancellationReplayTest extends TestCase
     {
         self::assertContains(array_pop($history)['event_type'], ['WorkflowCompleted', 'WorkflowCancelled']);
         $result = $this->replay($type, $runId, $history);
-        // An abandoned activity in a scope keeps an outcome that history lists before the delivery.
-        $seen = $type === 'scope-activity-abandon' ? 'finished' : 'cancelled';
 
         self::assertSame(['complete_workflow'], array_column($result->commands, 'type'));
-        self::assertSame([$seen, 'first', 'second'], (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
+        self::assertSame(['cancelled', 'first', 'second'], (new AvroPayloadCodec())->decodeEnvelope($result->commands[0]['result']));
     }
 
     /** A closed run replays whatever the Server says about its end, also with values that this SDK doesn't know. */

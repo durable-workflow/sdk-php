@@ -16,34 +16,12 @@ final class ScopedAbandonReplayTest extends TestCase
 {
     private const CANCELLED = 'cancelled: Workflow cancellation was requested.';
 
-    public function test_an_outcome_recorded_before_the_delivery_is_returned(): void
-    {
-        $fixture = self::fixture('before-completed');
-
-        self::assertSame(['scope opened', 'returned done before', 'after'], self::completion($fixture['history'], $fixture));
-    }
-
-    public function test_the_scopes_next_call_raises_the_cancellation_once(): void
-    {
-        $fixture = self::fixture('before-next-completed');
-
-        self::assertSame(['scope opened', 'returned done before-next', self::CANCELLED, 'after'], self::completion($fixture['history'], $fixture));
-    }
-
-    public function test_an_outcome_moved_after_the_delivery_raises_the_cancellation(): void
-    {
-        $fixture = self::fixture('before-completed');
-        $history = self::moveOutcome($fixture['history'], 'after');
-
-        self::assertSame(['scope opened', self::CANCELLED, 'after'], self::completion($history, $fixture));
-    }
-
-    public function test_an_outcome_moved_before_the_delivery_is_returned(): void
+    public function test_an_outcome_moved_before_the_delivery_changes_nothing(): void
     {
         $fixture = self::fixture('after-completed');
         $history = self::moveOutcome($fixture['history'], 'before');
 
-        self::assertSame(['scope opened', 'returned done after', 'finished', 'after'], self::completion($history, $fixture));
+        self::assertSame(['scope opened', self::CANCELLED, 'finished', 'after'], self::completion($history, $fixture));
     }
 
     /** A late outcome wakes the run. It changes nothing, and the wait after the scope stays open. */

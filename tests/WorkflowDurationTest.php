@@ -238,7 +238,7 @@ final class WorkflowDurationTest extends TestCase
     public function testStringsConvertExactlyLikeTheEmbeddedPackage(string $duration, int $seconds): void
     {
         self::assertSame($seconds, (int) ceil(CarbonInterval::fromString($duration)->totalSeconds));
-        self::assertSame($seconds, WorkflowDuration::seconds($duration, 'timer'));
+        self::assertSame($seconds, WorkflowDuration::ofAWait($duration, 'timer'));
     }
 
     /** @return iterable<string, array{string, array{2: int, 3: int}}> */
@@ -264,7 +264,7 @@ final class WorkflowDurationTest extends TestCase
         $seconds = $secondsByCarbonMajor[$major];
 
         self::assertSame($seconds, (int) ceil(CarbonInterval::fromString($duration)->totalSeconds));
-        self::assertSame($seconds, WorkflowDuration::seconds($duration, 'timer'));
+        self::assertSame($seconds, WorkflowDuration::ofAWait($duration, 'timer'));
         self::assertSame($seconds, self::commandsFor(static fn (WorkflowContext $context) => $context->sleep($duration))[0]['delay_seconds']);
     }
 
@@ -279,13 +279,41 @@ final class WorkflowDurationTest extends TestCase
             (new \DateTimeImmutable('2024-01-01'))->diff(new \DateTimeImmutable('2024-01-03 12:00:00')),
         ] as $interval) {
             $carbon = $interval instanceof CarbonInterval ? $interval : CarbonInterval::instance($interval);
-            self::assertSame((int) ceil($carbon->totalSeconds), WorkflowDuration::seconds($interval, 'timer'));
+            self::assertSame((int) ceil($carbon->totalSeconds), WorkflowDuration::ofAWait($interval, 'timer'));
         }
     }
 
-    /** @return iterable<string, array{string|DateInterval, string}> */
+    /** @return iterable<string, array{int|float|string|DateInterval}> */
+    public static function belowZero(): iterable
+    {
+        yield 'int' => [-1];
+        yield 'float' => [-1.5];
+        yield 'large float' => [-1e300];
+        yield 'numeric string' => ['-1.5'];
+        yield 'string' => ['-5 minutes'];
+        yield 'string with two parts' => [' - 1h 30m'];
+        yield 'inverted DateInterval' => [self::inverted(new DateInterval('PT5M'))];
+        yield 'DateInterval below a second' => [self::inverted(self::withMicroseconds(new DateInterval('PT0S'), 0.5))];
+        yield 'CarbonInterval' => [CarbonInterval::minutes(-5)];
+        yield 'createFromDateString' => [DateInterval::createFromDateString('-5 minutes')];
+        yield 'createFromDateString ago' => [DateInterval::createFromDateString('3 days ago')];
+    }
+
+    #[DataProvider('belowZero')]
+    public function testADurationBelowZeroCountsAsZero(int|float|string|DateInterval $duration): void
+    {
+        self::assertSame(0, self::commandsFor(static fn (WorkflowContext $context) => $context->sleep($duration))[0]['delay_seconds']);
+        self::assertSame(0, self::commandsFor(static fn (WorkflowContext $context) => $context->waitCondition(static fn (): bool => false, 'k', $duration))[0]['timeout_seconds']);
+    }
+
+    /** @return iterable<string, array{float|string|DateInterval, string}> */
     public static function rejected(): iterable
     {
+        yield 'infinity' => [INF, 'Invalid timer duration INF: it is too large.'];
+        yield 'infinity below zero' => [-INF, 'Invalid timer duration -INF: it is too large.'];
+        yield 'infinity as text' => ['1e999', 'Invalid timer duration INF: it is too large.'];
+        yield 'NaN' => [NAN, "Invalid timer duration NAN: it isn't a number."];
+        yield 'no duration below zero' => ['-5 lightyears', 'it has an unknown unit'];
         yield 'empty string' => ['', 'Invalid timer duration "": it is empty.'];
         yield 'whitespace' => ['   ', 'Invalid timer duration "   ": it is empty.'];
         yield 'garbage' => ['abc', 'Invalid timer duration "abc": it is not a duration of numbers and units.'];
@@ -295,7 +323,6 @@ final class WorkflowDurationTest extends TestCase
         yield 'trailing garbage' => ['30 minutes garbage', 'Invalid timer duration "30 minutes garbage": it is not a duration of numbers and units.'];
         yield 'leading garbage' => ['in 30 minutes', 'Invalid timer duration "in 30 minutes": it is not a duration of numbers and units.'];
         yield 'comma separator' => ['1 hour, 30 minutes', 'Invalid timer duration "1 hour, 30 minutes": it has an unknown unit'];
-        yield 'negative' => ['-5 minutes', 'Invalid timer duration "-5 minutes": durations and their parts must not be negative.'];
         yield 'negative part' => ['1 hour -5 minutes', 'Invalid timer duration "1 hour -5 minutes": durations and their parts must not be negative.'];
         yield 'ISO 8601 string' => ['PT30M', 'Invalid timer duration "PT30M": ISO 8601 duration strings are not accepted; pass new DateInterval(\'PT30M\') instead.'];
         yield 'too large' => ['99999999999 years', 'Invalid timer duration "99999999999 years": it is too large.'];
@@ -315,24 +342,20 @@ final class WorkflowDurationTest extends TestCase
         yield 'fractional year' => ['1.5 years', 'the years part must be a whole number'];
         yield 'fractional quarter' => ['1.5 quarters', 'the quarters part must be a whole number'];
         yield 'fractional mo' => ['2.25mo', 'the mo part must be a whole number'];
-        yield 'inverted DateInterval' => [self::inverted(new DateInterval('PT5M')), 'Invalid timer duration DateInterval -P0Y0M0DT0H5M0S: it is negative or has a negative part.'];
-        yield 'negative CarbonInterval' => [CarbonInterval::minutes(-5), 'it is negative'];
         $relative = 'relative DateInterval::createFromDateString() expressions such as weekdays or "last day of" are not fixed durations.';
         yield 'weekday relative' => [DateInterval::createFromDateString('next weekday'), $relative];
         yield 'named weekday' => [DateInterval::createFromDateString('monday'), $relative];
         yield 'last day of' => [DateInterval::createFromDateString('last day of next month'), $relative];
         yield 'first day of' => [DateInterval::createFromDateString('first day of next month'), $relative];
-        yield 'negative createFromDateString' => [DateInterval::createFromDateString('-5 minutes'), 'it is negative or has a negative part.'];
-        yield 'createFromDateString ago' => [DateInterval::createFromDateString('3 days ago'), 'it is negative or has a negative part.'];
         yield 'mixed-sign createFromDateString' => [DateInterval::createFromDateString('1 hour -5 minutes'), 'it is negative or has a negative part.'];
         yield 'negative DateInterval field' => [self::withField(new DateInterval('PT1H'), 'i', -5), 'it is negative or has a negative part.'];
     }
 
     #[DataProvider('rejected')]
-    public function testUnparseableAndNegativeDurationsAreRejectedWithAClearMessage(string|DateInterval $duration, string $message): void
+    public function testOtherDurationsAreRejectedWithAClearMessage(float|string|DateInterval $duration, string $message): void
     {
         try {
-            WorkflowDuration::seconds($duration, 'timer');
+            WorkflowDuration::ofAWait($duration, 'timer');
             self::fail('Expected the duration to be rejected.');
         } catch (InvalidArgumentException $error) {
             self::assertStringContainsString($message, $error->getMessage());
@@ -390,7 +413,7 @@ final class WorkflowDurationTest extends TestCase
     {
         $inputs = ['30 minutes', '1.5 hours', '2 days', '1 week', '1 month', '1 year', new DateInterval('P1M'),
             new DateInterval('P1Y2M3DT4H'), CarbonInterval::months(2), CarbonInterval::days(1)];
-        $reference = array_map(static fn (string|DateInterval $input): int => WorkflowDuration::seconds($input, 'timer'), $inputs);
+        $reference = array_map(static fn (string|DateInterval $input): int => WorkflowDuration::ofAWait($input, 'timer'), $inputs);
 
         // Month ends, leap days and DST transitions in several zones.
         foreach (['2024-02-29 12:00:00', '2025-01-31 23:59:59', '2026-03-08 01:30:00', '2026-11-01 01:30:00', '2100-12-31 00:00:00'] as $now) {
@@ -399,7 +422,7 @@ final class WorkflowDurationTest extends TestCase
                 Carbon::setTestNow(Carbon::parse($now, $timezone));
                 self::assertSame(
                     $reference,
-                    array_map(static fn (string|DateInterval $input): int => WorkflowDuration::seconds($input, 'timer'), $inputs),
+                    array_map(static fn (string|DateInterval $input): int => WorkflowDuration::ofAWait($input, 'timer'), $inputs),
                     "{$now} {$timezone}",
                 );
             }
@@ -423,7 +446,7 @@ final class WorkflowDurationTest extends TestCase
     #[DataProvider('createdFromDateString')]
     public function testCreateFromDateStringIntervalsUseTheirFieldsOnEveryPhpVersion(DateInterval $interval, int $seconds): void
     {
-        self::assertSame($seconds, WorkflowDuration::seconds($interval, 'timer'));
+        self::assertSame($seconds, WorkflowDuration::ofAWait($interval, 'timer'));
     }
 
     public function testDiffIntervalsAreMeasuredByTheirFieldsOnEveryCarbonVersion(): void
@@ -433,14 +456,14 @@ final class WorkflowDurationTest extends TestCase
         // 1 month, 9 days and 1 hour with Carbon's 4-week month; not the 40-day calendar span.
         $fields = 28 * 86400 + 9 * 86400 + 3600;
 
-        self::assertSame($fields, WorkflowDuration::seconds($start->diffAsCarbonInterval($end), 'timer'));
-        self::assertSame($fields, WorkflowDuration::seconds($start->toDateTimeImmutable()->diff($end->toDateTimeImmutable()), 'timer'));
+        self::assertSame($fields, WorkflowDuration::ofAWait($start->diffAsCarbonInterval($end), 'timer'));
+        self::assertSame($fields, WorkflowDuration::ofAWait($start->toDateTimeImmutable()->diff($end->toDateTimeImmutable()), 'timer'));
     }
 
     public function testNumericStringsConvertLikeTheNumbersTheyCoercedToBefore(): void
     {
         foreach (['30' => 30, '1.5' => 2, ' 30' => 30, '30 ' => 30, '1e3' => 1000, '.5' => 1, '-5' => 0, '0' => 0] as $input => $seconds) {
-            self::assertSame($seconds, WorkflowDuration::seconds((string) $input, 'timer'), (string) $input);
+            self::assertSame($seconds, WorkflowDuration::ofAWait((string) $input, 'timer'), (string) $input);
             if (in_array((string) $input, ['1.5', '1e3', '.5', '-5'], true)) {
                 continue;
             }
@@ -494,7 +517,7 @@ final class WorkflowDurationTest extends TestCase
     #[DataProvider('acceptedBy390')]
     public function testAcceptedValuesConvertExactlyAsIn390(string|DateInterval $duration, int $seconds): void
     {
-        self::assertSame($seconds, WorkflowDuration::seconds($duration, 'timer'));
+        self::assertSame($seconds, WorkflowDuration::ofAWait($duration, 'timer'));
     }
 
     /**
