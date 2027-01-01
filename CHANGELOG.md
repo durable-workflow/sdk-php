@@ -22,6 +22,8 @@ project follows [Semantic Versioning](https://semver.org/).
   NaN are refused. Before, `sleep(INF)` returned at once.
 - **The replay of an exported history gives a workflow the fields of a failure in the recorded order.** Before, they were sorted. If the workflow made text of them, for example
   with `json_encode`, the replay said that its result differs.
+- **A NUL character in the reason of a scope's cancellation fails only the call.** Before, the Server refused the whole task each time, so the run stood still. If an update
+  handler passed on such a text from its caller, other updates got no answer either. Now only this update fails.
 
 ## [3.79.0] - 2027-01-01
 

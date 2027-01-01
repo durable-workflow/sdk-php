@@ -126,6 +126,21 @@ final class AnsweredUpdatesTest extends TestCase
         ], 'That scope is being cancelled already.');
     }
 
+    /** The Server refuses a whole task for a NUL in the reason. That text can come from the caller of the update. */
+    public function testAReasonWithANulFailsOnlyItsUpdate(): void
+    {
+        $commands = $this->answer([
+            self::event('WorkflowStarted', []),
+            self::event('CancellationScopeOpened', ['schema' => 'durable-workflow.cancellation-scope/v1', 'workflow_run_id' => 'run-1',
+                'sequence' => 1, 'scope_id' => self::SCOPE, 'parent_scope_id' => 'root', 'shield_parent' => false]),
+            self::event('TimerScheduled', ['sequence' => 2, 'delay_seconds' => 60, 'timer_id' => 'timer-1', 'cancellation_scope_id' => self::SCOPE]),
+            ...self::applied("a\0b", 'stop'), ...self::applied('two'),
+        ], static fn (WorkflowContext $context): mixed => $context->cancellationScope(static fn () => $context->sleep(60)));
+
+        self::assertSame(['fail_update', 'complete_update'], array_column($commands, 'type'));
+        self::assertStringContainsString('without NUL', $commands[0]['message']);
+    }
+
     /** sdk-php#914: the delivery comes first, and the task goes on if no update cancels a scope. */
     public function testAnUpdateThatCancelsAScopeWaitsForAPreparedDelivery(): void
     {
