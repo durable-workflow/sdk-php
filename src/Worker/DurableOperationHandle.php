@@ -23,6 +23,7 @@ final class DurableOperationHandle
         public readonly string $workflowId,
         public readonly string $runId,
         private readonly ?UnstartedOperation $unstarted = null,
+        private readonly bool $lost = false,
     ) {
     }
 
@@ -37,6 +38,28 @@ final class DurableOperationHandle
         }
 
         return $this->context === null ? WorkflowFiberSuspension::suspend($this) : $this->context->awaitHandle($this);
+    }
+
+    /**
+     * @internal A condition that lost its race. Awaiting it is always a new wait, whose time limit starts anew. So it doesn't
+     * matter when the Server ended the first wait, which can be while the worker starts the new one (#1022).
+     */
+    public function lostCondition(): ?WorkflowCommand
+    {
+        return $this->lost ? $this->condition() : null;
+    }
+
+    /** @internal Whether this condition won its race. If it came true in this task, its end isn't in history yet. */
+    public function isWonCondition(): bool
+    {
+        return !$this->lost && $this->condition() !== null;
+    }
+
+    private function condition(): ?WorkflowCommand
+    {
+        $command = $this->operation instanceof DeferredWorkflowOperation ? $this->operation->command : null;
+
+        return $command?->type === 'open_condition_wait' ? $command : null;
     }
 
     /** @internal The workflow that waits for the operation. */

@@ -86,6 +86,12 @@ final class Interpreter
     private const CHILDREN = [[], ['parent_close_policy' => 'request_cancellation'], ['cancellation_policy' => 'wait_cancellation_completed'],
         ['cancellation_policy' => 'abandon'], ['cancellation_policy' => 'abandon', 'parent_close_policy' => 'request_cancellation'], ['parent_close_policy' => 'terminate']];
 
+    /** The seconds that a condition has in a race. */
+    private const LIMIT = 3;
+
+    /** @var array<string, true> the places where this worker has been before */
+    private static array $passed = [];
+
     /** @var list<string> */
     private array $seen = [];
     /** @var list<array{string, object}> */
@@ -255,7 +261,7 @@ final class Interpreter
         $member = static fn (string $kind, string $key): mixed => match ($kind) {
             't' => $context->deferTimer(1 + $step['o'] % 2),
             'a' => $context->deferActivity('a', ["{$name}-{$key}"], array_diff_key($activity, ['cancellation_policy' => 1])),
-            'k' => $context->deferCondition($signals, $name),
+            'k' => $context->deferCondition($signals, $name, $step['o'] % 3 === 0 ? null : self::LIMIT),
             'c' => $context->deferChildWorkflow('kid', [$step['o']], array_diff_key($child, ['cancellation_policy' => 1])),
             'g' => static fn (): array => $context->all([$context->deferChildWorkflow('kid', [$step['o']]), $context->deferChildWorkflow('kid', [$step['o'] + 1])]),
         };
@@ -264,7 +270,11 @@ final class Interpreter
         if (count($first->handles) === 2) {
             $loser = $first->handles[$first->key === 'x' ? 'y' : 'x'];
             match ($step['then']) {
-                'await' => $this->see($name, 'lost '.self::text($this->caught(static fn (): mixed => $loser->await()))),
+                'await' => $this->see($name, 'lost '.self::text($this->caught(function () use ($loser, $name): mixed {
+                    $this->slow($name);
+
+                    return $loser->await();
+                }))),
                 // Only a timer that lost can be stopped.
                 'cancel' => $pair[$first->key === 'x' ? 1 : 0] === 't' ? $loser->cancel() : null,
                 'keep' => $this->held[] = [$name, $loser],
@@ -272,7 +282,17 @@ final class Interpreter
             };
         }
 
-        return self::text($this->caught(static fn (): mixed => $first->result()));
+        return self::text($this->caught(static fn (): mixed => $step['o'] % 2 === 0 ? $first->result() : $first->handles[$first->key]->await()));
+    }
+
+    /** Sometimes the code takes longer than the time limit of a condition, so the limit passes while the worker has the task (sdk-php#1022). */
+    private function slow(string $name): void
+    {
+        $place = $this->context->runId.$name;
+        if (!isset(self::$passed[$place]) && random_int(0, 2) === 0) {
+            usleep(self::LIMIT * 1_000_000 + 200_000);
+        }
+        self::$passed[$place] = true;
     }
 
     private function start(array $step, string $name, array $child): mixed

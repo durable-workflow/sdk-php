@@ -1074,6 +1074,10 @@ final class Replayer
                             $context?->rememberSelectionChildAwait($handle);
                         }
                     }
+                    if (!$resolution['resolved'] && $suspended->isWonCondition()) {
+                        $suspended = $this->resumeExecution($execution, $businessReplayClock, true);
+                        continue;
+                    }
                     if (!$resolution['resolved']) {
                         return $waits();
                     }
@@ -1863,7 +1867,8 @@ final class Replayer
     }
 
     /**
-     * The condition of a handle that lost its race. The race ended its wait, so awaiting it is a new wait.
+     * The condition that awaiting this handle waits for anew. If the cancellation of its scope ended the first wait before,
+     * the await() gets that cancellation instead.
      *
      * @param array<string, mixed>|null $step the condition's step in the race
      * @param array<string, mixed>|null $next the next recorded step
@@ -1872,10 +1877,9 @@ final class Replayer
      */
     private function lostCondition(DurableOperationHandle $handle, ?array $step, ?array $next, array $history, bool $cancelledHere): ?WorkflowCommand
     {
-        $command = $handle->operation instanceof DeferredWorkflowOperation ? $handle->operation->command : null;
+        $cancelledBefore = ($step['failure'] ?? null) instanceof WorkflowCancelled && !$cancelledHere && !self::awaitedWhileOpen($history, $step, $next);
 
-        return $command?->type === 'open_condition_wait'
-            && ($cancelledHere || ($step['resolved'] ?? false) !== true || self::awaitedWhileOpen($history, $step, $next)) ? $command : null;
+        return $cancelledBefore ? null : $handle->lostCondition();
     }
 
     /**
