@@ -293,6 +293,27 @@ final class ClientPayloadProtectionTest extends TestCase
         self::assertSame(1, $failure['sequence']);
     }
 
+    public function testASignalThatDoesNotFitIsNamedWithoutItsValue(): void
+    {
+        $transport = self::workflowFailureTransport();
+        $client = new Client('https://runtime.test', transport: $transport, payloadProtection: $this->protection());
+        $worker = new Worker($client, 'orders', workerId: 'worker-1');
+        $worker->registerWorkflow('orders', static fn (WorkflowContext $context): mixed => $context->sleep(1));
+        $worker->declareSignal('orders', 'approve', static fn (bool $approved): mixed => null);
+        $signal = ['signal_id' => 'one', 'signal_name' => 'approve'];
+
+        (new \ReflectionMethod($worker, 'executeWorkflowTask'))->invoke($worker, ['history_events' => [
+            ['sequence' => 1, 'event_type' => 'WorkflowStarted', 'payload' => []],
+            ['sequence' => 2, 'event_type' => 'SignalReceived', 'payload' => $signal + ['value' => $client->encodePayload(['private'], 'signal_input')]],
+            ['sequence' => 3, 'event_type' => 'SignalApplied', 'payload' => $signal],
+        ]] + self::protectedWorkflowTask($client));
+
+        $failure = $transport->requests[array_key_last($transport->requests)]['body']['failure'];
+        self::assertStringStartsWith('PHP workflow task execution failed: The signal "approve" doesn\'t fit the workflow: argument_type_mismatch', $failure['message']);
+        self::assertSame('invalid_signal_arguments', $failure['reason']);
+        self::assertStringNotContainsString('private', json_encode($transport->requests, JSON_THROW_ON_ERROR));
+    }
+
     /** @return iterable<string, array{string, string, array<string, mixed>}> */
     public static function failingTasks(): iterable
     {
