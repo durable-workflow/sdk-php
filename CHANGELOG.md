@@ -8,6 +8,9 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **An activity with a time limit of one second runs.** With `start_to_close_timeout`, `schedule_to_close_timeout` or `heartbeat_timeout` of 1, its function never started: the
+  worker gave up each attempt at once, because it couldn't renew the lease in the last second of the limit. Now an activity starts without that renewal if its limit ends
+  before the lease. This also holds for a longer limit if the renewal doesn't get through. A refusal by the Server still ends the attempt.
 - **A run no longer stands still if the workflow cancels its scope and then races a step against a condition without time** (#1049). Code does that when a deadline has passed:
   `select()` with a condition whose time limit is 0. Every later workflow task failed. Now `select()` throws the scope's `WorkflowCancelled`, as `waitCondition()` does.
 - **Nothing starts in a cancelled scope after the workflow has left it** (#1028). If a race in `select()` is won at once, its other members don't start. `await()` on such a
