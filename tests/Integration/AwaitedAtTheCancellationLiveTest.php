@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\AwaitedAtTheCancellationWorkflow;
+use DurableWorkflow\Tests\Support\StepsOfACancelledRunWorkflow;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -63,6 +67,62 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
         }
     }
 
+    #[TestWith([null], 'warm')]
+    #[TestWith([1], 'a new worker for each task')]
+    public function testAStepThatWasOpenWhenTheRunWasCancelledNeverGivesItsOwnResult(?int $maxTasks): void
+    {
+        $url = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
+        if (!is_string($url) || !function_exists('pcntl_fork')) {
+            self::markTestSkipped('Requires DURABLE_WORKFLOW_RUNTIME_URL and pcntl.');
+        }
+        $client = new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
+        $queue = 'open-steps-'.bin2hex(random_bytes(6));
+        $workers = $runs = $histories = [];
+        try {
+            for ($worker = 0; $worker < 7; ++$worker) { // Three can be busy with an activity, and one with a parent.
+                $workers[] = $this->startWorker($url, $queue, $maxTasks);
+            }
+            foreach (array_keys(StepsOfACancelledRunWorkflow::SEEN) as $form) {
+                $runs[$form] = $client->startWorkflow('open steps', $queue.'-'.count($runs), $queue, [$form]);
+            }
+            foreach ($runs as $form => $run) {
+                $until = microtime(true) + 30;
+                do {
+                    self::assertLessThan($until, microtime(true), "{$form}: The workflow didn't get to its shield.");
+                    usleep(100_000);
+                    $events = $client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId)['history_events'];
+                } while (array_filter($events, static fn (array $event): bool => $event['type'] === 'TimerScheduled' && (int) ($event['payload']['delay_seconds'] ?? 0) === 3) === []);
+                $client->cancelWorkflow($run->workflowId, 'enough', cleanupTimeoutSeconds: 60);
+            }
+            foreach ($runs as $form => $run) {
+                try {
+                    $run->result(60);
+                    self::fail("{$form}: The run wasn't cancelled.");
+                } catch (WorkflowCancelled) {
+                    $histories[$form] = $client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId)['history_events'];
+                }
+            }
+        } finally {
+            foreach ($workers as $worker) {
+                posix_kill($worker, SIGKILL);
+                pcntl_waitpid($worker, $status);
+            }
+        }
+
+        foreach ($histories as $form => $history) {
+            $noted = array_values(array_filter($history, static fn (array $event): bool => $event['type'] === 'ActivityCompleted'));
+            $seen = (new AvroPayloadCodec())->decodeEnvelope($noted[count($noted) - 1]['payload']['result']);
+            self::assertSame([StepsOfACancelledRunWorkflow::SEEN[$form], StepsOfACancelledRunWorkflow::SEEN[$form]], $seen, $form);
+        }
+        $types = array_column($histories['at a child that has just ended'], 'type');
+        self::assertSame(2, count(array_keys(array_slice($types, 0, (int) array_search('CooperativeCancellationDelivered', $types, true)), 'ChildRunCompleted', true)),
+            'The child has to end before the cancellation arrives.');
+        $records = getenv('DURABLE_WORKFLOW_RECORD_HISTORIES');
+        if (is_string($records) && $records !== '') {
+            file_put_contents($records.'/open-steps.json', json_encode($histories, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+        }
+    }
+
     private function startWorker(string $url, string $queue, ?int $maxTasks): int
     {
         $pid = pcntl_fork();
@@ -74,6 +134,12 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
             do {
                 $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
                 $worker->registerWorkflow('awaited', AwaitedAtTheCancellationWorkflow::run(...));
+                $worker->registerWorkflow('open steps', StepsOfACancelledRunWorkflow::run(...));
+                $worker->registerActivity('brief', static function (ActivityContext $context, int $seconds, mixed $seen = null): mixed {
+                    sleep($seconds);
+
+                    return $seen;
+                });
                 $worker->registerWorkflow('brief', static function (WorkflowContext $context, int $seconds): string {
                     $context->sleep($seconds);
 

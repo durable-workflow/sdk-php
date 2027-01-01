@@ -333,7 +333,7 @@ final class WorkflowContext
     /** @var array<int, string> the scopes of the steps that the workflow has a handle for, by their sequence */
     private array $scopesOfHandles = [];
 
-    /** @var array<int, ScopedCancellationContext> the cancellations of their scopes that the workflow got when it awaited such a step */
+    /** @var array<int, CancellationContext|ScopedCancellationContext> the cancellations that the workflow got when it awaited such a step */
     private array $cancelledAwaits = [];
 
     /** How many steps ended at once in a cancelled scope since the last recorded step. */
@@ -1087,9 +1087,9 @@ final class WorkflowContext
     }
 
     /**
-     * If the cancellation of the step's scope arrives at its await, the step counts as open, even if it had just ended. So each
-     * later await gives that cancellation too, and never the step's own result. The cancellation of an inner scope, in which the
-     * workflow awaits the step, leaves the step alone.
+     * If the cancellation of the step's scope or of the run arrives at its await, the step counts as open, even if it had just
+     * ended. So each later await gives that cancellation too, and never the step's own result. The cancellation of an inner
+     * scope, in which the workflow awaits the step, leaves the step alone.
      */
     private function outcomeOfAStep(WorkflowCommand|DurableOperationHandle $awaited, int $sequence): mixed
     {
@@ -1103,6 +1103,9 @@ final class WorkflowContext
             $cancelled = $this->deliveredScopeCancellations[$this->scopesOfHandles[$sequence]] ?? null;
             if ($cancelled !== null && $cancelled->rootScopeId === ($error->context->rootScopeId ?? null)) {
                 $this->cancelledAwaits[$sequence] = $cancelled;
+            } elseif ($error->context !== null && $error->context === $this->deliveredCancellationContext
+                && !($awaited instanceof DurableOperationHandle && $awaited->lostCondition() !== null)) {
+                $this->cancelledAwaits[$sequence] = $error->context; // It arrives only at steps of the run itself. A lost condition waits anew.
             }
             throw $error;
         }
