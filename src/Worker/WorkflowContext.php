@@ -44,7 +44,8 @@ final class WorkflowContext
      * including sideEffect() and version markers, which leave the clock
      * unavailable until the next supported boundary. While a value is
      * available, repeated reads before the next resume return the same value.
-     * An unhandled ReplayClockUnavailable fails the workflow. Order emitted
+     * An unhandled ReplayClockUnavailable fails the workflow task, and the run
+     * goes on once the code is corrected. Order emitted
      * events by stream offset, outbox sequence or a workflow-local counter, not
      * by this timestamp.
      */

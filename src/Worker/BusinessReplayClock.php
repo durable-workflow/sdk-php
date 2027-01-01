@@ -22,6 +22,7 @@ final class BusinessReplayClock
     private array $bySequence = [];
 
     private ?DateTimeImmutable $time = null;
+    private ?DateTimeImmutable $latest = null;
     private bool $active = false;
     private bool $redriveClaimed = false;
     private ?string $sourceRun = null;
@@ -121,6 +122,7 @@ final class BusinessReplayClock
     public function invoke(callable $callback): mixed
     {
         $this->active = true;
+        $this->latest = max($this->latest, $this->time);
         try {
             return $callback();
         } finally {
@@ -167,6 +169,20 @@ final class BusinessReplayClock
         $event = $this->history[$step['resolution_order']];
         $time = self::conditionTime($event);
         $this->time = $this->provesTime($step['sequence']) ? $time : null;
+    }
+
+    /**
+     * The workflow awaited the handle of a step, which can have ended long before. The time never goes back.
+     *
+     * @param list<int> $orders where history has the ends of the step, or of the members of a group
+     */
+    public function consumeAwaited(int $sequence, array $orders): void
+    {
+        if ($orders === []) {
+            return; // A group without members.
+        }
+        $end = self::conditionTime($this->history[max($orders)]);
+        $this->time = $end !== null && $this->provesTime($sequence) ? max($end, $this->latest) : null;
     }
 
     /** The workflow goes on in the task that ended its wait, at the time that task began. */

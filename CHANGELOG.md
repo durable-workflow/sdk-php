@@ -18,6 +18,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A run no longer stands still after `await()` on a condition from `select()`** (#1022). It happened if the condition had lost and its time limit passed just
   while the worker started the new wait, and if the condition had won in the same workflow task. The run then failed every task with
   `History contains condition_wait at step …`.
+- **`replayNow()` works right after `await()` on a handle from `select()`** (#1024). It's the time when the awaited step ended, or stays as it was if that is later.
+  Before, it threw `ReplayClockUnavailable`, and the run failed for good.
+- **An uncaught `ReplayClockUnavailable` no longer ends the run** (#1024). The workflow task fails and says why, and the run goes on once the code is corrected.
 - **The worker frees a waiting workflow completely, before it does anything else** (#1019). If an object kept its own generator and the workflow waited between
   two of its items, PHP ran the generator's `finally` block at any later moment. If the block failed, an activity of another run failed with it and ran
   twice. Two such objects could even crash the worker.

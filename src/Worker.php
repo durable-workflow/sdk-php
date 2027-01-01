@@ -25,6 +25,7 @@ use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Exception\WorkflowEntryArgumentsMismatch;
 use DurableWorkflow\Exception\SagaCompensationFailed;
 use DurableWorkflow\Exception\ServerException;
+use DurableWorkflow\Exception\ReplayClockUnavailable;
 use DurableWorkflow\Exception\StepNeverStarted;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Exception\UpdateArgumentDecodeFailed;
@@ -3005,7 +3006,7 @@ final class Worker
                         } else {
                             $this->diagnoseWorkflowWait($task, $commands);
                         }
-                    } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|StepNeverStarted|WorkflowClaimAborted $exception) {
+                    } catch (ActivityResultTypeMismatch|HistoryPayloadTypeMismatch|NonDeterministicWorkflow|ReplayClockUnavailable|StepNeverStarted|WorkflowClaimAborted $exception) {
                         throw $exception;
                     } catch (Throwable $exception) {
                         if ($exception instanceof ServerException && $exception->isStorageAdmissionFailure()) {

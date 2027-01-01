@@ -1320,6 +1320,8 @@ the same values, so workflow code can use it for deadlines and elapsed time.
   workflow or a validated all-group of those) it returns that step's recorded
   time. After `select()`, it returns the recorded time of the validated
   selection decision.
+- **After `await()` on a handle**, it is the recorded time at which the awaited
+  step ended, or stays as it was if that is later. It never goes back.
 - **After `waitCondition()`** returns `true`, it is the time when the workflow
   task began that found the condition true. The Server records it as
   `resolved_at`, so every replay reads the same instant.
@@ -1344,8 +1346,8 @@ return 'timed out';
 
 Where the SDK cannot prove a time, `replayNow()` throws
 `DurableWorkflow\Exception\ReplayClockUnavailable` instead of using wall time or
-any other value. An unhandled `ReplayClockUnavailable` fails the workflow. The
-clock is unavailable:
+any other value. An unhandled `ReplayClockUnavailable` fails the workflow task. The
+run stays open and goes on once the code is corrected. The clock is unavailable:
 
 - at entry when the Server cannot prove the run's start;
 - after inline and local operations: `sideEffect()`, version markers
