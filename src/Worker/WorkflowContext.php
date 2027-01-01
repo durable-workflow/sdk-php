@@ -675,6 +675,9 @@ final class WorkflowContext
     /**
      * Execute a registered activity in this workflow worker and record its outcome durably.
      *
+     * Outside of a group and a scope, and without a cancellation_policy, the worker waits between two attempts and
+     * does nothing else. Use activity() if that can take longer than a few seconds.
+     *
      * @param list<mixed> $arguments
      * @param array<string, mixed> $options
      */
