@@ -99,6 +99,15 @@ function explained(array $line, array $history, array $earlier, array $ended, ar
         // A worker asks before it begins an activity, and doesn't run it after a no.
         $reason === 'task_not_leased' && preg_match('~/activity-tasks/([^/]+)/admit$~', $line['path'] ?? '', $task) === 1 =>
             $line['at'] >= ($ended[$task[1]] ?? INF) && $line['at'] - $ended[$task[1]] < 1 ? 'the activity was cancelled before it began' : null,
+        // The Server keeps an activity back while the run's cancellation is on its way to the workflow, which decides what to do with it.
+        $reason === 'activity_delivery_cancelled' && preg_match('~/activity-tasks/([^/]+)/admit$~', $line['path'] ?? '', $task) === 1 =>
+            $recent($until($line['at'], 'CooperativeCancellationRequested')) && $until($line['at'], 'CooperativeCancellationDelivered') === []
+            && !in_array($task[1], array_map(static fn (array $event): ?string => $event['payload']['task']['id'] ?? null, $until($line['at'], 'ActivityStarted')), true)
+                ? 'a cancellation was on its way to the workflow' : null,
+        // Server 3.85.0 answers condition_wait_ended here (durable-workflow/server#2393). Delete this when the tests use it.
+        $reason === 'condition_wait_not_open' && str_ends_with($line['path'] ?? '', '/cancellation-scopes/checkpoint') =>
+            array_intersect($of(array_filter($until($line['at'], 'SelectionResolved'), static fn (array $event): bool => recordedAt($event) > $line['at'] - 1), 'selection_group_id'),
+                array_filter($of($until($line['at'], 'ConditionWaitOpened'), 'parallel_group_id'))) !== [] ? 'another member had just decided the race' : null,
         in_array($reason, ['task_not_leased', 'claim_released', 'cancellation_requested'], true) =>
             $recent($before('CooperativeCancellationRequested', 'CancelRequested')) ? 'the run was cancelled during the task' : null,
         $reason === 'condition_wait_ended' => 'a condition had ended',
@@ -168,6 +177,9 @@ foreach (array_slice($argv, 1) as $dir) {
     foreach (json_decode((string) file_get_contents("{$dir}/runs.json"), true, flags: JSON_THROW_ON_ERROR) as $run) {
         $byRun[$run['id']] = $byRun[$run['history'][0]['payload']['workflow_run_id'] ?? ''] = $run['history'];
         foreach ($run['history'] as $event) {
+            if (isset($event['payload']['task']['id'])) { // For a worker that asks about an activity: it doesn't know the run yet.
+                $byRun[$event['payload']['task']['id']] = $run['history'];
+            }
             if (in_array($event['type'], ['ActivityCancelled', 'ActivityTimedOut', 'ActivityRetryScheduled'], true) && isset($event['payload']['activity_attempt_id'])) {
                 $ended[$event['payload']['activity_attempt_id']] ??= recordedAt($event);
             }
@@ -196,16 +208,17 @@ foreach (array_slice($argv, 1) as $dir) {
             $what = $own ? 'the SDK: '.preg_replace('/^.*?WorkflowClaimAborted: /', '', $line['why'])
                 : '409 '.($line['reason'] ?? 'without a reason').' '.preg_replace('~/[^/]*\d[^/]*(?=/|$)~', '/<id>', preg_replace('~^/api~', '', $line['path']));
             $task = preg_match('~/workflow-tasks/([^/]+)/~', $line['path'] ?? '', $match) === 1 ? "{$line['who']} {$match[1]}" : null;
-            if ($own && $line['event'] === 'worker.claim_aborted' && $line['at'] - ($last[$line['who']]['at'] ?? 0) < 2) {
-                $why = $last[$line['who']]['why'] === 'NOT EXPLAINED' ? 'after a refusal that is not explained' : 'after a refusal: '.$last[$line['who']]['why'];
+            $refusal = $last[$line['who']] ?? ['at' => 0, 'reason' => '-'];
+            if ($own && $line['at'] - $refusal['at'] < 2 && ($line['event'] === 'worker.claim_aborted' || str_ends_with($line['why'], " {$refusal['reason']}."))) {
+                $why = $refusal['why'] === 'NOT EXPLAINED' ? 'after a refusal that is not explained' : 'after a refusal: '.$refusal['why'];
             } else {
                 $why = $isLost($line) ? 'its worker was frozen'
-                    : explained($line, $byRun[$line['current'] ?? $line['run'] ?? ''] ?? [], $earlier[$task ?? ''] ?? [], $ended, $state[$line['who']] ?? [],
+                    : explained($line, $byRun[$line['current'] ?? $line['run'] ?? (preg_match('~/activity-tasks/([^/]+)/~', $line['path'] ?? '', $match) === 1 ? $match[1] : '')] ?? [], $earlier[$task ?? ''] ?? [], $ended, $state[$line['who']] ?? [],
                         static fn (float $since): bool => array_filter($log, static fn (array $other): bool => $other['who'] !== $line['who'] && ($other['current'] ?? '') === ($line['current'] ?? null)
                             && $other['at'] >= $since - 1 && $other['at'] <= $line['at'] && array_filter($lost[$other['who']] ?? [], static fn (array $time): bool => $time[0] >= $other['at'] && $time[0] <= $line['at']) !== []) !== []) ?? 'NOT EXPLAINED';
             }
             if (!$own) {
-                $last[$line['who']] = ['at' => $line['at'], 'why' => $why];
+                $last[$line['who']] = ['at' => $line['at'], 'why' => $why, 'reason' => $line['reason'] ?? '-'];
                 $earlier[$task ?? ''][] = $line;
             }
             $refused[$what][$why] = ($refused[$what][$why] ?? 0) + 1;

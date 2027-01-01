@@ -860,12 +860,8 @@ final class Replayer
                                     $history, $cancellation, $context, $cancellationConsumed);
                             }
                             if ($command->type === 'open_condition_wait') {
-                                $waitScope = $command->attributes['cancellation_scope_id'] ?? 'root';
-                                if ($waitScope === 'root' || $committedScopes->pendingRequestForScope($waitScope, $scopes) === null) {
-                                    $openConditions[$offset] = ['command' => $command, 'sequence' => $step['sequence']];
-                                    continue;
-                                }
-                                // Its scope's pending cancellation ends this wait.
+                                $openConditions[$offset] = ['command' => $command, 'sequence' => $step['sequence']];
+                                continue;
                             }
                             $pending = true;
                             continue;

@@ -15,7 +15,8 @@ final class StoodStillWorkflow
         'lost condition in a scope', 'child of an inner scope', 'child of two cancelled scopes', 'local cleanup', 'local activity in a shield',
         'record before the end of a scope', 'condition before the end of a scope', 'step that ended after its scope',
         'step of a scope that runs on', 'ended condition in a shield', 'condition in a shield', 'timed condition in a shield',
-        'ended condition in a shield of a scope', 'condition in a shield of a scope', 'timed condition in a shield of a scope'];
+        'ended condition in a shield of a scope', 'condition in a shield of a scope', 'timed condition in a shield of a scope',
+        'condition of a group in a shield of a scope', 'condition of a race in a shield of a scope'];
 
     public static function run(WorkflowContext $context, string $form): string
     {
@@ -83,6 +84,13 @@ final class StoodStillWorkflow
                 $context->cancellationShield(static fn (): mixed => $context->waitCondition(static fn (): bool => $context->signals('go') !== [], 'go'));
                 $context->sideEffect(static fn (): int => 1);
             }),
+            'condition of a group in a shield of a scope', 'condition of a race in a shield of a scope' => $context->cancellationScope(
+                static function (CancellationScope $scope) use ($context, $form): void {
+                    $scope->cancel('enough');
+                    $steps = ['go' => $context->deferCondition(static fn (): bool => $context->signals('go') !== [], 'go'), 'timer' => $context->deferTimer(str_contains($form, 'group') ? 1 : 600)];
+                    $context->cancellationShield(static fn (): mixed => str_contains($form, 'group') ? $context->all(array_values($steps)) : $context->select($steps));
+                },
+            ),
             'step that ended after its scope' => [
                 $step = $context->cancellationScope(static function (CancellationScope $scope) use ($context): mixed {
                     $step = $context->startChildWorkflow('sleeps', [1], ['cancellation_policy' => 'abandon']);
