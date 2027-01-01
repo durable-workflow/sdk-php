@@ -1090,13 +1090,48 @@ final class WorkflowContext
         return $this->outcome($handle);
     }
 
-    /** @internal Start a select() member that didn't start with the others, because one of them had already won. */
-    public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation): mixed
+    /**
+     * @internal Start a select() member that didn't start with the others, because one of them had already won. It belongs to the
+     * scope of the race: if that was cancelled, nothing starts, also not in a cleanup, and the scope's cancellation arrives.
+     */
+    public function startAfterSelection(DeferredWorkflowOperation|ParallelWorkflowCommand $operation, string $scopeOfTheRace): mixed
     {
+        $this->endWithACancelledScope($scopeOfTheRace);
         // It starts here, so it belongs to the scope that is current here.
         $this->stepScope();
 
         return $this->suspend(($operation instanceof ParallelWorkflowCommand ? $operation : $operation->command)->inScope($this->openScopeId()));
+    }
+
+    /** The Server delivers a scope's cancellation only at a wait in it, so the workflow goes back into the scope for one. */
+    private function endWithACancelledScope(string $scopeId): void
+    {
+        $delivered = $this->deliveredScopeCancellations[$scopeId] ?? null;
+        if ($delivered !== null) {
+            throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($delivered->requestId, $delivered));
+        }
+        if ($scopeId === $this->cancellationScopeId && !$this->isCancellationShielded()) {
+            return; // The step itself is a wait in the scope.
+        }
+        /** @var list<string> $cancelled the scope and those around it, up to the one with the request */
+        $cancelled = WorkflowFiberSuspension::suspend(new WorkflowCommand('find_scope_request', 'cancellation_scope', ['scope_id' => $scopeId]));
+        if ($cancelled === []) {
+            return;
+        }
+        $author = $this->cancellationScopeId;
+        $depths = $this->scopeShieldDepths;
+        $this->cancellationScopeId = $scopeId;
+        $this->scopeShieldDepths = [...$depths, ...array_fill_keys($cancelled, $this->cancellationShieldDepth)];
+        try {
+            $this->waitCondition(static fn (): bool => false, 'cancelled-scope');
+        } catch (Throwable $error) {
+            $this->cancellationScopeId = $author;
+            $this->receiveRunCancellationWith($error);
+            throw $error;
+        } finally {
+            $this->cancellationScopeId = $author;
+            $this->scopeShieldDepths = $depths;
+        }
     }
 
     /** @internal The current scope, or in the cleanup of a cancelled one the nearest around it that isn't cancelled. */

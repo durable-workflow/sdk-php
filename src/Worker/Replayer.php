@@ -479,6 +479,14 @@ final class Replayer
                     $suspended = $this->resume($execution, $businessReplayClock, null);
                     continue;
                 }
+                if ($suspended instanceof WorkflowCommand && $suspended->type === 'find_scope_request') {
+                    $scopeId = $suspended->attributes['scope_id'];
+                    // An update can have asked for it while the worker already started the step outside. Then history has that step.
+                    $startedOutside = ($recordedStep['sequence'] ?? null) === $nextSequence && ($recordedStep['cancellation_scope_id'] ?? 'root') !== $scopeId;
+                    $suspended = $this->resume($execution, $businessReplayClock,
+                        $startedOutside ? [] : self::scopesUpToARequest($scopeId, $scopes, $history, $commands, $nextSequence));
+                    continue;
+                }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'receive_run_cancellation') {
                     $request = $cancellation->request;
                     if ($request !== null && !$cancellationConsumed && in_array($request->requestId, $suspended->attributes['request_ids'], true)) {
@@ -1662,6 +1670,42 @@ final class Replayer
         }
 
         return true;
+    }
+
+    /**
+     * The scope and those around it, up to the first one whose cancellation the workflow or an update had asked for by now. Empty if there is none.
+     *
+     * @param list<array<string, mixed>> $history
+     * @param list<array<string, mixed>> $commands
+     * @return list<string>
+     */
+    private static function scopesUpToARequest(string $scopeId, CancellationScopeHistory $scopes, array $history, array $commands, int $nextSequence): array
+    {
+        $requested = [];
+        foreach ($history as $event) {
+            if (($event['event_type'] ?? $event['type'] ?? null) === 'ScopeCancellationRequested' && $event['payload']['sequence'] < $nextSequence) {
+                $requested[$event['payload']['scope_id']] = true;
+            }
+        }
+        foreach ($commands as $command) {
+            if ($command['type'] === 'request_scope_cancellation') {
+                $requested[$command['scope_id']] = true;
+            }
+        }
+        $openings = array_column($scopes->openings, null, 'scope_id');
+        $passed = [];
+        while (isset($openings[$scopeId])) {
+            $passed[] = $scopeId;
+            if (isset($requested[$scopeId])) {
+                return $passed;
+            }
+            if ($openings[$scopeId]['shield_parent']) {
+                break;
+            }
+            $scopeId = $openings[$scopeId]['parent_scope_id'];
+        }
+
+        return [];
     }
 
     /**
