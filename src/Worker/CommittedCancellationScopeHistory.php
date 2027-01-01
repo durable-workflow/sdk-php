@@ -26,6 +26,9 @@ final class CommittedCancellationScopeHistory
     /** @var array<string, array{context: ScopedCancellationContext, time: DateTimeImmutable, index: int}> */
     private readonly array $pendingRequests;
 
+    /** @var array<string, array{context: ScopedCancellationContext, time: DateTimeImmutable, index: int}> */
+    private readonly array $requests;
+
     /** @param list<array<string, mixed>> $history */
     public function __construct(array $history, string $runId, string $workflowId, CancellationScopeHistory $scopes, bool $requireCommittedDelivery = true, bool $inspectActivityProjections = false, bool $inspectOperationProjections = false)
     {
@@ -273,6 +276,7 @@ final class CommittedCancellationScopeHistory
         $this->deliveries = $deliveries;
         $this->preparations = $verifiedPreparations;
         $this->reachedBy = $reachedBy;
+        $this->requests = $requests;
         $this->pendingRequests = array_diff_key($requests, $coveredRequests);
     }
 
@@ -295,15 +299,20 @@ final class CommittedCancellationScopeHistory
         $addresses = [];
         foreach ($scopes->openings as $opening) { $addresses[$opening['scope_id']] = $opening; }
         $request = $this->pendingRequests[$scopeId] ?? null;
+        $nearest = $this->requests[$scopeId] ?? null;
         while ($scopeId !== $outermost && isset($addresses[$scopeId]) && !$addresses[$scopeId]['shield_parent']) {
             $scopeId = $addresses[$scopeId]['parent_scope_id'];
             $ancestor = $this->pendingRequests[$scopeId] ?? null;
-            if ($ancestor === null) { continue; }
-            if ($request !== null && ($ancestor['context']->rootContext->toArray() !== $request['context']->rootContext->toArray()
-                || array_slice($request['context']->lineage, 0, count($ancestor['context']->lineage)) !== $ancestor['context']->lineage)) {
-                return $request; // This scope's own cancellation reached it first, and is delivered first.
+            if ($ancestor === null) {
+                $nearest ??= $this->requests[$scopeId] ?? null;
+                continue;
             }
-            $request = $ancestor;
+            if ($nearest !== null && ($ancestor['context']->rootContext->toArray() !== $nearest['context']->rootContext->toArray()
+                || array_slice($nearest['context']->lineage, 0, count($ancestor['context']->lineage)) !== $ancestor['context']->lineage)) {
+                // A scope with a cancellation of its own gets no other one, not even at a call before that one arrived.
+                return $request;
+            }
+            $request = $nearest = $ancestor;
         }
 
         return $request;

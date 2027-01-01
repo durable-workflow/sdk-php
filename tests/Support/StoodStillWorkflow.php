@@ -14,7 +14,8 @@ final class StoodStillWorkflow
     public const FORMS = ['step that ended in a shielded scope', 'cancelled loser', 'cancelled loser before a scope', 'decided race',
         'lost condition in a scope', 'child of an inner scope', 'child of two cancelled scopes', 'local cleanup', 'local activity in a shield',
         'record before the end of a scope', 'condition before the end of a scope', 'step that ended after its scope',
-        'step of a scope that runs on'];
+        'step of a scope that runs on', 'ended condition in a shield', 'condition in a shield', 'timed condition in a shield',
+        'ended condition in a shield of a scope', 'condition in a shield of a scope', 'timed condition in a shield of a scope'];
 
     public static function run(WorkflowContext $context, string $form): string
     {
@@ -95,9 +96,36 @@ final class StoodStillWorkflow
             'step of a scope that runs on' => $context->cancellationScope(static fn (): mixed => $context->select([
                 'now' => $context->deferCondition(static fn (): bool => true, 'now'), 'late' => $context->deferTimer(15),
             ])->handles['late'], shieldParent: true)->await(),
+            'ended condition in a shield', 'condition in a shield', 'timed condition in a shield' => self::lostConditionInAShield($context, $form),
+            'ended condition in a shield of a scope', 'condition in a shield of a scope', 'timed condition in a shield of a scope' => self::ended(
+                static fn (): mixed => $context->cancellationScope(static fn (CancellationScope $scope): mixed => self::lostConditionInAShield($context, $form, $scope)),
+            ),
             'local cleanup' => null,
             'local activity in a shield' => $context->cancellationShield(static fn (): mixed => [$context->sleep(8), $context->localActivity('quick', options: ['cancellation_policy' => 'try_cancel'])]),
         };
+    }
+
+    /** The workflow awaits a condition that lost its race in a shield. The cancellation has to come at the next wait, which is a condition, too. */
+    private static function lostConditionInAShield(WorkflowContext $context, string $form, ?CancellationScope $cancelled = null): void
+    {
+        $race = static fn (): mixed => $context->select(['first' => $context->deferTimer(1), 'late' => $context->deferCondition(
+            static fn (): bool => $context->signals('go') !== [], 'go', str_starts_with($form, 'timed') ? 3 : null,
+        )])->handles['late'];
+        $late = null;
+        if (str_starts_with($form, 'ended')) {
+            self::ended(static function () use ($context, $race, &$late): void {
+                $context->cancellationScope(static function (CancellationScope $scope) use ($context, $race, &$late): void {
+                    $late = $race();
+                    $scope->cancel('enough');
+                    $context->sleep(600);
+                });
+            });
+        } else {
+            $late = $race();
+        }
+        $cancelled?->cancel('enough');
+        self::ended(static fn (): mixed => $context->cancellationShield(static fn (): mixed => $late->await()));
+        $context->waitCondition(static fn (): bool => false, 'never');
     }
 
     private static function ended(callable $wait): void

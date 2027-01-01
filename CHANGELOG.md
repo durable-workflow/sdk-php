@@ -23,6 +23,12 @@ project follows [Semantic Versioning](https://semver.org/).
   waiting workflow, and a value that the block uses may not be there yet, as in `try { $booking = $context->activity('book'); } finally { $booking->release(); }`.
   The error could fail another run's activity, which then ran again, or make the worker leave a task. Such an error is dropped now. It counts only
   when the workflow itself gets there.
+- **A run no longer stands still if a scope is cancelled and then a scope inside it,** before a worker has delivered the first cancellation (#1014). If a step
+  ended between the two, the worker chose a place for the outer cancellation that the workflow had already passed. A run whose history has that place stays
+  where it is: terminate it and start it again.
+- **A run no longer stands still if its cancellation comes at a condition right after a shield** (#1015). In the shield, the workflow awaited a condition that
+  had lost a race and whose wait had ended, as in `cancellationShield(fn () => $late->await())` and then `waitCondition(...)`. This happened every time, with
+  the cancellation of a run or of a scope. Such a run goes on by itself once the worker is updated.
 - **An ordinary error of a workflow task no longer counts as a replay error.** Without a reason, the Server searched the message for words such as
   `InvalidArgument`, and then waited up to five minutes before the next try. The worker now always sends a reason, `workflow_task_failure` if there is no other.
 - **A start input that the worker can't read has the reason `payload_type_mismatch`,** like a recorded value (durable-workflow/server#2372): the codec, the bytes
