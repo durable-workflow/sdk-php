@@ -164,6 +164,31 @@ final class ActivityLeaseAuthorityTest extends TestCase
         self::assertSame(4.0, $authority->remaining());
     }
 
+    /**
+     * The heartbeat's answer comes first, and then that of a renewal that was sent later: one that still shows the heartbeat before,
+     * or one by a Server that is 2 seconds ahead of the one that recorded the heartbeat.
+     */
+    #[TestWith([2, 0])]
+    #[TestWith([4, 2])]
+    public function testARenewalTakesNoTimeFromAHeartbeat(int $server, int $shown): void
+    {
+        $authority = $this->heartbeatAuthority();
+        $this->now = 102.5;
+        $authority->acknowledgeProgress(self::progress(2, 6, 12), 102);
+        $authority->acknowledge(self::renewal($server, 14) + ['last_heartbeat_at' => self::stamp($shown),
+            'heartbeat_deadline_at' => self::stamp($shown + 4)], 102.25);
+        self::assertSame(3.5, $authority->remaining());
+    }
+
+    /** The heartbeat was recorded 2 seconds ahead, and its answer was lost. It counts for one interval at most. */
+    public function testARenewalShowsAHeartbeatWhoseAnswerWasLost(): void
+    {
+        $authority = $this->heartbeatAuthority();
+        $this->now = 102;
+        $authority->acknowledge(self::renewal(2, 14) + ['last_heartbeat_at' => self::stamp(3), 'heartbeat_deadline_at' => self::stamp(7)], 102);
+        self::assertSame(4.0, $authority->remaining());
+    }
+
     /** As at the cancellation of its run, which sets the end of the cleanup. */
     public function testALeaseThatTheServerShortensEndsEarlier(): void
     {
@@ -224,8 +249,8 @@ final class ActivityLeaseAuthorityTest extends TestCase
         $this->now = 102;
         $authority->acknowledge(self::renewal(2, 20) + ['last_heartbeat_at' => self::stamp(0),
             'heartbeat_deadline_at' => self::stamp(4)], 101);
-        self::assertSame(1.0, $authority->remaining(), 'The full control round trip consumes progress budget.');
-        $this->now = 103;
+        self::assertSame(2.0, $authority->remaining());
+        $this->now = 104;
         $this->expectException(WorkflowClaimRevoked::class);
         $authority->remaining();
     }
@@ -288,25 +313,12 @@ final class ActivityLeaseAuthorityTest extends TestCase
 
     public static function releasedRenewalsBeforeProgress(): iterable
     {
-        // The same deadline as the claim, as both released Server families send it.
-        // The control round trip is charged, exactly as for recorded progress.
-        yield 'captured deadline' => [['last_heartbeat_at' => null, 'heartbeat_deadline_at' => self::stamp(4)], 1.0];
+        yield 'captured deadline' => [['last_heartbeat_at' => null, 'heartbeat_deadline_at' => self::stamp(4)], 2.0];
+        yield 'by a Server that is ahead' => [['last_heartbeat_at' => null, 'heartbeat_deadline_at' => self::stamp(2)], 2.0];
         yield 'later deadline cannot extend' => [['last_heartbeat_at' => null,
             'heartbeat_deadline_at' => self::stamp(8)], 2.0];
         yield 'no deadline' => [['last_heartbeat_at' => null, 'heartbeat_deadline_at' => null], 2.0];
         yield 'absent progress fields' => [[], 2.0];
-    }
-
-    public function testRenewalWithoutRecordedProgressCanShortenTheHeartbeatBound(): void
-    {
-        $authority = $this->heartbeatAuthority();
-        $this->now = 101.5;
-        $authority->acknowledge(self::renewal(2, 20) + ['last_heartbeat_at' => null,
-            'heartbeat_deadline_at' => self::stamp(3)], 101);
-        self::assertSame(0.5, $authority->remaining());
-        $this->now = 102;
-        $this->expectException(WorkflowClaimRevoked::class);
-        $authority->remaining();
     }
 
     public function testRenewalWithoutProgressAfterARecordedHeartbeatDoesNotMoveProgress(): void
@@ -321,10 +333,6 @@ final class ActivityLeaseAuthorityTest extends TestCase
         // The same answer once more gives no time.
         $authority->acknowledgeProgress(self::progress(2, 6, 12), 101);
         self::assertSame(1.0, $authority->remaining());
-        // A stated deadline without progress can only shorten the bound, here by the round trip.
-        $authority->acknowledge(self::renewal(5, 20) + ['last_heartbeat_at' => null,
-            'heartbeat_deadline_at' => self::stamp(6)], 103.5);
-        self::assertSame(0.5, $authority->remaining());
     }
 
     #[DataProvider('malformedRenewalProgress')]

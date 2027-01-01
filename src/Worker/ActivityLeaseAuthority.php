@@ -352,31 +352,28 @@ final class ActivityLeaseAuthority
         }
     }
 
-    /** @param array<string, mixed> $reply */
+    /**
+     * A renewal shows the last recorded heartbeat, maybe one whose own answer was lost. The Server that recorded it can have
+     * another clock than the one that answers here. So the renewal never takes time away from a heartbeat.
+     * @param array<string, mixed> $reply
+     */
     private function observeProgress(array $reply, float $server, float $started): void
     {
         if ($this->heartbeatInterval === null || $this->heartbeatUntil === null) {
             return;
         }
+        $deadline = ($reply['heartbeat_deadline_at'] ?? null) === null ? null : self::timestamp($reply['heartbeat_deadline_at']);
         if (($reply['last_heartbeat_at'] ?? null) === null) {
-            // Released Servers report no progress before the first application
-            // heartbeat. No progress grants nothing: a stated deadline can only
-            // shorten the captured bound, and recorded progress never moves.
-            if (($reply['heartbeat_deadline_at'] ?? null) !== null) {
-                $this->heartbeatUntil = min($this->heartbeatUntil,
-                    $started + self::timestamp($reply['heartbeat_deadline_at']) - $server);
-            }
-
-            return;
+            return; // None is recorded yet.
         }
         $progress = self::timestamp($reply['last_heartbeat_at']);
-        $deadline = self::timestamp($reply['heartbeat_deadline_at'] ?? null);
-        if (abs($deadline - $progress - $this->heartbeatInterval) > 0.000001) {
+        if ($deadline === null || abs($deadline - $progress - $this->heartbeatInterval) > 0.000001) {
             throw new \UnexpectedValueException('Runtime renewal changed application progress policy.');
         }
-        $bound = $started + $deadline - $server;
-        $this->heartbeatUntil = $progress === $this->heartbeatTime ? min($this->heartbeatUntil, $bound) : $bound;
-        $this->heartbeatTime = $progress;
+        if ($progress !== $this->heartbeatTime) {
+            $this->heartbeatUntil = max($this->heartbeatUntil, $started + min($this->heartbeatInterval, $deadline - $server));
+            $this->heartbeatTime = $progress;
+        }
     }
 
     private function lose(string $reason, Throwable $error): never
