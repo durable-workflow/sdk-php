@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests;
 
 use DurableWorkflow\Codec\AvroPayloadCodec;
+use DurableWorkflow\Exception\WorkflowCancelled;
+use DurableWorkflow\Tests\Support\CancelledSecondWaitWorkflow;
 use DurableWorkflow\Tests\Support\SecondWaitWorkflow;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -47,6 +50,26 @@ final class SecondWaitTest extends TestCase
         self::assertIsInt($satisfied);
 
         self::assertSame(['resolve_condition_wait', 'start_timer'], array_column(self::replay($form, array_slice($history, 0, $satisfied))->commands, 'type'));
+    }
+
+    /** The replay compares what the workflow saw with the recorded activity's argument. */
+    #[TestWith(['scope'])]
+    #[TestWith(['run'])]
+    public function testTheCleanupAwaitsTheConditionAgain(string $cancelled): void
+    {
+        $codec = new AvroPayloadCodec();
+        $history = json_decode((string) file_get_contents(__DIR__.'/fixtures/second-waits/cancelled-sdk-3.79.0.json'), true, flags: JSON_THROW_ON_ERROR)[$cancelled];
+        $noted = array_values(array_filter($history, static fn (array $event): bool => $event['event_type'] === 'ActivityCompleted'));
+        self::assertSame(CancelledSecondWaitWorkflow::SEEN[$cancelled], $codec->decodeEnvelope($noted[0]['payload']['result']));
+        $start = $history[0]['payload'];
+
+        if ($cancelled === 'run') {
+            $this->expectException(WorkflowCancelled::class);
+        }
+        $commands = (new Replayer($codec))->replay(CancelledSecondWaitWorkflow::run(...), $history, [$cancelled], 'waits', ['workflow_id' => $start['workflow_instance_id'],
+            'workflow_type' => 'cancelled second wait', 'run_id' => $start['workflow_run_id']])->commands;
+        self::assertSame(['complete_workflow'], array_column($commands, 'type'));
+        self::assertSame(CancelledSecondWaitWorkflow::SEEN[$cancelled], $codec->decodeEnvelope($commands[0]['result']));
     }
 
     /** @param list<array<string, mixed>> $history */

@@ -30,6 +30,9 @@ final class PortableReplayHistory
             'run_id' => self::requiredText($workflow->run_id ?? null),
             'last_history_sequence' => count($events),
         ];
+        // A worker gets the start of the run with its task.
+        $task['replay_clock'] = ['schema' => WorkerReplayClock::SCHEMA, 'source' => WorkerReplayClock::RUN_STARTED,
+            'started_at' => $workflow->started_at ?? null, 'workflow_run_id' => $task['run_id']];
 
         return [
             // An export holds one run, so its events don't name their namespace. A history with scopes is checked for a
