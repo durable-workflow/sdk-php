@@ -342,7 +342,7 @@ final class Replayer
 
             return ($workflow->scopedCancellationClock())();
         };
-        $steps = $this->recordedSteps($history, $scopes, $committedScopes, $scopeClock);
+        $steps = $this->recordedSteps($history, $scopes, $committedScopes, $cancellation, $scopeClock);
         // Update-authored scope requests are transparent to the body too (sdk-php#704), and so are the signal waits of an
         // imported run: this SDK waits for a signal with a condition.
         $unauthoredSequences = self::updateScopeRequestSequences($history) + self::signalWaitSequences($history);
@@ -740,7 +740,7 @@ final class Replayer
                     && !isset($steps[$stepCursor + $followingSequence - $nextSequence])) {
                     $passed = array_slice($steps, 0, $stepCursor);
                     $open = self::openSteps($passed, $commands, $history);
-                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, self::openSteps($passed, $commands), $committedScopes, $scopes, $cancelledAgain);
+                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, self::openSteps($passed, $commands), $committedScopes, $scopes, $cancelledAgain, $cancellationConsumed);
                     $runIsCancelled = $cancellation->request !== null && !$cancellationConsumed;
                     $due = $awaited === [] && ($pending !== null || ($runIsCancelled && $context->isCancellationShielded())) ? null
                         : $this->openStepOfACancelledScope($context, $committedScopes, $scopes, $awaited !== [] || $runIsCancelled ? $awaited : $open,
@@ -1578,14 +1578,15 @@ final class Replayer
 
     /**
      * The open steps that the workflow awaits, but not in their scope, which is cancelled. A shield holds a
-     * request from around it back, so in a shield it's only those whose scope was cancelled by itself.
+     * request from around it back, so in a shield it's only those whose scope was cancelled by itself, or all once the
+     * workflow has got the cancellation of the run.
      *
      * @param list<array<string, mixed>> $steps the open steps
      * @param array<string, true> $cancelledAgain the scopes that the workflow cancelled when they had a request already
      * @return list<array<string, mixed>>
      */
     private function awaitedStepsOfCancelledScopes(mixed $command, WorkflowContext $context, array $steps,
-        CommittedCancellationScopeHistory $committedScopes, CancellationScopeHistory $scopes, array $cancelledAgain): array
+        CommittedCancellationScopeHistory $committedScopes, CancellationScopeHistory $scopes, array $cancelledAgain, bool $runCancelled): array
     {
         [$first, $count] = match (true) {
             $command instanceof WorkflowCommand && $command->type === 'await_child_workflow' => [$command->attributes['sequence'], 1],
@@ -1594,14 +1595,14 @@ final class Replayer
             default => [0, 0],
         };
 
-        return array_values(array_filter($steps, static function (array $step) use ($first, $count, $context, $committedScopes, $scopes, $cancelledAgain): bool {
+        return array_values(array_filter($steps, static function (array $step) use ($first, $count, $context, $committedScopes, $scopes, $cancelledAgain, $runCancelled): bool {
             $pending = $committedScopes->pendingRequestForScope($step['cancellation_scope_id'], $scopes);
             if ($step['sequence'] < $first || $step['sequence'] >= $first + $count
                 || $pending === null || $context->isInScope($step['cancellation_scope_id'])) {
                 return false;
             }
 
-            return !$context->isCancellationShielded()
+            return !$context->isCancellationShielded() || $runCancelled
                 || ($pending['context']->rootScopeId !== 'root' && !$context->isInScope($pending['context']->scopeId))
                 || array_filter(array_keys($cancelledAgain), static fn (string $scopeId): bool => self::reaches($scopeId, $step['cancellation_scope_id'], $scopes)) !== [];
         }));
@@ -2604,7 +2605,7 @@ final class Replayer
      * @param Closure(): DateTimeImmutable $scopeClock
      */
     private function recordedSteps(array $history, CancellationScopeHistory $scopes,
-        CommittedCancellationScopeHistory $committedScopes, Closure $scopeClock): array
+        CommittedCancellationScopeHistory $committedScopes, CancellationHistory $ofTheRun, Closure $scopeClock): array
     {
         $steps = [];
         $childPolicies = [];
@@ -3196,7 +3197,7 @@ final class Replayer
                 $steps[$key]['recorded_order'] = $order;
             }
         }
-        $steps = $this->endedByTheirScopes($steps, $stops, $history, $committedScopes, $scopeClock);
+        $steps = $this->endedByTheirScopes($steps, $stops, $history, $committedScopes, $ofTheRun, $scopeClock);
         ksort($steps, SORT_NUMERIC);
         // The body didn't make an update handler's scope request either.
         $unauthored = self::updateScopeRequestSequences($history);
@@ -3205,7 +3206,7 @@ final class Replayer
     }
 
     /**
-     * What a step gives that was open when its scope was cancelled: the scope's cancellation, as if the workflow had
+     * What a step gives that was open when its scope or the run was cancelled: that cancellation, as if the workflow had
      * been waiting for it then. Its own end comes too late, also for the time in the workflow, and an open step isn't
      * waited for. A step that had ended keeps its result or its error.
      *
@@ -3215,16 +3216,24 @@ final class Replayer
      * @param Closure(): DateTimeImmutable $clock
      * @return array<array-key, array<string, mixed>>
      */
-    private function endedByTheirScopes(array $steps, array $stops, array $history, CommittedCancellationScopeHistory $committedScopes, Closure $clock): array
+    private function endedByTheirScopes(array $steps, array $stops, array $history, CommittedCancellationScopeHistory $committedScopes,
+        CancellationHistory $ofTheRun, Closure $clock): array
     {
         $delivered = $this->deliveredScopes($history, $committedScopes, $clock);
+        if ($ofTheRun->request?->context !== null && $ofTheRun->deliveryIndex !== null) {
+            $delivered['root'] = ['order' => $ofTheRun->deliveryIndex, 'context' => $ofTheRun->request->context->withReplayClock($clock)];
+        }
         foreach ($steps as $key => $step) {
             if (!in_array($step['shape'], ['activity', 'timer', 'child_workflow', 'condition_wait'], true)) {
                 continue;
             }
-            $scope = $delivered[$step['cancellation_scope_id'] ?? 'root'] ?? null;
+            $scopeId = $step['cancellation_scope_id'] ?? 'root';
+            $scope = $delivered[$scopeId] ?? null;
             if ($scope !== null && ($step['recorded_order'] ?? 0) > $scope['order']) {
                 continue; // It belongs to the cleanup, in a shield.
+            }
+            if ($scopeId === 'root' && $step['shape'] === 'condition_wait') {
+                continue; // Each await() of a condition that lost its race is a new wait.
             }
             $stopped = min($stops[$key] ?? PHP_INT_MAX, $scope['order'] ?? PHP_INT_MAX);
             if ($step['resolved'] ? $step['resolution_order'] < $stopped : $scope === null) {

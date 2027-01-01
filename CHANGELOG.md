@@ -14,6 +14,8 @@ project follows [Semantic Versioning](https://semver.org/).
   `select()` that had just ended gave its own result there, for example in the cleanup.
 - **An activity with the policy `abandon` at which the workflow gets the cancellation of its scope counts as open,** even if it had just ended. Before, its await gave
   its result, and the cancellation came at the next call.
+- **A step that was open when the run was cancelled gives the workflow that cancellation at each later `await()`,** as with the cancellation of a scope. Before, the cleanup
+  got the step's own result if the step had ended by then. That also holds for an abandoned step of a scope that the workflow has left.
 - **The duration of a timer and the time limit of a condition take any number.** A text or an interval below 0 counts as 0, as a number below 0 did already. Infinity and
   NaN are refused. Before, `sleep(INF)` returned at once.
 - **The replay of an exported history gives a workflow the fields of a failure in the recorded order.** Before, they were sorted. If the workflow made text of them, for example
