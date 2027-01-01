@@ -285,8 +285,22 @@ final class PreparedLocalActivityWorkerTest extends TestCase
             || str_contains($transport->failures[0]['failure']['message'], "didn't run."));
     }
 
-    /** The retry of a local activity isn't due yet, for example. The worker kept the task, and the run stood still until the lease was over. */
-    #[\PHPUnit\Framework\Attributes\TestWith(['local_activity_retry_not_due', true])]
+    /** Another step has ended before the retry is due. The worker kept the task, and the run stood still until the lease was over. */
+    public function testTheWorkflowWaitsIfTheRetryIsNotDue(): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->refused = 'prepare';
+        $transport->refusal = [409, 'local_activity_retry_not_due'];
+        $worker = $this->worker($transport);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']));
+        $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
+        $worker->run(0);
+
+        self::assertSame([], $transport->completions);
+        self::assertSame(['WorkflowTaskWaitingForHistory'], array_map(static fn (array $request): string => $request['failure']['type'], $transport->failures));
+    }
+
     #[\PHPUnit\Framework\Attributes\TestWith(['local_activity_previous_attempt_unresolved', true])]
     #[\PHPUnit\Framework\Attributes\TestWith(['workflow_claim_expired', false])]
     #[\PHPUnit\Framework\Attributes\TestWith(['run_closed', false])]

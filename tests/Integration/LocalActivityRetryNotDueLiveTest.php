@@ -12,7 +12,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * The loser of a race ends while a local activity fails. The Server then gives a workflow task at once, and refuses the next attempt
- * because it isn't due. The worker kept that task, so the run waited until its lease was over.
+ * because it isn't due. The worker kept that task, so the run waited until its lease was over. Now it says that the workflow waits.
  */
 final class LocalActivityRetryNotDueLiveTest extends TestCase
 {
@@ -24,14 +24,16 @@ final class LocalActivityRetryNotDueLiveTest extends TestCase
         }
         $client = new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
         $queue = 'retry-not-due-'.bin2hex(random_bytes(6));
+        $failed = (string) tempnam(sys_get_temp_dir(), 'failed-');
         $workers = [];
         try {
-            $workers[] = $this->startWorker($url, $queue);
-            $workers[] = $this->startWorker($url, $queue);
+            $workers[] = $this->startWorker($url, $queue, $failed);
+            $workers[] = $this->startWorker($url, $queue, $failed);
             $run = $client->startWorkflow('retry not due', $queue, $queue);
 
             // The steps take about six seconds, and a lease 60.
             self::assertSame(2, $run->result(25));
+            self::assertSame('', file_get_contents($failed), 'A workflow task failed.');
             $types = array_column($client->exportWorkflowHistory($queue, (string) $run->selectedRunId)['history_events'], 'type');
             self::assertSame(['ActivityCompleted', 'ActivityRetryScheduled', 'ActivityCompleted'],
                 array_values(array_intersect($types, ['ActivityCompleted', 'ActivityRetryScheduled'])));
@@ -40,10 +42,11 @@ final class LocalActivityRetryNotDueLiveTest extends TestCase
                 posix_kill($worker, SIGKILL);
                 pcntl_waitpid($worker, $status);
             }
+            unlink($failed);
         }
     }
 
-    private function startWorker(string $url, string $queue): int
+    private function startWorker(string $url, string $queue, string $failed): int
     {
         $pid = pcntl_fork();
         self::assertGreaterThanOrEqual(0, $pid);
@@ -51,7 +54,12 @@ final class LocalActivityRetryNotDueLiveTest extends TestCase
             return $pid;
         }
         try {
-            $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
+            $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue,
+                diagnosticListener: static function (string $event, array $fields) use ($failed): void {
+                    if ($event === 'worker.handler_failed' && $fields['handler_kind'] === 'workflow') {
+                        file_put_contents($failed, $fields['exception']->getMessage(), FILE_APPEND);
+                    }
+                });
             $worker->registerWorkflow('retry not due', static function (WorkflowContext $context): int {
                 $context->select([$context->deferTimer(1), $context->deferActivity('loser')]);
 

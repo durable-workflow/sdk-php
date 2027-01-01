@@ -4118,6 +4118,13 @@ final class Worker
                 } catch (CooperativeCancellationObserved $error) {
                     $refusedLocal = self::refusedOnce($refusedLocal, $localCalls, $error);
                     $history = $this->refreshCancellationHistory($task);
+                } catch (WorkflowClaimRevoked $refused) {
+                    if ($refused->reason !== 'local_activity_retry_not_due') {
+                        throw $refused;
+                    }
+
+                    // Another step has ended, and that gave this task. The workflow still waits, and the retry has its own task.
+                    return new ReplayResult([], $replay->messageStreamCursors, $replay->messageStreamWaits);
                 }
                 $cancellationPasses = 0;
                 continue;
@@ -4289,14 +4296,14 @@ final class Worker
 
     /**
      * Whether the Server refused to start a local activity. The task then fails with the Server's reason, so that the run goes on with
-     * the next task: kept, it would stand still until the lease is over. There is nothing to report if the worker no longer has the
-     * task, if the run is at its end, or if nobody knows what the Server did.
+     * the next task: kept, it would stand still until the lease is over. That's no failure if the worker no longer has the task, if the
+     * run is at its end, if nobody knows what the Server did, or if the local activity only has to wait for its retry.
      */
     private static function refusesTheStart(\DurableWorkflow\Exception\ServerException $error): bool
     {
         return in_array($error->status, [409, 422], true) && !TaskFaults::stopsWorker($error) && !in_array($error->reason, [
             'workflow_claim_not_found', 'workflow_claim_mismatch', 'workflow_claim_expired',
-            'run_closed', 'run_deadline_expired', 'cancellation_deadline_expired',
+            'run_closed', 'run_deadline_expired', 'cancellation_deadline_expired', 'local_activity_retry_not_due',
         ], true);
     }
 
