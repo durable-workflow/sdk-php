@@ -60,6 +60,23 @@ final class PortableReplayHistoryTest extends TestCase
         self::assertSame($expected, $codec->decodeEnvelope($result->commands[0]['result']));
     }
 
+    /** A worker reads the fields in the order of history. Otherwise a workflow that makes text of them gives another result in a replay test. */
+    public function testAFailureKeepsTheOrderOfItsFields(): void
+    {
+        $read = null;
+        (new Replayer(new AvroPayloadCodec()))->replayPortableHistory(static function (WorkflowContext $context, string $name) use (&$read): void {
+            try {
+                $context->activity('settle', [$name]);
+            } catch (ActivityFailed $failure) {
+                $read = json_encode($failure->failure, JSON_THROW_ON_ERROR);
+            }
+        }, self::fixture(), 'php-workers', self::KEY);
+
+        $events = json_decode(self::fixture(), true, flags: JSON_THROW_ON_ERROR)['replay_body']['history_events'];
+        $failed = array_values(array_filter($events, static fn (array $event): bool => $event['type'] === 'ActivityFailed'));
+        self::assertSame(json_encode($failed[0]['payload'], JSON_THROW_ON_ERROR), $read);
+    }
+
     /** The run's argument and memo hold an empty map and a map with the keys 0 and 1. */
     public function testAnExportWithEmptyAndNumberedMapsReplays(): void
     {
