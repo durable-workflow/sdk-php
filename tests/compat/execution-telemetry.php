@@ -64,7 +64,7 @@ function verifyFrameworkExecutionTelemetry(Closure $create, ?Closure $configureL
             public function send(string $method, string $uri, array $headers, ?array $body = null): array
             {
                 if (str_ends_with($uri, '/cluster/info')) {
-                    return ['version' => '3.84.0'];
+                    return ['version' => '3.85.0'];
                 }
                 if (str_ends_with($uri, '/workflow-tasks/poll') || str_ends_with($uri, '/query-tasks/poll')) {
                     return ['task' => null, 'poll_status' => 'empty'];

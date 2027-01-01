@@ -226,7 +226,7 @@ final class WorkerUpdateValidatorTest extends TestCase
         $transport = new FakeTransport(handler: function (string $method, string $uri, array $headers, ?array $body) use (&$polls): ?array {
             $this->requests[] = [$method, $uri, $body];
             if (str_ends_with($uri, '/api/cluster/info')) {
-                return ['version' => '3.84.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::capabilities()]];
+                return ['version' => '3.85.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::capabilities()]];
             }
             if (str_ends_with($uri, '/api/worker/register')) {
                 return ['registered' => true];
@@ -310,7 +310,7 @@ final class WorkerUpdateValidatorTest extends TestCase
         ): ?array {
             $this->requests[] = [$method, $uri, $body];
             if (str_ends_with($uri, '/api/cluster/info')) {
-                return ['version' => '3.84.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::capabilities()]];
+                return ['version' => '3.85.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => self::capabilities()]];
             }
             if (str_ends_with($uri, '/api/worker/register')) {
                 return ['registered' => true];

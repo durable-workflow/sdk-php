@@ -60,7 +60,7 @@ final class WorkerStalePayloadPolicyTest extends TestCase
 
                         return Create::rejectionFor(new ConnectException('Connection refused', $request));
                     }
-                    $answer = ['version' => '3.84.0', 'limits' => ['max_payload_bytes' => $this->limit], 'namespace' => ['external_payload_storage' => [
+                    $answer = ['version' => '3.85.0', 'limits' => ['max_payload_bytes' => $this->limit], 'namespace' => ['external_payload_storage' => [
                         'status' => 'available', 'threshold_bytes' => $this->limit,
                         'transport' => ['schema' => 'durable-workflow.v2.runtime-external-payload-transport.v1', 'version' => 1,
                             'reference_schema' => RuntimePayloads::SCHEMA, 'mode' => 'authenticated_namespace_runtime',

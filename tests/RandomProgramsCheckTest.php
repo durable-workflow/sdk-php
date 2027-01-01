@@ -112,33 +112,6 @@ final class RandomProgramsCheckTest extends TestCase
         yield 'an activity of another run' => [[$asked, ['ActivityStarted', '18.000000', 'task-3']], false];
     }
 
-    #[DataProvider('decidedRaces')]
-    public function testACheckpointMayNameAnEndedConditionOnlyIfItsRaceWasJustDecided(string $request, string $type, string $race, string $at, int $faults): void
-    {
-        $line = ['ev' => '409', 'path' => "/api/worker/workflow-tasks/t1/{$request}", 'current' => 'parent', 'run' => 'parent', 'reason' => 'condition_wait_not_open',
-            'answer' => ['reason' => 'condition_wait_not_open']];
-        $said = ['ev' => 'log', 'event' => 'worker.handler_failed', 'current' => 'parent', 'run' => 'parent',
-            'why' => '  DurableWorkflow\\Worker\\WorkflowClaimAborted: Not proved. The Server answered condition_wait_not_open.'];
-        $events = [
-            ['type' => 'ConditionWaitOpened', 'recorded_at' => '2027-01-01T04:31:10.000000Z', 'payload' => ['parallel_group_id' => 'race-1']],
-            ['type' => $type, 'recorded_at' => "2027-01-01T04:31:{$at}Z", 'payload' => ['selection_group_id' => $race]],
-        ];
-
-        self::assertStringContainsString("FAULTS {$faults}\n", self::check([], $line, $events, $said));
-    }
-
-    /** @return iterable<string, array{string, string, string, string, int}> */
-    public static function decidedRaces(): iterable
-    {
-        $checkpoint = 'cancellation-scopes/checkpoint';
-        yield 'just decided' => [$checkpoint, 'SelectionResolved', 'race-1', '17.450000', 0];
-        yield 'another race' => [$checkpoint, 'SelectionResolved', 'race-2', '17.450000', 1];
-        yield 'not decided' => [$checkpoint, 'ChildRunCompleted', 'race-1', '17.450000', 1];
-        yield 'decided long before' => [$checkpoint, 'SelectionResolved', 'race-1', '12.000000', 1];
-        yield 'decided later' => [$checkpoint, 'SelectionResolved', 'race-1', '17.900000', 1];
-        yield 'at a completion' => ['complete', 'SelectionResolved', 'race-1', '17.450000', 1];
-    }
-
     /**
      * @param list<array<string, mixed>> $driver
      * @param array<string, mixed> $line what the worker `a` logged

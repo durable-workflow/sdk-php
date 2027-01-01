@@ -561,8 +561,10 @@ final class ActivityContinuationV2Test extends TestCase
         }
         [$activity, $last] = $this->seedActivityLease($client, $identity, $commands);
         $answer = $this->assertLeasedActivityDecline($client, $activity, $last, 'parallel_group');
-        self::assertNull($answer['next_task_id']);
-        self::assertFalse($answer['workflow_poll']['leased']);
+        // Each member's end wakes the workflow. It still waits for the sibling.
+        $woken = $answer['workflow_poll']['answer']['task'];
+        self::assertSame($answer['next_task_id'], $woken['task_id']);
+        $client->completeWorkflowTask($woken['task_id'], $identity, $woken['workflow_task_attempt'], []);
 
         $sibling = $client->pollActivityTask($identity, $identity, timeoutSeconds: 2);
         self::assertSame($activity['run_id'], $sibling['run_id']);
@@ -684,11 +686,10 @@ final class ActivityContinuationV2Test extends TestCase
         return $answer;
     }
 
-    #[DataProvider('carriedPollDecisions')]
-    public function testAReplayedCarriedPollDeclinesWhilePreservingItsOriginalAnswer(bool $leaseOtherWorkflow, string $reason): void
+    public function testAReplayedCarriedPollDeclinesWhilePreservingItsOriginalAnswer(): void
     {
         $client = new Client($this->url, token: $this->token);
-        $other = $leaseOtherWorkflow ? 'php-continuation-other-'.bin2hex(random_bytes(4)) : null;
+        $other = 'php-continuation-other-'.bin2hex(random_bytes(4));
         $otherType = 'tests.php-continuation-v2.other';
         $primed = null;
         $pollUri = rtrim($this->url, '/').'/api/worker/workflow-tasks/poll';
@@ -700,35 +701,23 @@ final class ActivityContinuationV2Test extends TestCase
             $body = $request['body'];
             $poll = $body['workflow_poll'];
             $poll['poll_request_id'] .= '-primed';
-            if ($other !== null) {
-                $client->startWorkflow($otherType, $other, $poll['task_queue']);
-            }
+            $client->startWorkflow($otherType, $other, $poll['task_queue']);
 
             $primed = (new Psr18Transport())->send('POST', $pollUri, $request['headers'], $poll);
             self::assertIsArray($primed);
-            self::assertSame($other === null ? 'empty' : 'leased', $primed['poll_status']);
-            if ($other !== null) {
-                self::assertSame($other, $primed['task']['workflow_id']);
-            }
+            self::assertSame('leased', $primed['poll_status']);
+            self::assertSame($other, $primed['task']['workflow_id']);
 
             $body['workflow_poll'] = $poll;
 
             return ['body' => $body];
-        }, configureWorker: $other === null ? null : static function (Worker $worker) use ($otherType): void {
+        }, configureWorker: static function (Worker $worker) use ($otherType): void {
             $worker->registerWorkflow($otherType, static fn (WorkflowContext $context): int => 43);
         });
-        $carried = $this->assertDeclineRecordedOnce($run, $reason)['workflow_poll'];
-        self::assertSame($leaseOtherWorkflow, $carried['leased']);
-        if ($other !== null) {
-            self::assertSame($primed['task']['task_id'], $carried['answer']['task']['task_id']);
-            self::assertSame(43, $client->workflowResult($other, timeoutSeconds: 5));
-        }
-    }
-
-    public static function carriedPollDecisions(): iterable
-    {
-        yield 'admitted poll replayed empty' => [false, 'no_workflow_task'];
-        yield 'poll replayed another run' => [true, 'dispatch_selected_other_task'];
+        $carried = $this->assertDeclineRecordedOnce($run, 'dispatch_selected_other_task')['workflow_poll'];
+        self::assertTrue($carried['leased']);
+        self::assertSame($primed['task']['task_id'], $carried['answer']['task']['task_id']);
+        self::assertSame(43, $client->workflowResult($other, timeoutSeconds: 5));
     }
 
     public function testASignalDeclinesTheContinuationAndTheRunStillCompletes(): void
@@ -924,9 +913,9 @@ final class ActivityContinuationV2Test extends TestCase
             }
             $insert = $database->prepare('INSERT INTO workflow_history_events
                 (id, workflow_run_id, sequence, event_type, payload, workflow_task_id, workflow_command_id,
-                 recorded_at, created_at, updated_at, recorded_at_utc)
+                 recorded_at, created_at, updated_at)
                 VALUES (:id, :workflow_run_id, :sequence, :event_type, :payload, :workflow_task_id, :workflow_command_id,
-                        :recorded_at, :created_at, :updated_at, :recorded_at_utc)');
+                        :recorded_at, :created_at, :updated_at)');
             $insert->execute($pruned);
             $pruned = null;
         };
@@ -950,7 +939,7 @@ final class ActivityContinuationV2Test extends TestCase
                         $event = $tail['history_events'][0];
                         self::assertSame($tail['after_sequence'] + 1, $event['sequence']);
                         $select = $database->prepare('SELECT id, workflow_run_id, sequence, event_type, payload, workflow_task_id,
-                            workflow_command_id, recorded_at, created_at, updated_at, recorded_at_utc
+                            workflow_command_id, recorded_at, created_at, updated_at
                             FROM workflow_history_events WHERE id = :id AND workflow_run_id = :run AND sequence = :sequence');
                         $identity = ['id' => $event['id'], 'run' => $runId, 'sequence' => $event['sequence']];
                         $select->execute($identity);

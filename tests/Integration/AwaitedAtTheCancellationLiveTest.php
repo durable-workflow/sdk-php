@@ -11,14 +11,12 @@ use DurableWorkflow\Tests\Support\AwaitedAtTheCancellationWorkflow;
 use DurableWorkflow\Tests\Support\StepsOfACancelledRunWorkflow;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\QueryContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
-/**
- * The step at whose await the workflow gets the cancellation of its scope counts as open, even if it had just ended. A step from
- * outside that scope keeps its own result.
- */
+/** The step at whose await the workflow gets the cancellation of its scope counts as open, even if it had just ended. */
 final class AwaitedAtTheCancellationLiveTest extends TestCase
 {
     #[TestWith([null], 'warm')]
@@ -39,6 +37,16 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
             foreach (array_keys(AwaitedAtTheCancellationWorkflow::SEEN) as $form) {
                 $runs[$form] = $client->startWorkflow('awaited', $queue.'-'.count($runs), $queue, [$form]);
             }
+            $cancelled = $runs['child of the run, open, while an update cancels the scope'];
+            $deadline = microtime(true) + 20;
+            do {
+                self::assertLessThan($deadline, microtime(true), 'The workflow does not await the child.');
+                usleep(200_000);
+                $events = $client->exportWorkflowHistory($cancelled->workflowId, (string) $cancelled->selectedRunId)['history_events'];
+            } while (!in_array('TimerFired', array_column($events, 'type'), true));
+            sleep(1);
+            $scope = array_values(array_filter($events, static fn (array $event): bool => $event['type'] === 'CancellationScopeOpened'))[0]['payload']['scope_id'];
+            $client->updateWorkflow($cancelled->workflowId, 'stop', [$scope]);
             foreach ($runs as $form => $run) {
                 $results[$form] = $run->result(60);
                 $histories[$form] = $client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId)['history_events'];
@@ -53,13 +61,8 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
         self::assertSame(AwaitedAtTheCancellationWorkflow::SEEN, $results);
         foreach ($histories as $form => $history) {
             $types = array_column($history, 'type');
-            if (!str_contains($form, 'of the scope,')) {
-                self::assertNotContains('CancellationScopeDelivered', $types, $form);
-                unset($histories[$form]);
-                continue;
-            }
-            self::assertLessThan(array_search('CancellationScopeDelivered', $types, true), array_search('ChildRunCompleted', $types, true),
-                "{$form}: The child has to end before the cancellation arrives.");
+            self::assertSame(str_contains($form, 'ended'), array_search('ChildRunCompleted', $types, true) < array_search('CancellationScopeDelivered', $types, true),
+                "{$form}: The child ended at the wrong time.");
         }
         $records = getenv('DURABLE_WORKFLOW_RECORD_HISTORIES');
         if (is_string($records) && $records !== '') {
@@ -140,6 +143,7 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
 
                     return $seen;
                 });
+                $worker->registerUpdate('awaited', 'stop', static fn (QueryContext $context, string $scope): mixed => $context->requestScopeCancellation($scope, 'enough', 60));
                 $worker->registerWorkflow('brief', static function (WorkflowContext $context, int $seconds): string {
                     $context->sleep($seconds);
 

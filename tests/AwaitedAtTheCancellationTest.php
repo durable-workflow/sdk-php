@@ -13,7 +13,7 @@ use DurableWorkflow\Worker\ReplayResult;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** Runs that AwaitedAtTheCancellationLiveTest recorded on Server 3.84.0. */
+/** Runs that AwaitedAtTheCancellationLiveTest recorded on Server 3.85.0. */
 final class AwaitedAtTheCancellationTest extends TestCase
 {
     /** @return iterable<string, array{string, list<array<string, mixed>>}> */

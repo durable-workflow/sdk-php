@@ -85,7 +85,7 @@ final class CooperativeWorkerTransport implements BoundedTransport
     {
         $this->requests[] = compact('method', 'uri', 'headers', 'body');
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['version' => '3.84.0', 'worker_protocol' => ['version' => $this->serverVersion,
+            return ['version' => '3.85.0', 'worker_protocol' => ['version' => $this->serverVersion,
                 'server_capabilities' => ['cooperative_cancellation' => $this->serverCapability]]];
         }
         if (str_ends_with($uri, '/worker/register')) {
