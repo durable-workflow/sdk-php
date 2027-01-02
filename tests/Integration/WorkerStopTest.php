@@ -88,6 +88,38 @@ final class WorkerStopTest extends TestCase
         self::assertSame('first, second', $run->result(100), $this->log());
     }
 
+    /** The Server gives the tasks of a worker that says nothing for 30 seconds to another one. All cases run at once, because each takes 45 seconds. */
+    public function testASlowStopLeavesNothingToAnotherWorker(): void
+    {
+        [$client, $id] = $this->begin();
+        $runs = $stopping = $ids = [];
+        foreach (['local', 'activity', 'pause'] as $step) {
+            foreach ([false, true] as $processes) {
+                $name = $step.($processes ? ' in its own process' : '');
+                $queue = $id.'-'.count($runs);
+                $stopping[$name] = $this->startWorker($queue, $processes, 60.0);
+                $runs[$name] = $client->startWorkflow('slow', $queue, $queue, [$step, $name]);
+                $this->until(fn (): bool => str_contains($this->log(), "step {$name} began"));
+                usleep(2_000_000);
+                posix_kill($stopping[$name], SIGTERM);
+                $ids[$name] = $client->listWorkers($queue)['workers'][0]['worker_id'];
+                $this->startWorker($queue, $processes);
+            }
+        }
+        sleep(20);
+        foreach ($ids as $name => $worker) {
+            // The Server also takes the renewal of a lease for a heartbeat, but after 30 seconds the other worker's poll can come first.
+            $heard = new \DateTimeImmutable($client->describeWorker($worker)['last_heartbeat_at']);
+            self::assertGreaterThan(microtime(true) - 15, (float) $heard->format('U.u'), "The worker stopped its heartbeats: {$name}.");
+        }
+        foreach ($runs as $name => $run) {
+            self::assertSame($name, $run->result(100), $this->log());
+            $this->until(fn (): bool => $this->ended($stopping[$name]));
+            $steps = array_values(array_filter($this->steps(), static fn (string $step): bool => in_array($step, ["{$name} began", "{$name} ended"], true)));
+            self::assertSame(["{$name} began", "{$name} ended"], $steps, $this->log());
+        }
+    }
+
     /** Docker kills a container 10 seconds after SIGTERM, Kubernetes 30 seconds after. */
     #[TestWith([false, false], "in the worker's process")]
     #[TestWith([true, false], 'in its own process')]
@@ -191,6 +223,16 @@ final class WorkerStopTest extends TestCase
             $worker->registerWorkflow('stopped', static fn (WorkflowContext $context, float $seconds, bool $heartbeats, bool $recorded): string =>
                 $context->localActivity('step', ['first', $seconds, $heartbeats], $recorded ? ['retry_policy' => ['max_attempts' => 2], 'cancellation_policy' => 'try_cancel'] : [])
                     .', '.$context->localActivity('step', ['second', 0.1, $heartbeats]));
+            $worker->registerActivity('fails once', static function (ActivityContext $context, string $name) use ($file): string {
+                file_put_contents($file, "step {$name} ".($context->attemptNumber === 1 ? 'began' : 'ended')."\n", FILE_APPEND);
+
+                return $context->attemptNumber === 1 ? throw new \RuntimeException('once') : $name;
+            });
+            $worker->registerWorkflow('slow', static fn (WorkflowContext $context, string $step, string $name): string => match ($step) {
+                'local' => $context->localActivity('step', [$name, 45.0, false]),
+                'activity' => $context->activity('step', [$name, 45.0, false], ['retry_policy' => ['max_attempts' => 1]]),
+                'pause' => $context->localActivity('fails once', [$name], ['retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [45]]]),
+            });
             $process = posix_getpid();
             $stopInTheMiddle = static function (string $handler) use ($file, $process): void {
                 file_put_contents($file, "step {$handler} began\n", FILE_APPEND);
