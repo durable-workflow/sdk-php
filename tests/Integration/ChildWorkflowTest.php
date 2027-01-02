@@ -37,7 +37,7 @@ final class ChildWorkflowTest extends TestCase
             $worker->registerWorkflow('children.handle', self::handle(...));
             $worker->registerWorkflow('children.retried', self::retried(...));
             $worker->registerWorkflow('children.broken', self::broken(...));
-            $worker->registerActivity('children.break', static fn (ActivityContext $context, bool $final): never => throw new ActivityFailure('broken', 'broken', nonRetryable: $final));
+            $worker->registerActivity('children.break', static fn (ActivityContext $context, bool $final): mixed => throw new ActivityFailure('broken', 'broken', nonRetryable: $final));
             $worker->run(1);
             exit(0);
         }

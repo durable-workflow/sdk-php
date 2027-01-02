@@ -155,7 +155,7 @@ final class WorkerPollTest extends TestCase
             };
         });
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'errors', workerId: 'worker-1');
-        $worker->registerActivity('step', static fn (ActivityContext $context): never => throw new ActivityFailure('broken', 'failed', nonRetryable: $recorded));
+        $worker->registerActivity('step', static fn (ActivityContext $context): mixed => throw new ActivityFailure('broken', 'failed', nonRetryable: $recorded));
         $worker->registerWorkflow('parent', static function (WorkflowContext $context) use ($step, $workflow): mixed {
             try {
                 return match ($step) {
