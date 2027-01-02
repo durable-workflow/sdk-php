@@ -508,7 +508,8 @@ final class Replayer
                     $suspended = $this->resume($execution, $businessReplayClock, null);
                     continue;
                 }
-                if ($suspended instanceof WorkflowCommand && $suspended->type === 'request_scope_cancellation' && ($recordedStep['shape'] ?? null) !== 'scope_cancellation'
+                if ($suspended instanceof WorkflowCommand && $suspended->type === 'request_scope_cancellation'
+                    && (($recordedStep['shape'] ?? null) !== 'scope_cancellation' || $recordedStep['detail'] !== $suspended->attributes['scope_id'])
                     && self::scopeHasRequest($history, $suspended->attributes['scope_id'])) {
                     // The scope is cancelled already, for example with the run. Another request isn't recorded.
                     $cancelledAgain[$suspended->attributes['scope_id']] = true;
@@ -544,7 +545,7 @@ final class Replayer
                         continue;
                     }
                 }
-                if ($suspended instanceof ParallelWorkflowCommand && $recordedStep !== null) {
+                if ($suspended instanceof ParallelWorkflowCommand && ($recordedStep['sequence'] ?? null) === $nextSequence) { // Otherwise it's a later step.
                     $suspended = $suspended->withRecordedFailurePolicy($recordedStep['parallel_path'][0][ParallelGroupPolicies::FIELD] ?? null);
                 }
                 $goesOn = isset($boundariesAt[$nextSequence])
@@ -1388,6 +1389,11 @@ final class Replayer
                 && !$failure instanceof ReplayClockUnavailable && !$failure instanceof StepNeverStarted
                 && !$failure instanceof WorkflowClaimAborted) {
                 return $this->result($commands, $context, $failure); // What the workflow did in this task comes before its error.
+            }
+            if ($fault === null && !$execution->isTerminated() && ($failure instanceof LogicException || $failure instanceof \Error)
+                && str_starts_with($failure->getFile(), dirname(__DIR__).DIRECTORY_SEPARATOR)) {
+                // The workflow still waits at its call, so this isn't its error. The run must not end with it.
+                throw new WorkflowClaimAborted("The replay failed at step {$nextSequence}: ".$failure->getMessage(), previous: $failure);
             }
             throw $fault ?? $failure;
         }

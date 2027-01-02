@@ -15,6 +15,12 @@ This version needs Server 3.85.0. Update both together.
 
 ### Fixed
 
+- **The cleanup after a cancelled group runs to its end.** If `all()` with a local activity was cancelled before it started, and the next group was one with `cancel_remaining`,
+  the next workflow task ended the run with "Explicit parallel failure policies require queued activities, children, timers or condition waits". The rest of the cleanup never
+  ran. The worker had taken that group's failure policy for the cancelled one.
+- **A second `cancel()` of a scope no longer stops the run.** If the workflow cancelled a scope again in a later task, and right after it another scope, each further workflow
+  task failed with "The workflow requested the cancellation of another scope at this sequence".
+- **An error of the replay itself no longer ends the run.** It fails the workflow task, and the run waits.
 - **An activity with a time limit of one second runs.** With `start_to_close_timeout`, `schedule_to_close_timeout` or `heartbeat_timeout` of 1, its function never started: the
   worker gave up each attempt at once, because it couldn't renew the lease in the last second of the limit. Now an activity starts without that renewal if its limit ends
   before the lease. This also holds for a longer limit if the renewal doesn't get through. A refusal by the Server still ends the attempt.
