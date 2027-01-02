@@ -125,7 +125,10 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         }
     }
 
-    /** Only the worker's own question renews the lease, so heartbeats mustn't take its place, whether they get through or not. */
+    /**
+     * Only the worker's own question renews the lease, so heartbeats mustn't take its place. If the answers to them get lost, the
+     * answer to that question shows a limit that the worker doesn't know yet.
+     */
     #[\PHPUnit\Framework\Attributes\TestWith([0])]
     #[\PHPUnit\Framework\Attributes\TestWith([2])]
     public function testHeartbeatsDontStopTheRenewalOfTheLease(int $outage): void
@@ -134,7 +137,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         $transport->stopAuxiliaryPolls = true;
         $transport->heartbeatsFailForSeconds = $outage;
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original', activityProcesses: true);
-        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel']));
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel', 'heartbeat_timeout' => 8]));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($outage): string {
             for ($i = 0; $i < ($outage > 0 ? 1 : 12); ++$i) {
                 $context->heartbeat(['i' => $i]);
@@ -1067,6 +1070,8 @@ final class PreparedWorkerTransport implements BoundedTransport
             }
             $this->firstHeartbeat ??= str_ends_with($uri, '/heartbeat') ? hrtime(true) / 1e9 : null;
             if (str_ends_with($uri, '/heartbeat') && hrtime(true) / 1e9 < $this->firstHeartbeat + $this->heartbeatsFailForSeconds) {
+                // The Server has recorded it, and the next answer shows the new limit.
+                $this->attempts[basename(dirname($uri))]['heartbeat_deadline_at'] = '2026-10-02T00:00:09.000000Z';
                 throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
             }
             if ($this->refused !== null && str_ends_with($uri, '/'.$this->refused)) {

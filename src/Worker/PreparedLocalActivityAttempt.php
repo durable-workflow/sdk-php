@@ -7,18 +7,12 @@ namespace DurableWorkflow\Worker;
 use DateTimeImmutable;
 use InvalidArgumentException;
 
-/** @internal Original admission, fixed execution budgets and acknowledged heartbeat deadline. */
+/** @internal Which attempt of a local activity the worker runs, and whether an answer is about it. */
 final class PreparedLocalActivityAttempt
 {
-    private const DEADLINES = ['start_to_close_deadline_at', 'schedule_to_close_deadline_at'];
-
     /** @var array<string, mixed>|null Original scope fence, never renewed callback authority. */
     private ?array $scopeFence = null;
 
-    /**
-     * @param array<string, string|null> $deadlines
-     * @param array<string, string>|null $cleanup
-     */
     private function __construct(
         public readonly string $taskId,
         public readonly string $runId,
@@ -28,10 +22,6 @@ final class PreparedLocalActivityAttempt
         public readonly string $attemptId,
         public readonly string $workerAttemptId,
         public readonly int $attemptNumber,
-        private readonly array $deadlines,
-        private ?string $heartbeatDeadline,
-        private readonly ?int $heartbeatTimeout,
-        private readonly ?array $cleanup,
         public readonly string $cancellationScopeId,
     ) {
     }
@@ -42,7 +32,7 @@ final class PreparedLocalActivityAttempt
      */
     public static function fromPreparation(
         array $response, string $taskId, string $runId, string $owner, int $epoch, string $nonce,
-        ?int $heartbeatTimeout = null, ?array $expectedCleanup = null,
+        ?array $expectedCleanup = null,
         string $cancellationScopeId = 'root',
     ): self
     {
@@ -57,47 +47,12 @@ final class PreparedLocalActivityAttempt
             || !is_int($response['attempt_number'] ?? null) || $response['attempt_number'] < 1) {
             throw new InvalidArgumentException('Local admission does not match its original workflow claim and worker nonce.');
         }
-        if ($heartbeatTimeout !== null && $heartbeatTimeout < 1) {
-            throw new InvalidArgumentException('Application heartbeat timeout must be positive.');
-        }
         self::validateCleanup($response, $expectedCleanup, $cancellationScopeId);
-        $serverTime = self::timestamp($response['server_time'] ?? null);
-        $cleanupDeadline = self::cleanupDeadline($expectedCleanup);
-        if ($cleanupDeadline !== null && $cleanupDeadline <= $serverTime) {
-            throw new InvalidArgumentException('Local cleanup admission has exhausted its original budget.');
-        }
-        if (self::timestamp($response['lease_expires_at'] ?? null) <= $serverTime) {
-            throw new InvalidArgumentException('Local admission has no live callback lease.');
-        }
-        if ($cleanupDeadline !== null && self::timestamp($response['lease_expires_at']) > $cleanupDeadline) {
-            throw new InvalidArgumentException('Local admission exceeds its original cleanup authority ceiling.');
-        }
-        $deadlines = [];
-        foreach ([...self::DEADLINES, 'heartbeat_deadline_at'] as $field) {
-            if (!array_key_exists($field, $response)) {
-                throw new InvalidArgumentException('Local admission lacks an execution deadline.');
-            }
-            $until = $response[$field] === null ? null : self::timestamp($response[$field]);
-            if ($cleanupDeadline !== null && $until !== null && $until > $cleanupDeadline) {
-                throw new InvalidArgumentException('Local admission exceeds the original cancellation deadline.');
-            }
-            $deadlines[$field] = $response[$field];
-        }
-        $heartbeatDeadline = $deadlines['heartbeat_deadline_at'];
-        unset($deadlines['heartbeat_deadline_at']);
-        if (($heartbeatTimeout !== null && $heartbeatDeadline === null)
-            || ($heartbeatTimeout === null && $heartbeatDeadline === null && $cleanupDeadline !== null)
-            || ($heartbeatTimeout === null && $heartbeatDeadline !== null
-                && self::timestamp($heartbeatDeadline) != self::timestamp($expectedCleanup['authority_deadline_at'] ?? $expectedCleanup['cleanup_deadline_at'] ?? null))) {
-            throw new InvalidArgumentException('Local admission does not match the authored application heartbeat timeout.');
-        }
-        if ($heartbeatTimeout !== null && self::timestamp($heartbeatDeadline) > $serverTime->modify('+'.$heartbeatTimeout.' seconds')) {
-            throw new InvalidArgumentException('Local admission exceeds the authored application heartbeat timeout.');
-        }
+        self::requireTimes($response, ['server_time', 'lease_expires_at']);
 
         return new self($taskId, $runId, $owner, $epoch, self::text($response, 'activity_execution_id'),
-            self::text($response, 'activity_attempt_id'), $nonce, $response['attempt_number'], $deadlines,
-            $heartbeatDeadline, $heartbeatTimeout, $expectedCleanup, $cancellationScopeId);
+            self::text($response, 'activity_attempt_id'), $nonce, $response['attempt_number'],
+            $cancellationScopeId);
     }
 
     /**
@@ -143,85 +98,31 @@ final class PreparedLocalActivityAttempt
         return $context;
     }
 
-    /** @param array<string, mixed> $response */
-    public function validateControl(array $response, bool $renew): void
-    {
-        if (($response['heartbeat_recorded'] ?? false) !== false || ($response['heartbeat_history_event_id'] ?? null) !== null) {
-            throw new InvalidArgumentException('Supervisor control cannot acknowledge an application heartbeat.');
-        }
-        $this->validateObservation($response, $renew, false);
-    }
-
     /**
-     * Only an actual application-heartbeat receipt may advance its deadline.
-     * @param array<string, mixed> $response
-     */
-    public function validateHeartbeat(array $response): void
-    {
-        if (!is_bool($response['heartbeat_recorded'] ?? null)
-            || $response['heartbeat_recorded'] !== ($response['active'] ?? null)
-            || ($response['heartbeat_recorded']
-                ? !is_string($response['heartbeat_history_event_id'] ?? null) || trim($response['heartbeat_history_event_id']) === ''
-                : ($response['heartbeat_history_event_id'] ?? null) !== null)) {
-            throw new InvalidArgumentException('Application heartbeat requires its canonical event receipt.');
-        }
-        $this->validateObservation($response, false, true);
-        if ($response['active']) {
-            // Mutate only after validating the entire acknowledgment. A rejected reply cannot advance authority.
-            $this->heartbeatDeadline = $response['heartbeat_deadline_at'];
-        }
-    }
-
-    /**
-     * The Server decides a time limit by when a request arrives, so the time in its answer can be past the limit.
+     * The answer to a lease question or a heartbeat. The Server decides about the limits, the lease and the cleanup, so each newer
+     * answer counts as it is. It can show a heartbeat whose own answer was lost, or the time of another Server's clock.
      *
      * @param array<string, mixed> $response
      */
-    private function validateObservation(array $response, bool $renew, bool $applicationHeartbeat): void
+    public function validateObservation(array $response): void
     {
         $this->validateIdentity($response);
-        self::validateCleanup($response, $this->cleanup, $this->cancellationScopeId);
-        $cleanupDeadline = self::cleanupDeadline($this->cleanup);
-        if (!is_bool($response['active'] ?? null) || !is_bool($response['renewed'] ?? null)
-            || !is_bool($response['stop_required'] ?? null)
-            || ($response['lease_owner'] ?? null) !== $this->leaseOwner
-            || $response['active'] === $response['stop_required']
-            || !array_key_exists('reason', $response)
-            || ($response['active'] && ($response['reason'] !== null || $response['renewed'] !== $renew))
-            || (!$response['active'] && (!is_string($response['reason']) || $response['reason'] === '' || $response['renewed']))) {
-            throw new InvalidArgumentException('Local control does not establish live authority or an explicit stop.');
-        }
-        $serverTime = self::timestamp($response['server_time'] ?? null);
-        foreach ($this->deadlines as $field => $original) {
-            if (!array_key_exists($field, $response)
-                || ($original === null ? $response[$field] !== null :
-                    self::timestamp($response[$field]) != self::timestamp($original))) {
-                throw new InvalidArgumentException('Local control changed an original execution deadline.');
-            }
-        }
-        if (!array_key_exists('heartbeat_deadline_at', $response)) {
-            throw new InvalidArgumentException('Local control omitted the application heartbeat deadline.');
-        }
-        $heartbeatDeadline = $response['heartbeat_deadline_at'];
-        if ($applicationHeartbeat && $response['active'] && $this->heartbeatTimeout !== null) {
-            $updated = self::timestamp($heartbeatDeadline);
-            if ($updated > $serverTime->modify('+'.$this->heartbeatTimeout.' seconds')
-                || ($cleanupDeadline !== null && $updated > $cleanupDeadline)) {
-                throw new InvalidArgumentException('Application heartbeat changed a fixed budget or exceeded its timeout.');
-            }
-        } elseif ($this->heartbeatDeadline === null ? $heartbeatDeadline !== null :
-            self::timestamp($heartbeatDeadline) != self::timestamp($this->heartbeatDeadline)) {
-            throw new InvalidArgumentException('Local control changed an unacknowledged application heartbeat deadline.');
+        if (!is_bool($response['active'] ?? null)) {
+            throw new InvalidArgumentException('The answer about a local activity does not say whether it may go on.');
         }
         if ($response['active']) {
-            foreach (['lease_expires_at', 'workflow_lease_expires_at'] as $field) {
-                if (self::timestamp($response[$field] ?? null) <= $serverTime) {
-                    throw new InvalidArgumentException('Local control returned an expired activity or workflow lease.');
-                }
-            }
-            if ($cleanupDeadline !== null && (self::timestamp($response['lease_expires_at']) > $cleanupDeadline || $cleanupDeadline <= $serverTime)) {
-                throw new InvalidArgumentException('Local control exceeds its original cleanup authority ceiling.');
-            }
+            self::requireTimes($response, ['server_time', 'lease_expires_at', 'workflow_lease_expires_at']);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     * @param list<string> $fields
+     */
+    private static function requireTimes(array $response, array $fields): void
+    {
+        foreach ($fields as $field) {
+            self::timestamp($response[$field] ?? null);
         }
     }
 
@@ -259,16 +160,6 @@ final class PreparedLocalActivityAttempt
                 throw new InvalidArgumentException('Local receipt changed canonical cancellation cleanup authority.');
             }
         }
-    }
-
-    /**
-     * When the cancelled run closes. The date of a cancelled scope doesn't limit its cleanup (server#2054).
-     *
-     * @param array<string, string>|null $cleanup
-     */
-    private static function cleanupDeadline(?array $cleanup): ?DateTimeImmutable
-    {
-        return $cleanup === null || isset($cleanup['scope_id']) ? null : self::timestamp($cleanup['cleanup_deadline_at']);
     }
 
     /** @param array<string, mixed> $response */

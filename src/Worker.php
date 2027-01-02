@@ -4600,8 +4600,7 @@ final class Worker
             }
             $started = hrtime(true) / 1e9;
         });
-        $attempt = PreparedLocalActivityAttempt::fromPreparation($receipt, $taskId, $runId, $owner, $epoch, $nonce,
-            $call->command->attributes['heartbeat_timeout'] ?? null, $call->cleanupSnapshot(),
+        $attempt = PreparedLocalActivityAttempt::fromPreparation($receipt, $taskId, $runId, $owner, $epoch, $nonce, $call->cleanupSnapshot(),
             $call->command->attributes['cancellation_scope_id'] ?? 'root');
         $activityType = (string) $call->command->attributes['activity_type'];
         $handler = $this->activities[$activityType] ?? null;
