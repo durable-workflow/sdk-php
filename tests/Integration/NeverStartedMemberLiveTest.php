@@ -141,11 +141,11 @@ final class NeverStartedMemberLiveTest extends TestCase
                 $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
                 $worker->registerWorkflow('never started', NeverStartedMemberWorkflow::run(...));
                 $worker->registerWorkflow('late', static fn (WorkflowContext $context): string => 'late');
-                $worker->registerWorkflow('slow', static function (WorkflowContext $context): void {
+                $worker->registerWorkflow('slow', static function (WorkflowContext $context, int $seconds): void {
                     try {
                         $context->sleep(60);
                     } finally {
-                        $context->cancellationShield(static fn (): mixed => $context->sleep(2));
+                        $context->cancellationShield(static fn (): mixed => $context->sleep($seconds));
                     }
                 });
                 $worker->registerActivity('late', static fn (ActivityContext $context): string => 'late');

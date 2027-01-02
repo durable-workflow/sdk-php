@@ -32,6 +32,8 @@ final class NeverStartedMemberWorkflow
         'outside, when a child that started in a shield of the scope stops' => ['cancelled', 'cancelled'],
         'in a scope of its own, after a child of the scope has stopped' => ['cancelled', 'cancelled'],
         'outside, after the scope around it was cancelled and its child has stopped' => ['cancelled', 'cancelled'],
+        'outside, when the workflow cancels the scope after its end' => ['cancelled', 'cancelled'],
+        'outside, when the workflow cancels the scope after its end and a child of the scope takes 10 seconds to stop' => ['cancelled', 'cancelled'],
         'outside, when a shielded timer of the scope lies in between' => ['cancelled', 'cancelled'],
         'outside, when the race is in a shield of the scope' => ['cancelled', 'cancelled'],
         'outside, from a shielded scope' => ['result', 'result'],
@@ -44,7 +46,7 @@ final class NeverStartedMemberWorkflow
     /** @return list<string> */
     public static function run(WorkflowContext $context, string $where, string $member): array
     {
-        $late = $child = null;
+        $late = $child = $ended = null;
         $seen = [];
         $await = static function () use ($context, &$late, &$seen): void {
             if (self::$atTheAwait !== null) {
@@ -72,7 +74,8 @@ final class NeverStartedMemberWorkflow
             ])->handles['late'];
         };
         try {
-            $context->cancellationScope(static function (CancellationScope $scope) use ($context, $where, $race, $await, &$child): void {
+            $context->cancellationScope(static function (CancellationScope $scope) use ($context, $where, $race, $await, &$child, &$ended): void {
+                $ended = $scope;
                 match ($where) {
                     'outside, after the scope around it was cancelled', 'outside, after the scope around it was cancelled and its child has stopped',
                     'in the cleanup of the scope around it',
@@ -119,12 +122,12 @@ final class NeverStartedMemberWorkflow
                     return;
                 }
                 $start = static function () use ($context, $where, &$child): void {
-                    $child = $context->startChildWorkflow('slow', [], ['cancellation_policy' => str_contains($where, 'got the cancellation') ? 'try_cancel' : 'wait_cancellation_completed']);
+                    $child = $context->startChildWorkflow('slow', [str_contains($where, '10 seconds') ? 10 : 2], ['cancellation_policy' => str_contains($where, 'got the cancellation') ? 'try_cancel' : 'wait_cancellation_completed']);
                 };
                 if (str_contains($where, ' child') && !str_contains($where, 'in a shield')) {
                     $start();
                 }
-                if ($where !== 'outside, without a cancellation' && !str_contains($where, 'run was cancelled')) {
+                if ($where !== 'outside, without a cancellation' && !str_contains($where, 'run was cancelled') && !str_contains($where, 'after its end')) {
                     $scope->cancel('enough', 60);
                 }
                 if (str_contains($where, 'shielded timer')) {
@@ -147,7 +150,9 @@ final class NeverStartedMemberWorkflow
             });
         } catch (WorkflowCancelled) {
         }
-        if (str_ends_with($where, 'in a later task')) {
+        if (str_contains($where, 'after its end')) {
+            $ended->cancel('enough', 60);
+        } elseif (str_ends_with($where, 'in a later task')) {
             $context->sleep(1);
         } elseif ($child !== null && !str_contains($where, 'while')) {
             try {
