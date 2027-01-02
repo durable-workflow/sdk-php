@@ -71,10 +71,17 @@ final class SlowServerLiveTest extends TestCase
             self::assertSame($late ? 'timed out' : 'done', $run->result(90), $case);
             $attempts = glob($this->directory.'/'.$run->workflowId.'.*') ?: [];
             self::assertCount(1, $attempts, $case);
+            $events = $client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId)['history_events'];
             if ($late && $processes) {
                 self::assertLessThan(3, (float) file_get_contents($attempts[0]), $case.': it was stopped at its limit, and not when an answer came.');
             }
-            $types = array_count_values(array_column($client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId)['history_events'], 'type'));
+            foreach ($late ? [] : $events as $event) {
+                if ($event['type'] === 'ActivityCompleted') {
+                    $recorded = (float) (new \DateTimeImmutable($event['recorded_at']))->format('U.u');
+                    self::assertLessThan(0.5, $recorded - (float) explode(' ', (string) file_get_contents($attempts[0]))[1], $case.': its result waited for an answer.');
+                }
+            }
+            $types = array_count_values(array_column($events, 'type'));
             self::assertSame(1, $types['ActivityStarted'] ?? 0, $case);
             self::assertSame($late ? 1 : 0, $types['ActivityTimedOut'] ?? 0, $case);
             self::assertArrayNotHasKey('WorkflowTaskFailed', $types, $case);
@@ -126,14 +133,15 @@ final class SlowServerLiveTest extends TestCase
                 }
             });
             $worker->registerActivity('effect', static function (ActivityContext $context, int $milliseconds, bool $heartbeat) use ($file): string {
-                $file .= '.'.bin2hex(random_bytes(4)); // One for each attempt. It says how long the function has run.
+                $file .= '.'.bin2hex(random_bytes(4)); // One for each attempt. It says how long the function has run, and until when.
                 for ($began = microtime(true); ($ran = microtime(true) - $began) < $milliseconds / 1000; usleep(20000)) {
-                    file_put_contents($file, (string) $ran);
+                    file_put_contents($file, $ran.' '.microtime(true));
                     if ($heartbeat && $ran > 0.9) {
                         $heartbeat = false;
                         $context->heartbeat(['ran' => $ran]);
                     }
                 }
+                file_put_contents($file, $ran.' '.microtime(true));
 
                 return 'done';
             });

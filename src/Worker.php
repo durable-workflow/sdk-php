@@ -4621,6 +4621,7 @@ final class Worker
         ], function () use ($task, &$started): void {
             if ($this->isTimeToAsk()) {
                 $this->renewLocalWorkflowClaim($task);
+                $this->keepRegistrationDuringLocalActivity();
                 $this->askedBetweenLocalActivities = hrtime(true) / 1e9;
             }
             $started = hrtime(true) / 1e9;
@@ -6379,16 +6380,6 @@ final class Worker
                         $lease?->release();
                     }
                 }
-                try {
-                    $this->askBetweenLocalActivities($task);
-                } catch (CooperativeCancellationObserved) {
-                    // The activity ended before it was stopped. Its outcome stays, and the next call is cancelled.
-                } catch (WorkflowClaimRevoked $revoked) {
-                    if ($revoked->reason !== 'worker_shutdown') {
-                        throw $revoked;
-                    }
-                    // The worker has no time left for another activity, but this one has ended, so it reports the outcome.
-                }
                 // Its limits end with the function, however long the worker waited for an answer since.
                 $elapsed = $returnedAt - $attemptStartedAt;
                 if ($heartbeatTimeout !== null && $returnedAt - $lastHeartbeatAt > $heartbeatTimeout) {
@@ -6521,9 +6512,10 @@ final class Worker
     }
 
     /**
-     * Before and after a local activity: does this worker still have the task, and is the run to be cancelled?
-     * At most once a second, because many short activities would take longer to ask than to run. Renewals during an
-     * activity don't count, so after a long one the worker always asks before it starts another.
+     * Before a local activity: does this worker still have the task, and is the run to be cancelled? At most once a second,
+     * because many short activities would take longer to ask than to run. Renewals during an activity don't count, so after a
+     * long one the worker always asks before it starts another. It also says that it's alive, because with many activities
+     * in a row nothing else may do that.
      *
      * @param array<string, mixed> $task
      */
@@ -6532,6 +6524,7 @@ final class Worker
         $asks = $this->isTimeToAsk();
         $this->assertLocalWorkflowClaimActive($task, renew: $asks);
         if ($asks) {
+            $this->keepRegistrationDuringLocalActivity();
             $this->askedBetweenLocalActivities = hrtime(true) / 1e9;
         }
     }
