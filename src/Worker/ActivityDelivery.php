@@ -132,20 +132,12 @@ final class ActivityDelivery
     }
 
     /**
-     * The Server time that activity lease maintenance is anchored at, once the
-     * admission receipt arrived at local time $arrived.
-     *
-     * The poll's `server_time` was stamped before its reply arrived at
-     * $pollReceived, so advancing it by the local wait gives a Server time no
-     * later than the receipt's arrival: no later renewal can predate it, and
-     * the initial renewal confirms the grant as it does for an ordinary claim.
-     * Admission starts a fresh heartbeat interval, and a slow poll reply can put
-     * that estimate before admission. A heartbeat deadline in the grant is
-     * exactly one policy interval after admission, so the anchor is raised to
-     * that admission time when the estimate is earlier.
+     * The time of the admission, by the clock of the Server that admitted: its deadlines are one timeout after it. The poll's
+     * answer can be from another Server with another clock, so its `server_time` only counts, plus the wait since then, if the
+     * activity has no such timeout.
      *
      * @param array<array-key, mixed> $grant the admission receipt
-     * @param array<array-key, mixed> $task the delivery, for its heartbeat policy
+     * @param array<array-key, mixed> $task the delivery, for its timeouts
      */
     public static function admissionAnchor(mixed $pollServerTime, float $pollReceived, float $arrived,
         array $grant, array $task): ?string
@@ -153,23 +145,21 @@ final class ActivityDelivery
         if ($arrived < $pollReceived) {
             return null;
         }
+        $deadlines = is_array($grant['deadlines'] ?? null) ? $grant['deadlines'] : [];
+        $policy = is_array($task['retry_policy'] ?? null) ? $task['retry_policy'] : [];
+        $admitted = [];
         try {
-            $polled = ActivityLeaseAuthority::timestamp($pollServerTime);
+            $polled = (int) round(ActivityLeaseAuthority::timestamp($pollServerTime) * 1e6);
+            foreach (['heartbeat', 'start_to_close'] as $kind) {
+                $timeout = $policy[$kind.'_timeout'] ?? null;
+                if (isset($deadlines[$kind]) && is_int($timeout) && $timeout > 0) {
+                    $admitted[] = (int) round(ActivityLeaseAuthority::timestamp($deadlines[$kind]) * 1e6) - $timeout * 1_000_000;
+                }
+            }
         } catch (\UnexpectedValueException) {
             return null;
         }
-        $micros = (int) round($polled * 1e6) + (int) floor(round(($arrived - $pollReceived) * 1e6, 3));
-        $deadlines = is_array($grant['deadlines'] ?? null) ? $grant['deadlines'] : [];
-        $policy = is_array($task['retry_policy'] ?? null) ? $task['retry_policy'] : [];
-        $interval = $policy['heartbeat_timeout'] ?? null;
-        if (isset($deadlines['heartbeat']) && is_int($interval) && $interval > 0) {
-            try {
-                $heartbeat = ActivityLeaseAuthority::timestamp($deadlines['heartbeat']);
-            } catch (\UnexpectedValueException) {
-                return null;
-            }
-            $micros = max($micros, (int) round($heartbeat * 1e6) - $interval * 1_000_000);
-        }
+        $micros = $admitted !== [] ? max($admitted) : $polled + (int) floor(round(($arrived - $pollReceived) * 1e6, 3));
         $anchor = DateTimeImmutable::createFromFormat('U.u',
             sprintf('%d.%06d', intdiv($micros, 1_000_000), $micros % 1_000_000), new DateTimeZone('UTC'));
 

@@ -13,9 +13,8 @@ final class ActivityLeaseSession
     private array $options;
     private float $ttl;
     private float $ttlUntil;
-    private float $leaseExpiry;
     private float $leaseUntil;
-    private float $serverTime;
+    private float $sent = -INF;
 
     public function __construct(mixed $value, private readonly string $namespace, private readonly string $owner,
         float $server, float $started)
@@ -24,10 +23,7 @@ final class ActivityLeaseSession
             throw new \UnexpectedValueException('Invalid required activity session.');
         }
         $this->ttl = ActivityLeaseAuthority::timestamp($value['ttl_expires_at'] ?? null);
-        $this->leaseExpiry = ActivityLeaseAuthority::timestamp($value['lease_expires_at'] ?? null);
         $this->ttlUntil = $started + $this->ttl - $server;
-        $this->leaseUntil = $started + $this->leaseExpiry - $server;
-        $this->serverTime = $server;
         $this->options = self::options($value);
         $this->acknowledge($value, $server, $started);
     }
@@ -55,17 +51,15 @@ final class ActivityLeaseSession
         if (self::options($value) !== $this->options || ($value['status'] ?? null) !== 'active'
             || ($value['lease_owner'] ?? null) !== $this->owner
             || ($value['namespace'] ?? $this->namespace) !== $this->namespace
-            || ActivityLeaseAuthority::timestamp($value['ttl_expires_at'] ?? null) !== $this->ttl
-            || $expiry < $this->leaseExpiry || $server < $this->serverTime) {
+            || ActivityLeaseAuthority::timestamp($value['ttl_expires_at'] ?? null) !== $this->ttl) {
             throw new \UnexpectedValueException('Session renewal changed the original holder, policy or TTL.');
         }
+        if ($started <= $this->sent) {
+            return; // A newer answer, by any Server, has decided already.
+        }
+        $this->sent = $started;
         $this->ttlUntil = min($this->ttlUntil, $started + $this->ttl - $server);
-        // Re-reading the same grant is an observation, not a lease extension.
-        $this->leaseUntil = $expiry > $this->leaseExpiry
-            ? max($this->leaseUntil, $started + $expiry - $server)
-            : min($this->leaseUntil, $started + $expiry - $server);
-        $this->leaseExpiry = $expiry;
-        $this->serverTime = $server;
+        $this->leaseUntil = $started + $expiry - $server;
         $this->value = $value;
     }
 

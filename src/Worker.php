@@ -6937,7 +6937,7 @@ final class Worker
         $task['lease_expires_at'] = $receipt['lease_expires_at'];
         $task['deadlines'] = $receipt['deadlines'];
 
-        // Admission starts a fresh heartbeat interval: anchor maintenance at admission, not at the poll.
+        // Maintenance counts from the admission, not from the poll.
         // The grant is charged from the poll's request advanced by the local wait since its reply, so it
         // never outlasts the Server's lease, and a prompt poll and admission need no confirming renewal.
         return $this->maintainAdmittedActivity($task, $anchor, $requested + ($arrived - $pollReceived));

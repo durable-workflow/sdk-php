@@ -205,8 +205,7 @@ final class PreparedLocalActivityAttempt
         $heartbeatDeadline = $response['heartbeat_deadline_at'];
         if ($applicationHeartbeat && $response['active'] && $this->heartbeatTimeout !== null) {
             $updated = self::timestamp($heartbeatDeadline);
-            if ($updated < self::timestamp($this->heartbeatDeadline)
-                || $updated > $serverTime->modify('+'.$this->heartbeatTimeout.' seconds')
+            if ($updated > $serverTime->modify('+'.$this->heartbeatTimeout.' seconds')
                 || ($cleanupDeadline !== null && $updated > $cleanupDeadline)) {
                 throw new InvalidArgumentException('Application heartbeat changed a fixed budget or exceeded its timeout.');
             }

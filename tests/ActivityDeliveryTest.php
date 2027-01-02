@@ -506,15 +506,18 @@ final class ActivityDeliveryTest extends TestCase
         self::assertNull(ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 2.0, 1.0, [], []));
     }
 
-    /** A slow poll reply leaves the estimate before admission; the grant's heartbeat deadline names admission exactly. */
-    public function testAHeartbeatDeadlineRaisesTheAnchorToAdmission(): void
+    /** The Server that admits can be ahead of the one that answered the poll, or behind it. */
+    public function testADeadlineOfTheGrantNamesTheAdmissionExactly(): void
     {
         $grant = ['deadlines' => ['heartbeat' => '2026-12-09T02:15:57.000000Z']];
         $task = ['retry_policy' => ['heartbeat_timeout' => 10]];
         self::assertSame('2026-12-09T02:15:47.000000Z',
             ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 10.5, $grant, $task));
-        self::assertSame('2026-12-09T02:15:48.000000Z',
-            ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 16.0, $grant, $task));
+        self::assertSame('2026-12-09T02:15:47.000000Z',
+            ActivityDelivery::admissionAnchor('2026-12-09T02:15:49.000000Z', 10.0, 10.5, $grant, $task));
+        self::assertSame('2026-12-09T02:15:47.000000Z',
+            ActivityDelivery::admissionAnchor('2026-12-09T02:15:49.000000Z', 10.0, 10.5,
+                ['deadlines' => ['start_to_close' => '2026-12-09T02:15:48.000000Z']], ['retry_policy' => ['start_to_close_timeout' => 1]]));
         self::assertSame('2026-12-09T02:15:42.500000Z',
             ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 10.5, $grant, []));
         self::assertNull(ActivityDelivery::admissionAnchor('2026-12-09T02:15:42.000000Z', 10.0, 10.5,
@@ -549,7 +552,7 @@ final class ActivityDeliveryTest extends TestCase
             self::assertSame('invalid_activity_claim', $error->reason);
         }
         $anchor = ActivityDelivery::admissionAnchor($poll, 999.4, 1000.0, ['deadlines' => $task['deadlines']], $task);
-        self::assertSame('2026-12-09T02:15:42.600000Z', $anchor);
+        self::assertSame('2026-12-09T02:15:42.500000Z', $anchor);
         $authority = new ActivityLeaseAuthority($task, 'default', 'worker-1', 'q', $anchor, 1000.0, $clock);
         self::assertGreaterThan(0, $authority->remaining());
     }

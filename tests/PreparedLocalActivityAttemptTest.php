@@ -88,6 +88,15 @@ final class PreparedLocalActivityAttemptTest extends TestCase
         self::expectNotToPerformAssertions();
     }
 
+    /** Another Server, whose clock is behind, records the next heartbeat. */
+    public function testAHeartbeatCanComeFromAServerThatIsBehind(): void
+    {
+        $attempt = self::heartbeatAttempt();
+        $attempt->validateHeartbeat([...self::heartbeat(), 'server_time' => '2026-10-01T23:59:58Z', 'heartbeat_deadline_at' => '2026-10-02T00:00:06Z']);
+        $attempt->validateControl([...self::control(), 'heartbeat_deadline_at' => '2026-10-02T00:00:06Z'], true);
+        self::expectNotToPerformAssertions();
+    }
+
     public function test_a_fenced_attempt_can_report_stop_without_a_live_lease(): void
     {
         self::attempt()->validateControl([...self::control(), 'active' => false, 'renewed' => false,
@@ -233,7 +242,6 @@ final class PreparedLocalActivityAttemptTest extends TestCase
         ] as $field => $value) {
             $cases[$field] = [[$field => $value]];
         }
-        $cases['backwards deadline'] = [['heartbeat_deadline_at' => '2026-10-02T00:00:07Z']];
         $cases['missing deadline'] = [['heartbeat_deadline_at' => null]];
         return $cases;
     }
