@@ -72,12 +72,13 @@ final class RuntimePayloadUploadTest extends TestCase
         }
     }
 
-    public function testADiscoveryOutageKeepsTheLastPolicyAndTriesDiscoveryAgainLater(): void
+    public function testAReportNeverWaitsForANewerPolicyAndAnOutageKeepsTheLastOne(): void
     {
         $transport = new class implements PayloadUploadTransport {
             public int $discoveries = 0;
             public int $completions = 0;
             public bool $down = false;
+            public int $limit = 2097152;
             public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
             {
                 if (str_ends_with($uri, '/api/cluster/info')) {
@@ -86,7 +87,7 @@ final class RuntimePayloadUploadTest extends TestCase
                         throw TransportException::fromResponse(500, ['message' => 'Server Error'], '');
                     }
 
-                    return ['limits' => ['max_payload_bytes' => 2097152]];
+                    return ['limits' => ['max_payload_bytes' => $this->limit]];
                 }
                 ++$this->completions;
 
@@ -105,12 +106,28 @@ final class RuntimePayloadUploadTest extends TestCase
         $transport->down = true;
         $uploads = (new \ReflectionProperty(Client::class, 'payloadUploads'))->getValue($client);
         $policies = new \ReflectionProperty($uploads, 'policies');
-        $policies->setValue($uploads, array_map(static fn (array $entry): array => ['expires' => 0] + $entry, $policies->getValue($uploads)));
+        $expire = static fn () => $policies->setValue($uploads, array_map(static fn (array $entry): array => ['expires' => 0] + $entry, $policies->getValue($uploads)));
+        $expire();
 
         $client->completeActivityTask('task', 'attempt', 'worker', 'small');
+        self::assertSame([1, 2], [$transport->discoveries, $transport->completions], 'A completion goes out with the last policy.');
+        $client->readClusterInfoAgain();
+        $client->readClusterInfoAgain();
+        self::assertSame(2, $transport->discoveries, 'After a failure, the next try comes later.');
         $client->completeActivityTask('task', 'attempt', 'worker', 'small');
-        self::assertSame(3, $transport->completions, 'Completions proceed with the last policy.');
-        self::assertSame(2, $transport->discoveries, 'Discovery is tried again later, not before every request.');
+        self::assertSame([2, 3], [$transport->discoveries, $transport->completions]);
+
+        // By the old policy, the value is too large. That is the one thing that has to be asked first.
+        [$transport->down, $transport->limit] = [false, 3 * 2097152];
+        $expire();
+        $large = str_repeat('x', 2097153);
+        $limits = $client->payloadLimits();
+        self::assertNull($limits?->refusal(2097153));
+        self::assertNull($limits?->inlineRefusal(2097153));
+        self::assertSame(3, $transport->discoveries, 'The first refusal asks, and the second one knows.');
+        $expire();
+        $client->completeActivityTask('task', 'attempt', 'worker', $large);
+        self::assertSame([3, 4], [$transport->discoveries, $transport->completions]);
     }
 
     public function testClientUploadsEncodedBytesWithNamespaceAndClientCredential(): void

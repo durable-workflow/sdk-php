@@ -144,17 +144,16 @@ final class WorkerClusterInfoOutageTest extends TestCase
     }
 
     #[DataProvider('outages')]
-    public function testAWorkflowTaskCompletionWaitsOutAClusterInfoOutageAndIsSentOnce(string $outage): void
+    public function testAClusterInfoOutageHoldsUpNoCompletion(string $outage): void
     {
         $server = self::server($outage, 30, answersFirst: 1);
         self::worker($server, $log = new \ArrayObject())->run(0);
         $events = $log->getArrayCopy();
 
         $completions = array_keys($server->paths, '/api/worker/workflow-tasks/workflow-task/complete');
-        self::assertCount(1, $completions, 'The completion is sent once, after discovery recovers.');
-        self::assertSame(32, $server->clusterInfoReads, 'The start check, 30 failures and the answer.');
-        self::assertContains(['worker.retrying', 'cluster_info'], $events);
-        self::assertContains('worker.outage_persisting', array_column($events, 0), 'Outlasting a minute is an error.');
+        self::assertCount(1, $completions);
+        self::assertSame(1, $server->clusterInfoReads, 'The start check has read all that the completion needs.');
+        self::assertNotContains(['worker.retrying', 'cluster_info'], $events);
         self::assertNotContains('worker.fatal_failure', array_column($events, 0));
         self::assertSame([], preg_grep('~/fail$~', $server->paths), 'An outage is never reported as a task failure.');
     }

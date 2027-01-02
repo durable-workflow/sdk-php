@@ -144,6 +144,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private readonly PayloadCodec $codec;
     private readonly ?PayloadProtection $payloadProtection;
     private readonly RuntimePayloadUploads $payloadUploads;
+    private float $clusterInfoRetryAt = 0.0;
     private FailureReportLimiter $failureReports;
     private bool $boundedWorkerRequests = false;
     private ?int $workerRequestLimit = null;
@@ -641,8 +642,26 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     {
         $info = $this->worker('GET', self::CLUSTER_INFO_PATH);
         $this->avroJsonState->observe($info);
+        $this->payloadUploads->learn($info);
 
         return ClusterInfo::fromArray($info);
+    }
+
+    /**
+     * @internal Once a minute, a worker reads again what the Server takes. It does so before a poll, because no report may wait for the answer.
+     * Without one, what it knows stays.
+     */
+    public function readClusterInfoAgain(): void
+    {
+        $old = $this->payloadUploads->isOld() || ($this->avroJson && $this->avroJsonState->discovery() !== null && $this->avroJsonState->stale());
+        if (!$old || hrtime(true) / 1e9 < $this->clusterInfoRetryAt) {
+            return;
+        }
+        $this->clusterInfoRetryAt = hrtime(true) / 1e9 + 10;
+        try {
+            $this->workerClusterInfo();
+        } catch (ServerException|TransportException) {
+        }
     }
 
     /**
@@ -4503,7 +4522,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             return [$body, null];
         }
         [$member, $slots] = $route;
-        $info = $this->avroJsonDiscovery($worker);
+        $info = ($worker ? $this->avroJsonState->discovery() : null) ?? $this->avroJsonDiscovery($worker);
         if (!AvroJsonPayloads::ingressAdvertised($info, $member)) {
             return [$body, null];
         }

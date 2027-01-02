@@ -53,8 +53,8 @@ final class WorkerStalePayloadPolicyTest extends TestCase
                 $path = $request->getUri()->getPath();
                 $this->paths[] = $path;
                 if ($path === '/api/cluster/info') {
-                    // The first read is the start check, the second the policy.
-                    if (++$this->discoveries > 2 && $this->discoveryOutages-- > 0) {
+                    // The start check reads the policy too.
+                    if (++$this->discoveries > 1 && $this->discoveryOutages-- > 0) {
                         $this->now += 5.0;
                         ($options['on_stats'] ?? static fn () => null)(new TransferStats($request, null, 0.0, 7));
 
@@ -71,9 +71,7 @@ final class WorkerStalePayloadPolicyTest extends TestCase
                         unset($answer['namespace']);
                     }
                     // The operator lowers the inline limit right after this Worker read the old one.
-                    if ($this->discoveries > 1) {
-                        $this->limit = WorkerStalePayloadPolicyTest::NEW_LIMIT;
-                    }
+                    $this->limit = WorkerStalePayloadPolicyTest::NEW_LIMIT;
 
                     return self::json(200, $answer);
                 }
@@ -125,7 +123,7 @@ final class WorkerStalePayloadPolicyTest extends TestCase
     }
 
     /** @return array{0: Worker, 1: \ArrayObject<int, mixed>, 2: \ArrayObject<int, mixed>} */
-    private static function worker(object $server): array
+    private static function worker(object $server, bool $takesLong = false): array
     {
         $events = new \ArrayObject();
         $runs = new \ArrayObject();
@@ -141,8 +139,15 @@ final class WorkerStalePayloadPolicyTest extends TestCase
                 $events[] = $event;
             },
         );
-        $worker->registerActivity('reports.render', static function (ActivityContext $context) use ($runs): string {
+        $worker->registerActivity('reports.render', static function (ActivityContext $context) use ($runs, $takesLong, &$worker): string {
             $runs[] = true;
+            if ($takesLong) { // so long that the policy is old by now
+                $uploads = (new \ReflectionProperty(Client::class, 'payloadUploads'))->getValue((new \ReflectionProperty(Worker::class, 'client'))->getValue($worker));
+                $policies = new \ReflectionProperty($uploads, 'policies');
+                $policies->setValue($uploads, array_map(static fn (array $entry): array => ['expires' => 0] + $entry, $policies->getValue($uploads)));
+
+                return 'small';
+            }
 
             return str_repeat('r', 500_000);
         });
@@ -159,13 +164,28 @@ final class WorkerStalePayloadPolicyTest extends TestCase
 
         self::assertCount(1, $runs, 'The activity ran once; its result was never recomputed.');
         self::assertSame(1, $server->refusals, 'One inline attempt met the lowered limit.');
-        self::assertSame(3, $server->discoveries, 'The stale policy was dropped and read again.');
+        self::assertSame(2, $server->discoveries, 'The stale policy was dropped and read again.');
         self::assertSame(1, $server->uploads, 'The result was externalised under the new limit.');
         self::assertIsArray($server->completion);
         self::assertSame('ep_01ARZ3NDEKTSV4RRFFQ69G5FAV', $server->completion['result']['external_payload']['reference_id'] ?? null);
         self::assertSame([], preg_grep('~/fail$~', $server->paths), 'Nothing is reported as an activity failure.');
         self::assertNotContains('worker.fatal_failure', $events->getArrayCopy());
         self::assertNotContains('worker.failed', $events->getArrayCopy());
+    }
+
+    public function testAnOldPolicyIsReadAgainOnlyAfterTheReport(): void
+    {
+        $server = self::server();
+        [$worker, , $runs] = self::worker($server, takesLong: true);
+
+        $worker->run(0);
+
+        self::assertCount(1, $runs);
+        $reads = array_keys($server->paths, '/api/cluster/info');
+        self::assertCount(2, $reads);
+        $report = array_search('/api/worker/activity-tasks/activity-1/complete', $server->paths, true);
+        self::assertGreaterThan($report, $reads[1]);
+        self::assertStringEndsWith('/poll', $server->paths[$report - 1], 'Nothing is asked between the task and its report.');
     }
 
     public function testRediscoveryThatMeetsAnOutageIsRetriedWithoutLosingTheResult(): void
@@ -206,7 +226,7 @@ final class WorkerStalePayloadPolicyTest extends TestCase
         $worker->run(0);
 
         self::assertCount(1, $runs);
-        self::assertSame(3, $server->discoveries, 'The policy was read again before giving up.');
+        self::assertSame(2, $server->discoveries, 'The policy was read again before giving up.');
         self::assertNull($server->completion);
         self::assertIsArray($server->failure, 'The attempt is reported as failed.');
         self::assertSame('ActivityResultTooLarge', $server->failure['failure']['type'] ?? null, 'The same in every SDK.');
