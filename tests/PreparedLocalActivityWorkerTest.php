@@ -330,6 +330,24 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame([], $transport->failures);
     }
 
+    /** Its function runs in the worker, so another process has to keep the task meanwhile. */
+    public function testNoAttemptIsPreparedWithoutTheProcessThatKeepsTheTask(): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $bootstrap = (string) tempnam($this->directory, 'bootstrap');
+        file_put_contents($bootstrap, '<?php exit(1);');
+        $worker = new Worker((new Client('https://server.example', transport: $transport))->withActivityLeaseBootstrap($bootstrap),
+            'queue', workerId: 'original', clock: static fn (): float => 0);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', options: ['cancellation_policy' => 'try_cancel']));
+        $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
+        $worker->run(0);
+
+        self::assertSame([], $transport->operations('prepare'));
+        self::assertCount(1, $transport->failures);
+        self::assertStringContainsString('The local activity was not started', $transport->failures[0]['failure']['message']);
+    }
+
     #[\PHPUnit\Framework\Attributes\TestWith(['local_activity_previous_attempt_unresolved', true])]
     #[\PHPUnit\Framework\Attributes\TestWith(['workflow_claim_expired', false])]
     #[\PHPUnit\Framework\Attributes\TestWith(['run_closed', false])]

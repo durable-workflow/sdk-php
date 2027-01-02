@@ -4506,8 +4506,7 @@ final class Worker
                 return $refreshed;
             }
             $member = $this->prepareLocalCallback($task, $call, $history);
-            $outcome = $member['runner']->execute($member['callback'],
-                $this->activityProcesses ? null : $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client, $this->heldSessions));
+            $outcome = $member['runner']->execute($member['callback'], $member['helper']);
             if ($outcome['claim_released']) {
                 throw new WorkflowClaimDeferred('Native scheduled the prepared local retry and released this workflow claim.');
             }
@@ -4559,7 +4558,7 @@ final class Worker
 
     /** @param array<string, mixed> $task
      * @param list<array<string, mixed>> $history
-     * @return array{runner: PreparedLocalActivityRunner, callback: \Closure}
+     * @return array{runner: PreparedLocalActivityRunner, callback: \Closure, helper: ?WorkflowLeaseHelper}
      */
     private function prepareLocalCallback(array $task, PreparedLocalActivityCall $call, array $history): array
     {
@@ -4572,8 +4571,10 @@ final class Worker
         $earlier = count(array_filter($history, static fn (array $event): bool => ($event['event_type'] ?? $event['type'] ?? null) === 'ActivityStarted'
             && ($event['payload']['sequence'] ?? null) === $call->sequence));
         $nonce = hash('sha256', json_encode([$taskId, $runId, $owner, $epoch, $call->sequence, $earlier], JSON_THROW_ON_ERROR));
+        // The Server counts an attempt from here on. Without this process, or in the last second of the lease, the worker couldn't run it any more.
+        $helper = $this->activityProcesses ? null : $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client, $this->heldSessions);
+        $helper?->ensureStarted();
         if ($this->isTimeToAsk()) {
-            // The Server counts an attempt from here on. In the last second of the lease, the worker couldn't run it any more.
             $this->renewLocalWorkflowClaim($task);
         }
         $started = hrtime(true) / 1e9;
@@ -4609,7 +4610,7 @@ final class Worker
                 ['activity_id' => $attempt->executionId] + ExecutionTelemetry::taskFields($task, $this->client->namespace, $this->taskQueue), true);
         };
 
-        return ['runner' => $runner, 'callback' => $callback];
+        return ['runner' => $runner, 'callback' => $callback, 'helper' => $helper];
     }
 
     /** @param array<string, mixed> $task */

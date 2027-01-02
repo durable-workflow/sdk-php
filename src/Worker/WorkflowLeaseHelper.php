@@ -38,17 +38,27 @@ final class WorkflowLeaseHelper
         $this->parent = (int) getmypid();
     }
 
+    /** @throws WorkflowClaimAborted if the process can't start */
+    public function ensureStarted(): void
+    {
+        try {
+            $configuration = json_encode($this->client->activityLeaseProcessConfiguration(), JSON_THROW_ON_ERROR);
+        } catch (\InvalidArgumentException $error) {
+            throw new WorkflowClaimAborted($error->getMessage(), previous: $error);
+        }
+        if (!is_resource($this->process) || !proc_get_status($this->process)['running'] || $configuration !== $this->configuration) {
+            $this->stop();
+            $this->start($configuration);
+        }
+    }
+
     /**
      * @param ?string $preparedAttempt a local activity that the Server recorded before it started, which has a lease of its own
      * @throws WorkflowClaimAborted before the activity starts, if nothing could renew the lease
      */
     public function hold(string $taskId, string $owner, int $attempt, ?string $preparedAttempt = null): void
     {
-        $configuration = json_encode($this->client->activityLeaseProcessConfiguration(), JSON_THROW_ON_ERROR);
-        if (!is_resource($this->process) || !proc_get_status($this->process)['running'] || $configuration !== $this->configuration) {
-            $this->stop();
-            $this->start($configuration);
-        }
+        $this->ensureStarted();
         $this->send(['task_id' => $taskId, 'owner' => $owner, 'attempt' => $attempt, 'prepared' => $preparedAttempt,
             'sessions' => $this->sessions?->export() ?? []]);
     }
@@ -89,9 +99,14 @@ final class WorkflowLeaseHelper
         if ($process !== false) {
             [$this->process, $this->pipes, $this->configuration] = [$process, $pipes, $configuration];
             $this->send(['parent' => $this->parent, 'client' => $configuration, 'interval' => $this->intervalSeconds]);
-            $read = [$pipes[1]];
-            $none = null;
-            if (@stream_select($read, $none, $none, self::START_SECONDS) === 1 && fgets($pipes[1]) === self::READY) {
+            $until = hrtime(true) / 1e9 + self::START_SECONDS;
+            do {
+                $read = [$pipes[1]];
+                $none = null;
+                // A signal, such as the one that stops the worker, interrupts the wait.
+                $ready = @stream_select($read, $none, $none, 1);
+            } while ($ready !== 1 && hrtime(true) / 1e9 < $until);
+            if ($ready === 1 && fgets($pipes[1]) === self::READY) {
                 return;
             }
         }
