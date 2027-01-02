@@ -24,6 +24,8 @@ final class PreparedLocalActivityRunner
 
     /** Until when the worker holds its task. Before that, the function has to be stopped. */
     private float $authorityDeadline = INF;
+    /** How long the Server's last answer gave it the task for. */
+    private float $leaseSeconds = 5.0;
     /** @var array<string, array{string, float}> The function's limits: the Server's time, and when it is here. */
     private array $limits = [];
     private float $nextControl = 0.0;
@@ -36,6 +38,7 @@ final class PreparedLocalActivityRunner
      * @param Closure(array<string, mixed>): void $observeCancellation
      * @param Closure(int, int): void $started
      * @param Closure(RequestBudget): void $keepAlive
+     * @param Closure(string, Closure(): array<string, mixed>): array<string, mixed> $send Repeats a request during an outage.
      */
     public function __construct(
         private readonly Client $client,
@@ -46,6 +49,7 @@ final class PreparedLocalActivityRunner
         private readonly Closure $observeCancellation,
         private readonly Closure $started,
         private readonly Closure $keepAlive,
+        private readonly Closure $send,
     ) {
         $this->acceptDeadlines($admission, $requestStartedAt);
     }
@@ -121,7 +125,7 @@ final class PreparedLocalActivityRunner
     /** The helper renewed the lease meanwhile, and only the Server knows until when. Its next answer says so. */
     private function trustTheHelper(): void
     {
-        $this->authorityDeadline = max($this->authorityDeadline, hrtime(true) / 1e9 + 5);
+        $this->authorityDeadline = max($this->authorityDeadline, hrtime(true) / 1e9 + $this->leaseSeconds);
     }
 
     /** @param array<array-key, mixed> $progress
@@ -331,10 +335,11 @@ final class PreparedLocalActivityRunner
         }
         // Stopping is already proved locally. This report grants no callback or claim authority.
         try {
-            $reply = $this->client->preparedLocalActivityOperation(
+            $request = ['request_id' => $this->stopRequest->requestId];
+            $reply = ($this->send)('acknowledge-cancellation', fn (): array => $this->client->preparedLocalActivityOperation(
                 $this->attempt->taskId, $this->attempt->leaseOwner, $this->attempt->workflowTaskAttempt,
-                'acknowledge-cancellation', ['request_id' => $this->stopRequest->requestId], $this->attempt->attemptId,
-            );
+                'acknowledge-cancellation', $request, $this->attempt->attemptId,
+            ));
             if (($reply['acknowledged'] ?? null) !== true || !is_bool($reply['duplicate'] ?? null)
                 || !array_key_exists('reason', $reply) || $reply['reason'] !== null
                 || !is_string($reply['history_event_id'] ?? null) || trim($reply['history_event_id']) === '') {
@@ -351,9 +356,19 @@ final class PreparedLocalActivityRunner
      */
     private function operation(string $operation, array $body): array
     {
+        $repeated = false;
         try {
-            return $this->client->preparedLocalActivityOperation($this->attempt->taskId, $this->attempt->leaseOwner,
-                $this->attempt->workflowTaskAttempt, $operation, $body, $this->attempt->attemptId, $this->budget());
+            return ($this->send)($operation, function () use ($operation, $body, &$repeated): array {
+                if ($repeated && $operation !== 'outcome' && $this->isOverTime()) {
+                    throw $this->timedOut();
+                }
+                $repeated = true;
+
+                return $this->client->preparedLocalActivityOperation($this->attempt->taskId, $this->attempt->leaseOwner,
+                    $this->attempt->workflowTaskAttempt, $operation, $body, $this->attempt->attemptId, $this->budget());
+            });
+        } catch (LocalActivityTimedOut|WorkflowClaimAborted $error) {
+            throw $error;
         } catch (Throwable $error) {
             $reason = $error instanceof ServerException ? $error->reason : null;
             if ($operation !== 'outcome' && ($reason === 'local_activity_deadline_expired' || $this->endedByTheServer($reason))) {
@@ -383,6 +398,7 @@ final class PreparedLocalActivityRunner
             if ($epoch < $cleanup) {
                 // Count the entire request's elapsed time. Clock skew on this host grants no extra budget.
                 $this->authorityDeadline = min($this->authorityDeadline, $started + $epoch - $server);
+                $this->leaseSeconds = $this->authorityDeadline - $started;
             }
         }
         // A limit counts from the answer, so it is never over before the Server's own. Only a heartbeat moves one.

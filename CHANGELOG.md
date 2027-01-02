@@ -27,6 +27,9 @@ project follows [Semantic Versioning](https://semver.org/).
   refuses that, nothing is started.
 - **Nor is one lost if the worker is asked to stop just before the function starts.** For the first such local activity, the worker starts a process that keeps the workflow task.
   A signal in these few milliseconds ended that, after the Server had recorded the attempt. Now the worker waits on, and it starts the process before the attempt.
+- **Such a local activity survives a restart of the Server.** The worker gave its attempt up as soon as one request didn't get through: `heartbeat()` threw, the result of a function
+  that had run was lost, and with `activityProcesses` the function was killed. With one attempt, the activity failed. Now the worker repeats each of these requests until the
+  Server answers, for as long as it has the task and the function is within its time limit, as it does for every other activity.
 - **A run no longer stands still if the workflow cancels its scope and then races a step against a condition without time** (#1049). Code does that when a deadline has passed:
   `select()` with a condition whose time limit is 0. Every later workflow task failed. Now `select()` throws the scope's `WorkflowCancelled`, as `waitCondition()` does.
 - **Nothing starts in a cancelled scope after the workflow has left it** (#1028). If a race in `select()` is won at once, its other members don't start. `await()` on such a
