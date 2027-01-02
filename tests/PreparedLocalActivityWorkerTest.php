@@ -173,20 +173,21 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     }
 
     /** The Server takes the task of a worker that says nothing for too long. */
-    public function testTheWorkerStaysAliveWhileItReadsTheHistoryAgainAndAgain(): void
+    public function testTheWorkerStaysAliveWhileItReadsALongHistory(): void
     {
         $transport = new PreparedWorkerTransport();
         $transport->stopAuxiliaryPolls = true;
+        $transport->historyPages = 3;
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original', heartbeatIntervalSeconds: 15,
             clock: static fn (): float => 16.0 * count($transport->historyRequests), activityProcesses: true);
         $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->all([
-            static fn (): mixed => $context->localActivity('effect'), static fn (): mixed => $context->localActivity('effect')]));
+            static fn (): mixed => $context->localActivity('effect')]));
         $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
         $worker->run(0);
 
         self::assertCount(1, $transport->completions);
-        self::assertCount(3, $transport->historyRequests);
-        self::assertSame([1, 2, 3], array_values(array_unique($transport->signsOfLife)));
+        self::assertCount(6, $transport->historyRequests);
+        self::assertSame([], array_diff([1, 2, 4, 5], $transport->signsOfLife), 'A heartbeat goes out before each further page.');
     }
 
     public function test_a_policy_is_registered_and_prepared_before_the_real_callback(): void
@@ -984,6 +985,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     public ?int $losesTheTaskAfterPreparing = null;
     /** How many requests of an operation don't get through. @var array<string, int> */
     public array $refusedConnections = [];
+    public int $historyPages = 1;
     /** How many history pages the worker had read at each of its heartbeats. @var list<int> */
     public array $signsOfLife = [];
     /** Why the Server refuses the result and every later request of this task. */
@@ -1045,7 +1047,9 @@ final class PreparedWorkerTransport implements BoundedTransport
                 --$this->refusedConnections['history'];
                 throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
             }
-            return ['history_events' => $this->history, 'next_history_page_token' => null];
+            $page = preg_match('/^page-(\d+)$/', (string) ($body['next_history_page_token'] ?? ''), $token) === 1 ? (int) $token[1] : 0;
+            $last = $page + 1 === $this->historyPages;
+            return ['history_events' => array_slice($this->history, $page, $last ? null : 1), 'next_history_page_token' => $last ? null : 'page-'.($page + 1)];
         }
         if (str_ends_with($uri, '/deliver-cancellation')) {
             $this->event('CooperativeCancellationDelivered', ['workflow_run_id' => 'run', 'workflow_command_id' => 'root-request',

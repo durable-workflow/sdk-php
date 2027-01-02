@@ -32,9 +32,9 @@ This version needs Server 3.85.0. Update both together.
   arrived. Now each repeat of a request has twice as long as the one before, up to 20 seconds, and each request for a scope has its own time.
 - **A condition that is true counts, although a local activity beside it takes longer than the condition's time limit.** In `all()`, the worker said that a condition is true only
   after the local activities of the group. If the limit was over by then, the group gave `false` for it. Now the worker says so before the next local activity starts.
-- **A run with a long history no longer stands still on a slow connection.** Before a local activity in a group, in a scope or with a `cancellation_policy`, the worker reads the
-  history again, and had 5 seconds for all its pages together. If that wasn't enough, for example with many large values, each attempt of the task failed in the same way. Now each
-  page has its own time, a repeat has more, and the worker sends its heartbeats in between.
+- **On a slow connection, a long history no longer makes workflow tasks fail.** Before a local activity in a group, in a scope or with a `cancellation_policy`, the worker can
+  read the history again, and had 5 seconds for all its pages together. If that wasn't enough, for example with many large values, the task failed and had to start again. A
+  repeat had the same 5 seconds, so a single page that took longer never got through. Now each page has its own time, and a repeat has more.
 - **While the lease lasts, the worker repeats a request that gets a 5xx or 429, whatever reason the answer names.** Before, an answer with a reason that the worker didn't
   know, such as one from a proxy, ended the attempt: the result was lost, or the function ran again.
 - **A worker session outlasts a pause between its activities.** The worker renewed the session's lease only while one of its activities ran. After a pause longer than

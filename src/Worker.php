@@ -887,12 +887,7 @@ final class Worker
             $this->establishRegistration($registration);
             $transientAttempt = 0;
             $this->managedRun = true;
-            $this->client->observeWorkerAnswers(function (string $method, string $path, int $status): void {
-                $this->refusedTokens->answered($method, $path, $status, $this->now());
-                if ($status === 200 && str_ends_with($path, '/history')) {
-                    $this->keepRegistrationWhileReading();
-                }
-            });
+            $this->client->observeWorkerAnswers(fn (string $method, string $path, int $status) => $this->refusedTokens->answered($method, $path, $status, $this->now()));
             $this->otherKindsSkipped = true; // The first tick looks at every kind.
             while (!$this->shutdownRequested || $this->staleRegistrationObserved) {
                 try {
@@ -3864,9 +3859,15 @@ final class Worker
             throw new WorkflowClaimAborted('Claim history refresh needs a nonempty Server-issued cursor.');
         }
         try {
-            $history = HistoryPages::from(fn (?string $token): array => $this->readAgainAfterOutage((string) $task['task_id'],
-                fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
-                    (int) ($task['workflow_task_attempt'] ?? 1), $token)), $token);
+            $history = HistoryPages::from(function (?string $page) use ($task, $token): array {
+                if ($page !== $token) {
+                    $this->heartbeatIfDue(); // The Server takes the task of a worker that is silent for too long.
+                }
+
+                return $this->readAgainAfterOutage((string) $task['task_id'],
+                    fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
+                        (int) ($task['workflow_task_attempt'] ?? 1), $page));
+            }, $token);
         } catch (Throwable $error) {
             throw new WorkflowClaimAborted('Canonical cancellation history could not be loaded on this claim.', previous: $error);
         }
@@ -6487,19 +6488,6 @@ final class Worker
                 throw new WorkflowClaimRevoked('terminal_task_fence', 'Local workflow claim has closed.', previous: $error);
             }
             throw new WorkflowClaimAborted('Local workflow claim renewal failed.', previous: $error);
-        }
-    }
-
-    /** A long history has many pages, and the delivery of a cancellation reads it after each step. The Server takes the task of a worker that is silent so long. */
-    private function keepRegistrationWhileReading(): void
-    {
-        try {
-            $this->heartbeatIfDue();
-        } catch (ServerException $error) {
-            // If the registration has ended, the worker finds that out again after this task.
-            if (!ActivityLeaseMaintainer::registrationEnded($error)) {
-                throw $error;
-            }
         }
     }
 
