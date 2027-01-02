@@ -97,6 +97,10 @@ classified cause supplies the reported type, message, and details. Retries
 stop if any classified cause sets `nonRetryable`. Pass the original exception
 as `previous:` to preserve it in PHP.
 
+If a child workflow ends with an `ActivityFailed` or a `ChildWorkflowFailed` whose
+`nonRetryable` is true, the `retry_policy` that its parent gave it doesn't start
+it again. To allow that, catch the failure and throw an exception of your own.
+
 Local and remote activities match
 `non_retryable_error_types` exactly. For a PHP class, write its fully qualified
 name.

@@ -12,6 +12,7 @@ final class ChildWorkflowFailed extends DurableWorkflowException
         public readonly ?string $workflowType = null,
         public readonly ?string $failureType = null,
         public readonly ?array $failure = null,
+        public readonly bool $nonRetryable = false,
     ) {
         parent::__construct($message);
     }

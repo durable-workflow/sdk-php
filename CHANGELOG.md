@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A child workflow isn't tried again if it ended with an error that can't be retried.** If an activity, a local activity or a child of its own fails with `non_retryable` and the workflow
+  doesn't handle that, the worker now passes it on, and the `retry_policy` of the parent goes by it. An error that the workflow throws itself can still be retried.
+  `ChildWorkflowFailed` has `nonRetryable` now, like `ActivityFailed`.
+
 ## [3.80.0] - 2027-01-02
 
 This version needs Server 3.85.0. Update both together.
