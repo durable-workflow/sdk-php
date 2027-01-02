@@ -28,7 +28,8 @@ This version needs Server 3.85.0. Update both together.
   such as the renewal of a lease, it noticed neither that the function had returned nor that its time limit was over. So a local activity that ended in time could count as
   timed out and run again. With `activityProcesses`, a function might never start, because the worker's own questions before the start used up the limit. Now an activity
   starts as soon as the Server has handed it out, its result goes to the Server as soon as the function has returned, and with `activityProcesses` the function is stopped at
-  its limit. For a local activity that the worker runs alone, the limit counts from the start of the function to its return.
+  its limit. For a local activity that the worker runs alone, the limit counts from the start of the function to its return, and no longer includes the start of the
+  process that renews the task's lease.
 - **An answer that comes just after the time limit of a local activity no longer fails the workflow task.** This is about local activities in a group, in a scope or with a
   `cancellation_policy`. The Server goes by when a request arrives, so it can still say yes after the limit. The worker refused such an answer. If it was the one to the start
   of the activity, the run even waited until the task's lease was over. Now the activity gets its timeout, as at any other limit.
