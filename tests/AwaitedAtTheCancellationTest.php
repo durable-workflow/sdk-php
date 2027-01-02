@@ -7,13 +7,14 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Tests\Support\AwaitedAtTheCancellationWorkflow;
+use DurableWorkflow\Tests\Support\ScopeInACancelledRunWorkflow;
 use DurableWorkflow\Tests\Support\StepsOfACancelledRunWorkflow;
 use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** Runs that AwaitedAtTheCancellationLiveTest recorded on Server 3.84.0. */
+/** Runs that AwaitedAtTheCancellationLiveTest recorded on Server 3.85.0. */
 final class AwaitedAtTheCancellationTest extends TestCase
 {
     /** @return iterable<string, array{string, list<array<string, mixed>>}> */
@@ -85,5 +86,47 @@ final class AwaitedAtTheCancellationTest extends TestCase
         } finally {
             StepsOfACancelledRunWorkflow::$pause = $pause;
         }
+    }
+
+    /** @return iterable<string, array{string, list<array<string, mixed>>}> */
+    public static function scopesInACancelledRun(): iterable
+    {
+        $runs = json_decode((string) file_get_contents(__DIR__.'/fixtures/awaited-at-the-cancellation/scope-in-a-cancelled-run-sdk-3.80.0.json'), true, flags: JSON_THROW_ON_ERROR);
+        foreach ($runs as $form => $history) {
+            yield $form => [$form, $history];
+        }
+    }
+
+    /**
+     * The activity gets what the awaits gave. The replay compares it with the recorded argument.
+     *
+     * @param list<array<string, mixed>> $history
+     */
+    #[DataProvider('scopesInACancelledRun')]
+    public function testAScopeInACancelledRunReplaysFromEveryPoint(string $form, array $history): void
+    {
+        self::assertSame('WorkflowCancelled', array_pop($history)['event_type']);
+        $start = $history[0]['payload'];
+        $replay = static fn (int $length): ReplayResult => (new Replayer(new AvroPayloadCodec()))->replay(ScopeInACancelledRunWorkflow::run(...), array_slice($history, 0, $length), [$form], 'awaited',
+            ['workflow_id' => $start['workflow_instance_id'], 'workflow_type' => 'scope in a cancelled run', 'run_id' => $start['workflow_run_id']]);
+        $types = array_column($history, 'event_type');
+        $noted = (int) array_search('ActivityScheduled', $types, true);
+        for ($length = 2; $length < $noted; ++$length) {
+            $due = $replay($length)->cancellationScopeDelivery;
+            if ($types[$length] === 'CancellationScopeDeliveryPrepared') {
+                self::assertNotNull($due, 'The worker has to ask for the cancellation of the scope here.');
+            }
+        }
+        $commands = $replay($noted)->commands;
+        self::assertSame(['schedule_activity'], array_column($commands, 'type'));
+        self::assertSame([0, ScopeInACancelledRunWorkflow::SEEN[$form]], (new AvroPayloadCodec())->decodeEnvelope($commands[0]['arguments']));
+
+        if (str_contains($form, 'of the run')) {
+            self::assertSame(['complete_workflow'], array_column($replay(count($history))->commands, 'type'));
+
+            return;
+        }
+        $this->expectException(WorkflowCancelled::class);
+        $replay(count($history));
     }
 }

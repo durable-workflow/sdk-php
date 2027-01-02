@@ -11,17 +11,18 @@ use DurableWorkflow\Worker\WorkflowContext;
 /** A scope is cancelled, and the workflow awaits a step: in the scope, in its cleanup, and after the scope. */
 final class AwaitedAtTheCancellationWorkflow
 {
-    /** What these three awaits gave. The step is a child workflow, or one that lost a race. It ends just before the first await, or later. */
+    /** What these three awaits gave. The step is a child workflow, or one that lost a race. It ends just before the cancellation arrives, or later. */
     public const SEEN = [
         'child of the scope, ended' => ['cancelled', 'cancelled', 'cancelled'],
         'loser of the scope, ended' => ['cancelled', 'cancelled', 'cancelled'],
         'child of the scope, ended, while the workflow waits for a timer' => ['cancelled', 'ended', 'ended'],
-        'child of the run, ended' => ['ended', 'ended', 'ended'],
-        'loser of the run, ended' => ['ended', 'ended', 'ended'],
-        'child of the run, open' => ['ended', 'ended', 'ended'],
-        'loser of the run, open' => ['ended', 'ended', 'ended'],
-        'child of the scope around it, open' => ['ended', 'ended', 'ended'],
-        'loser of the scope around it, open' => ['ended', 'ended', 'ended'],
+        'child of the run, ended' => ['cancelled', 'ended', 'ended'],
+        'loser of the run, ended' => ['cancelled', 'ended', 'ended'],
+        'child of the run, open' => ['cancelled', 'ended', 'ended'],
+        'loser of the run, open' => ['cancelled', 'ended', 'ended'],
+        'child of the scope around it, open' => ['cancelled', 'ended', 'ended'],
+        'loser of the scope around it, open' => ['cancelled', 'ended', 'ended'],
+        'child of the run, open, while an update cancels the scope' => ['cancelled', 'ended', 'ended'],
     ];
 
     /** @var int<0, max> in microseconds */
@@ -50,7 +51,9 @@ final class AwaitedAtTheCancellationWorkflow
                 : $context->startChildWorkflow('brief', [$seconds]);
         };
         $body = static function (CancellationScope $scope) use ($context, $form, $see, $start, &$step): void {
-            $scope->cancel('enough', 60);
+            if (!str_contains($form, 'an update')) {
+                $scope->cancel('enough', 60);
+            }
             $context->cancellationShield(static function () use ($context, $form, $start): void {
                 if (str_contains($form, 'of the scope,')) {
                     $start();

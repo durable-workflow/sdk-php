@@ -104,10 +104,6 @@ function explained(array $line, array $history, array $earlier, array $ended, ar
             $recent($until($line['at'], 'CooperativeCancellationRequested')) && $until($line['at'], 'CooperativeCancellationDelivered') === []
             && !in_array($task[1], array_map(static fn (array $event): ?string => $event['payload']['task']['id'] ?? null, $until($line['at'], 'ActivityStarted')), true)
                 ? 'a cancellation was on its way to the workflow' : null,
-        // Server 3.85.0 answers condition_wait_ended here (durable-workflow/server#2393). Delete this when the tests use it.
-        $reason === 'condition_wait_not_open' && str_ends_with($line['path'] ?? '', '/cancellation-scopes/checkpoint') =>
-            array_intersect($of(array_filter($until($line['at'], 'SelectionResolved'), static fn (array $event): bool => recordedAt($event) > $line['at'] - 1), 'selection_group_id'),
-                array_filter($of($until($line['at'], 'ConditionWaitOpened'), 'parallel_group_id'))) !== [] ? 'another member had just decided the race' : null,
         in_array($reason, ['task_not_leased', 'claim_released', 'cancellation_requested'], true) =>
             $recent($before('CooperativeCancellationRequested', 'CancelRequested')) ? 'the run was cancelled during the task' : null,
         $reason === 'condition_wait_ended' => 'a condition had ended',

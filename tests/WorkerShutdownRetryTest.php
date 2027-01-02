@@ -234,7 +234,7 @@ final class ShutdownBoundedTransport implements BoundedTransport
 
     public function send(string $method, string $uri, array $headers, ?array $body = null): ?array
     {
-        return str_ends_with($uri, '/cluster/info') ? ['version' => '3.84.0'] : $this->respond($method, $uri, $body, null);
+        return str_ends_with($uri, '/cluster/info') ? ['version' => '3.85.0'] : $this->respond($method, $uri, $body, null);
     }
 
     public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array

@@ -206,7 +206,7 @@ final class CommittedCancellationScopeHistory
                         ];
                     }
                     $operationScope = $scopes->memberships[$boundary->operationSequence ?? $boundary->sequence] ?? $scopeId;
-                    if (!isset($projectionsByScope[$operationScope])) {
+                    if ($boundary->callKind !== 'selection_handle' && !isset($projectionsByScope[$operationScope])) {
                         throw new InvalidArgumentException('Scope boundary cannot consume an operation outside its frozen subtree.');
                     }
                     if ($boundary->callKind === 'parallel') {
@@ -318,6 +318,18 @@ final class CommittedCancellationScopeHistory
         return $request;
     }
 
+    /** @return array<string, array{context: ScopedCancellationContext, authority_deadline_at: string}>|null the scopes that get their cancellation at this call */
+    public function scopesReachedAt(int $sequence): ?array
+    {
+        foreach ($this->preparations as $preparation) {
+            if ($preparation['boundary']->sequence === $sequence) {
+                return $this->scopeStatesForDelivery($preparation);
+            }
+        }
+
+        return null;
+    }
+
     /**
      * @param array{context: ScopedCancellationContext, boundary: CancellationDelivery, event: array<string, mixed>} $delivery
      * @return array<string, array{context: ScopedCancellationContext, authority_deadline_at: string}>
@@ -346,8 +358,8 @@ final class CommittedCancellationScopeHistory
     }
 
     /**
-     * A selection handle names a range already authored below its await, whose every
-     * admitted operation belongs to the frozen subtree.
+     * A selection handle names a range already authored below its await. Its admitted operations
+     * belong to the frozen subtree, or to a scope from outside that the cancellation doesn't touch.
      *
      * @param array<string, array<string, list<array<string, mixed>>>> $projectionsByScope
      * @param array<string, array<int, string>> $admissions
@@ -363,8 +375,9 @@ final class CommittedCancellationScopeHistory
                     continue;
                 }
                 $admitted = $admitted || $sequence === $start;
-                if (!isset($projectionsByScope[$address]) || ($scopes->memberships[$sequence] ?? 'root') !== $address
-                    || !in_array($sequence, array_column($projectionsByScope[$address][$admission] ?? [], 'sequence'), true)) {
+                // A step from outside the cancelled scope goes on. Only the wait for it ends.
+                if (($scopes->memberships[$sequence] ?? 'root') !== $address || (isset($projectionsByScope[$address])
+                    && !in_array($sequence, array_column($projectionsByScope[$address][$admission] ?? [], 'sequence'), true))) {
                     throw new InvalidArgumentException('Scope selection handle names an operation outside its frozen subtree.');
                 }
             }

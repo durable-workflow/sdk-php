@@ -360,7 +360,7 @@ final class ScopeWorkerTransport implements BoundedTransport
         $phase = basename($uri);
         $this->requests[] = compact('phase', 'body', 'timeout');
         if (str_ends_with($uri, '/cluster/info')) {
-            return ['version' => '3.84.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
+            return ['version' => '3.85.0', 'worker_protocol' => ['version' => '1.20', 'server_capabilities' => ['cooperative_cancellation' => true]]];
         }
         if ($phase === 'register') {
             return Registration::accepted($this->capabilities === [] ? [] : ['server_capabilities' => $this->capabilities]);

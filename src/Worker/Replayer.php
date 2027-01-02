@@ -553,6 +553,16 @@ final class Replayer
                 $waitsAt = [$suspended, $nextSequence];
                 $waitScopeId = $this->waitScope($suspended, $context, $stepsBySequence, $runCancelled,
                     array_intersect_key($scopeDeliveries, $consumedScopeDeliveries), $scopes);
+                $current = $context->currentCancellationScopeId();
+                if ($waitScopeId !== $current && !$goesOn) {
+                    // The cancellation of the scope in which the workflow awaits a step from outside ends the wait, not the step.
+                    $there = isset($consumedScopeDeliveries[$nextSequence]) ? null : $committedScopes->scopesReachedAt($nextSequence);
+                    $runFirst = $waitScopeId === 'root' && $runCancelled && !$cancellationConsumed && !$context->isCancellationShielded();
+                    if ($there !== null ? !isset($there[$waitScopeId]) && isset($there[$current]) : !$runFirst
+                        && $this->pendingScopeRequest($context, $waitScopeId, $committedScopes, $scopes, $steps, $stepCursor, $nextSequence, $nextSequence, $now) === null) {
+                        $waitScopeId = $current;
+                    }
+                }
                 if (!$cancellationConsumed && !$goesOn && $cancellation->delivery?->sequence === $nextSequence
                     && !$this->isRootCancellationBoundary($suspended, $cancellation->delivery, $stepsBySequence, $waitScopeId)) {
                     throw new NonDeterministicWorkflow('Committed root cancellation cannot replace a scoped operation.', $nextSequence,
@@ -631,12 +641,6 @@ final class Replayer
                             reason: 'cancellation_scope_boundary_mismatch');
                     }
                     $boundary = $this->cancellationBoundary($suspended, $nextSequence, $stepsBySequence, $request->requestId, $original);
-                    // A handle is a scope boundary only over members of the scope it is awaited in.
-                    if ($boundary?->callKind === 'selection_handle' && $original === null
-                        && !$this->handleBelongsToScope($suspended,
-                            $this->scopeOfTheWait($suspended, $context, $stepsBySequence, $runCancelled, $scopes), $stepsBySequence)) {
-                        $boundary = null;
-                    }
                     $atOriginal = $original !== null && $original->sequence === $nextSequence;
                     if ($atOriginal || ($original === null && $boundary !== null
                         && CancellationHistory::rangeEligibleBefore($history, $pending['index'], $boundary->operationSequence ?? $boundary->sequence,
@@ -2258,10 +2262,9 @@ final class Replayer
     }
 
     /**
-     * The cancellation scope in which the workflow waits. The Server refuses a delivery that names an operation of another
-     * scope. So when the run is cancelled, or the workflow is still in the scope of a step that was started before, a wait
-     * for that step counts in the scope of the step, or as one of the run itself. A `shieldParent` scope in between
-     * holds the cancellation back.
+     * The cancellation scope in which the workflow waits. When the run is cancelled, or the workflow is still in the scope
+     * of a step that was started before, a wait for that step counts in the scope of the step, or as one of the run itself.
+     * A `shieldParent` scope in between holds the cancellation back.
      *
      * A step of a scope that already had its cancellation counts in the nearest scope around it that didn't.
      *

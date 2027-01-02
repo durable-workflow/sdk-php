@@ -6,6 +6,13 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+This version needs Server 3.85.0. Update both together.
+
+### Changed
+
+- **The cancellation of a scope arrives at once, even if the workflow waits in it for a step from outside,** for example for a child that it started before the scope. `await()`
+  throws the scope's `WorkflowCancelled`. The step goes on, and a later `await()` outside the scope gives its result. Before, the cancellation arrived only when that step had ended.
+
 ### Fixed
 
 - **An activity with a time limit of one second runs.** With `start_to_close_timeout`, `schedule_to_close_timeout` or `heartbeat_timeout` of 1, its function never started: the
@@ -30,6 +37,7 @@ project follows [Semantic Versioning](https://semver.org/).
 - **Such a local activity survives a restart of the Server.** The worker gave its attempt up as soon as one request didn't get through: `heartbeat()` threw, the result of a function
   that had run was lost, and with `activityProcesses` the function was killed. With one attempt, the activity failed. Now the worker repeats each of these requests until the
   Server answers, for as long as it has the task and the function is within its time limit, as it does for every other activity.
+- **`select()` takes a timer of 0 seconds and a condition with the time limit 0** (durable-workflow/server#2400).
 - **A run no longer stands still if the workflow cancels its scope and then races a step against a condition without time** (#1049). Code does that when a deadline has passed:
   `select()` with a condition whose time limit is 0. Every later workflow task failed. Now `select()` throws the scope's `WorkflowCancelled`, as `waitCondition()` does.
 - **Nothing starts in a cancelled scope after the workflow has left it** (#1028). If a race in `select()` is won at once, its other members don't start. `await()` on such a
