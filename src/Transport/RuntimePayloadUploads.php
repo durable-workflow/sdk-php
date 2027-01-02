@@ -379,7 +379,8 @@ final class RuntimePayloadUploads
             throw new ExternalPayloadException('Request metadata exceeds the ordinary API limit even with external payloads.', 413, 'payload_too_large');
         }
         if ($selected !== [] && $policy['status'] !== 'available') {
-            throw new ExternalPayloadException('Namespace runtime external payload storage is not available.', 503, 'external_payload_unavailable');
+            throw new ExternalPayloadException('Namespace runtime external payload storage is not available.', 503, 'external_payload_unavailable',
+                ['reason' => 'external_payload_unavailable', 'retryable' => false]); // Its setting is wrong, so waiting doesn't help.
         }
 
         return $selected;

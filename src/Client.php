@@ -3985,10 +3985,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $lease->checkRequest($body);
             $budget ??= $lease->budget();
         }
-        if ($this->workerRequestTry > 0) {
-            $budget ??= $this->boundedWorkerRequests ? new RequestBudget(5) : null;
-            $budget?->allowRequestDuration(RequestBudget::secondsForTry($this->workerRequestTry));
-        }
         $limited = $this->workerRequestLimit !== null && $this->supportsSupervisedQueryRequests();
         if ($limited) {
             $budget ??= new RequestBudget($this->workerRequestLimit);
@@ -4266,6 +4262,10 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?string $requestId = null,
         bool $preparedPayloads = false,
     ): array {
+        if ($worker && $this->workerRequestTry > 0 && $this->workerRequestLimit === null) {
+            $budget ??= $this->boundedWorkerRequests ? new RequestBudget(5) : null;
+            $budget?->allowRequestDuration(RequestBudget::secondsForTry($this->workerRequestTry));
+        }
         if ($worker && $body !== null) {
             $body = $this->withLeaseCredential($method, $path, $body);
             if ($this->avroJson) {

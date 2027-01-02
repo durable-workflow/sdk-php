@@ -152,6 +152,25 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertContains('control', $beforeTheLastHeartbeat);
     }
 
+    /** A Server that is a little slower than the first limit is heard at the next try. */
+    #[\PHPUnit\Framework\Attributes\TestWith(['prepare'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['outcome'])]
+    public function testARepeatedRequestHasMoreTimeThanTheOneBefore(string $operation): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->refusedConnections = [$operation => 1];
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original', activityProcesses: true);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel']));
+        $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
+        $worker->run(0);
+
+        self::assertCount(1, $transport->completions);
+        [$first, $second] = $transport->timeoutsOf[$operation];
+        self::assertLessThanOrEqual(5, $first);
+        self::assertGreaterThan(5, $second);
+    }
+
     public function test_a_policy_is_registered_and_prepared_before_the_real_callback(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -910,6 +929,8 @@ final class PreparedWorkerTransport implements BoundedTransport
     public array $failures = [];
     public array $registration = [];
     public array $timeouts = [];
+    /** @var array<string, list<int>> */
+    public array $timeoutsOf = [];
     public array $attempt = [];
     public int $epoch = 4;
     public bool $malformedAdmission = false;
@@ -966,6 +987,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
     {
         $this->timeouts[] = $timeoutSeconds;
+        $this->timeoutsOf[basename($uri)][] = $timeoutSeconds;
         return $this->send($method, $uri, $headers, $body);
     }
 

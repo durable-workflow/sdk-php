@@ -104,7 +104,7 @@ final class SlowServerLiveTest extends TestCase
         $queue = 'slow-'.bin2hex(random_bytes(6));
         $relay = $this->startRelay($url, ['LATE_ANSWERS_MICROSECONDS' => '4000000']);
         $runs = [];
-        foreach (['two remote' => 2, 'alone' => 1, 'policy' => 1, 'scope' => 1, 'cancelled scope' => 1, 'cancelled scope, remote' => 1] as $form => $calls) {
+        foreach (['two remote' => 2, 'alone' => 1, 'two policies' => 2, 'two in a group' => 2, 'scope' => 1, 'cancelled scope' => 1, 'cancelled scope, remote' => 1] as $form => $calls) {
             $id = $queue.'-'.count($runs);
             $this->startWorker($relay, $id, false);
             $runs[$form] = [$client->startWorkflow('limited', $id, $id, [$form, 50, 500, false]), $calls];
@@ -199,6 +199,8 @@ final class SlowServerLiveTest extends TestCase
                     return match ($form) {
                         'alone' => $call(),
                         'policy' => $call(['cancellation_policy' => 'try_cancel']),
+                        'two policies' => [$call(['cancellation_policy' => 'try_cancel']), $call(['cancellation_policy' => 'try_cancel'])][1],
+                        'two in a group' => $context->all([static fn (): mixed => $call(), static fn (): mixed => $call()])[1],
                         'group' => $context->all([static fn (): mixed => $call()])[0],
                         'scope' => $context->cancellationScope(static fn (): mixed => $call()),
                         'remote' => $remote(),

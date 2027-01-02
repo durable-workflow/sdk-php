@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DurableWorkflow\Worker;
 
+use DurableWorkflow\Exception\ExternalPayloadException;
 use DurableWorkflow\Exception\ServerException;
 use DurableWorkflow\Exception\TransportException;
 use Throwable;
@@ -23,6 +24,9 @@ final class TransientFailure
 
     public static function is(Throwable $error): bool
     {
+        if ($error instanceof ExternalPayloadException && ($error->details['retryable'] ?? null) === false) {
+            return false; // The worker's own finding, and no answer: the namespace has no storage that works.
+        }
         $status = match (true) {
             $error instanceof ServerException => $error->isTransientConnectionFailure() || $error->isPayloadDiscoveryUnavailable() ? 503 : $error->status,
             $error instanceof TransportException => $error->transientConnectionFailure ? 503 : $error->status,
