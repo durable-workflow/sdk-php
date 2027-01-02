@@ -330,6 +330,38 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame([], $transport->failures);
     }
 
+    /** The Server restarts. The worker gave the attempt up at the first request that didn't get through, and its result was lost. */
+    #[\PHPUnit\Framework\Attributes\TestWith(['checkpoint-group'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['prepare'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['control'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['heartbeat'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['outcome'])]
+    public function testEachRequestIsRepeatedDuringAnOutage(string $operation): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->refusedConnections = [$operation => 3];
+        $now = 0.0;
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original',
+            clock: static function () use (&$now): float { return $now; },
+            sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1_000_000; }, activityProcesses: true);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->all([static fn (): mixed => $context->localActivity('effect')]));
+        $calls = $this->directory.'/calls';
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($calls): string {
+            file_put_contents($calls, 'x', FILE_APPEND);
+            $context->heartbeat(['step' => 1]);
+            return 'done';
+        });
+        $worker->run(0);
+
+        self::assertSame([], $transport->failures);
+        self::assertCount(1, $transport->completions);
+        self::assertSame('x', file_get_contents($calls));
+        $bodies = array_column(array_slice($transport->operations($operation), 0, 4), 'body');
+        self::assertCount(4, $bodies);
+        self::assertCount(1, array_unique(array_map(serialize(...), $bodies)));
+    }
+
     /** Its function runs in the worker, so another process has to keep the task meanwhile. */
     public function testNoAttemptIsPreparedWithoutTheProcessThatKeepsTheTask(): void
     {
@@ -880,6 +912,8 @@ final class PreparedWorkerTransport implements BoundedTransport
     /** How many local activities had been prepared at each renewal of the workflow task. @var list<int> */
     public array $preparedAtRenewal = [];
     public ?int $losesTheTaskAfterPreparing = null;
+    /** How many requests of an operation don't get through. @var array<string, int> */
+    public array $refusedConnections = [];
     /** Why the Server refuses the result and every later request of this task. */
     public ?string $lostAtOutcome = null;
     private bool $lost = false;
@@ -945,6 +979,10 @@ final class PreparedWorkerTransport implements BoundedTransport
         }
         if (str_contains($uri, '/local-activities/') || str_ends_with($uri, '/checkpoint')) {
             $this->localRequests[] = compact('uri', 'body');
+            if (($this->refusedConnections[basename($uri)] ?? 0) > 0) {
+                --$this->refusedConnections[basename($uri)];
+                throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
+            }
             if ($this->refused !== null && str_ends_with($uri, '/'.$this->refused)) {
                 throw new \DurableWorkflow\Exception\ServerException('Refused.', ...($this->refusal ?? self::REFUSALS[$this->refused]));
             }

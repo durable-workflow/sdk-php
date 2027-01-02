@@ -152,7 +152,7 @@ final class Worker
     private const UNTYPED_OUTAGE_MAX_ATTEMPTS = 8;
     /** If the worker gives up one of these before the lease ends, a step that has run runs again. */
     private const LEASED_REPORTS = ['activity_complete', 'activity_fail', 'activity_heartbeat', 'workflow_complete', 'workflow_fail',
-        'workflow_heartbeat', 'workflow_checkpoint'];
+        'workflow_heartbeat', 'workflow_checkpoint', 'local_activity', 'local_activity_outcome'];
     /** The Server's lease of a workflow task. An activity's lease is longer, and the claim names its end. */
     private const LEASE_SECONDS = 60.0;
     /** A lasting outage is reported as an error after this long, then at this interval. */
@@ -2264,7 +2264,7 @@ final class Worker
     private function stopReportEnd(string $operation): ?float
     {
         if (!$this->managedRun || !$this->shutdownByRequest || $this->shutdownForced || $this->shutdownRequestedAt === null
-            || !in_array($operation, ['activity_complete', 'activity_fail', 'workflow_complete'], true)) {
+            || !in_array($operation, ['activity_complete', 'activity_fail', 'local_activity_outcome', 'workflow_complete'], true)) {
             return null;
         }
 
@@ -4325,7 +4325,7 @@ final class Worker
         try {
             if (!$group->committed) {
                 $checkpointId = PreparedLocalCheckpointId::for($taskId, $owner, $epoch, $group->baseSequence, $group->commands);
-                $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'checkpoint-group', [
+                $receipt = $this->startLocalActivity($task, 'checkpoint-group', [
                     'checkpoint_id' => $checkpointId, 'start_sequence' => $group->baseSequence, 'commands' => $group->commands,
                 ]);
                 if (($receipt['checkpointed'] ?? null) !== true || !is_bool($receipt['duplicate'] ?? null)
@@ -4456,7 +4456,7 @@ final class Worker
                         $original = $event['payload'];
                     }
                 }
-                $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'recover', [
+                $receipt = $this->startLocalActivity($task, 'recover', [
                     'sequence' => $call->sequence, 'descriptor' => $descriptor,
                 ]);
                 $kind = $receipt['event_type'] ?? null;
@@ -4556,6 +4556,37 @@ final class Worker
         return $history;
     }
 
+    /**
+     * @param array<string, mixed> $task
+     * @param array<string, mixed> $body
+     * @param ?\Closure(): void $before each try
+     * @return array<string, mixed>
+     */
+    private function startLocalActivity(array $task, string $operation, array $body, ?\Closure $before = null): array
+    {
+        return $this->sendForLocalActivity($task, $operation, function () use ($task, $operation, $body, $before): array {
+            $before?->__invoke();
+
+            return $this->client->preparedLocalActivityOperation((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
+                (int) ($task['workflow_task_attempt'] ?? 1), $operation, $body);
+        });
+    }
+
+    /**
+     * Repeats it during an outage, as for every request about a task. The Server answers a copy of a request that it has
+     * already recorded with its first receipt.
+     *
+     * @param array<string, mixed> $task
+     * @param \Closure(): array<string, mixed> $request
+     * @return array<string, mixed>
+     */
+    private function sendForLocalActivity(array $task, string $operation, \Closure $request): array
+    {
+        return $this->retryStorageAdmission($operation === 'outcome' ? 'local_activity_outcome' : 'local_activity', $request, [
+            'task_id' => (string) $task['task_id'], 'lease_owner' => (string) ($task['lease_owner'] ?? $this->workerId),
+            'attempt' => (int) ($task['workflow_task_attempt'] ?? 1)]);
+    }
+
     /** @param array<string, mixed> $task
      * @param list<array<string, mixed>> $history
      * @return array{runner: PreparedLocalActivityRunner, callback: \Closure, helper: ?WorkflowLeaseHelper}
@@ -4574,13 +4605,15 @@ final class Worker
         // The Server counts an attempt from here on. Without this process, or in the last second of the lease, the worker couldn't run it any more.
         $helper = $this->activityProcesses ? null : $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client, $this->heldSessions);
         $helper?->ensureStarted();
-        if ($this->isTimeToAsk()) {
-            $this->renewLocalWorkflowClaim($task);
-        }
-        $started = hrtime(true) / 1e9;
-        $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'prepare', [
+        $started = 0.0;
+        $receipt = $this->startLocalActivity($task, 'prepare', [
             'sequence' => $call->sequence, 'worker_attempt_id' => $nonce, 'descriptor' => $descriptor,
-        ]);
+        ], function () use ($task, &$started): void {
+            if ($this->isTimeToAsk()) {
+                $this->renewLocalWorkflowClaim($task);
+            }
+            $started = hrtime(true) / 1e9;
+        });
         $attempt = PreparedLocalActivityAttempt::fromPreparation($receipt, $taskId, $runId, $owner, $epoch, $nonce,
             $call->command->attributes['heartbeat_timeout'] ?? null, $call->cleanupSnapshot(),
             $call->command->attributes['cancellation_scope_id'] ?? 'root');
@@ -4598,6 +4631,7 @@ final class Worker
                 ]);
             },
             function (RequestBudget $budget): void { $this->heartbeatIfDue($budget); },
+            fn (string $operation, \Closure $request): array => $this->sendForLocalActivity($task, $operation, $request),
         );
         $callback = function (\Closure $heartbeat) use ($handler, $attempt, $activityType, $arguments, $task): mixed {
             if ($handler === null) {

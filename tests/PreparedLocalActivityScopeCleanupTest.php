@@ -258,7 +258,8 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
             static fn (): bool => false,
             static function (): void { self::fail('Scoped cleanup cannot install whole-run cancellation.'); },
             static function (int $relay, int $callback) use (&$pids): void { $pids = [$relay, $callback]; },
-            static function (RequestBudget $budget): void { $budget->remainingSeconds(); });
+            static function (RequestBudget $budget): void { $budget->remainingSeconds(); },
+            static fn (string $operation, \Closure $request): array => $request());
         try {
             try {
                 $runner->execute(static function () use ($directory): string {
