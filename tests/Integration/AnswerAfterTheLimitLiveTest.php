@@ -84,8 +84,8 @@ final class AnswerAfterTheLimitLiveTest extends TestCase
         self::assertSame('cancelled', $run->status);
         self::assertSame("effect\ncleanup\n", file_get_contents($this->directory.'/ran'));
         self::assertSame('', (string) @file_get_contents($this->directory.'/failed'));
-        // The first one is from before the function starts.
-        self::assertSame(['control', 'outcome', 'control', 'acknowledge-cancellation'], array_slice(file($this->directory.'/requests', FILE_IGNORE_NEW_LINES), 0, 4));
+        // The last one is from the cleanup.
+        self::assertSame(['outcome', 'control', 'acknowledge-cancellation', 'outcome'], file($this->directory.'/requests', FILE_IGNORE_NEW_LINES));
     }
 
     private function client(): Client
