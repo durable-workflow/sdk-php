@@ -132,6 +132,35 @@ final class WorkflowLeaseHelperTest extends TestCase
         self::assertCount($renewals, $this->renewals());
     }
 
+    /** A worker that was asked to stop in these few milliseconds gave up a local activity that the Server had already recorded as started. */
+    public function testASignalDoesNotEndItsStart(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            self::markTestSkipped('Needs signals.');
+        }
+        $signals = 0;
+        $asynchronous = pcntl_async_signals(true);
+        pcntl_signal(SIGUSR1, static function () use (&$signals): void { ++$signals; });
+        $worker = (int) getmypid();
+        if (($sender = pcntl_fork()) === 0) {
+            while (posix_kill($worker, SIGUSR1)) {
+                usleep(2_000);
+            }
+            posix_kill((int) getmypid(), SIGKILL);
+        }
+        try {
+            $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'));
+            $helper->ensureStarted();
+            $helper->stop();
+        } finally {
+            posix_kill($sender, SIGKILL);
+            pcntl_waitpid($sender, $status);
+            pcntl_signal(SIGUSR1, SIG_DFL);
+            pcntl_async_signals($asynchronous);
+        }
+        self::assertGreaterThan(0, $signals);
+    }
+
     public function testAnActivityDoesNotStartWithoutIt(): void
     {
         file_put_contents($this->directory.'/bootstrap.php', '<?php exit(1);');
