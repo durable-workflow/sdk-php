@@ -96,6 +96,7 @@ use DurableWorkflow\Worker\Replayer;
 use DurableWorkflow\Worker\ReplayResult;
 use DurableWorkflow\Worker\ScopeRefusal;
 use DurableWorkflow\Worker\ScopedActivityCancellationObserved;
+use DurableWorkflow\Worker\ServerClock;
 use DurableWorkflow\Worker\UndeclaredSignal;
 use DurableWorkflow\Worker\UnencodableStep;
 use DurableWorkflow\Worker\WorkflowClaimAborted;
@@ -289,6 +290,7 @@ final class Worker
     /** @var array<string, mixed>|null the task whose payloads the last poll read */
     private ?array $claimBeingRead = null;
     private readonly HeldWorkerSessions $heldSessions;
+    private readonly ServerClock $serverClock;
     /** @var (\Closure(string, string, int, list<array<string, mixed>>): void)|null */
     private ?\Closure $deliveredWorkflowHistoryObserver = null;
     /** @var (\Closure(list<array<string, mixed>>): bool)|null answers updates once a prepared scope cancellation is delivered */
@@ -449,6 +451,7 @@ final class Worker
         $this->heartbeatIntervalSeconds = $this->validHeartbeatInterval($heartbeatIntervalSeconds)
             ?? self::DEFAULT_HEARTBEAT_INTERVAL_SECONDS;
         $this->clock = $clock ?? static fn (): float => microtime(true);
+        $this->serverClock = new ServerClock();
         $this->heldSessions = new HeldWorkerSessions($this->clock, fn (string $id, Throwable $error) => $this->diagnostic('worker.session_lost', [
             'message' => 'This worker no longer holds the worker session. The next activity of the session can run on another worker.',
             'session_id' => $id, 'exception' => $error], 'warning'));
@@ -1264,11 +1267,6 @@ final class Worker
 
         $budget = new RequestBudget(10, hrtime(true) / 1e9 + 10);
         $deadline = $this->now() + 10;
-        if ($this->claimCancellation !== null) {
-            $authority = new \DateTimeImmutable($this->claimCancellation->cleanupDeadlineAt);
-            $budget->restrictWallAuthorityDeadline($authority);
-            $deadline = min($deadline, (float) $authority->format('U.u'));
-        }
         for ($attempt = 1; ; ++$attempt) {
             $budget->remainingSeconds();
             try {
@@ -2355,9 +2353,9 @@ final class Worker
         if (!in_array($operation, self::LEASED_REPORTS, true)) {
             return null;
         }
-        $named = strtotime((string) ($this->currentTask['lease_expires_at'] ?? ''));
+        $named = $this->currentTask['lease_expires_at'] ?? null;
 
-        return max($this->now() + self::LEASE_SECONDS, $named === false ? 0.0 : (float) $named);
+        return $this->now() + max(self::LEASE_SECONDS, is_string($named) ? $this->serverClock->secondsUntil($named) : 0);
     }
 
     /**
@@ -3625,6 +3623,7 @@ final class Worker
      */
     private function observeWorkerPayload(string $path, ?array $body, array $response, ?RequestBudget $budget): ?\Closure
     {
+        $this->serverClock->observe($response);
         // Renewals of the claim pass here too while its payloads are read.
         if (str_ends_with($path, '/poll')) {
             $this->claimBeingRead = is_array($response['task'] ?? null) ? $response['task'] : null;
@@ -3697,10 +3696,6 @@ final class Worker
                 }
                 $heartbeatBudget = $this->queryRequestBudget($queryAuthority) ?? $budget
                     ?? ($this->client->supportsBoundedWorkerRequests() ? new RequestBudget(5) : null);
-                if ($activity && $this->activityProcesses && isset($task['lease_expires_at'])) {
-                    $this->assertPayloadDeadline($task['lease_expires_at']);
-                    $heartbeatBudget?->restrictWallAuthorityDeadline(new \DateTimeImmutable($task['lease_expires_at']));
-                }
                 if ($queryAuthority !== null && $heartbeatBudget !== null) {
                     $queryAuthority->assertRequestBudget($heartbeatBudget);
                 } else {
@@ -3772,9 +3767,6 @@ final class Worker
                 return;
             }
             $heartbeatBudget = $budget ?? ($this->client->supportsBoundedWorkerRequests() ? new RequestBudget(5) : null);
-            if ($originalCancellation !== null) {
-                $heartbeatBudget?->restrictWallAuthorityDeadline(new \DateTimeImmutable($originalCancellation->cleanupDeadlineAt));
-            }
             try {
                 $heartbeatBudget?->remainingSeconds();
                 $receipt = $this->client->heartbeatWorkflowTask($taskId, $owner, $attempt, $heartbeatBudget);
@@ -3785,7 +3777,6 @@ final class Worker
                 if (isset($receipt['cancellation_request'])) {
                     $cancellation = $receipt['cancellation_request'];
                     $this->assertPayloadCancellation($cancellation, $originalCancellation);
-                    $heartbeatBudget?->restrictWallAuthorityDeadline(new \DateTimeImmutable($originalCancellation->cleanupDeadlineAt));
                 }
                 $this->heartbeatIfDue($heartbeatBudget);
                 $heartbeatBudget?->remainingSeconds();
@@ -3799,20 +3790,6 @@ final class Worker
             }
             $renewedAt = $this->now();
         };
-    }
-
-    private function assertPayloadDeadline(mixed $value): void
-    {
-        if (!is_string($value)
-            || preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z/', $value) !== 1) {
-            throw new WorkflowClaimRevoked('payload_deadline_invalid', 'Payload loading requires its original valid deadline.');
-        }
-        $deadline = new \DateTimeImmutable($value);
-        $errors = \DateTimeImmutable::getLastErrors();
-        if (($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))
-            || $this->now() >= (float) $deadline->format('U.u')) {
-            throw new WorkflowClaimRevoked('payload_deadline_expired', 'Payload loading exceeded its original authority deadline.');
-        }
     }
 
     private function assertPayloadCancellation(mixed $value, ?CancellationRequest &$original): void
@@ -3831,9 +3808,6 @@ final class Worker
                 throw new \InvalidArgumentException('Payload cancellation changed its original identity or deadline.');
             }
             $original ??= $request;
-            $this->assertPayloadDeadline($original->cleanupDeadlineAt);
-        } catch (WorkflowClaimRevoked $error) {
-            throw $error;
         } catch (Throwable $error) {
             throw new WorkflowClaimRevoked('payload_cancellation_invalid', 'Payload loading lost cancellation authority.', previous: $error);
         }
@@ -3984,7 +3958,7 @@ final class Worker
 
                         return $this->executeLocalActivity($task, $activityType, $arguments, $options);
                     },
-                    now: new \DateTimeImmutable(),
+                    now: $this->serverClock->now(),
                     argumentCheck: $this->argumentCheck($task), canRecord: true,
                     declaredSignals: $this->signals[(string) ($task['workflow_type'] ?? '')] ?? []);
             } catch (CooperativeCancellationObserved) {
@@ -4776,21 +4750,20 @@ final class Worker
                 // The Server has just said that this attempt is the worker's, so it starts without another question.
                 $nextObservation = hrtime(true) / 1e9 + 1;
                 $unanswered = 0;
-                $authorityUntil = is_string($task['lease_expires_at'] ?? null) ? (float) (new \DateTimeImmutable($task['lease_expires_at']))->format('U.u') : null;
                 $watch = function (): void {
                     $this->assertActivityMayFinish();
                     $this->activityLeaseProcess?->assertWithinItsLimits();
                 };
-                $ask = function () use ($task, $taskId, $attemptId, &$nextObservation, &$unanswered, &$authorityUntil): void {
+                $ask = function () use ($task, $taskId, $attemptId, &$nextObservation, &$unanswered): void {
                     if ($unanswered > 0) {
                         // The Server can't be asked, so only the lease already granted decides.
-                        $this->assertActivityLeaseLasts($authorityUntil);
+                        $this->activityLeaseProcess?->check();
                     }
                     if (hrtime(true) / 1e9 < $nextObservation) {
                         return;
                     }
                     try {
-                        $authorityUntil = $this->assertRemoteActivityClaimActive($task);
+                        $this->assertRemoteActivityClaimActive($task);
                         $nextObservation = hrtime(true) / 1e9 + 1;
                         $unanswered = 0;
                     } catch (WorkflowClaimAborted $error) {
@@ -4800,7 +4773,7 @@ final class Worker
                         }
                         // No answer is not a stop (sdk-php#773). The callback keeps running while its
                         // lease certainly lasts, and the Server is asked again after a delay.
-                        $this->assertActivityLeaseLasts($authorityUntil);
+                        $this->activityLeaseProcess?->check();
                         $delay = TransientFailure::delay(++$unanswered, TransientFailure::retryAfterSeconds($cause, $this->now()));
                         $nextObservation = hrtime(true) / 1e9 + min($delay, self::ACTIVITY_OBSERVATION_RETRY_SECONDS);
                         if ($unanswered === 1) {
@@ -5119,16 +5092,11 @@ final class Worker
             if (preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z/', $receipt['cleanup_deadline_at']) !== 1) {
                 throw new WorkflowClaimAborted('Remote stop receipt has an invalid original cleanup deadline.');
             }
-            $cleanupDeadline = new \DateTimeImmutable($receipt['cleanup_deadline_at']);
-            $parseErrors = \DateTimeImmutable::getLastErrors();
-            if ($parseErrors !== false && ($parseErrors['warning_count'] !== 0 || $parseErrors['error_count'] !== 0)) {
-                throw new WorkflowClaimAborted('Remote stop receipt has an invalid original cleanup deadline.');
-            }
             // Never refresh the captured identity or deadline after an uncertain
             // response. Native's duplicate receipt retains the first history ID.
             $reply = $this->retryStoppedRemoteActivityReceiptRequest(
                 fn (RequestBudget $budget): array => $this->client->acknowledgeActivityCancellation($taskId, $attemptId, $leaseOwner, $receipt['request_id'], $budget),
-                hrtime(true) / 1e9 + (float) $cleanupDeadline->format('U.u') - microtime(true), $taskId,
+                hrtime(true) / 1e9 + ($this->serverClock->secondsUntil($receipt['cleanup_deadline_at']) ?? self::DEFAULT_CLEANUP_SECONDS), $taskId,
             );
             if (($reply['task_id'] ?? null) !== $taskId
                 || ($reply['activity_attempt_id'] ?? null) !== $attemptId
@@ -5200,23 +5168,11 @@ final class Worker
     }
 
     /**
-     * The activity's own lease, without asking the Server. The lease helper keeps the authoritative
-     * grant. A Server without lease renewal only has the bounds it last answered with.
-     */
-    private function assertActivityLeaseLasts(?float $until): void
-    {
-        if ($this->activityLeaseProcess !== null) {
-            $this->activityLeaseProcess->check();
-        } elseif ($until !== null && $this->now() >= $until) {
-            throw new WorkflowClaimAborted('Remote activity ownership or execution deadline elapsed.');
-        }
-    }
-
-    /**
+     * The Server looks itself whether the lease, a deadline or the worker session has ended.
+     *
      * @param array<string, mixed> $task
-     * @return float Unix seconds until which the Server's answer grants this attempt.
      */
-    private function assertRemoteActivityClaimActive(array $task, ?RequestBudget $budget = null): float
+    private function assertRemoteActivityClaimActive(array $task, ?RequestBudget $budget = null): void
     {
         try {
             $reply = $this->client->activityTaskStatus((string) $task['task_id'],
@@ -5233,37 +5189,12 @@ final class Worker
             if (($reply['can_continue'] ?? null) !== true
                 || ($reply['cancel_requested'] ?? null) !== false
                 || ($reply['heartbeat_recorded'] ?? null) !== false
-                || ($reply['reason'] ?? null) !== null
-                || !is_string($reply['lease_expires_at'] ?? null)) {
+                || ($reply['reason'] ?? null) !== null) {
                 throw new WorkflowClaimAborted('Remote activity observation refused its ownership fence.');
             }
-            $bounds = [$reply['lease_expires_at']];
-            if ((isset($reply['deadlines']) && !is_array($reply['deadlines']))
-                || (isset($reply['worker_session']) && !is_array($reply['worker_session']))) {
-                throw new WorkflowClaimAborted('Remote activity observation returned malformed ownership metadata.');
-            }
-            foreach (['heartbeat', 'start_to_close', 'schedule_to_close'] as $kind) {
-                if (isset($reply['deadlines'][$kind])) {
-                    $bounds[] = $reply['deadlines'][$kind];
-                }
-            }
-            if (isset($reply['worker_session'])) {
-                if (($reply['worker_session']['status'] ?? null) !== 'active'
-                    || ($reply['worker_session']['lease_owner'] ?? null) !== ($task['lease_owner'] ?? $this->workerId)) {
-                    throw new WorkflowClaimAborted('Remote activity observation lost its required worker session.');
-                }
-                $bounds[] = $reply['worker_session']['lease_expires_at'] ?? null;
-                $bounds[] = $reply['worker_session']['ttl_expires_at'] ?? null;
-            }
-            $timestamps = [];
-            foreach ($bounds as $bound) {
-                if (!is_string($bound) || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/D', $bound) !== 1) {
-                    throw new WorkflowClaimAborted('Remote activity observation returned an invalid deadline.');
-                }
-                $timestamps[] = (float) (new \DateTimeImmutable($bound))->format('U.u');
-            }
-            if ($this->now() >= min($timestamps)) {
-                throw new WorkflowClaimAborted('Remote activity ownership or execution deadline elapsed.');
+            if (isset($reply['worker_session']) && (($reply['worker_session']['status'] ?? null) !== 'active'
+                || ($reply['worker_session']['lease_owner'] ?? null) !== ($task['lease_owner'] ?? $this->workerId))) {
+                throw new WorkflowClaimAborted('Remote activity observation lost its required worker session.');
             }
             try {
                 $this->heartbeatIfDue($budget);
@@ -5274,11 +5205,6 @@ final class Worker
                 }
             }
             $this->assertActivityMayFinish();
-            if ($this->now() >= min($timestamps)) {
-                throw new WorkflowClaimAborted('Remote activity ownership or execution deadline elapsed.');
-            }
-
-            return min($timestamps);
         } catch (WorkflowClaimAborted $error) {
             throw $error;
         } catch (Throwable $error) {
@@ -6587,7 +6513,7 @@ final class Worker
     private function assertCancellationDeadline(): void
     {
         if ($this->claimCancellation !== null
-            && $this->now() >= (float) (new \DateTimeImmutable($this->claimCancellation->cleanupDeadlineAt))->format('U.u')) {
+            && ($this->serverClock->secondsUntil($this->claimCancellation->cleanupDeadlineAt) ?? INF) <= 0) {
             throw new WorkflowClaimRevoked('cleanup_deadline_expired', 'The original cooperative cleanup deadline elapsed.');
         }
     }

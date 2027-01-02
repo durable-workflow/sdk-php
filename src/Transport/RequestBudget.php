@@ -5,14 +5,11 @@ declare(strict_types=1);
 namespace DurableWorkflow\Transport;
 
 use DurableWorkflow\Exception\TransportException;
-use DateTimeImmutable;
 
 /** @internal A monotonic budget shared by the requests of one operation. */
 final class RequestBudget
 {
     private float $deadline;
-    private readonly float $monotonicStart;
-    private readonly float $wallStart;
 
     public function __construct(int $seconds, private ?float $authorityDeadline = null)
     {
@@ -22,9 +19,7 @@ final class RequestBudget
         if ($authorityDeadline !== null && !is_finite($authorityDeadline)) {
             throw new \InvalidArgumentException('An authority deadline must be a finite monotonic timestamp.');
         }
-        $this->monotonicStart = hrtime(true) / 1e9;
-        $this->wallStart = (float) (new DateTimeImmutable())->format('U.u');
-        $this->deadline = min($this->monotonicStart + $seconds, $authorityDeadline ?? INF);
+        $this->deadline = min(hrtime(true) / 1e9 + $seconds, $authorityDeadline ?? INF);
     }
 
     /** Retain this budget's original clock while accepting a stricter authority ceiling. */
@@ -44,12 +39,6 @@ final class RequestBudget
             throw new \InvalidArgumentException('A worker request budget must be from 1 through 65 seconds.');
         }
         $this->deadline = min($this->deadline, hrtime(true) / 1e9 + $seconds);
-    }
-
-    /** Use the original clock mapping, including for authority learned during I/O. */
-    public function restrictWallAuthorityDeadline(DateTimeImmutable $deadline): void
-    {
-        $this->restrictAuthorityDeadline($this->monotonicStart + (float) $deadline->format('U.u') - $this->wallStart);
     }
 
     /** More time for a repeated request, under the same authority. */

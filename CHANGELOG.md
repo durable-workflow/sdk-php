@@ -21,6 +21,9 @@ This version needs Server 3.85.0. Update both together.
 - **With several Servers, a difference between their clocks no longer ends an activity.** If one Server handed out the activity and another one, whose clock was a little
   behind, answered the renewal of its lease, the worker refused that answer. Then the activity never started, or its running function was dropped. That also happened to a
   local activity with a `heartbeat_timeout`. Now each time in an answer counts only from that answer's own `server_time`, and a heartbeat counts from when the worker sent it.
+- **The clock of the worker's own machine no longer takes part either.** If it was ahead of the Server's by more than the cleanup time of a cancelled run, none of the cleanup's
+  steps ran. With `activityProcesses`, a running function was stopped if its `start_to_close_timeout` or `heartbeat_timeout` was shorter than the difference. Now the worker
+  counts each of these times from what the Server said the time was, and the Server decides whether an activity may go on.
 - **A worker session outlasts a pause between its activities.** The worker renewed the session's lease only while one of its activities ran. After a pause longer than
   `leaseSeconds`, 120 by default, another worker could get the next activity, without the file or the model that the first one holds. With `allowReacquireAfterFailure: false`,
   the activity never started. Now the worker renews the lease until the workflow ends, the session is closed or its `ttlSeconds` are over, whatever else the worker does.

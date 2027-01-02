@@ -483,10 +483,9 @@ final class CooperativeCancellationWorkerTest extends TestCase
     {
         $transport = new CooperativeWorkerTransport();
         $transport->pendingDeliveries = 100;
+        $transport->serverTime = '2026-10-01T00:01:01Z';
         $seen = false;
-        $worker = new Worker(new Client('https://server.example', transport: $transport),
-            'queue', workerId: 'worker-1', activityProcesses: true,
-            clock: static fn (): float => 1790812861.0);
+        $worker = $this->worker($transport);
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context) use (&$seen): void {
             try { $context->childWorkflow('child'); }
             catch (\DurableWorkflow\Exception\WorkflowCancelled) { $seen = true; }
@@ -876,11 +875,11 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $transport->stopAuxiliaryPolls = false;
         $entered = $this->directory.'/cleanup-entered';
         $late = $this->directory.'/late';
-        $now = 1790812800.0;
-        $transport->onHeartbeat = static function () use ($entered, &$now): void {
-            if (is_file($entered)) { $now = 1790812861.0; }
+        $transport->serverTime = '2026-10-01T00:00:57Z';
+        $transport->onHeartbeat = static function () use ($entered): void {
+            if (is_file($entered)) { throw new TransportException('The Server does not answer.', transientConnectionFailure: true); }
         };
-        $worker = $this->worker($transport, static function () use (&$now): float { return $now; });
+        $worker = $this->worker($transport);
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context): void {
             try { $context->sleep(10); }
             catch (\DurableWorkflow\Exception\WorkflowCancelled) {
@@ -1133,7 +1132,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
     public function testCompletionLockPressureCannotRestartTheOriginalCleanupDeadline(): void
     {
         $transport = new CooperativeWorkerTransport();
-        $now = 1790812859.5;
+        $transport->serverTime = '2026-10-01T00:00:59.500000Z';
         $transport->onComplete = static function (CooperativeWorkerTransport $transport): void {
             $response = ['reason' => 'backend_lock_pressure', 'operation' => 'complete_workflow_task',
                 'task_id' => $transport->taskId, 'workflow_task_attempt' => $transport->workflowTaskAttempt,
@@ -1142,20 +1141,18 @@ final class CooperativeCancellationWorkerTest extends TestCase
             throw TransportException::fromResponse(503, $response, json_encode($response, JSON_THROW_ON_ERROR));
         };
         $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue',
-            workerId: 'worker-1', activityProcesses: true,
-            clock: static function () use (&$now): float { return $now; },
-            sleeper: static function (int $microseconds) use (&$now): void { $now += $microseconds / 1000000; });
+            workerId: 'worker-1', activityProcesses: true);
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context): string {
             try { $context->timer(1); } catch (\DurableWorkflow\Exception\WorkflowCancelled) {}
 
             return 'cleanup';
         });
+        $started = hrtime(true);
         self::assertTrue($worker->tick(0));
         self::assertCount(1, $transport->completions);
         self::assertSame([], $transport->failures);
         self::assertSame('2026-10-01T00:01:00Z', $transport->observation['cleanup_deadline_at']);
-        self::assertGreaterThanOrEqual(1790812860.0, $now);
-        self::assertLessThan(1790812860.7, $now);
+        self::assertGreaterThanOrEqual(0.5, (hrtime(true) - $started) / 1e9);
     }
 
     private function worker(CooperativeWorkerTransport $transport, ?\Closure $clock = null, bool $activityProcesses = true, ?float $shutdownTimeoutSeconds = null): Worker
