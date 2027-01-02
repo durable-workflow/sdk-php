@@ -21,13 +21,30 @@ final class PayloadLimits
         /** A workflow task's completion, or a checkpoint of it. */
         public readonly int $completion,
         private readonly bool $storage,
+        /** @var (\Closure(): ?self)|null */
+        private readonly ?\Closure $newer = null,
     ) {
+    }
+
+    /**
+     * For limits that were read a while ago: nothing is refused before the Server was asked again.
+     *
+     * @param \Closure(): ?self $newer
+     */
+    public function withNewer(\Closure $newer): self
+    {
+        return new self($this->payload, $this->inline, $this->completion, $this->storage, $newer);
     }
 
     /** Null if an encoded value fits, or else what to tell the user. */
     public function refusal(int $bytes): ?string
     {
-        return $bytes <= $this->payload ? null : self::message($bytes, $this->payload, $this->storage
+        if ($bytes <= $this->payload) {
+            return null;
+        }
+        $newer = $this->newer?->__invoke();
+
+        return $newer !== null ? $newer->refusal($bytes) : self::message($bytes, $this->payload, $this->storage
             ? '' : 'Set up external payload storage for the namespace, or ');
     }
 
@@ -36,7 +53,12 @@ final class PayloadLimits
      */
     public function inlineRefusal(int $bytes): ?string
     {
-        return $bytes <= $this->inline ? null : self::message($bytes, $this->inline, '');
+        if ($bytes <= $this->inline) {
+            return null;
+        }
+        $newer = $this->newer?->__invoke();
+
+        return $newer !== null ? $newer->inlineRefusal($bytes) : self::message($bytes, $this->inline, '');
     }
 
     /** The same for the answer of an update or a query. */

@@ -30,6 +30,8 @@ This version needs Server 3.85.0. Update both together.
   starts as soon as the Server has handed it out, its result goes to the Server as soon as the function has returned, and with `activityProcesses` the function is stopped at
   its limit. For a local activity that the worker runs alone, the limit counts from the start of the function to its return, and no longer includes the start of the
   process that renews the task's lease.
+- **The report of a finished activity no longer waits while the worker asks the Server which values it takes.** The worker asked again once a minute, before the next request
+  with a value. With a Server that answers slowly, a result was reported late. Now the report goes out with what the worker knows, and the worker asks again before a poll.
 - **An answer that comes just after the time limit of a local activity no longer fails the workflow task.** This is about local activities in a group, in a scope or with a
   `cancellation_policy`. The Server goes by when a request arrives, so it can still say yes after the limit. The worker refused such an answer. If it was the one to the start
   of the activity, the run even waited until the task's lease was over. Now the activity gets its timeout, as at any other limit.

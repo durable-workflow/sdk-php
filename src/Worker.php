@@ -1904,6 +1904,7 @@ final class Worker
 
                     return $this->takeCarriedAnswer($taskKind, $carried, $taken);
                 }
+                $this->client->readClusterInfoAgain();
 
                 return $this->observePoll($taskKind, fn (): array => $poll($requestId, $timeoutSeconds), $carried?->startedAt);
             } catch (Throwable $exception) {

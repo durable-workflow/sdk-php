@@ -17,6 +17,8 @@ use DurableWorkflow\Worker\TransientFailure;
  */
 final class RuntimePayloadUploads
 {
+    private const POLICY_SECONDS = 60;
+
     /** How long a policy kept through a discovery outage is used before discovery is tried again. */
     private const STALE_POLICY_RETRY_SECONDS = 10;
 
@@ -85,10 +87,41 @@ final class RuntimePayloadUploads
             return null;
         }
         try {
-            return self::limits($this->requestPolicy([], '', true, $headers, null));
+            $limits = self::limits($this->requestPolicy([], '', true, $headers, null));
         } catch (TransportException|ExternalPayloadException) {
             return null;
         }
+
+        return !$this->isOld() ? $limits : $limits->withNewer(function () use ($headers): ?PayloadLimits {
+            try {
+                return self::limits($this->requestPolicy([], '', true, $headers, null, $this->isOld()));
+            } catch (TransportException|ExternalPayloadException) {
+                return null;
+            }
+        });
+    }
+
+    /**
+     * What a worker has read about the Server anyway.
+     *
+     * @param array<string, mixed> $info
+     */
+    public function learn(array $info): void
+    {
+        if (!$this->transport instanceof PayloadUploadTransport) {
+            return;
+        }
+        try {
+            $this->policies[1] = ['expires' => time() + self::POLICY_SECONDS, 'policy' => self::policyOf($info)];
+        } catch (ExternalPayloadException) {
+            unset($this->policies[1]); // The next request with a value reads it again, and says what's wrong.
+        }
+    }
+
+    /** Whether the worker's policy could be another one by now. */
+    public function isOld(): bool
+    {
+        return ($this->policies[1]['expires'] ?? INF) <= time();
     }
 
     /** @param UploadPolicy $policy */
@@ -107,6 +140,24 @@ final class RuntimePayloadUploads
      */
     public function request(array $body, string $method, string $path, bool $worker, array $headers, ?RequestBudget $budget = null, ?FailureReportLimiter $failureReports = null, bool $protectPayloads = false): array
     {
+        try {
+            return $this->stored($body, $method, $path, $worker, $headers, $budget, $failureReports, $protectPayloads);
+        } catch (ExternalPayloadException $tooLarge) {
+            if (!$worker || $tooLarge->reason !== 'external_payload_oversized' || !$this->isOld()) {
+                throw $tooLarge;
+            }
+
+            return $this->stored($body, $method, $path, $worker, $headers, $budget, $failureReports, $protectPayloads, again: true);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @param array<string, string> $headers
+     * @return array<string, mixed>
+     */
+    private function stored(array $body, string $method, string $path, bool $worker, array $headers, ?RequestBudget $budget, ?FailureReportLimiter $failureReports, bool $protectPayloads, bool $again = false): array
+    {
         if (!$this->transport instanceof PayloadUploadTransport || !in_array(strtoupper($method), ['POST', 'PUT', 'PATCH'], true)) {
             return $body;
         }
@@ -122,7 +173,7 @@ final class RuntimePayloadUploads
             return $body;
         }
 
-        $policy = $this->requestPolicy($body, $path, $worker, $headers, $budget);
+        $policy = $this->requestPolicy($body, $path, $worker, $headers, $budget, $again);
         $inlineLimit = $policy['request_bytes'];
         $policy = $this->completionPolicy($policy, $commandCompletion);
         if ($this->maySubmitInlineCompletion($policy, $payloads, $inlineLimit, $requestBytesLimit, $commandCompletion)) {
@@ -230,10 +281,10 @@ final class RuntimePayloadUploads
      * @param array<string, string> $headers
      * @return UploadPolicy
      */
-    private function requestPolicy(array $body, string $path, bool $worker, array $headers, ?RequestBudget $budget): array
+    private function requestPolicy(array $body, string $path, bool $worker, array $headers, ?RequestBudget $budget, bool $again = false): array
     {
         try {
-            return $this->policy($headers, $worker, $budget);
+            return $this->policy($headers, $worker, $budget, $again);
         } catch (TransportException $exception) {
             $key = (int) $worker;
             if (isset($this->policies[$key]) && TransientFailure::isReadOutage($exception)) {
@@ -477,10 +528,11 @@ final class RuntimePayloadUploads
     /** @param array<string, string> $headers
      * @return UploadPolicy
      */
-    private function policy(array $headers, bool $worker, ?RequestBudget $budget = null): array
+    private function policy(array $headers, bool $worker, ?RequestBudget $budget, bool $again): array
     {
         $key = (int) $worker;
-        if (isset($this->policies[$key]) && $this->policies[$key]['expires'] > time()) {
+        // No report of a worker waits for a newer one. The worker reads it again when it has nothing to report (Client::readClusterInfoAgain()).
+        if (isset($this->policies[$key]) && !$again && ($worker || $this->policies[$key]['expires'] > time())) {
             return $this->policies[$key]['policy'];
         }
         // Discovery accepts either runtime role. Never require a client key in a worker.
@@ -495,6 +547,18 @@ final class RuntimePayloadUploads
             $info = $this->transport->sendBounded('GET', $this->baseUri.'/api/cluster/info', $headers, null, $budget->remainingSeconds());
             $budget->remainingSeconds();
         }
+        $policy = self::policyOf($info ?? []);
+        $this->policies[$key] = ['expires' => time() + self::POLICY_SECONDS, 'policy' => $policy];
+
+        return $policy;
+    }
+
+    /**
+     * @param array<array-key, mixed> $info
+     * @return UploadPolicy
+     */
+    private static function policyOf(array $info): array
+    {
         $storage = $info['namespace']['external_payload_storage'] ?? [];
         $manifest = $storage['transport'] ?? null;
         $requestLimit = $info['limits']['max_payload_bytes'] ?? 2097152;
@@ -528,7 +592,6 @@ final class RuntimePayloadUploads
             // to widen an ordinary endpoint or an older producer's request limit.
             $policy['completion_request_bytes'] = $info['limits']['max_workflow_task_completion_bytes'];
         }
-        $this->policies[$key] = ['expires' => time() + 60, 'policy' => $policy];
 
         return $policy;
     }
