@@ -28,7 +28,8 @@ final class PreparedLocalActivityRunner
     private float $leaseSeconds = 5.0;
     /** @var array<string, array{string, float}> The function's limits: the Server's time, and when it is here. */
     private array $limits = [];
-    private float $nextControl = 0.0;
+    private float $nextControl;
+    private bool $heartbeatSent = false;
     private CancellationContext|ScopedCancellationContext|null $stopRequest = null;
     private bool $stopAcknowledged = false;
 
@@ -52,6 +53,7 @@ final class PreparedLocalActivityRunner
         private readonly Closure $send,
     ) {
         $this->acceptDeadlines($admission, $requestStartedAt);
+        $this->nextControl = hrtime(true) / 1e9 + 1;
     }
 
     /**
@@ -67,7 +69,7 @@ final class PreparedLocalActivityRunner
                 : (new CooperativeActivityExecutor($this->client->payloadCodec()))->execute(
                     $callback,
                     $this->heartbeat(...),
-                    $this->check(...), $this->started, $this->acknowledgeJoinedStop(...),
+                    $this->assertMayGoOn(...), $this->ask(...), $this->started, $this->acknowledgeJoinedStop(...),
                 );
         } catch (CooperativeCancellationObserved|ScopedActivityCancellationObserved $error) {
             // A cancellation check may fence an admitted attempt before any
@@ -91,7 +93,7 @@ final class PreparedLocalActivityRunner
     /** @param Closure(Closure(array<array-key, mixed>): mixed): mixed $callback */
     private function runInThisProcess(Closure $callback, WorkflowLeaseHelper $lease): mixed
     {
-        $this->check(true);
+        $this->assertMayGoOn();
         /** @var ?Throwable $lost */
         $lost = null;
         $lease->hold($this->attempt->taskId, $this->attempt->leaseOwner, $this->attempt->workflowTaskAttempt, $this->attempt->attemptId);
@@ -99,7 +101,6 @@ final class PreparedLocalActivityRunner
             return $callback(function (array $progress) use (&$lost): array {
                 try {
                     $this->trustTheHelper();
-                    $this->check(false);
 
                     return $this->heartbeat($progress);
                 } catch (Throwable $error) {
@@ -133,15 +134,20 @@ final class PreparedLocalActivityRunner
      */
     private function heartbeat(array $progress): array
     {
+        $this->assertMayGoOn();
         $started = hrtime(true) / 1e9;
+        $this->heartbeatSent = true;
         try {
             $reply = $this->operation('heartbeat', ['progress' => $progress === [] ? [] : ['details' => $progress]]);
         } catch (WorkflowClaimAborted $error) {
             $cause = $error->getPrevious();
             return ($cause instanceof ServerException ? ActivityContext::detailsRefused($cause, $progress) : null) ?? throw $error;
+        } finally {
+            $this->heartbeatSent = false;
         }
         $this->attempt->validateHeartbeat($reply);
         $this->acceptControl($reply, $started);
+        $this->nextControl = hrtime(true) / 1e9 + 1;
 
         return $reply;
     }
@@ -230,45 +236,63 @@ final class PreparedLocalActivityRunner
     private function checkCancellation(): void
     {
         try {
-            $this->check(true);
+            $this->control();
         } catch (LocalActivityTimedOut) {
         }
     }
 
-    private function check(bool $force): void
+    private function ask(): void
+    {
+        if (hrtime(true) / 1e9 >= $this->nextControl) {
+            $this->control();
+        }
+        ($this->keepAlive)($this->budget());
+    }
+
+    private function control(): void
+    {
+        $this->assertNotStopped();
+        $started = hrtime(true) / 1e9;
+        $reply = $this->operation('control', ['renew_lease' => true]);
+        $this->attempt->validateControl($reply, true);
+        $this->acceptControl($reply, $started);
+        $this->nextControl = hrtime(true) / 1e9 + 1;
+        $this->assertMayGoOn();
+    }
+
+    private function assertNotStopped(): void
     {
         if (($this->shutdown)()) {
             throw new WorkflowClaimRevoked('worker_shutdown', 'Worker stopped the prepared local callback.');
         }
         $this->budget()->remainingSeconds();
-        if ($force || hrtime(true) / 1e9 >= $this->nextControl) {
-            $started = hrtime(true) / 1e9;
-            $reply = $this->operation('control', ['renew_lease' => true]);
-            $this->attempt->validateControl($reply, true);
-            $this->acceptControl($reply, $started);
-            $this->nextControl = hrtime(true) / 1e9 + 1;
-            ($this->keepAlive)($this->budget());
-            $this->budget()->remainingSeconds();
-        }
-        if ($this->isOverTime()) {
-            throw $this->timedOut();
+    }
+
+    private function assertMayGoOn(): void
+    {
+        $this->assertNotStopped();
+        if ($this->isOverTime($this->heartbeatSent)) {
+            throw $this->timedOut(waiting: $this->heartbeatSent);
         }
     }
 
-    /** @return array{string, float} Which limit ends first, and when. */
-    private function firstLimit(): array
+    /**
+     * @param bool $waiting While the function waits for the answer to a heartbeat, it can't send another one, so that limit doesn't count.
+     * @return array{string, float} Which limit ends first, and when.
+     */
+    private function firstLimit(bool $waiting = false): array
     {
         $first = ['start_to_close', INF];
         foreach ($this->limits as $kind => [, $until]) {
-            $first = $until < $first[1] ? [$kind, $until] : $first;
+            $first = $until < $first[1] && !($kind === 'heartbeat' && $waiting) ? [$kind, $until] : $first;
         }
 
         return $first;
     }
 
-    private function isOverTime(): bool
+    private function isOverTime(bool $waiting = false): bool
     {
-        return hrtime(true) / 1e9 >= $this->firstLimit()[1];
+        return hrtime(true) / 1e9 >= $this->firstLimit($waiting)[1];
     }
 
     /** The Server ends an attempt at its limit too. If it came first, the attempt isn't the current one any more. */
@@ -277,9 +301,9 @@ final class PreparedLocalActivityRunner
         return $reason === 'stale_activity_attempt' && $this->isOverTime();
     }
 
-    private function timedOut(?Throwable $refusal = null): LocalActivityTimedOut
+    private function timedOut(?Throwable $refusal = null, bool $waiting = false): LocalActivityTimedOut
     {
-        [$kind] = $this->firstLimit();
+        [$kind] = $this->firstLimit($waiting);
 
         return new LocalActivityTimedOut($kind, 'Local activity '.str_replace('_', '-', $kind).' timeout elapsed.', $refusal);
     }

@@ -341,7 +341,7 @@ final class ExecutionTelemetryTest extends TestCase
                     static fn (\Closure $heartbeat) => $telemetry->activity(
                         ExecutionTelemetry::taskFields(self::task(), 'tenant-a', 'orders'),
                         static fn () => ExecutionTelemetry::current()),
-                    static fn (array $details): array => [], static function (bool $force): void {}));
+                    static fn (array $details): array => [], static function (): void {}, static function (): void {}));
             $exported = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
             self::assertNotSame(getmypid(), $exported['pid']);
             self::assertSame('durable.activity.attempt', $exported['name']);
@@ -368,7 +368,7 @@ final class ExecutionTelemetryTest extends TestCase
                         ExecutionTelemetry::taskFields(self::task(), 'tenant-a', 'orders'), static function (): array {
                             $span = Globals::tracerProvider()->getTracer('application')->spanBuilder('external-call')->startSpan();
                             return ['recording' => $span->isRecording(), 'fields' => ExecutionTelemetry::current()];
-                        }), static fn (array $details): array => [], static function (bool $force): void {}));
+                        }), static fn (array $details): array => [], static function (): void {}, static function (): void {}));
             self::assertFalse($actual['recording']);
             self::assertSame('run-1', $actual['fields']['workflow_run_id']);
             self::assertArrayNotHasKey('trace_id', $actual['fields']);

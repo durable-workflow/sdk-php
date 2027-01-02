@@ -8,6 +8,8 @@ use Closure;
 use DurableWorkflow\Codec\AvroBinaryValue;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\LocalActivityTimedOut;
+use DurableWorkflow\Transport\PendingQuestion;
 use DurableWorkflow\Worker\ActivityExecutionFailure;
 use DurableWorkflow\Worker\CooperativeActivityExecutor;
 use DurableWorkflow\Worker\CooperativeCancellationObserved;
@@ -66,6 +68,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                 self::assertSame($ownerPid, getmypid());
                 ++$checks;
             },
+            static function (): void {},
             static function (int $relay, int $callback) use (&$pids): void {
                 $pids = [$relay, $callback];
             },
@@ -86,7 +89,7 @@ final class CooperativeActivityExecutorTest extends TestCase
         self::assertCount(1, $heartbeats);
         self::assertInstanceOf(AvroBinaryValue::class, $heartbeats[0]['bytes']);
         self::assertSame("\xFF\x00", $heartbeats[0]['bytes']->bytes);
-        self::assertGreaterThanOrEqual(5, $checks);
+        self::assertGreaterThan(1, $checks);
         $this->assertProcessStops($pids[0]);
         $this->assertProcessStops($pids[1]);
     }
@@ -115,6 +118,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                         throw new CooperativeCancellationObserved('original request observed');
                     }
                 },
+                static function (): void {},
                 static function (int $relay, int $callback) use (&$pids): void {
                     $pids = [$relay, $callback];
                 },
@@ -135,6 +139,7 @@ final class CooperativeActivityExecutorTest extends TestCase
         self::assertSame('next task', $this->executor()->execute(
             static fn (Closure $heartbeat): string => 'next task',
             static fn (array $details): mixed => null,
+            static function (): void {},
             static function (): void {},
         ));
     }
@@ -157,6 +162,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                 static fn (): string => 'unsafe',
                 static fn (): mixed => null,
                 static function (): never { throw new WorkflowClaimAborted('Already fenced.'); },
+                static function (): void {},
                 stopped: static function () use (&$stopped): void { $stopped = true; },
             );
             self::fail('Expected refused callback.');
@@ -183,6 +189,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                         throw new CooperativeCancellationObserved('Stop after relay death.');
                     }
                 },
+                static function (): void {},
                 static function (int $relay, int $callback) use (&$pids): void { $pids = [$relay, $callback]; },
                 static function () use (&$stopped): void { $stopped = true; },
             );
@@ -199,29 +206,6 @@ final class CooperativeActivityExecutorTest extends TestCase
         $this->assertProcessStops($pids[1]);
     }
 
-    public function testReturnedUnencodableValueNeedsOwnerPermissionBeforeEncoding(): void
-    {
-        $returned = $this->directory.'/returned';
-        try {
-            $this->executor()->execute(
-                static function (Closure $heartbeat) use ($returned): object {
-                    file_put_contents($returned, 'returned');
-
-                    return new \stdClass();
-                },
-                static fn (array $details): mixed => null,
-                static function (bool $force) use ($returned): void {
-                    if ($force && is_file($returned)) {
-                        throw new CooperativeCancellationObserved('request wins before result encoding');
-                    }
-                },
-            );
-            self::fail('An unsafe result was accepted.');
-        } catch (CooperativeCancellationObserved $error) {
-            self::assertSame('request wins before result encoding', $error->getMessage());
-        }
-    }
-
     public function testCallbackFailureRetainsItsOriginalTypeAndMessage(): void
     {
         try {
@@ -231,6 +215,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                 },
                 static fn (array $details): mixed => null,
                 static function (): void {},
+            static function (): void {},
             );
             self::fail('Callback failure was accepted as success.');
         } catch (ActivityExecutionFailure $error) {
@@ -250,6 +235,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                 },
                 static fn (array $details): mixed => null,
                 static function (): void {},
+            static function (): void {},
             );
             self::fail('Callback failure was accepted as success.');
         } catch (ActivityExecutionFailure $error) {
@@ -267,6 +253,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                 static function (): never { throw new RuntimeException(str_repeat('m', 3 * 1024 * 1024)); },
                 static fn (array $details): mixed => null,
                 static function (): void {},
+            static function (): void {},
             );
             self::fail('Callback failure was accepted as success.');
         } catch (ActivityExecutionFailure $error) {
@@ -295,6 +282,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                 static fn (Closure $heartbeat): object => new \stdClass(),
                 static fn (array $details): mixed => null,
                 static function (): void {},
+            static function (): void {},
             );
             self::fail('An unsupported payload was accepted.');
         } catch (ActivityExecutionFailure $error) {
@@ -303,12 +291,117 @@ final class CooperativeActivityExecutorTest extends TestCase
         }
     }
 
+    public function testAnOutstandingAnswerHoldsUpNeitherTheStartNorTheResult(): void
+    {
+        $asked = 0;
+        $began = hrtime(true) / 1e9;
+        self::assertSame('done', $this->executor()->execute(
+            static function (Closure $heartbeat): string {
+                usleep(300_000);
+
+                return 'done';
+            },
+            static fn (array $details): mixed => null,
+            static function (): void {},
+            self::slowAnswer($asked),
+            endedAt: $endedAt,
+        ));
+        self::assertSame(1, $asked);
+        self::assertEqualsWithDelta(0.3, $endedAt - $began, 0.25);
+        self::assertLessThan(2, hrtime(true) / 1e9 - $began);
+    }
+
+    public function testAnOutstandingAnswerDoesNotHoldUpTheLimit(): void
+    {
+        $asked = 0;
+        $began = hrtime(true) / 1e9;
+        $stopped = false;
+        try {
+            $this->executor()->execute(
+                static function (Closure $heartbeat): void { sleep(10); },
+                static fn (array $details): mixed => null,
+                static fn () => hrtime(true) / 1e9 < $began + 0.5 ? null : throw new LocalActivityTimedOut('start_to_close', 'Too late.'),
+                self::slowAnswer($asked),
+                stopped: static function () use (&$stopped): void { $stopped = true; },
+            );
+            self::fail('The callback ran past its limit.');
+        } catch (LocalActivityTimedOut) {
+            self::assertTrue($stopped);
+            self::assertLessThan(2, hrtime(true) / 1e9 - $began);
+        }
+    }
+
+    /** The worker looks only now and then, such as after a pause of the whole machine. */
+    public function testACallbackThatEndedInTimeIsNotTooLateBecauseTheWorkerLooksLate(): void
+    {
+        $until = hrtime(true) / 1e9 + 0.6;
+        $paused = false;
+        self::assertSame('done', $this->executor()->execute(
+            static function (Closure $heartbeat): string {
+                usleep(200_000);
+
+                return 'done';
+            },
+            static fn (array $details): mixed => null,
+            static fn () => hrtime(true) / 1e9 < $until ? null : throw new LocalActivityTimedOut('start_to_close', 'Too late.'),
+            static function () use (&$paused): void {
+                if (!$paused) {
+                    $paused = true;
+                    usleep(900_000);
+                }
+            },
+            endedAt: $endedAt,
+        ));
+        self::assertLessThan($until, $endedAt);
+    }
+
+    public function testAHeartbeatDoesNotWaitForAnotherAnswerButManyLeaveTimeForOne(): void
+    {
+        $answered = 0;
+        $replies = $this->executor()->execute(
+            static function (Closure $heartbeat): array {
+                usleep(200_000);
+                $began = hrtime(true);
+                $heartbeat([]);
+                $replies = [(hrtime(true) - $began) / 1e9];
+                for ($count = 0; $count < 60; ++$count) {
+                    usleep(20_000);
+                    $heartbeat([]);
+                }
+
+                return $replies;
+            },
+            static fn (array $details): mixed => null,
+            static function (): void {},
+            static function () use (&$answered): void {
+                for ($until = hrtime(true) / 1e9 + 0.5; hrtime(true) / 1e9 < $until;) {
+                    PendingQuestion::wait();
+                }
+                ++$answered;
+            },
+        );
+        self::assertLessThan(0.25, $replies[0]);
+        self::assertGreaterThan(0, $answered);
+    }
+
+    /** @return Closure(): void */
+    private static function slowAnswer(int &$asked): Closure
+    {
+        return static function () use (&$asked): void {
+            ++$asked;
+            for ($until = hrtime(true) / 1e9 + 5; hrtime(true) / 1e9 < $until;) {
+                PendingQuestion::wait();
+            }
+        };
+    }
+
     public function testLargeTypedResultCrossesPartialSocketWrites(): void
     {
         $value = str_repeat('abcd', 262144);
         self::assertSame($value, $this->executor()->execute(
             static fn (Closure $heartbeat): string => $value,
             static fn (array $details): mixed => null,
+            static function (): void {},
             static function (): void {},
         ));
     }
@@ -322,6 +415,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                 return 'done';
             },
             static fn (array $details): mixed => null,
+            static function (): void {},
             static function (): void {},
         ));
         self::assertFileDoesNotExist($marker, 'Fork exit must not close inherited parent application resources.');
@@ -348,6 +442,7 @@ final class CooperativeActivityExecutorTest extends TestCase
                         }
                     },
                     static fn (array $details): mixed => null,
+                    static function (): void {},
                     static function (): void {},
                     static function (int $relay, int $callback) use ($child): void {
                         fwrite($child, json_encode([$relay, $callback], JSON_THROW_ON_ERROR)."\n");

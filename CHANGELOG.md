@@ -24,11 +24,14 @@ This version needs Server 3.85.0. Update both together.
 - **A worker session outlasts a pause between its activities.** The worker renewed the session's lease only while one of its activities ran. After a pause longer than
   `leaseSeconds`, 120 by default, another worker could get the next activity, without the file or the model that the first one holds. With `allowReacquireAfterFailure: false`,
   the activity never started. Now the worker renews the lease until the workflow ends, the session is closed or its `ttlSeconds` are over, whatever else the worker does.
+- **A Server that answers slowly no longer makes an activity run twice.** This is about local and other activities. While the worker waited for the answer to another request,
+  such as the renewal of a lease, it noticed neither that the function had returned nor that its time limit was over. So a local activity that ended in time could count as
+  timed out and run again. With `activityProcesses`, a function might never start, because the worker's own questions before the start used up the limit. Now an activity
+  starts as soon as the Server has handed it out, its result goes to the Server as soon as the function has returned, and with `activityProcesses` the function is stopped at
+  its limit. For a local activity that the worker runs alone, the limit counts from the start of the function to its return.
 - **An answer that comes just after the time limit of a local activity no longer fails the workflow task.** This is about local activities in a group, in a scope or with a
   `cancellation_policy`. The Server goes by when a request arrives, so it can still say yes after the limit. The worker refused such an answer. If it was the one to the start
   of the activity, the run even waited until the task's lease was over. Now the activity gets its timeout, as at any other limit.
-- **The result of such a local activity goes to the Server as soon as the function has returned.** Before, the worker asked first whether it may go on. If that took until the
-  limit, the result was lost and the workflow got a timeout.
 - **No attempt of such a local activity is lost if the function before it ran far past its time limit.** If it returned in the last second of the workflow task's lease, the Server
   recorded the start of the next attempt, or of the next local activity, but the worker had no time left to run it. Now the worker renews the lease first. If the Server
   refuses that, nothing is started.

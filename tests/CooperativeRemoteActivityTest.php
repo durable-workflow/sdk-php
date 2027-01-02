@@ -261,6 +261,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $pids = [];
         $ends = microtime(true) + 3;
         $transport->status['lease_expires_at'] = \DateTimeImmutable::createFromFormat('U.u', sprintf('%.6F', $ends))->format('Y-m-d\TH:i:s.uP');
+        $transport->taskMetadata = ['lease_expires_at' => $transport->status['lease_expires_at']];
         $worker = $this->worker($transport, $pids);
         $transport->observe = static function (RemoteOwnerTransport $transport) use ($entered, $ends): void {
             if (is_file($entered) && microtime(true) < $ends + 2) { throw new TransportException('Connection refused.', transientConnectionFailure: true); }
@@ -660,25 +661,6 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertSame(['version' => 1, 'details' => ['cursor' => 7], 'at' => '2026-11-14T09:00:00.123456789Z'], $result);
     }
 
-    public function testOwnershipLossDiscardsAResultBeforeEncoding(): void
-    {
-        $transport = new RemoteOwnerTransport();
-        $ready = $this->directory.'/ready';
-        $transport->observe = static function (RemoteOwnerTransport $transport) use ($ready): void {
-            if (is_file($ready)) { $transport->status['can_continue'] = false; }
-        };
-        $pids = [];
-        $worker = $this->worker($transport, $pids);
-        $worker->registerActivity('remote', static function (ActivityContext $context) use ($ready): \stdClass {
-            file_put_contents($ready, 'ready');
-            return new \stdClass();
-        });
-        $worker->tick(0);
-        self::assertFileExists($ready);
-        self::assertSame([], $transport->completions);
-        self::assertSame([], $transport->failures);
-    }
-
     public static function failureProvider(): array
     {
         return [['business'], ['cancelled']];
@@ -707,7 +689,7 @@ final class CooperativeRemoteActivityTest extends TestCase
     }
 
     #[DataProvider('deadlineProvider')]
-    public function testExpiredOrInvalidObservedDeadlinePreventsCallbackStart(string $field): void
+    public function testExpiredOrInvalidObservedDeadlineStopsTheCallback(string $field): void
     {
         $transport = new RemoteOwnerTransport();
         $expired = '2000-01-01T00:00:00Z';
@@ -718,12 +700,14 @@ final class CooperativeRemoteActivityTest extends TestCase
         $pids = [];
         $worker = $this->worker($transport, $pids);
         $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
-            file_put_contents($entered, 'unsafe');
-            return 'unsafe';
+            file_put_contents($entered, 'entered');
+            sleep(10);
+            file_put_contents($entered, 'late');
+            return 'late';
         });
         $worker->tick(0);
-        self::assertFileDoesNotExist($entered);
-        self::assertSame([], $pids);
+        self::assertSame('entered', file_get_contents($entered));
+        self::assertCount(2, $pids);
         self::assertSame([], $transport->completions);
         self::assertSame([], $transport->failures);
     }

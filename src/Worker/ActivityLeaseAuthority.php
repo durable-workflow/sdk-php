@@ -69,18 +69,15 @@ final class ActivityLeaseAuthority
         $this->remaining();
     }
 
-    /** Unknown or slow deliveries retain confirmation; a fast grant charges the
-     * entire poll before its lease bound is captured. The activity's own timeouts
-     * always count from the reply: the Server starts them when it hands out the
-     * activity, after any time that the poll waited (sdk-php#798).
+    /**
+     * The lease counts from the start of the poll, so the grant never outlasts the Server's own, however long the delivery took.
+     * The activity's own timeouts count from the reply: the Server starts them when it hands out the activity, after any time
+     * that the poll waited (sdk-php#798).
      *
-     * The fourth member says whether the returned grant is conservative: it is
-     * charged from the poll's own start, so it never outlasts the Server's
-     * lease however long the delivery took. A conservative slow grant still
-     * asks for confirmation, but a transient renewal failure can keep working
-     * under it instead of abandoning the claim (sdk-php#445).
+     * The third member says whether that succeeded. If nobody knows when the poll began, or too little of the lease is left, a
+     * renewal has to confirm the grant before the activity starts (sdk-php#445).
      * @param array<string, mixed> $task
-     * @return array{self, float, bool, bool}
+     * @return array{self, float, bool}
      */
     public static function capturePollGrant(array $task, string $namespace, string $owner, string $queue,
         mixed $serverTime, float $received, mixed $started): array
@@ -88,19 +85,19 @@ final class ActivityLeaseAuthority
         $authority = new self($task, $namespace, $owner, $queue, $serverTime, $received);
         if ((!is_int($started) && !is_float($started)) || !is_finite($started)
             || $started < 0 || $started > $received) {
-            return [$authority, $received, false, false];
+            return [$authority, $received, false];
         }
         try {
             $original = new self($task, $namespace, $owner, $queue, $serverTime, (float) $started, receivedAt: $received);
             if ($original->remaining() >= 3) {
-                return [$original, (float) $started, $received - $started < 1, true];
+                return [$original, (float) $started, true];
             }
         } catch (WorkflowClaimRevoked) {
             // The response can arrive after the conservative original bound.
             // A renewal must confirm it before an application callback starts.
         }
 
-        return [$authority, $received, false, false];
+        return [$authority, $received, false];
     }
 
     /** @param array<string, mixed> $task

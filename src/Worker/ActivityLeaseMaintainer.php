@@ -32,8 +32,6 @@ final class ActivityLeaseMaintainer
     private const RETRY_MAX_SECONDS = 4.0;
     /** The reserve kept before the grant ends: min(10 s, a fifth of the grant). */
     private const RESERVE_MAX_SECONDS = 10.0;
-    /** One initial renewal that a conservative poll grant can outlive, inside the parent's start deadline. */
-    private const INITIAL_RENEWAL_SECONDS = 3;
     private readonly ActivityLeaseAuthority $authority;
     private readonly Client $client;
     private readonly HeldWorkerSessions $sessions;
@@ -280,37 +278,21 @@ final class ActivityLeaseMaintainer
         }
     }
 
+    /**
+     * The Server has just given out this attempt, which proves enough, so the activity starts at once. Only when the delivery took
+     * most of the lease, or nobody knows how long it took, does a renewal have to confirm it first (sdk-php#445).
+     */
     private function maintainInitialGrant(bool $proven): void
     {
-        $age = hrtime(true) / 1e9 - (float) $this->start['captured_at'];
-        if ($proven && ($this->start['fresh_poll_grant'] ?? false) === true
-            && $age >= 0 && $age < 1 && $this->authority->remaining() >= 3) {
-            $this->scheduleRenewal();
-            return;
-        }
-        // A conservative grant is charged from the poll's own start, so it
-        // never outlasts the Server's lease. While it lasts, an unavailable
-        // renewal is retried in the background instead of abandoning a claim
-        // the Server still holds (sdk-php#445).
-        // The same holds when a deadline of the activity comes before the end of
-        // the lease: no renewal could add time, and in the last second none is sent.
-        $conservative = (($this->start['conservative_poll_grant'] ?? false) === true
-            && $this->authority->remaining() >= 3) || $this->authority->atItsCeiling();
-        $started = hrtime(true) / 1e9;
-        try {
-            $reply = $this->requestRenewal($conservative
-                ? $this->budget(self::INITIAL_RENEWAL_SECONDS) : null);
-        } catch (Throwable $error) {
-            if (!$conservative || !self::unavailable($error)) {
-                throw $error;
-            }
-            // Retries stay inside the grant; retryLater() records its expiry.
-            $this->retryLater();
+        $held = ($this->start['conservative_poll_grant'] ?? false) === true && $this->authority->remaining() >= 3;
+        if ($held || $this->authority->atItsCeiling()) {
+            // The first renewal of a new process shows whether it reaches the Server at all. It doesn't hold up the activity.
+            $proven ? $this->scheduleRenewal() : $this->nextRenewal = 0;
 
             return;
         }
-        $this->authority->acknowledge($reply, $started);
-        $this->retryAttempt = 0;
+        $started = hrtime(true) / 1e9;
+        $this->authority->acknowledge($this->requestRenewal(), $started);
         $this->scheduleRenewal();
     }
 
@@ -391,7 +373,7 @@ final class ActivityLeaseMaintainer
     }
 
     /** @return array<string, mixed> */
-    private function requestRenewal(?RequestBudget $budget = null): array
+    private function requestRenewal(): array
     {
         if (!$this->parentPresent()) {
             throw new WorkflowClaimRevoked('activity_parent_stopped', 'Original activity process has stopped.');
@@ -400,7 +382,7 @@ final class ActivityLeaseMaintainer
         if ($this->reportsPresence() && hrtime(true) / 1e9 >= $this->nextPresence) {
             try {
                 $ack = $this->client->heartbeatWorker((string) $identity['lease_owner'],
-                    ['workflow_available' => 0, 'activity_available' => 0, 'session_available' => 0], $budget ?? $this->budget(),
+                    ['workflow_available' => 0, 'activity_available' => 0, 'session_available' => 0], $this->budget(),
                     $this->start['parent_pid']);
                 if (($ack['worker_id'] ?? null) !== $identity['lease_owner'] || ($ack['acknowledged'] ?? null) !== true) {
                     throw new WorkflowClaimRevoked('activity_worker_unconfirmed', 'Original Worker presence was not acknowledged.');
@@ -419,12 +401,12 @@ final class ActivityLeaseMaintainer
         }
 
         return $this->client->renewActivityTaskLease((string) $identity['task_id'],
-            (string) $identity['activity_attempt_id'], (string) $identity['lease_owner'], $budget ?? $this->budget());
+            (string) $identity['activity_attempt_id'], (string) $identity['lease_owner'], $this->budget());
     }
 
-    private function budget(int $seconds = 5): RequestBudget
+    private function budget(): RequestBudget
     {
-        return new RequestBudget($seconds, hrtime(true) / 1e9 + $this->authority->remaining());
+        return new RequestBudget(5, hrtime(true) / 1e9 + $this->authority->remaining());
     }
 
     private function scheduleRenewal(): void

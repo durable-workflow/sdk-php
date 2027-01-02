@@ -19,6 +19,8 @@ final class ActivityLeaseProcess
 
     /** Longer than the helper's two requests in a row, a heartbeat and a renewal of 5 seconds each. */
     private const ANSWER_SECONDS = 15;
+    /** An idle helper answers within this time. One that waits for the Server would hold up an activity that runs or has ended. */
+    private const IDLE_ANSWER_SECONDS = 0.1;
     /**
      * A request that check() just allowed gets at least this long, because a transport needs whole seconds.
      * The Server refuses it if the lease ends on the way.
@@ -61,7 +63,7 @@ final class ActivityLeaseProcess
             throw new ActivityLeaseMaintenanceException('Only the original idle Worker can start activity maintenance.');
         }
         $received = $captured;
-        [$authority, $captured, $fresh, $conservative] = ActivityLeaseAuthority::capturePollGrant($task, $client->namespace, $owner, $queue,
+        [$authority, $captured, $conservative] = ActivityLeaseAuthority::capturePollGrant($task, $client->namespace, $owner, $queue,
             $serverTime, $captured, $presence['poll_started_at'] ?? null);
         $this->identity = $authority->identity();
         $this->until = hrtime(true) / 1e9 + $authority->remaining();
@@ -102,7 +104,7 @@ final class ActivityLeaseProcess
                 array_flip(['task_id', 'workflow_id', 'run_id', 'activity_execution_id', 'activity_attempt_id',
                     'attempt_number', 'lease_owner', 'task_queue', 'namespace', 'lease_expires_at',
                     'deadlines', 'retry_policy', 'worker_session'])),
-                'server_time' => $serverTime, 'captured_at' => $captured, 'received_at' => $received, 'fresh_poll_grant' => $fresh,
+                'server_time' => $serverTime, 'captured_at' => $captured, 'received_at' => $received,
                 'conservative_poll_grant' => $conservative,
                 'owner' => $owner, 'queue' => $queue,
                 'parent_pid' => getmypid()] + $presence);
@@ -144,12 +146,18 @@ final class ActivityLeaseProcess
         return min($this->until, $this->fixedUntil);
     }
 
-    public function checkTransfer(): void
+    /** Without a word from the helper. */
+    public function assertWithinItsLimits(): void
     {
-        $now = hrtime(true) / 1e9;
-        if ($now >= $this->fixedUntil) {
+        if (hrtime(true) / 1e9 >= $this->fixedUntil) {
             $this->refuse('activity_execution_budget_expired');
         }
+    }
+
+    public function checkTransfer(): void
+    {
+        $this->assertWithinItsLimits();
+        $now = hrtime(true) / 1e9;
         // Streaming checks bound staleness without an IPC round trip per chunk.
         // Callback dispatch and terminal POSTs always obtain fresh proof.
         if ($this->lostReason !== null || $now >= $this->until || $now - $this->lastTransferCheck >= 1) {
@@ -211,7 +219,7 @@ final class ActivityLeaseProcess
             $id = ++$this->sequence;
             $deadline = hrtime(true) / 1e9 + 1;
             $this->writeMessage(json_encode(['id' => $id, 'operation' => 'finish'], JSON_THROW_ON_ERROR)."\n", $deadline);
-            $reply = $this->readReply($deadline);
+            $reply = $this->readReply($id, $deadline);
             if (!is_array($reply) || ($reply['id'] ?? null) !== $id
                 || ($reply['finished'] ?? null) !== true || $this->buffer !== '') {
                 $this->stop();
@@ -261,7 +269,7 @@ final class ActivityLeaseProcess
         // The helper can renew a runtime grant while the inline callback is
         // blocked. Obtain current proof; immutable business/TTL bounds remain.
         // Its requests can keep it from answering for a while. As long as the proven grant
-        // lasts, a late answer is no reason to give up an activity that runs or has ended.
+        // lasts, nobody waits for that: the Server decides about each report anyway.
         $deadline = min($this->fixedUntil, $operation === 'start'
             ? min($started + 5, $this->until) : max($started + self::ANSWER_SECONDS, $this->until));
         $id = ++$this->sequence;
@@ -271,7 +279,12 @@ final class ActivityLeaseProcess
         }
         try {
             $this->writeMessage($line, $deadline);
-            $this->acceptReply($this->readReply($deadline), $id, $started, $deadline);
+            $patience = $operation !== 'start' && $this->until > $started + self::IDLE_ANSWER_SECONDS
+                ? $started + self::IDLE_ANSWER_SECONDS : INF;
+            $reply = $this->readReply($id, $deadline, $patience);
+            if ($reply !== null) {
+                $this->acceptReply($reply, $id, $started, $deadline);
+            }
         } catch (WorkflowClaimRevoked $error) {
             throw $error;
         } catch (Throwable $error) {
@@ -295,7 +308,18 @@ final class ActivityLeaseProcess
         }
     }
 
-    private function readReply(float $deadline): mixed
+    /** The answer to this message, past the ones that nobody waited for. Null if the patience ends first. */
+    private function readReply(int $id, float $deadline, float $patience = INF): mixed
+    {
+        do {
+            $line = $this->readLine($deadline, $patience);
+            $reply = $line === null ? null : json_decode($line, true, 32, JSON_THROW_ON_ERROR);
+        } while (is_array($reply) && is_int($reply['id'] ?? null) && $reply['id'] < $id);
+
+        return $reply;
+    }
+
+    private function readLine(float $deadline, float $patience): ?string
     {
         while (!str_contains($this->buffer, "\n")) {
             $part = stream_get_contents($this->pipes[1], 65537 - strlen($this->buffer));
@@ -312,11 +336,14 @@ final class ActivityLeaseProcess
             if (feof($this->pipes[1]) || hrtime(true) / 1e9 >= $deadline) {
                 $this->refuse('activity_maintenance_unavailable');
             }
+            if (hrtime(true) / 1e9 >= $patience) {
+                return null;
+            }
             usleep(1000);
         }
-        [$raw, $this->buffer] = explode("\n", $this->buffer, 2);
+        [$line, $this->buffer] = explode("\n", $this->buffer, 2);
 
-        return json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
+        return $line;
     }
 
     private function acceptReply(mixed $reply, int $id, float $started, float $deadline): void
