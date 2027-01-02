@@ -16,7 +16,6 @@ use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\ActivityDelivery;
 use DurableWorkflow\Worker\ActivityLeaseAuthority;
-use DurableWorkflow\Worker\WorkflowClaimRevoked;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -537,7 +536,7 @@ final class ActivityDeliveryTest extends TestCase
      * poll's time it would look longer than the policy allows; anchored at the admission
      * bound, lease maintenance accepts it.
      */
-    public function testLeaseMaintenanceAcceptsTheGrantOnlyAnchoredAtAdmission(): void
+    public function testLeaseMaintenanceCountsFromTheAdmission(): void
     {
         $task = self::reservation()['task'];
         $task['retry_policy'] = ['heartbeat_timeout' => 10];
@@ -545,12 +544,6 @@ final class ActivityDeliveryTest extends TestCase
         $task['deadlines'] = ['heartbeat' => '2026-12-09T02:15:52.500000Z'];
         $poll = '2026-12-09T02:15:42.000000Z';
         $clock = static fn (): float => 1000.0;
-        try {
-            new ActivityLeaseAuthority($task, 'default', 'worker-1', 'q', $poll, 1000.0, $clock);
-            self::fail('A grant anchored at the poll must be refused.');
-        } catch (WorkflowClaimRevoked $error) {
-            self::assertSame('invalid_activity_claim', $error->reason);
-        }
         $anchor = ActivityDelivery::admissionAnchor($poll, 999.4, 1000.0, ['deadlines' => $task['deadlines']], $task);
         self::assertSame('2026-12-09T02:15:42.500000Z', $anchor);
         $authority = new ActivityLeaseAuthority($task, 'default', 'worker-1', 'q', $anchor, 1000.0, $clock);

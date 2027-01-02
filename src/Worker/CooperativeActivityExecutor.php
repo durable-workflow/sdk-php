@@ -162,7 +162,8 @@ final class CooperativeActivityExecutor
                         break;
                     case 'heartbeat':
                         $progress = $message;
-                        // A heartbeat renews the lease as well, so the callback doesn't wait for two answers.
+                        // The callback waits for this answer, so it goes first. After a second it's the other question's turn: a
+                        // heartbeat of a local activity doesn't renew its lease.
                         $question = hrtime(true) / 1e9 < $nextCheck + self::HEARTBEATS_FIRST_SECONDS ? null : $question;
                         break;
                     case 'ended':

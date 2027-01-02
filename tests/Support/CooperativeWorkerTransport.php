@@ -23,6 +23,7 @@ final class CooperativeWorkerTransport implements BoundedTransport
     public array $historyRequests = [];
     public array $requests = [];
     public int $heartbeatCount = 0;
+    public ?string $serverTime = '2026-10-01T00:00:00Z';
     public bool $renewed = true;
     public mixed $serverVersion = '1.20';
     public mixed $serverCapability = true;
@@ -98,7 +99,7 @@ final class CooperativeWorkerTransport implements BoundedTransport
             return ['task' => ['task_id' => $this->taskId, 'workflow_task_attempt' => $this->workflowTaskAttempt, 'lease_owner' => $this->leaseOwner,
                 'workflow_id' => 'workflow-1', 'run_id' => 'run-1', 'workflow_type' => $this->workflowType, 'payload_codec' => 'avro',
                 'history_events' => [$this->history[0]],
-                ...($this->requestVisible ? ['cancellation_request' => $this->observation] : [])], 'poll_status' => 'leased'];
+                ...($this->requestVisible ? ['cancellation_request' => $this->observation] : [])], 'poll_status' => 'leased', 'server_time' => $this->serverTime];
         }
         if (str_ends_with($uri, '/poll')) {
             return $this->stopAuxiliaryPolls

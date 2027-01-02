@@ -148,6 +148,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private FailureReportLimiter $failureReports;
     private bool $boundedWorkerRequests = false;
     private ?int $workerRequestLimit = null;
+    private int $workerRequestTry = 0;
     private ActivityLeaseBinding $activityLeaseBinding;
     private ?string $activityLeaseBootstrap = null;
     private ?ExecutionTelemetry $executionTelemetry = null;
@@ -447,10 +448,23 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             && (!$this->transport instanceof PayloadUploadTransport || $this->transport instanceof BoundedPayloadUploadTransport);
     }
 
-    /** @internal The longest time in seconds for each of the Worker's requests, while it stops; null for the usual one. */
-    public function limitWorkerRequests(?int $seconds): void
+    /**
+     * @internal What holds for the Worker's requests during $send: which try of them it is, counted from 0, and the longest time in
+     * seconds for each while the Worker stops.
+     *
+     * @template T
+     * @param \Closure(): T $send
+     * @return T
+     */
+    public function sendWorkerRequests(int $try, ?int $limit, \Closure $send): mixed
     {
-        $this->workerRequestLimit = $seconds;
+        $before = [$this->workerRequestTry, $this->workerRequestLimit];
+        [$this->workerRequestTry, $this->workerRequestLimit] = [$try, $limit];
+        try {
+            return $send();
+        } finally {
+            [$this->workerRequestTry, $this->workerRequestLimit] = $before;
+        }
     }
 
     /** @internal Whether lifecycle requests can enforce their complete I/O budget. */
@@ -3175,6 +3189,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             }
         }
 
+        $budget?->allowRequestDuration(10);
+
         return $this->within($budget)->request('POST', '/worker/workflow-tasks/'.$this->segment($taskId).'/cancellation-scopes/'.$operation, true, [
             'lease_owner' => $leaseOwner, 'workflow_task_attempt' => $attempt, ...$body,
         ], budget: $budget);
@@ -3208,12 +3224,12 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             'workflow_task_attempt' => $attempt, 'sequence' => $sequence, 'parent_scope_id' => $parentScopeId,
             'shield_parent' => $shieldParent, 'namespace' => $this->namespace];
         $body = ['sequence' => $sequence, 'parent_scope_id' => $parentScopeId, 'shield_parent' => $shieldParent];
-        $budget ??= new RequestBudget(5);
+        $budget ??= new RequestBudget(RequestBudget::SCOPE_SECONDS);
         try {
             try {
                 $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, 'open', $body, $budget);
             } catch (ServerException $error) {
-                if (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure()) {
+                if (!TransientFailure::is($error)) {
                     throw $error;
                 }
                 $budget->remainingSeconds();
@@ -3235,8 +3251,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /**
      * @internal Verify a scope boundary and its frozen operations and subtree on its original claim.
      * No Worker capability or cleanup authority is granted. Delivery requires a
-     * previously proved preparation. Reconciliation and every history page
-     * share the caller's original monotonic budget without renewing it.
+     * previously proved preparation. Each request and each history page has
+     * time of its own, also if the caller's budget is used up.
      * Execution coordination enforces any acknowledged narrower ceiling before
      * reading history. The default also supports read-only historical proof.
      */
@@ -3279,7 +3295,7 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             try {
                 $receipt = $this->cancellationScopeOperation($taskId, $leaseOwner, $attempt, $phase, $body, $budget);
             } catch (ServerException $error) {
-                if (!$error->isTransientConnectionFailure() && !$error->isTransientUpstreamFailure()) {
+                if (!TransientFailure::is($error)) {
                     throw $error;
                 }
                 $budget->remainingSeconds();
@@ -3313,7 +3329,19 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private function cancellationScopeClaimHistory(string $taskId, string $leaseOwner, int $attempt, string $token, RequestBudget $budget): array
     {
         return HistoryPages::from(function (?string $token) use ($taskId, $leaseOwner, $attempt, $budget): array {
-            $page = $this->workflowTaskHistory($taskId, $leaseOwner, $attempt, $token, $budget);
+            // Each page has its own time, and a repeat has more. The values that it only refers to don't count in it, so that a long
+            // history gets through as well.
+            $read = fn (int $try): array => $this->sendWorkerRequests($try, $this->workerRequestLimit,
+                fn (): array => $this->workflowTaskHistory($taskId, $leaseOwner, $attempt, $token));
+            try {
+                $page = $read(1);
+            } catch (ServerException $error) {
+                if (!TransientFailure::is($error)) {
+                    throw $error;
+                }
+                $page = $read(2);
+            }
+            $budget->allowRequestDuration(10);
             if (($page['task_id'] ?? null) !== $taskId || ($page['workflow_task_attempt'] ?? null) !== $attempt
                 || !array_key_exists('next_history_page_token', $page)) {
                 throw new WorkflowClaimAborted('Scope history lacks its original claim or complete page shape.');
@@ -4245,6 +4273,9 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         ?string $requestId = null,
         bool $preparedPayloads = false,
     ): array {
+        if ($worker && $this->workerRequestTry > 0 && $this->workerRequestLimit === null) {
+            $budget?->allowRequestDuration(RequestBudget::secondsForTry($this->workerRequestTry));
+        }
         if ($worker && $body !== null) {
             $body = $this->withLeaseCredential($method, $path, $body);
             if ($this->avroJson) {
@@ -4377,7 +4408,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $callerBudget = $budget;
             $poll = PollTransport::taskKind($method, $path) !== null && is_int($body['timeout_seconds'] ?? null);
             $pollSeconds = $poll ? max(0, min(60, $body['timeout_seconds'])) : 0;
-            $budget ??= $worker && $this->boundedWorkerRequests ? new RequestBudget($pollSeconds + 5) : null;
+            $budget ??= $worker && $this->boundedWorkerRequests
+                ? new RequestBudget($pollSeconds + ($this->workerRequestLimit === null ? RequestBudget::secondsForTry($this->workerRequestTry) : 5)) : null;
             $sourceBody = $body;
             $body = $this->encodeRequestBody($sourceBody, $method, $path, $worker, $headers, $budget,
                 $preparedPayloads);

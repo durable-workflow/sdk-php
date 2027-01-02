@@ -632,6 +632,16 @@ final class Replayer
                 if ($prepared !== null && isset($consumedScopeDeliveries[$prepared->sequence])) {
                     $pending = null; // The delivery comes after the workflow has left the scope.
                 }
+                if ($pending !== null && $prepared === null && !isset($steps[$stepCursor + $followingSequence - $nextSequence])) {
+                    // If the awaited step's own scope is cancelled too, that comes first if it stops the step.
+                    $awaited = $this->awaitedStepsOfCancelledScopes($suspended, $context, self::openSteps(array_slice($steps, 0, $stepCursor), $commands, $history),
+                        $committedScopes, $scopes, $cancelledAgain, $cancellationConsumed);
+                    $first = $awaited === [] ? null : $this->openStepOfACancelledScope($context, $committedScopes, $scopes, $awaited, $consumedScopeDeliveries, true);
+                    if ($first !== null) {
+                        return new ReplayResult($commands, $context->messageStreamCursorAcknowledgements(), $context->messageStreamPendingWaits(),
+                            cancellationScopeDelivery: $first, nextSequence: $nextSequence);
+                    }
+                }
                 if ($pending !== null) {
                     $request = $pending['context'];
                     $preparation = $committedScopes->preparations[$request->scopeId] ?? null;
@@ -985,9 +995,16 @@ final class Replayer
                         continue;
                     }
                     if ($preparedCalls !== []) {
+                        // Recorded before the local activity starts. Afterwards its time limit could be over.
+                        foreach ($openConditions as $condition) {
+                            if (self::conditionHolds($condition['command'], $messages)) {
+                                $commands[] = self::resolveConditionWait($condition['sequence']);
+                            }
+                        }
+
                         return $this->result($commands, $context, preparedLocalActivityGroup: new PreparedLocalActivityGroup(
                             $baseSequence, count($descriptors), [], $preparedCalls, true,
-                        ));
+                        ), nextSequence: $nextSequence);
                     }
                     $endedNow = false;
                     foreach ($openConditions as $offset => $condition) {
@@ -2143,6 +2160,7 @@ final class Replayer
         ?PreparedLocalActivityGroup $preparedLocalActivityGroup = null,
         ?CancellationScopeOpening $cancellationScopeOpening = null,
         ?array $cancellationPoint = null,
+        ?int $nextSequence = null,
     ): ReplayResult {
         $fault = self::taskFault($context);
         if ($fault !== null) {
@@ -2161,6 +2179,7 @@ final class Replayer
             selectionChildAwait: $context?->selectionChildAwait(),
             argumentsNotCompared: $this->argumentCheck?->notCompared() ?? [],
             cancellationPoint: $cancellationPoint,
+            nextSequence: $nextSequence,
         );
     }
 

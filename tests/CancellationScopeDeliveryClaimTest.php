@@ -54,7 +54,7 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
         self::assertSame($prepared->preparationHistoryEventId, $delivered->preparationHistoryEventId);
         self::assertSame($selected->context->toArray(), $delivered->context->toArray());
         self::assertCount(4, $transport->fake->requests);
-        self::assertSame([1, 1, 1, 1], $transport->timeouts);
+        self::assertSame([1, 10, 1, 10], $transport->timeouts, 'A history page has its own time.');
         self::assertFalse($cleaned);
         $final = $replay($delivered->history);
         self::assertTrue($cleaned);
@@ -148,7 +148,7 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
         $claim->deliver(self::intent($fixture, true));
         $index = $delivering ? 2 : 0;
         self::assertSame($transport->fake->requests[$index], $transport->fake->requests[$index + 1]);
-        self::assertSame([1, 1, 1, 1, 1], $transport->timeouts);
+        self::assertSame($delivering ? [1, 10, 1, 1, 10] : [1, 1, 10, 1, 10], $transport->timeouts);
     }
 
     public static function phases(): iterable { yield 'prepare' => [false]; yield 'deliver' => [true]; }
@@ -169,7 +169,6 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
         $budget = new RequestBudget(5);
         $budget->restrictAuthorityDeadline(hrtime(true) / 1e9 - 1);
         $budget->restrictAuthorityDeadline(hrtime(true) / 1e9 + 60);
-        $budget->restrictWallAuthorityDeadline(new DateTimeImmutable('+1 hour'));
         $this->expectException(TransportException::class);
         $budget->remainingSeconds();
     }

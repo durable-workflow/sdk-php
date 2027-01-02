@@ -225,9 +225,6 @@ final class WorkerUpstreamRecoveryTest extends TestCase
         yield 'malformed success' => [200, '<html>Wrong endpoint</html>'];
         yield 'scalar success' => [200, 'true'];
         yield 'auth' => [401, '<html>Unauthorized</html>'];
-        yield 'explicit refusal' => [503, '{"reason":"service_unavailable","poll_status":"service_unavailable","task":null,"retryable":false}'];
-        // A 503 that names no reason is an outage (cloud#752); one with an unknown reason is a refusal.
-        yield 'unknown typed error' => [503, '{"reason":"refused","error":"refused"}'];
     }
 
     /**

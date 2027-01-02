@@ -283,12 +283,24 @@ final class ActivityLeaseAuthorityTest extends TestCase
         self::assertSame(1.0, $authority->remaining());
     }
 
-    public function testLargerHeartbeatIntervalCannotBeInventedByAReply(): void
+    public function testAnAnswerGivesNoMoreThanTheOriginalHeartbeatTimeout(): void
     {
         $authority = $this->heartbeatAuthority();
         $this->now = 102;
-        $this->expectException(WorkflowClaimRevoked::class);
         $authority->acknowledgeProgress(self::progress(2, 8, 12), 101);
+        self::assertSame(3.0, $authority->remaining());
+    }
+
+    /** Server 3.86.0 dates no event before the run's last one, which can be by a Server with a later clock. The deadline is by its own. */
+    public function testTheHeartbeatsEventCanHaveALaterTimeThanItsServersClock(): void
+    {
+        $authority = $this->authority(['deadlines' => ['heartbeat' => self::stamp(6)], 'retry_policy' => ['heartbeat_timeout' => 4]]);
+        self::assertSame(4.0, $authority->remaining());
+        $this->now = 102;
+        $authority->acknowledge(self::renewal(2, 14) + ['last_heartbeat_at' => self::stamp(3), 'heartbeat_deadline_at' => self::stamp(5)], 102);
+        self::assertSame(3.0, $authority->remaining());
+        $authority->acknowledgeProgress(self::progress(4, 7, 13), 102);
+        self::assertSame(4.0, $authority->remaining());
     }
 
     /**
@@ -358,50 +370,14 @@ final class ActivityLeaseAuthorityTest extends TestCase
         yield 'numeric progress' => [['last_heartbeat_at' => 0] + $deadline];
         yield 'second precision progress' => [['last_heartbeat_at' => '2026-01-01T00:00:00Z'] + $deadline];
         yield 'invalid calendar progress' => [['last_heartbeat_at' => '2026-02-30T00:00:00.000000Z'] + $deadline];
-        yield 'invalid calendar deadline' => [['last_heartbeat_at' => null,
-            'heartbeat_deadline_at' => '2026-02-30T00:00:00.000000Z']];
-        yield 'offset deadline' => [['last_heartbeat_at' => null,
-            'heartbeat_deadline_at' => '2026-01-01T00:00:04.000000+00:00']];
-        yield 'empty deadline' => [['last_heartbeat_at' => null, 'heartbeat_deadline_at' => '']];
-        yield 'numeric deadline' => [['last_heartbeat_at' => null, 'heartbeat_deadline_at' => 4]];
         yield 'progress without deadline' => [['last_heartbeat_at' => self::stamp(0)]];
-        yield 'changed interval' => [['last_heartbeat_at' => self::stamp(0),
-            'heartbeat_deadline_at' => self::stamp(5)]];
-    }
-
-    #[DataProvider('releasedHeartbeatDeadlines')]
-    public function testHeartbeatWithoutStatedDeadlineAdvancesOnlyTheOriginalInterval(array $reply): void
-    {
-        $authority = $this->heartbeatAuthority();
-        $this->now = 102;
-        $authority->acknowledgeProgress($reply, 101);
-        self::assertSame(3.0, $authority->remaining());
-        // The next released renewal confirms progress + heartbeat_timeout.
-        $this->now = 104;
-        $authority->acknowledge(self::renewal(4, 20) + ['last_heartbeat_at' => self::stamp(2),
-            'heartbeat_deadline_at' => self::stamp(6)], 103);
-        self::assertSame(1.0, $authority->remaining());
-        $this->now = 105;
-        $this->expectException(WorkflowClaimRevoked::class);
-        $authority->remaining();
-    }
-
-    public static function releasedHeartbeatDeadlines(): iterable
-    {
-        $reply = self::progress(2, 6, 12);
-        // Published PHP 2.11.8 and native 3.0.x heartbeat replies have no deadline member.
-        yield 'absent' => [array_diff_key($reply, ['heartbeat_deadline_at' => true])];
-        yield 'null' => [array_replace($reply, ['heartbeat_deadline_at' => null])];
     }
 
     #[DataProvider('refusedHeartbeats')]
-    public function testHeartbeatThatChangesItsIntervalOrAuthorityIsStillRefused(array $changes, bool $withoutDeadline): void
+    public function testHeartbeatThatChangesItsIntervalOrAuthorityIsStillRefused(array $changes): void
     {
         $authority = $this->heartbeatAuthority();
         $reply = array_replace(self::progress(2, 6, 12), $changes);
-        if ($withoutDeadline) {
-            unset($reply['heartbeat_deadline_at']);
-        }
         $this->now = 102;
         try {
             $authority->acknowledgeProgress($reply, 101);
@@ -415,19 +391,14 @@ final class ActivityLeaseAuthorityTest extends TestCase
 
     public static function refusedHeartbeats(): iterable
     {
-        yield 'shorter interval' => [['heartbeat_deadline_at' => self::stamp(5)], false];
-        yield 'longer interval' => [['heartbeat_deadline_at' => self::stamp(8)], false];
-        yield 'second precision deadline' => [['heartbeat_deadline_at' => '2026-01-01T00:00:06Z'], false];
-        yield 'empty deadline' => [['heartbeat_deadline_at' => ''], false];
-        yield 'numeric deadline' => [['heartbeat_deadline_at' => 6], false];
-        yield 'not recorded' => [['heartbeat_recorded' => false], true];
-        yield 'missing progress' => [['last_heartbeat_at' => null], true];
-        yield 'malformed progress' => [['last_heartbeat_at' => '2026-01-01T00:00:02Z'], true];
-        yield 'foreign attempt' => [['activity_attempt_id' => 'foreign'], true];
-        yield 'foreign owner' => [['lease_owner' => 'foreign'], true];
-        yield 'cancelled' => [['cancel_requested' => true], true];
-        yield 'refused' => [['can_continue' => false], true];
-        yield 'missing lease' => [['lease_expires_at' => null], true];
+        yield 'not recorded' => [['heartbeat_recorded' => false]];
+        yield 'missing progress' => [['last_heartbeat_at' => null]];
+        yield 'malformed progress' => [['last_heartbeat_at' => '2026-01-01T00:00:02Z']];
+        yield 'foreign attempt' => [['activity_attempt_id' => 'foreign']];
+        yield 'foreign owner' => [['lease_owner' => 'foreign']];
+        yield 'cancelled' => [['cancel_requested' => true]];
+        yield 'refused' => [['can_continue' => false]];
+        yield 'missing lease' => [['lease_expires_at' => null]];
     }
 
     public function testRequiredSessionCanRenewOnlyItsLeaseAndNeverItsOriginalTtl(): void

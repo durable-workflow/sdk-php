@@ -68,6 +68,39 @@ final class ConditionEndBeforeLocalActivityTest extends TestCase
         self::assertSame("charged\n", file_get_contents($this->log));
     }
 
+    /** In a group, the condition is true from the start, or a signal makes it true during the first local activity. The next one outlasts its time limit. */
+    #[DataProvider('times')]
+    public function testATrueConditionCountsAlthoughALocalActivityBesideItOutlastsItsLimit(bool $fromTheStart): void
+    {
+        $this->startWorker(100, false);
+        $client = new Client((string) getenv('DURABLE_WORKFLOW_RUNTIME_URL'), controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
+        $run = $client->startWorkflow('beside', $this->id, $this->id, [$fromTheStart]);
+        if (!$fromTheStart) {
+            $deadline = microtime(true) + 20;
+            while (!str_contains((string) file_get_contents($this->log), 'short')) {
+                self::assertLessThan($deadline, microtime(true));
+                usleep(50_000);
+            }
+            $client->signalWorkflow($this->id, 'go');
+        }
+
+        self::assertTrue($run->result(40));
+        self::assertSame($fromTheStart ? "ordinary\nlong\n" : "ordinary\nshort\nlong\n", file_get_contents($this->log));
+        $types = array_column(iterator_to_array($client->iterateWorkflowHistory($this->id, (string) $run->selectedRunId), false), 'event_type');
+        if ($fromTheStart) {
+            $starts = array_keys($types, 'ActivityStarted', true);
+            self::assertLessThan(end($starts), array_search('ConditionWaitSatisfied', $types, true), implode(', ', $types));
+        } // The workflow sees a signal with its next task. Until then, the Server keeps the time limit open.
+        self::assertNotContains('TimerFired', $types);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function times(): iterable
+    {
+        yield 'true from the start' => [true];
+        yield 'true after the first local activity' => [false];
+    }
+
     private function startWorker(int $cached, bool $forTheChild): void
     {
         $file = $this->log;
@@ -95,6 +128,21 @@ final class ConditionEndBeforeLocalActivityTest extends TestCase
                     : ($context->waitCondition($gone, 'go', 4) ? 'condition' : 'late');
 
                 return "{$won}, ".($step === 'side effect' ? $context->sideEffect($charge) : $context->localActivity('charge'));
+            });
+            $worker->registerWorkflow('beside', static function (WorkflowContext $context, bool $fromTheStart): bool {
+                $context->activity('step', ['ordinary', 0]);
+                $short = $fromTheStart ? [] : [static fn (): mixed => $context->localActivity('step', ['short', 2])];
+
+                return $context->all([
+                    $context->deferCondition(static fn (): bool => $fromTheStart || $context->signals('go') !== [], 'true', 4),
+                    ...$short,
+                    static fn (): mixed => $context->localActivity('step', ['long', 6]),
+                ])[0];
+            });
+            $worker->declareSignal('beside', 'go', static fn (): mixed => null);
+            $worker->registerActivity('step', static function (ActivityContext $context, string $name, int $seconds) use ($file): void {
+                file_put_contents($file, "{$name}\n", FILE_APPEND);
+                time_sleep_until(microtime(true) + $seconds + 0.001);
             });
             $worker->registerWorkflow('sleeper', static fn (WorkflowContext $context): mixed => $context->sleep(4));
             $worker->declareSignal('ends', 'go', static fn (): mixed => null);

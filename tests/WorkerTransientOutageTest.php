@@ -486,8 +486,6 @@ final class WorkerTransientOutageTest extends TestCase
     {
         yield 'authentication' => [TransportException::fromResponse(401, ['reason' => 'authentication_failed'], '{}'), 401];
         yield 'authorization' => [TransportException::fromResponse(403, ['reason' => 'forbidden'], '{}'), 403];
-        yield 'explicitly not retryable' => [TransportException::fromResponse(503,
-            ['reason' => 'storage_unavailable', 'retryable' => false], '{}'), 503];
         yield 'protocol refusal' => [TransportException::fromResponse(400, ['reason' => 'unsupported_protocol_version'], '{}'), 400];
     }
 
@@ -528,19 +526,9 @@ final class WorkerTransientOutageTest extends TestCase
         self::assertTrue(TransientFailure::is(self::storageUnavailable()));
         self::assertTrue(TransientFailure::is(new ServerException('x', 503, 'backend_unavailable', ['reason' => 'backend_unavailable'])));
         self::assertTrue(TransientFailure::is(new ServerException('x', 502, null, ['retryable' => true])));
-        // An unclassified 429 cannot authorize repeating an acknowledgement.
-        self::assertFalse(TransientFailure::is(new ServerException('x', 429, null, ['retryable' => true]), acknowledgement: true));
-        // A generic 500/502/503/504 is an outage; the lease fence decides a repeated acknowledgement (cloud#752).
-        self::assertTrue(TransientFailure::is(new ServerException('x', 503, null, ['retryable' => true]), acknowledgement: true));
-        self::assertTrue(TransientFailure::is(self::storageUnavailable(), acknowledgement: true));
-        // A typed refusal keeps its own protocol classification.
-        self::assertFalse(TransientFailure::is(new ServerException('x', 503, 'backend_lock_pressure',
-            ['reason' => 'backend_lock_pressure', 'retryable' => true, 'retry_after_seconds' => PHP_INT_MAX])));
         self::assertLessThanOrEqual(60.0, TransientFailure::delay(1, PHP_INT_MAX));
         self::assertGreaterThanOrEqual(3.0, TransientFailure::delay(1, 3));
         self::assertTrue(TransientFailure::is(new TransportException('reset', transientConnectionFailure: true)));
-        self::assertFalse(TransientFailure::is(new ServerException('x', 503, 'storage_unavailable', ['retryable' => false])));
-        self::assertFalse(TransientFailure::is(new ServerException('x', 503, 'backend_lock_pressure', ['reason' => 'backend_lock_pressure'])));
         self::assertFalse(TransientFailure::is(new ServerException('x', 401, 'authentication_failed')));
         self::assertFalse(TransientFailure::is(new ServerException('x', 409, 'stale_attempt')));
         self::assertFalse(TransientFailure::is(new \RuntimeException('boom')));

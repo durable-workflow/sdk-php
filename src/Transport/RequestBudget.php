@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace DurableWorkflow\Transport;
 
 use DurableWorkflow\Exception\TransportException;
-use DateTimeImmutable;
 
 /** @internal A monotonic budget shared by the requests of one operation. */
 final class RequestBudget
 {
+    /** For the requests that open a scope or deliver its cancellation, and the replay between them. Each request has 10 of its own. */
+    public const SCOPE_SECONDS = 20;
+
     private float $deadline;
-    private readonly float $monotonicStart;
-    private readonly float $wallStart;
 
     public function __construct(int $seconds, private ?float $authorityDeadline = null)
     {
@@ -22,9 +22,7 @@ final class RequestBudget
         if ($authorityDeadline !== null && !is_finite($authorityDeadline)) {
             throw new \InvalidArgumentException('An authority deadline must be a finite monotonic timestamp.');
         }
-        $this->monotonicStart = hrtime(true) / 1e9;
-        $this->wallStart = (float) (new DateTimeImmutable())->format('U.u');
-        $this->deadline = min($this->monotonicStart + $seconds, $authorityDeadline ?? INF);
+        $this->deadline = min(hrtime(true) / 1e9 + $seconds, $authorityDeadline ?? INF);
     }
 
     /** Retain this budget's original clock while accepting a stricter authority ceiling. */
@@ -46,10 +44,19 @@ final class RequestBudget
         $this->deadline = min($this->deadline, hrtime(true) / 1e9 + $seconds);
     }
 
-    /** Use the original clock mapping, including for authority learned during I/O. */
-    public function restrictWallAuthorityDeadline(DateTimeImmutable $deadline): void
+    /**
+     * How long a request may take in its try number $try, counted from 0: twice as long each time. A Server that is a little slower
+     * than a fixed limit would never be heard. A worker that says nothing for 30 seconds loses its tasks, so 20 is the most.
+     */
+    public static function secondsForTry(int $try, int $first = 5): int
     {
-        $this->restrictAuthorityDeadline($this->monotonicStart + (float) $deadline->format('U.u') - $this->wallStart);
+        return min(20, $first * 2 ** min($try, 5));
+    }
+
+    /** At least this many seconds from now, under the same authority. */
+    public function allowRequestDuration(int $seconds): void
+    {
+        $this->deadline = max($this->deadline, min(hrtime(true) / 1e9 + $seconds, $this->authorityDeadline ?? INF));
     }
 
     /** More time for a repeated request, under the same authority. */

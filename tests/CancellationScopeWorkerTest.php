@@ -49,7 +49,7 @@ final class CancellationScopeWorkerTest extends TestCase
             }
             if (in_array($request['phase'], ['prepare', 'deliver', 'history'], true)) {
                 self::assertGreaterThanOrEqual(1, $request['timeout']);
-                self::assertLessThanOrEqual(5, $request['timeout']);
+                self::assertLessThanOrEqual(20, $request['timeout']);
             }
         }
         // This partial profile does not advertise complete portable scope support.

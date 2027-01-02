@@ -406,7 +406,7 @@ final class ActivityLeaseMaintainer
 
     private function budget(): RequestBudget
     {
-        return new RequestBudget(5, hrtime(true) / 1e9 + $this->authority->remaining());
+        return new RequestBudget(RequestBudget::secondsForTry($this->retryAttempt), hrtime(true) / 1e9 + $this->authority->remaining());
     }
 
     private function scheduleRenewal(): void
@@ -432,9 +432,7 @@ final class ActivityLeaseMaintainer
 
     private function recordMaintenanceError(Throwable $error): void
     {
-        if (($error instanceof ServerException && ($error->isTransientConnectionFailure()
-            || $error->isTransientUpstreamFailure() || $error->isStorageAdmissionFailure()))
-            || self::unavailable($error)) {
+        if (self::unavailable($error)) {
             // Unavailability adds no time. Retry only within the preceding grant.
             $this->retryLater();
 

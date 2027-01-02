@@ -56,8 +56,7 @@ final class QueryTaskAuthority
                 $this->timing['query_deadline_at'] = $task['query_deadline_at'];
                 $bound = min($bound, $deadline);
             }
-            $reference = $observed ? self::timestamp($task['server_time'] ?? null, true) : microtime(true);
-            $this->until = hrtime(true) / 1e9 + $bound - $reference;
+            $this->until = hrtime(true) / 1e9 + $bound - self::timestamp($task['server_time'] ?? null, $observed);
         } catch (Throwable $error) {
             throw new WorkflowClaimRevoked('invalid_query_timing', 'The query delivery lacks valid original timing.', previous: $error);
         }

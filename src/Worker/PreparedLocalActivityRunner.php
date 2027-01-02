@@ -26,7 +26,7 @@ final class PreparedLocalActivityRunner
     private float $authorityDeadline = INF;
     /** How long the Server's last answer gave it the task for. */
     private float $leaseSeconds = 5.0;
-    /** @var array<string, array{string, float}> The function's limits: the Server's time, and when it is here. */
+    /** @var array<string, array{?string, float}> The function's limits: the Server's time, and when it is here. */
     private array $limits = [];
     private float $nextControl;
     private bool $heartbeatSent = false;
@@ -145,9 +145,8 @@ final class PreparedLocalActivityRunner
         } finally {
             $this->heartbeatSent = false;
         }
-        $this->attempt->validateHeartbeat($reply);
+        $this->attempt->validateObservation($reply);
         $this->acceptControl($reply, $started);
-        $this->nextControl = hrtime(true) / 1e9 + 1;
 
         return $reply;
     }
@@ -254,7 +253,7 @@ final class PreparedLocalActivityRunner
         $this->assertNotStopped();
         $started = hrtime(true) / 1e9;
         $reply = $this->operation('control', ['renew_lease' => true]);
-        $this->attempt->validateControl($reply, true);
+        $this->attempt->validateObservation($reply);
         $this->acceptControl($reply, $started);
         $this->nextControl = hrtime(true) / 1e9 + 1;
         $this->assertMayGoOn();
@@ -312,7 +311,8 @@ final class PreparedLocalActivityRunner
     private function acceptControl(array $reply, float $started): void
     {
         if (!$reply['active']) {
-            if (in_array($reply['reason'], ['cancellation_scope_requested', 'cancellation_scope_deadline_expired'], true)) {
+            $reason = $reply['reason'] ?? null;
+            if (in_array($reason, ['cancellation_scope_requested', 'cancellation_scope_deadline_expired'], true)) {
                 try {
                     $request = $this->attempt->scopedCancellation($reply);
                 } catch (Throwable $error) {
@@ -327,7 +327,7 @@ final class PreparedLocalActivityRunner
                 // context or withdraw surviving siblings' original authority.
                 throw new ScopedActivityCancellationObserved($request, $reply['history_refresh_page_token']);
             }
-            if (in_array($reply['reason'], ['cancellation_requested', 'cancellation_deadline_expired'], true)) {
+            if (in_array($reason, ['cancellation_requested', 'cancellation_deadline_expired'], true)) {
                 $snapshot = $reply['cancellation_request'] ?? null;
                 if (!is_array($snapshot)) {
                     throw new WorkflowClaimAborted('Prepared stop lacks its canonical cancellation context.');
@@ -346,7 +346,7 @@ final class PreparedLocalActivityRunner
                 // Join and acknowledge before workflow replay can deliver this request.
                 throw new CooperativeCancellationObserved('The admitted local callback observed cooperative cancellation.');
             }
-            throw new WorkflowClaimRevoked((string) $reply['reason'], 'Prepared local callback lost its original authority.');
+            throw new WorkflowClaimRevoked(is_string($reason) ? $reason : 'local_activity_stopped', 'Prepared local callback lost its original authority.');
         }
         $this->acceptDeadlines($reply, $started);
         $this->budget()->remainingSeconds();
@@ -385,6 +385,9 @@ final class PreparedLocalActivityRunner
             return ($this->send)($operation, function () use ($operation, $body, &$repeated): array {
                 if ($repeated && $operation !== 'outcome' && $this->isOverTime()) {
                     throw $this->timedOut();
+                }
+                if ($repeated && $operation === 'heartbeat') {
+                    $this->ask(); // A heartbeat doesn't renew the lease, so the lease can't wait until it gets through.
                 }
                 $repeated = true;
 
@@ -425,14 +428,12 @@ final class PreparedLocalActivityRunner
                 $this->leaseSeconds = $this->authorityDeadline - $started;
             }
         }
-        // A limit counts from the answer, so it is never over before the Server's own. Only a heartbeat moves one.
+        // A limit counts from the answer, so it is never over before the Server's own. The newest answer decides which ones there are.
         $received = hrtime(true) / 1e9;
         foreach (self::LIMITS as $kind => $field) {
             $at = $receipt[$field] ?? null;
             [$known, $until] = $this->limits[$kind] ?? [null, INF];
-            if ($at !== null) {
-                $this->limits[$kind] = [$at, min($received + $seconds($at) - $server, $at === $known ? $until : INF)];
-            }
+            $this->limits[$kind] = [$at, min($received + $seconds($at) - $server, $at === $known ? $until : INF)];
         }
     }
 }

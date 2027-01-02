@@ -21,6 +21,22 @@ This version needs Server 3.85.0. Update both together.
 - **With several Servers, a difference between their clocks no longer ends an activity.** If one Server handed out the activity and another one, whose clock was a little
   behind, answered the renewal of its lease, the worker refused that answer. Then the activity never started, or its running function was dropped. That also happened to a
   local activity with a `heartbeat_timeout`. Now each time in an answer counts only from that answer's own `server_time`, and a heartbeat counts from when the worker sent it.
+- **The clock of the worker's own machine no longer takes part either.** If it was ahead of the Server's by more than the cleanup time of a cancelled run, none of the cleanup's
+  steps ran. With `activityProcesses`, a running function was stopped if its `start_to_close_timeout` or `heartbeat_timeout` was shorter than the difference. Now the worker
+  counts each of these times from what the Server said the time was, and the Server decides whether an activity may go on.
+- **Frequent heartbeats no longer end a long local activity.** With `activityProcesses`, the worker stopped renewing the lease of its workflow task if the function sent
+  a heartbeat more than once a second. If the function ran for longer than the lease, its result was lost. That happened to local activities in a group, in a scope or with a
+  `cancellation_policy`.
+- **A run no longer stands still when each answer of the Server takes a few seconds.** The worker gave up its request to start an activity after 3 seconds and sent it again
+  with the same limit. The Server had recorded the start, but the function never ran. The cancellation of a scope had 5 seconds for all its requests together and never
+  arrived. Now each repeat of a request has twice as long as the one before, up to 20 seconds, and each request for a scope has its own time.
+- **A condition that is true counts, although a local activity beside it takes longer than the condition's time limit.** In `all()`, the worker said that a condition is true only
+  after the local activities of the group. If the limit was over by then, the group gave `false` for it. Now the worker says so before the next local activity starts.
+- **On a slow connection, a long history no longer makes workflow tasks fail.** Before a local activity in a group, in a scope or with a `cancellation_policy`, the worker can
+  read the history again, and had 5 seconds for all its pages together. If that wasn't enough, for example with many large values, the task failed and had to start again. A
+  repeat had the same 5 seconds, so a single page that took longer never got through. Now each page has its own time, and a repeat has more.
+- **While the lease lasts, the worker repeats a request that gets a 5xx or 429, whatever reason the answer names.** Before, an answer with a reason that the worker didn't
+  know, such as one from a proxy, ended the attempt: the result was lost, or the function ran again.
 - **A worker session outlasts a pause between its activities.** The worker renewed the session's lease only while one of its activities ran. After a pause longer than
   `leaseSeconds`, 120 by default, another worker could get the next activity, without the file or the model that the first one holds. With `allowReacquireAfterFailure: false`,
   the activity never started. Now the worker renews the lease until the workflow ends, the session is closed or its `ttlSeconds` are over, whatever else the worker does.

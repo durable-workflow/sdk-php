@@ -125,6 +125,74 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         }
     }
 
+    /**
+     * Only the worker's own question renews the lease, so heartbeats mustn't take its place. If the answers to them get lost, the
+     * answer to that question shows a limit that the worker doesn't know yet.
+     */
+    #[\PHPUnit\Framework\Attributes\TestWith([0])]
+    #[\PHPUnit\Framework\Attributes\TestWith([2])]
+    public function testHeartbeatsDontStopTheRenewalOfTheLease(int $outage): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->heartbeatsFailForSeconds = $outage;
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original', activityProcesses: true);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel', 'heartbeat_timeout' => 8]));
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($outage): string {
+            for ($i = 0; $i < ($outage > 0 ? 1 : 12); ++$i) {
+                $context->heartbeat(['i' => $i]);
+                usleep(300_000);
+            }
+
+            return 'done';
+        });
+        $worker->run(0);
+
+        self::assertSame([], $transport->failures);
+        self::assertCount(1, $transport->completions);
+        $requests = array_map(static fn (array $request): string => basename($request['uri']), $transport->localRequests);
+        $beforeTheLastHeartbeat = array_slice($requests, 0, max(array_keys($requests, 'heartbeat', true)));
+        self::assertContains('control', $beforeTheLastHeartbeat);
+    }
+
+    /** A Server that is a little slower than the first limit is heard at the next try. */
+    #[\PHPUnit\Framework\Attributes\TestWith(['prepare'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['outcome'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['history'])]
+    public function testARepeatedRequestHasMoreTimeThanTheOneBefore(string $operation): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->refusedConnections = [$operation => 1];
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original', activityProcesses: true);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel']));
+        $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
+        $worker->run(0);
+
+        self::assertCount(1, $transport->completions);
+        [$first, $second] = $transport->timeoutsOf[$operation];
+        self::assertLessThanOrEqual(5, $first);
+        self::assertGreaterThan(5, $second);
+    }
+
+    /** The Server takes the task of a worker that says nothing for too long. */
+    public function testTheWorkerStaysAliveWhileItReadsALongHistory(): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->historyPages = 3;
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original', heartbeatIntervalSeconds: 15,
+            clock: static fn (): float => 16.0 * count($transport->historyRequests), activityProcesses: true);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->all([
+            static fn (): mixed => $context->localActivity('effect')]));
+        $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
+        $worker->run(0);
+
+        self::assertCount(1, $transport->completions);
+        self::assertCount(6, $transport->historyRequests);
+        self::assertSame([], array_diff([1, 2, 4, 5], $transport->signsOfLife), 'A heartbeat goes out before each further page.');
+    }
+
     public function test_a_policy_is_registered_and_prepared_before_the_real_callback(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -883,9 +951,13 @@ final class PreparedWorkerTransport implements BoundedTransport
     public array $failures = [];
     public array $registration = [];
     public array $timeouts = [];
+    /** @var array<string, list<int>> */
+    public array $timeoutsOf = [];
     public array $attempt = [];
     public int $epoch = 4;
     public bool $malformedAdmission = false;
+    public int $heartbeatsFailForSeconds = 0;
+    private ?float $firstHeartbeat = null;
     public bool $retryOutcome = false;
     public bool $keepsTheTask = false;
     public bool $retryIsDue = true;
@@ -916,6 +988,9 @@ final class PreparedWorkerTransport implements BoundedTransport
     public ?int $losesTheTaskAfterPreparing = null;
     /** How many requests of an operation don't get through. @var array<string, int> */
     public array $refusedConnections = [];
+    public int $historyPages = 1;
+    /** How many history pages the worker had read at each of its heartbeats. @var list<int> */
+    public array $signsOfLife = [];
     /** Why the Server refuses the result and every later request of this task. */
     public ?string $lostAtOutcome = null;
     private bool $lost = false;
@@ -937,6 +1012,7 @@ final class PreparedWorkerTransport implements BoundedTransport
     public function sendBounded(string $method, string $uri, array $headers, ?array $body, int $timeoutSeconds): ?array
     {
         $this->timeouts[] = $timeoutSeconds;
+        $this->timeoutsOf[basename($uri)][] = $timeoutSeconds;
         return $this->send($method, $uri, $headers, $body);
     }
 
@@ -956,6 +1032,7 @@ final class PreparedWorkerTransport implements BoundedTransport
         if (str_ends_with($uri, '/cluster/info')) {
             return ['version' => '3.85.0'];
         }
+        if (str_ends_with($uri, '/worker/heartbeat')) { $this->signsOfLife[] = count($this->historyRequests); }
         if (str_ends_with($uri, '/worker/register')) { $this->registration = $body; return Registration::accepted(); }
         if (str_ends_with($uri, '/deregister')) { return Registration::ended($uri); }
         if (str_ends_with($uri, '/workflow-tasks/poll')) {
@@ -969,7 +1046,13 @@ final class PreparedWorkerTransport implements BoundedTransport
         }
         if (str_ends_with($uri, '/history')) {
             $this->historyRequests[] = $body;
-            return ['history_events' => $this->history, 'next_history_page_token' => null];
+            if (($this->refusedConnections['history'] ?? 0) > 0) {
+                --$this->refusedConnections['history'];
+                throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
+            }
+            $page = preg_match('/^page-(\d+)$/', (string) ($body['next_history_page_token'] ?? ''), $token) === 1 ? (int) $token[1] : 0;
+            $last = $page + 1 === $this->historyPages;
+            return ['history_events' => array_slice($this->history, $page, $last ? null : 1), 'next_history_page_token' => $last ? null : 'page-'.($page + 1)];
         }
         if (str_ends_with($uri, '/deliver-cancellation')) {
             $this->event('CooperativeCancellationDelivered', ['workflow_run_id' => 'run', 'workflow_command_id' => 'root-request',
@@ -983,6 +1066,12 @@ final class PreparedWorkerTransport implements BoundedTransport
             $this->localRequests[] = compact('uri', 'body');
             if (($this->refusedConnections[basename($uri)] ?? 0) > 0) {
                 --$this->refusedConnections[basename($uri)];
+                throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
+            }
+            $this->firstHeartbeat ??= str_ends_with($uri, '/heartbeat') ? hrtime(true) / 1e9 : null;
+            if (str_ends_with($uri, '/heartbeat') && hrtime(true) / 1e9 < $this->firstHeartbeat + $this->heartbeatsFailForSeconds) {
+                // The Server has recorded it, and the next answer shows the new limit.
+                $this->attempts[basename(dirname($uri))]['heartbeat_deadline_at'] = '2026-10-02T00:00:09.000000Z';
                 throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
             }
             if ($this->refused !== null && str_ends_with($uri, '/'.$this->refused)) {

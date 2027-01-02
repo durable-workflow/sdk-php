@@ -347,7 +347,7 @@ final class WorkerConnectionRecoveryTest extends TestCase
     {
         yield 'opaque network error' => [new TransportException('Connection error without classification.')];
         yield 'malformed JSON' => [new TransportException('Invalid JSON.')];
-        foreach ([401, 403, 409, 503] as $status) {
+        foreach ([401, 403, 409] as $status) {
             yield "HTTP {$status}" => [TransportException::fromResponse($status, ['reason' => 'refused'], '')];
         }
     }

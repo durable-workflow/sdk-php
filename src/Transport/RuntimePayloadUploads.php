@@ -52,7 +52,7 @@ final class RuntimePayloadUploads
      */
     private const INLINE_COMMANDS = ['complete_update', 'prepare_local_activity'];
 
-    /** @var array<int, array{expires: int, policy: array<string, mixed>}> */
+    /** @var array<int, array{expires: float, policy: array<string, mixed>}> */
     private array $policies = [];
 
     public function __construct(private readonly Transport $transport, private readonly string $baseUri)
@@ -112,7 +112,7 @@ final class RuntimePayloadUploads
             return;
         }
         try {
-            $this->policies[1] = ['expires' => time() + self::POLICY_SECONDS, 'policy' => self::policyOf($info)];
+            $this->policies[1] = ['expires' => hrtime(true) / 1e9 + self::POLICY_SECONDS, 'policy' => self::policyOf($info)];
         } catch (ExternalPayloadException) {
             unset($this->policies[1]); // The next request with a value reads it again, and says what's wrong.
         }
@@ -121,7 +121,7 @@ final class RuntimePayloadUploads
     /** Whether the worker's policy could be another one by now. */
     public function isOld(): bool
     {
-        return ($this->policies[1]['expires'] ?? INF) <= time();
+        return ($this->policies[1]['expires'] ?? INF) <= hrtime(true) / 1e9;
     }
 
     /** @param UploadPolicy $policy */
@@ -287,11 +287,11 @@ final class RuntimePayloadUploads
             return $this->policy($headers, $worker, $budget, $again);
         } catch (TransportException $exception) {
             $key = (int) $worker;
-            if (isset($this->policies[$key]) && TransientFailure::isReadOutage($exception)) {
+            if (isset($this->policies[$key]) && TransientFailure::is($exception)) {
                 // Discovery is read-only and the Server validates every request,
                 // so an outage of it keeps the last policy this transport read.
                 // The read is tried again later, not before every request.
-                $this->policies[$key]['expires'] = time() + self::STALE_POLICY_RETRY_SECONDS;
+                $this->policies[$key]['expires'] = hrtime(true) / 1e9 + self::STALE_POLICY_RETRY_SECONDS;
 
                 return $this->policies[$key]['policy'];
             }
@@ -327,7 +327,7 @@ final class RuntimePayloadUploads
                     $exception,
                 );
             }
-            if ($worker && TransientFailure::isReadOutage($exception)) {
+            if ($worker && TransientFailure::is($exception)) {
                 // Nothing has been sent: the Worker may repeat this request
                 // once discovery answers again.
                 $retryAfter = is_array($discovery) ? ($discovery['retry_after_seconds'] ?? null) : null;
@@ -532,7 +532,7 @@ final class RuntimePayloadUploads
     {
         $key = (int) $worker;
         // No report of a worker waits for a newer one. The worker reads it again when it has nothing to report (Client::readClusterInfoAgain()).
-        if (isset($this->policies[$key]) && !$again && ($worker || $this->policies[$key]['expires'] > time())) {
+        if (isset($this->policies[$key]) && !$again && ($worker || $this->policies[$key]['expires'] > hrtime(true) / 1e9)) {
             return $this->policies[$key]['policy'];
         }
         // Discovery accepts either runtime role. Never require a client key in a worker.
@@ -548,7 +548,7 @@ final class RuntimePayloadUploads
             $budget->remainingSeconds();
         }
         $policy = self::policyOf($info ?? []);
-        $this->policies[$key] = ['expires' => time() + self::POLICY_SECONDS, 'policy' => $policy];
+        $this->policies[$key] = ['expires' => hrtime(true) / 1e9 + self::POLICY_SECONDS, 'policy' => $policy];
 
         return $policy;
     }

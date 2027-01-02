@@ -89,7 +89,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         self::assertSame($admission['activity_attempt_id'], $attempt->attemptId);
         self::assertSame($admission['workflow_task_attempt'], $attempt->workflowTaskAttempt);
         if ($stage !== 'original_admission') {
-            $attempt->validateControl($fixture['late_control'], true);
+            $attempt->validateObservation($fixture['late_control']);
             $attempt->validateOutcome($fixture['outcome']);
             self::assertNotSame($fixture['original_admission']['activity_attempt_id'], $attempt->attemptId);
         }
@@ -117,7 +117,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         $attempt = PreparedLocalActivityAttempt::fromPreparation($admission, $admission['workflow_task_id'],
             $fixture['task']['run_id'], $admission['lease_owner'], $admission['workflow_task_attempt'],
             $admission['worker_attempt_id'], expectedCleanup: $call->cleanupSnapshot(), cancellationScopeId: $fixture['scope_id']);
-        $attempt->validateControl($fixture['late_control'], true);
+        $attempt->validateObservation($fixture['late_control']);
         self::addToAssertionCount(1);
     }
 
@@ -127,10 +127,10 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
     }
 
     #[DataProvider('receiptMutations')]
-    public function test_altered_scoped_cleanup_receipt_cannot_admit_or_renew_a_callback(string $operation, string $field): void
+    public function test_altered_scoped_cleanup_receipt_cannot_admit_a_callback(string $field): void
     {
         $fixture = self::fixture();
-        $reply = $fixture[$operation === 'admission' ? 'late_duplicate_admission' : 'late_control'];
+        $reply = $fixture['late_duplicate_admission'];
         if ($field === 'missing proof') {
             unset($reply['cancellation_cleanup']);
         } elseif ($field === 'missing field') {
@@ -143,49 +143,15 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
             $reply['cancellation_cleanup'][$field] = str_ends_with($field, '_at')
                 ? '2026-10-05T00:00:31.123456Z' : 'rebound-identity';
         }
-        $attempt = self::admit($fixture['late_duplicate_admission']);
         $this->expectException(InvalidArgumentException::class);
-        if ($operation === 'admission') {
-            self::admit($reply);
-        } else {
-            $attempt->validateControl($reply, true);
-        }
+        self::admit($reply);
     }
 
     public static function receiptMutations(): array
     {
-        $cases = [];
-        foreach (['admission', 'control'] as $operation) {
-            foreach (['scope_id', 'operation_scope_id', 'request_id', 'root_request_id',
-                'delivery_history_event_id', 'preparation_history_event_id', 'cleanup_deadline_at',
-                'authority_deadline_at', 'missing proof', 'missing field', 'scope membership', 'extra authority'] as $field) {
-                $cases[$operation.' '.$field] = [$operation, $field];
-            }
-        }
-        return $cases;
-    }
-
-    #[DataProvider('deadlineMutations')]
-    public function test_an_accepted_attempt_keeps_its_deadlines(string $operation, string $field): void
-    {
-        $fixture = self::fixture();
-        $reply = $fixture[$operation === 'admission' ? 'late_duplicate_admission' : 'late_control'];
-        $reply[$field] = '2026-10-05T00:00:30.123456Z';
-        $attempt = self::admit($fixture['late_duplicate_admission']);
-        $this->expectException(InvalidArgumentException::class);
-        if ($operation === 'admission') {
-            self::admit($reply);
-        } else {
-            $attempt->validateControl($reply, true);
-        }
-    }
-
-    public static function deadlineMutations(): array
-    {
-        return ['admission heartbeat_deadline_at' => ['admission', 'heartbeat_deadline_at'],
-            'control start_to_close_deadline_at' => ['control', 'start_to_close_deadline_at'],
-            'control schedule_to_close_deadline_at' => ['control', 'schedule_to_close_deadline_at'],
-            'control heartbeat_deadline_at' => ['control', 'heartbeat_deadline_at']];
+        return array_map(static fn (string $field): array => [$field], ['scope_id', 'operation_scope_id', 'request_id', 'root_request_id',
+            'delivery_history_event_id', 'preparation_history_event_id', 'cleanup_deadline_at',
+            'authority_deadline_at', 'missing proof', 'missing field', 'scope membership', 'extra authority']);
     }
 
     /** server#2054: only the run's own dates limit a step in the cleanup of a scope. */
@@ -194,27 +160,12 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         $fixture = self::fixture();
         $later = ['lease_expires_at' => '2026-10-05T00:01:10.000000Z', 'workflow_lease_expires_at' => '2026-10-05T00:01:10.000000Z'];
         // The Server renews the lease beyond the scope's date.
-        self::admit($fixture['late_duplicate_admission'])->validateControl([...$fixture['late_control'], ...$later], true);
+        self::admit($fixture['late_duplicate_admission'])->validateObservation([...$fixture['late_control'], ...$later]);
         // A run that stood still is delivered and cleaned up long after the date.
         $freed = [...$later, 'server_time' => '2026-10-05T00:01:00.000000Z', 'start_to_close_deadline_at' => '2026-10-05T01:01:00.000000Z',
             'schedule_to_close_deadline_at' => null, 'heartbeat_deadline_at' => null];
-        self::admit([...$fixture['late_duplicate_admission'], ...$freed])->validateControl([...$fixture['late_control'], ...$freed], true);
+        self::admit([...$fixture['late_duplicate_admission'], ...$freed])->validateObservation([...$fixture['late_control'], ...$freed]);
         self::addToAssertionCount(2);
-    }
-
-    public function test_a_heartbeat_extends_the_deadline_by_its_timeout_only(): void
-    {
-        $fixture = self::fixture();
-        $admission = $fixture['replacement_admission'];
-        $admission['heartbeat_deadline_at'] = '2026-10-05T00:00:11.000000Z';
-        $attempt = self::admit($admission, 8);
-        $reply = [...$fixture['late_control'], 'server_time' => '2026-10-05T00:00:10.000000Z',
-            'renewed' => false, 'heartbeat_recorded' => true, 'heartbeat_history_event_id' => 'canonical-heartbeat'];
-        $attempt->validateHeartbeat($reply);
-        $attempt->validateHeartbeat([...$reply, 'heartbeat_deadline_at' => '2026-10-05T00:00:18.000000Z']);
-        self::addToAssertionCount(2);
-        $this->expectException(InvalidArgumentException::class);
-        $attempt->validateHeartbeat([...$reply, 'heartbeat_deadline_at' => '2026-10-05T00:00:18.000001Z']);
     }
 
     #[DataProvider('invalidProofAuthoring')]
@@ -286,13 +237,13 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
         }
     }
 
-    private static function admit(array $admission, ?int $heartbeatTimeout = null): PreparedLocalActivityAttempt
+    private static function admit(array $admission): PreparedLocalActivityAttempt
     {
         $fixture = self::fixture();
         $call = self::replay(self::history($fixture, 'before'))->preparedLocalActivity;
         return PreparedLocalActivityAttempt::fromPreparation($admission, $admission['workflow_task_id'],
             $fixture['task']['run_id'], $admission['lease_owner'], $admission['workflow_task_attempt'],
-            $admission['worker_attempt_id'], $heartbeatTimeout, $call->cleanupSnapshot(), $fixture['scope_id']);
+            $admission['worker_attempt_id'], $call->cleanupSnapshot(), $fixture['scope_id']);
     }
 
     private static function replay(array $history, bool $shield = true): ReplayResult

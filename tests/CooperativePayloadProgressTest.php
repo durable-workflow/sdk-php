@@ -19,21 +19,24 @@ use Psr\Http\Message\RequestInterface;
 
 final class CooperativePayloadProgressTest extends TestCase
 {
-    public function testWorkflowLoadingKeepsOriginalCancellationDeadlineAndRefusesChangedIdentity(): void
+    public function testWorkflowLoadingEndsWithTheServersRefusalOrAChangedCancellation(): void
     {
-        foreach (['expired', 'changed'] as $outcome) {
+        foreach (['refused', 'changed'] as $outcome) {
             $now = microtime(true);
             $calls = 0;
             $observation = ['request_id' => 'original-cancel', 'requested_at' => gmdate('Y-m-d\TH:i:s\Z', (int) $now - 1),
                 'cleanup_deadline_at' => gmdate('Y-m-d\TH:i:s\Z', (int) $now + 15), 'history_refresh_page_token' => 'original-page'];
-            $http = new Http(['handler' => static function (RequestInterface $request, array $options) use (&$calls, $observation): FulfilledPromise {
+            $http = new Http(['handler' => static function (RequestInterface $request, array $options) use (&$calls, $observation, $outcome): FulfilledPromise {
                 self::assertLessThanOrEqual(5, $options['timeout']);
                 if (str_contains($request->getUri()->getPath(), '/workflow-tasks/')) {
                     $body = json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR);
                     self::assertSame('worker-1', $body['lease_owner']);
                     self::assertSame(1, $body['workflow_task_attempt']);
                     $cancel = $observation;
-                    if (++$calls > 1) $cancel['request_id'] = 'different-cancel';
+                    if (++$calls > 1 && $outcome === 'refused') {
+                        return new FulfilledPromise(new Response(409, [], '{"reason":"cancellation_deadline_expired"}'));
+                    }
+                    if ($calls > 1) $cancel['request_id'] = 'different-cancel';
                     return new FulfilledPromise(new Response(200, [], json_encode(['renewed' => true,
                         'task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1',
                         'cancellation_request' => $cancel], JSON_THROW_ON_ERROR)));
@@ -45,14 +48,14 @@ final class CooperativePayloadProgressTest extends TestCase
             $observer = (new \ReflectionMethod($worker, 'workerPayloadProgress'))->invoke($worker, '/worker/workflow-tasks/poll', [],
                 ['task' => ['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1']], null);
             $observer();
-            $now += $outcome === 'expired' ? 20 : 11;
+            $now += 11;
             try {
                 $observer();
                 self::fail('Loading escaped original cancellation authority.');
             } catch (WorkflowClaimRevoked $error) {
-                self::assertSame($outcome === 'expired' ? 'payload_deadline_expired' : 'payload_lease_unconfirmed', $error->reason);
+                self::assertSame('payload_lease_unconfirmed', $error->reason);
             }
-            self::assertSame($outcome === 'expired' ? 1 : 2, $calls);
+            self::assertSame(2, $calls);
         }
     }
 
@@ -69,7 +72,8 @@ final class CooperativePayloadProgressTest extends TestCase
         try {
             $observer = (new \ReflectionMethod($worker, 'workerPayloadProgress'))->invoke($worker, '/worker/query-tasks/poll', [],
                 ['task' => ['query_task_id' => 'query-1', 'query_task_attempt' => 1,
-                    'lease_owner' => 'worker-1', 'task_queue' => 'queue', 'lease_expires_at' => '2000-01-01T00:00:00Z']], null);
+                    'lease_owner' => 'worker-1', 'task_queue' => 'queue', 'lease_expires_at' => '2000-01-01T00:00:00Z',
+                    'server_time' => '2000-01-01T00:00:01Z']], null);
             $observer();
             self::fail('Expired query loading made another request.');
         } catch (WorkflowClaimRevoked $error) {

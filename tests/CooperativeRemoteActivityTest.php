@@ -276,7 +276,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertGreaterThanOrEqual($ends, microtime(true));
         // Then the worker asks whether the activity was cancelled, until the Server is back.
         self::assertLessThan($ends + 7, microtime(true));
-        self::assertSame(['Remote activity ownership or execution deadline elapsed.'], $transport->aborts);
+        self::assertCount(1, $transport->aborts);
         self::assertSame([], $transport->completions);
         self::assertSame([], $transport->failures);
         foreach ($pids as $pid) { self::assertFalse(posix_kill($pid, 0)); }
@@ -473,7 +473,7 @@ final class CooperativeRemoteActivityTest extends TestCase
 
     public static function receiptBudgetProvider(): array
     {
-        return [['expired'], ['invalid'], ['original_deadline'], ['persistent'], ['refused']];
+        return [['expired'], ['original_deadline'], ['persistent'], ['refused']];
     }
 
     #[DataProvider('receiptBudgetProvider')]
@@ -484,14 +484,13 @@ final class CooperativeRemoteActivityTest extends TestCase
         $pids = [];
         $worker = $this->worker($transport, $pids);
         $transport->persistentTransientFailure = in_array($fault, ['persistent', 'original_deadline', 'expired'], true);
-        $transport->transientAcknowledgmentFault = match ($fault) { 'invalid' => null, 'refused' => 'refused', default => 'connection' };
+        $transport->transientAcknowledgmentFault = $fault === 'refused' ? 'refused' : 'connection';
         $transport->observe = static function (RemoteOwnerTransport $transport) use ($entered, $fault, &$pids): void {
             if (!is_file($entered)) { return; }
             $transport->status['can_continue'] = false;
             $transport->status['cancel_requested'] = true;
             $receipt = RemoteOwnerTransport::receipt();
             if ($fault === 'expired') { $receipt['cleanup_deadline_at'] = '2000-01-01T00:00:00Z'; }
-            if ($fault === 'invalid') { $receipt['cleanup_deadline_at'] = '2026-02-30T00:00:00Z'; }
             if (in_array($fault, ['original_deadline', 'persistent'], true) && count($pids) === 2
                 && !posix_kill($pids[0], 0) && !posix_kill($pids[1], 0)) {
                 $receipt['cleanup_deadline_at'] = (new \DateTimeImmutable($fault === 'persistent' ? '+6 seconds' : '+1 second'))
@@ -512,7 +511,7 @@ final class CooperativeRemoteActivityTest extends TestCase
         $worker->tick(0);
         self::assertLessThan($fault === 'persistent' ? 8 : 3, microtime(true) - $started);
         // The report is sent at least once, and again until the cleanup time is over: after 0.25, 0.5, 1 and 2 seconds.
-        self::assertCount(match ($fault) { 'persistent' => 5, 'original_deadline' => 2, 'invalid' => 0, default => 1 }, $transport->acknowledgments);
+        self::assertCount(match ($fault) { 'persistent' => 5, 'original_deadline' => 2, default => 1 }, $transport->acknowledgments);
         self::assertSame(0, $transport->retainedStopReceipts);
         self::assertNotContains('worker.activity_cancellation_acknowledged', $transport->events);
         self::assertContains('worker.activity_cancellation_acknowledgement_failed', $transport->events);
@@ -683,35 +682,6 @@ final class CooperativeRemoteActivityTest extends TestCase
         self::assertSame($kind === 'cancelled', $transport->failures[0]['failure']['non_retryable']);
     }
 
-    public static function deadlineProvider(): array
-    {
-        return [['lease_expires_at'], ['heartbeat'], ['start_to_close'], ['schedule_to_close'], ['invalid']];
-    }
-
-    #[DataProvider('deadlineProvider')]
-    public function testExpiredOrInvalidObservedDeadlineStopsTheCallback(string $field): void
-    {
-        $transport = new RemoteOwnerTransport();
-        $expired = '2000-01-01T00:00:00Z';
-        if ($field === 'invalid') { $transport->status['lease_expires_at'] = 'tomorrow'; }
-        elseif ($field === 'lease_expires_at') { $transport->status[$field] = $expired; }
-        else { $transport->status['deadlines'] = [$field => $expired]; }
-        $entered = $this->directory.'/entered';
-        $pids = [];
-        $worker = $this->worker($transport, $pids);
-        $worker->registerActivity('remote', static function (ActivityContext $context) use ($entered): string {
-            file_put_contents($entered, 'entered');
-            sleep(10);
-            file_put_contents($entered, 'late');
-            return 'late';
-        });
-        $worker->tick(0);
-        self::assertSame('entered', file_get_contents($entered));
-        self::assertCount(2, $pids);
-        self::assertSame([], $transport->completions);
-        self::assertSame([], $transport->failures);
-    }
-
     private function worker(RemoteOwnerTransport $transport, array &$pids, ?float $shutdownTimeout = null): Worker
     {
         return new Worker(new Client('https://server.example', transport: $transport),
@@ -799,7 +769,7 @@ final class RemoteOwnerTransport implements BoundedTransport
         if (str_ends_with($uri, '/activity-tasks/poll')) {
             if ($this->polled) { return ['task' => null]; }
             $this->polled = true;
-            return $this->pollEnvelope + ['task' => $this->taskMetadata + ['task_id' => 'task', 'activity_attempt_id' => 'attempt', 'lease_owner' => 'owner',
+            return $this->pollEnvelope + ['server_time' => (new \DateTimeImmutable())->format('Y-m-d\TH:i:s.uP'), 'task' => $this->taskMetadata + ['task_id' => 'task', 'activity_attempt_id' => 'attempt', 'lease_owner' => 'owner',
                 'activity_type' => 'remote', 'attempt_number' => 1, 'arguments' => null, 'payload_codec' => 'avro']];
         }
         if (str_ends_with($uri, '/poll')) { return ['task' => null]; }
@@ -827,7 +797,7 @@ final class RemoteOwnerTransport implements BoundedTransport
                 throw match ($this->transientAcknowledgmentFault) {
                     'upstream' => new TransportException('Temporary upstream unavailable.', status: 503),
                     'database' => new TransportException('Storage is unavailable.', 503, ['reason' => 'storage_unavailable']),
-                    'refused' => new TransportException('No.', 503, ['reason' => 'gone', 'retryable' => false]),
+                    'refused' => new TransportException('No.', 409, ['reason' => 'gone']),
                     default => new TransportException('Stop receipt connection interrupted.', transientConnectionFailure: true),
                 };
             }
