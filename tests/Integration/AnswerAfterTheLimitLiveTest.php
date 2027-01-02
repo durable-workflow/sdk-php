@@ -121,6 +121,18 @@ final class AnswerAfterTheLimitLiveTest extends TestCase
         self::assertSame(1, $types[$fails ? 'ActivityFailed' : 'ActivityCompleted'] ?? 0);
     }
 
+    /** The process that renews the task's lease can take long to start, for example on a busy machine. */
+    public function testTheStartOfTheWorkersOwnProcessIsNotPartOfTheLimit(): void
+    {
+        $client = $this->client();
+        $queue = 'slow-start-'.bin2hex(random_bytes(6));
+        file_put_contents($this->directory.'/slow', '');
+        $this->startWorker($queue, false, 'none');
+        $run = $client->startWorkflow('short', $queue, $queue);
+        self::assertSame('in time', $run->result(30));
+        self::assertSame("effect\n", file_get_contents($this->directory.'/ran'));
+    }
+
     private function client(): Client
     {
         $url = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
@@ -141,7 +153,7 @@ final class AnswerAfterTheLimitLiveTest extends TestCase
         try {
             $url = (string) getenv('DURABLE_WORKFLOW_RUNTIME_URL');
             $token = getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker';
-            file_put_contents($this->directory.'/client.php', '<?php return new DurableWorkflow\Client('.var_export($url, true).', workerToken: '.var_export($token, true).');');
+            file_put_contents($this->directory.'/client.php', '<?php '.(file_exists($this->directory.'/slow') ? 'sleep(2); ' : '').'return new DurableWorkflow\Client('.var_export($url, true).', workerToken: '.var_export($token, true).');');
             $client = (new Client($url, workerToken: $token, transport: new LateAnswerTransport($this->directory.'/requests', $operation, ['prepare' => 2, 'control' => $processes ? 1.2 : 0.7, 'heartbeat' => 0.5][$operation] ?? 0)))
                 ->withActivityLeaseBootstrap($this->directory.'/client.php');
             $worker = new Worker($client, $queue, activityProcesses: $processes,
@@ -166,6 +178,11 @@ final class AnswerAfterTheLimitLiveTest extends TestCase
                     $context->cancellationShield(static fn (): mixed => $context->localActivity('noted', ['cleanup', 0], ['cancellation_policy' => 'try_cancel']));
                     throw $cancelled;
                 }
+            });
+            $worker->registerWorkflow('short', static function (WorkflowContext $context): string {
+                $context->localActivity('noted', ['effect', 300], ['start_to_close_timeout' => 1, 'retry_policy' => ['max_attempts' => 2]]);
+
+                return 'in time';
             });
             $worker->registerWorkflow('last-moment', static function (WorkflowContext $context, bool $fails): void {
                 try {

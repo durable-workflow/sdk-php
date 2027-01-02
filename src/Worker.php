@@ -6231,9 +6231,12 @@ final class Worker
             $lastHeartbeatAt = $attemptStartedAt;
             $heartbeats = [];
             try {
+                $lease = $this->activityProcesses || !$this->activityLeaseRenewalSupported
+                    ? null : $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client, $this->heldSessions);
+                $lease?->ensureStarted();
                 $this->askBetweenLocalActivities($task);
                 $this->assertLocalActivityMayFinish();
-                // The time of that question isn't the function's.
+                // The time of that question isn't the function's, and neither is the start of the process.
                 $attemptStartedAt = $lastHeartbeatAt = $this->now();
                 $executionStartedAt = $attemptNumber === 1 ? $attemptStartedAt : $executionStartedAt;
                 if ($this->claimCancellation === null && (bool) ($task['cancel_requested'] ?? false)) {
@@ -6370,7 +6373,6 @@ final class Worker
                     );
                     $returnedAt = $this->now() - (hrtime(true) / 1e9 - $endedAt);
                 } else {
-                    $lease = $this->activityLeaseRenewalSupported ? $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client, $this->heldSessions) : null;
                     $lease?->hold((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
                         (int) ($task['workflow_task_attempt'] ?? 1));
                     try {
