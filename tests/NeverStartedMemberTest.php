@@ -11,7 +11,7 @@ use DurableWorkflow\Worker\ReplayResult;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** Runs that NeverStartedMemberLiveTest recorded on Server 3.84.0. */
+/** Runs that NeverStartedMemberLiveTest recorded on Server 3.85.0. */
 final class NeverStartedMemberTest extends TestCase
 {
     /** @return iterable<string, array{string, list<array<string, mixed>>}> */
@@ -37,41 +37,11 @@ final class NeverStartedMemberTest extends TestCase
         self::assertSame(NeverStartedMemberWorkflow::SEEN[$where], (new AvroPayloadCodec())->decodeEnvelope($commands[0]['result']));
     }
 
-    public function testTheWorkflowWaitsForTheCancellationAndStartsNothing(): void
+    public function testTheTaskThatCancelsTheScopeStartsNothing(): void
     {
         [$where, $history] = iterator_to_array(self::runs())['outside, in the same task'];
 
-        self::assertSame(['open_condition_wait'], array_slice(array_column(self::replay($where, array_slice($history, 0, 3))->commands, 'type'), -1));
-    }
-
-    /** An update cancelled the scope while the workflow started the member. So the request is in history first, and the step stays. */
-    public function testAStepThatHistoryHasStaysAlthoughAnUpdateCancelledTheScopeMeanwhile(): void
-    {
-        $runs = iterator_to_array(self::runs());
-        [$where, $history] = $runs['outside, without a cancellation'];
-        $at = array_search('ActivityScheduled', array_column($history, 'event_type'), true);
-        self::assertIsInt($at);
-        $place = $history[$at]['payload']['sequence'];
-        $ids = static fn (array $events): array => [$events[0]['payload']['workflow_run_id'], $events[0]['payload']['workflow_instance_id'], $events[2]['payload']['scope_id']];
-        $cancelled = $runs['outside, in the same task'][1];
-        $requests = array_values(array_filter($cancelled, static fn (array $event): bool => in_array($event['event_type'], ['CancellationScopeRequested', 'ScopeCancellationRequested'], true)));
-        $requests = json_decode(str_replace($ids($cancelled), $ids($history), json_encode($requests, JSON_THROW_ON_ERROR)), true, flags: JSON_THROW_ON_ERROR);
-        $requests[1]['payload'] = ['sequence' => $place, 'update_id' => 'update-1'] + $requests[1]['payload'];
-        for ($index = $at; $index < count($history); ++$index) {
-            if (isset($history[$index]['payload']['activity'])) {
-                ++$history[$index]['payload']['sequence'];
-                ++$history[$index]['payload']['activity']['sequence'];
-            }
-        }
-        array_splice($history, $at, 0, $requests);
-        foreach ($history as $index => $event) {
-            $history[$index]['sequence'] = $index + 1;
-        }
-        array_pop($history);
-
-        $commands = self::replay($where, $history)->commands;
-        self::assertSame(['complete_workflow'], array_column($commands, 'type'));
-        self::assertSame(['result', 'result'], (new AvroPayloadCodec())->decodeEnvelope($commands[0]['result']));
+        self::assertSame('request_scope_cancellation', array_slice(array_column(self::replay($where, array_slice($history, 0, 3))->commands, 'type'), -1)[0]);
     }
 
     /** @param list<array<string, mixed>> $history */

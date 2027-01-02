@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Exception\WorkflowStillRunning;
 use DurableWorkflow\Tests\Support\NeverStartedMemberWorkflow;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
@@ -37,8 +38,14 @@ final class NeverStartedMemberLiveTest extends TestCase
                     $expected["{$where}: {$member}"] = $seen;
                 }
             }
+            $deadline = microtime(true) + 60;
             foreach ($runs as $form => $run) {
-                $results[$form] = $run->result(60);
+                try {
+                    $results[$form] = $run->result(max(1, (int) ($deadline - microtime(true))));
+                } catch (WorkflowStillRunning) {
+                    $results[$form] = 'stands still: '.($client->describeWorkflow($run->workflowId)->raw['task_attention']['message'] ?? '');
+                    continue;
+                }
                 $history = $client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId);
                 $histories[$form] = $history['history_events'];
                 $types = array_count_values(array_column($history['history_events'], 'type'));
@@ -58,14 +65,13 @@ final class NeverStartedMemberLiveTest extends TestCase
         }
         foreach ($expected as $form => $seen) {
             if ($seen[0] === 'cancelled') {
-                self::assertSame([1, 0], $started[$form], $form.': Only the activity at the end starts.');
+                self::assertSame([1, str_contains(explode(': ', $form)[0], ' child') ? 1 : 0], $started[$form], $form.': Only the activity at the end starts, and the child of the scope.');
             }
         }
     }
 
     /**
-     * The run is cancelled just before the workflow goes back into the scope or while it waits there, or the worker dies with the
-     * task that brings the cancellation. Another worker gets that task when its lease is over.
+     * The run is cancelled just before the workflow awaits the member or at a child of the scope, or the worker dies with the task that brings the cancellation. Another worker gets that task when its lease is over.
      */
     public function testTheRunEndsAlsoIfItIsCancelledMeanwhileOrTheWorkerDies(): void
     {
@@ -95,16 +101,17 @@ final class NeverStartedMemberLiveTest extends TestCase
         };
         $workers = $runs = [];
         try {
-            foreach (['before', 'while', 'dies'] as $case) {
+            foreach (['before' => 'in a shield of the scope, in the same task', 'dies' => 'in a shield of the scope, in the same task',
+                'child' => 'outside, after the run was cancelled at a child of the scope'] as $case => $where) {
                 // Each has its own two workers, which are new for each task. The one that dies is gone.
                 $workers[] = $this->startWorker($url, $queue.$case, 1);
                 $workers[] = $this->startWorker($url, $queue.$case, 1);
-                $runs[$case] = $client->startWorkflow('never started', $queue.$case, $queue.$case, ['in a shield of the scope, in the same task', 'activity']);
+                $runs[$case] = $client->startWorkflow('never started', $queue.$case, $queue.$case, [$where, 'activity']);
             }
             $until(static fn (): bool => is_file($seen.$queue.'before'), 'The workflow has not come to the await.');
             $client->cancelWorkflow($runs['before']->workflowId, 'enough', cleanupTimeoutSeconds: 60);
-            $until(static fn (): bool => in_array('cancelled-scope', array_column(array_column($events($runs['while']), 'payload'), 'condition_key'), true), 'The workflow does not wait in the scope.');
-            $client->cancelWorkflow($runs['while']->workflowId, 'enough', cleanupTimeoutSeconds: 60);
+            $until(static fn (): bool => in_array('ChildRunStarted', array_column($events($runs['child']), 'type'), true), 'The child has not started.');
+            $client->cancelWorkflow($runs['child']->workflowId, 'enough', cleanupTimeoutSeconds: 60);
             foreach ($runs as $case => $run) {
                 $until(static fn (): bool => in_array(array_column($events($run), 'type')[count($events($run)) - 1] ?? null, ['WorkflowCompleted', 'WorkflowCancelled'], true),
                     "{$case}: The run stands still.", 90);
@@ -134,6 +141,13 @@ final class NeverStartedMemberLiveTest extends TestCase
                 $worker = new Worker(new Client($url, workerToken: getenv('DURABLE_WORKFLOW_WORKER_TOKEN') ?: 'test-worker'), $queue);
                 $worker->registerWorkflow('never started', NeverStartedMemberWorkflow::run(...));
                 $worker->registerWorkflow('late', static fn (WorkflowContext $context): string => 'late');
+                $worker->registerWorkflow('slow', static function (WorkflowContext $context, int $seconds): void {
+                    try {
+                        $context->sleep(60);
+                    } finally {
+                        $context->cancellationShield(static fn (): mixed => $context->sleep($seconds));
+                    }
+                });
                 $worker->registerActivity('late', static fn (ActivityContext $context): string => 'late');
                 $worker->registerActivity('note', static fn (ActivityContext $context): string => 'noted');
                 $worker->run(1, maxTasks: $maxTasks);
