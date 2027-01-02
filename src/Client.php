@@ -2897,13 +2897,13 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     }
 
     /** @return array<string, mixed> */
-    public function renewWorkerSession(string $workerId, string $sessionId, int $leaseSeconds): array
+    public function renewWorkerSession(string $workerId, string $sessionId, int $leaseSeconds, ?RequestBudget $budget = null): array
     {
         if ($leaseSeconds < 1) {
             throw new InvalidArgumentException('Worker session leaseSeconds must be positive.');
         }
 
-        return $this->worker('POST', '/worker/sessions/'.$this->segment($sessionId).'/heartbeat', [
+        return $this->within($budget)->worker('POST', '/worker/sessions/'.$this->segment($sessionId).'/heartbeat', [
             'worker_id' => $workerId,
             'lease_seconds' => $leaseSeconds,
         ]);

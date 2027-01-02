@@ -77,6 +77,7 @@ use DurableWorkflow\Worker\WorkflowDefinitionFingerprint;
 use DurableWorkflow\Worker\HandlerResolver;
 use DurableWorkflow\Worker\PollResponse;
 use DurableWorkflow\Worker\HeldFiber;
+use DurableWorkflow\Worker\HeldWorkerSessions;
 use DurableWorkflow\Worker\HistoryPages;
 use DurableWorkflow\Worker\Interceptor\ActivityInterceptorContext;
 use DurableWorkflow\Worker\Interceptor\QueryTaskInterceptorContext;
@@ -286,8 +287,7 @@ final class Worker
     private ?string $memoryReserve = null;
     /** @var array<string, mixed>|null the task whose payloads the last poll read */
     private ?array $claimBeingRead = null;
-    /** @var array<string, WorkerSessionOptions> */
-    private array $activeWorkerSessions = [];
+    private readonly HeldWorkerSessions $heldSessions;
     /** @var (\Closure(string, string, int, list<array<string, mixed>>): void)|null */
     private ?\Closure $deliveredWorkflowHistoryObserver = null;
     /** @var (\Closure(list<array<string, mixed>>): bool)|null answers updates once a prepared scope cancellation is delivered */
@@ -448,6 +448,9 @@ final class Worker
         $this->heartbeatIntervalSeconds = $this->validHeartbeatInterval($heartbeatIntervalSeconds)
             ?? self::DEFAULT_HEARTBEAT_INTERVAL_SECONDS;
         $this->clock = $clock ?? static fn (): float => microtime(true);
+        $this->heldSessions = new HeldWorkerSessions($this->clock, fn (string $id, Throwable $error) => $this->diagnostic('worker.session_lost', [
+            'message' => 'This worker no longer holds the worker session. The next activity of the session can run on another worker.',
+            'session_id' => $id, 'exception' => $error], 'warning'));
         $this->sleeper = $sleeper ?? static function (int $microseconds): void {
             usleep($microseconds);
         };
@@ -820,7 +823,7 @@ final class Worker
     /** Create an explicit typed worker-session lifecycle handle. */
     public function workerSession(WorkerSessionOptions $options): WorkerSession
     {
-        $this->activeWorkerSessions[$options->sessionId] = $options;
+        $this->heldSessions->hold($options);
 
         return new WorkerSession($this->client, $this->workerId, $options);
     }
@@ -3648,6 +3651,7 @@ final class Worker
                 }
                 $presence = ['registered' => $this->registered, 'heartbeat_interval' => $this->heartbeatIntervalSeconds,
                     'presence_due_in' => max(0.0, $this->heartbeatIntervalSeconds - $this->elapsedSinceHeartbeat()),
+                    'sessions' => $this->heldSessions->export($task['worker_session']['session_id'] ?? null),
                     'poll_started_at' => $this->activityPollStartedAt];
                 $this->activityPollStartedAt = null;
                 if ($this->activityLeaseHelper === null) {
@@ -4503,7 +4507,7 @@ final class Worker
             }
             $member = $this->prepareLocalCallback($task, $call, $history);
             $outcome = $member['runner']->execute($member['callback'],
-                $this->activityProcesses ? null : $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client));
+                $this->activityProcesses ? null : $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client, $this->heldSessions));
             if ($outcome['claim_released']) {
                 throw new WorkflowClaimDeferred('Native scheduled the prepared local retry and released this workflow claim.');
             }
@@ -6295,7 +6299,7 @@ final class Worker
                         },
                     );
                 } else {
-                    $lease = $this->activityLeaseRenewalSupported ? $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client) : null;
+                    $lease = $this->activityLeaseRenewalSupported ? $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client, $this->heldSessions) : null;
                     $lease?->hold((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
                         (int) ($task['workflow_task_attempt'] ?? 1));
                     try {
@@ -6589,7 +6593,7 @@ final class Worker
                     ? $session['max_concurrent_activities']
                     : 1,
             );
-            $this->activeWorkerSessions[$options->sessionId] = $options;
+            $this->heldSessions->hold($options, $task);
         } catch (\InvalidArgumentException $exception) {
             $this->diagnostic('worker.session_invalid', ['exception' => $exception], 'warning');
         }
@@ -6597,17 +6601,17 @@ final class Worker
 
     private function closeWorkerSessions(): void
     {
-        foreach ($this->activeWorkerSessions as $options) {
+        foreach ($this->heldSessions->ids() as $id) {
             try {
-                $this->client->closeWorkerSession($this->workerId, $options->sessionId, 'worker_shutdown');
+                $this->client->closeWorkerSession($this->workerId, $id, 'worker_shutdown');
             } catch (Throwable $exception) {
                 $this->diagnostic('worker.session_close_failed', [
-                    'session_id' => $options->sessionId,
+                    'session_id' => $id,
                     'exception' => $exception,
                 ], 'warning');
             }
         }
-        $this->activeWorkerSessions = [];
+        $this->heldSessions->clear();
     }
 
     /**
@@ -6748,7 +6752,8 @@ final class Worker
             }
         }
 
-        return min($timeoutSeconds, max(1, $this->heartbeatIntervalSeconds - 1));
+        // The worker can't renew a session either while it waits.
+        return (int) min($timeoutSeconds, max(1, $this->heartbeatIntervalSeconds - 1), max(1, floor($this->heldSessions->dueIn())));
     }
 
     private function heartbeatIfDue(?RequestBudget $budget = null): void
@@ -6756,6 +6761,7 @@ final class Worker
         if (!$this->registered || $this->shutdownRequested || $this->activityLeaseProcess !== null) {
             return;
         }
+        $this->heldSessions->renewDue($this->client, $this->workerId, $budget);
 
         if ($this->elapsedSinceHeartbeat() < $this->heartbeatIntervalSeconds) {
             return;
@@ -6864,6 +6870,7 @@ final class Worker
         }
         $presence = ['registered' => $this->registered, 'heartbeat_interval' => $this->heartbeatIntervalSeconds,
             'presence_due_in' => max(0.0, $this->heartbeatIntervalSeconds - $this->elapsedSinceHeartbeat()),
+            'sessions' => $this->heldSessions->export($task['worker_session']['session_id'] ?? null),
             'poll_started_at' => $startedAt];
         if ($this->activityLeaseHelper === null) {
             $this->activityLeaseHelper = new ActivityLeaseProcess($this->client, $task, $this->workerId,

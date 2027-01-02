@@ -42,7 +42,7 @@ final class ActivityLeaseProcess
     private array $identity = [];
 
     /** @param array<string, mixed> $task
-     * @param array{registered: bool, heartbeat_interval: int, presence_due_in?: float, poll_started_at?: float|null} $presence
+     * @param array{registered: bool, heartbeat_interval: int, presence_due_in?: float, sessions?: array<string, mixed>, poll_started_at?: float|null} $presence
      */
     public function __construct(Client $client, array $task, string $owner, string $queue,
         mixed $serverTime, float $captured, array $presence)
@@ -52,7 +52,7 @@ final class ActivityLeaseProcess
     }
 
     /** @param array<string, mixed> $task
-     * @param array{registered: bool, heartbeat_interval: int, presence_due_in?: float, poll_started_at?: float|null} $presence
+     * @param array{registered: bool, heartbeat_interval: int, presence_due_in?: float, sessions?: array<string, mixed>, poll_started_at?: float|null} $presence
      */
     public function start(Client $client, array $task, string $owner, string $queue,
         mixed $serverTime, float $captured, array $presence): void

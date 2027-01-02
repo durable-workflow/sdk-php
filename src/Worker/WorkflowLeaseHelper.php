@@ -33,7 +33,7 @@ final class WorkflowLeaseHelper
     private string $configuration = '';
     private int $parent;
 
-    public function __construct(private readonly Client $client, private readonly float $intervalSeconds = 3.0)
+    public function __construct(private readonly Client $client, private readonly ?HeldWorkerSessions $sessions = null, private readonly float $intervalSeconds = 3.0)
     {
         $this->parent = (int) getmypid();
     }
@@ -49,7 +49,8 @@ final class WorkflowLeaseHelper
             $this->stop();
             $this->start($configuration);
         }
-        $this->send(['task_id' => $taskId, 'owner' => $owner, 'attempt' => $attempt, 'prepared' => $preparedAttempt]);
+        $this->send(['task_id' => $taskId, 'owner' => $owner, 'attempt' => $attempt, 'prepared' => $preparedAttempt,
+            'sessions' => $this->sessions?->export() ?? []]);
     }
 
     public function release(): void
@@ -116,6 +117,7 @@ final class WorkflowLeaseHelper
         echo self::READY;
         stream_set_blocking(STDIN, false);
         $task = $last = null;
+        $sessions = new HeldWorkerSessions(static fn (): float => microtime(true), static function (): void {});
         $due = INF;
         $attempt = 0;
         $presence = 0.0;
@@ -123,6 +125,10 @@ final class WorkflowLeaseHelper
             $held = $task;
             while (($line = fgets(STDIN)) !== false) {
                 $task = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
+                if ($task !== null) {
+                    $sessions->import($task['sessions']);
+                    unset($task['sessions']);
+                }
                 if ($task !== null && $task !== $last) {
                     // The next activity of the same task doesn't start the time anew: many short ones take long too.
                     // A prepared one does, because the worker has just renewed the lease (PreparedLocalActivityRunner::check()).
@@ -151,6 +157,7 @@ final class WorkflowLeaseHelper
                         'session_available' => 0], new RequestBudget(5), $start['parent']);
                     $presence = microtime(true) + self::PRESENCE_SECONDS;
                 }
+                $sessions->renewDue($client, $held['owner']);
                 [$due, $attempt] = [microtime(true) + $start['interval'], 0];
             } catch (Throwable $error) {
                 $due = TransientFailure::is($error) ? microtime(true) + TransientFailure::delay(++$attempt) : INF;
