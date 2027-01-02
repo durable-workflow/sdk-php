@@ -40,7 +40,8 @@ try {
         while (true) {
             $filled[] = str_repeat('x', 100_000);
         }
-    }, static fn (array $details): mixed => null, static function (bool $force): void {
+    }, static fn (array $details): mixed => null, static function (): void {
+    }, static function (): void {
     });
 } catch (Throwable $error) {
     fwrite(STDOUT, $error->getMessage()."\n");

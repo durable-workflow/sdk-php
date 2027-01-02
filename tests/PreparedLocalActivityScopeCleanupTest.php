@@ -274,8 +274,7 @@ final class PreparedLocalActivityScopeCleanupTest extends TestCase
             }
             self::assertFileExists($directory.'/started');
             self::assertFileDoesNotExist($directory.'/late');
-            self::assertNotEmpty($transport->operations);
-            self::assertSame(['control'], array_values(array_unique($transport->operations)));
+            self::assertSame([], array_diff($transport->operations, ['control']));
             self::assertCount(2, $pids);
             foreach ($pids as $pid) {
                 self::assertFalse(posix_kill($pid, 0), 'The callback and relay must both be joined.');

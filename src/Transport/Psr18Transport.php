@@ -21,7 +21,9 @@ use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
+use GuzzleHttp\Handler\CurlMultiHandler;
 use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Promise\PromiseInterface;
 use Throwable;
 
 /** Default PSR-18 JSON and bounded runtime-payload transport. */
@@ -45,6 +47,8 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
     private readonly ?float $requestTimeoutSeconds;
     private readonly ?float $workerRequestTimeoutSeconds;
     private ?GuzzleClient $nativeControlClient = null;
+    private ?GuzzleClient $questionClient = null;
+    private ?CurlMultiHandler $curl = null;
     private ?int $responseStatus = null;
     private readonly ServerCapabilitiesDigest $capabilitiesDigest;
 
@@ -713,12 +717,34 @@ final class Psr18Transport implements BoundedPayloadTransport, BoundedPayloadUpl
                 }
             };
 
-            return $http->send($request, $options);
+            return !$stream && $this->defaultProcessConfiguration && PendingQuestion::isAsking() && function_exists('curl_multi_exec')
+                ? $this->sendWithoutBlocking($http, $request, $options) : $http->send($request, $options);
         } catch (Throwable $exception) {
             $supervisedPayloadDownload = $progress !== null && $sink !== null && $request->getMethod() === 'GET';
             throw $this->requestFailure($exception, $controlTimeout, $transfer,
                 $this->isControlRequest($request->getHeaders()), $hasPollRequestIdentity, $supervisedPayloadDownload);
         }
+    }
+
+    /** @param array<string, mixed> $options */
+    private function sendWithoutBlocking(GuzzleClient $http, RequestInterface $request, array $options): ResponseInterface
+    {
+        $this->curl ??= new CurlMultiHandler(['select_timeout' => 0.0]);
+        $this->questionClient ??= new GuzzleClient(['handler' => HandlerStack::create($this->curl)] + $http->getConfig());
+        unset($options['synchronous']);
+        $answer = $this->questionClient->sendAsync($request, $options);
+        try {
+            while ($answer->getState() === PromiseInterface::PENDING) {
+                $this->curl->tick();
+                if ($answer->getState() === PromiseInterface::PENDING) { // @phpstan-ignore identical.alwaysTrue
+                    PendingQuestion::wait();
+                }
+            }
+        } finally {
+            $answer->cancel();
+        }
+
+        return $answer->wait();
     }
 
     /** @return array<string, mixed> */

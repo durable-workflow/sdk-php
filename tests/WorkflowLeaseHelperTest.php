@@ -102,6 +102,20 @@ final class WorkflowLeaseHelperTest extends TestCase
         self::assertGreaterThanOrEqual(2, count($this->renewals()));
     }
 
+    /** Each of them starts the time for the lease anew. After 30 seconds without a word, the Server gives the worker's task to another one. */
+    public function testTheServerHearsFromTheWorkerDuringManyPreparedActivities(): void
+    {
+        $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'));
+        for ($attempt = 1; $attempt <= 12; ++$attempt) {
+            $helper->hold('task', 'owner', 3, 'attempt-'.$attempt);
+            usleep(1_000_000);
+            $helper->release();
+        }
+        $helper->stop();
+        self::assertSame([], $this->renewals());
+        self::assertSame(2, substr_count((string) file_get_contents($this->directory.'/log'), 'worker\/heartbeat'));
+    }
+
     public function testItGoesOnAfterAnOutageAndStopsWhenTheTaskWasGivenAway(): void
     {
         file_put_contents($this->directory.'/status', '503');

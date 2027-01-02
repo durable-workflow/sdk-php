@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityTimedOut;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
@@ -84,8 +85,40 @@ final class AnswerAfterTheLimitLiveTest extends TestCase
         self::assertSame('cancelled', $run->status);
         self::assertSame("effect\ncleanup\n", file_get_contents($this->directory.'/ran'));
         self::assertSame('', (string) @file_get_contents($this->directory.'/failed'));
-        // The first one is from before the function starts.
-        self::assertSame(['control', 'outcome', 'control', 'acknowledge-cancellation'], array_slice(file($this->directory.'/requests', FILE_IGNORE_NEW_LINES), 0, 4));
+        // The last one is from the cleanup.
+        self::assertSame(['outcome', 'control', 'acknowledge-cancellation', 'outcome'], file($this->directory.'/requests', FILE_IGNORE_NEW_LINES));
+    }
+
+    /** @return iterable<string, array{bool, bool}> */
+    public static function lastMoments(): iterable
+    {
+        foreach ([false, true] as $processes) {
+            foreach ([false, true] as $fails) {
+                yield ($fails ? 'a failure' : 'a result').($processes ? ' in a process of its own' : ' in the worker') => [$processes, $fails];
+            }
+        }
+    }
+
+    /** The worker reports what the function did without asking first, and the Server takes that before it delivers the cancellation. */
+    #[DataProvider('lastMoments')]
+    public function testACancellationJustBeforeItReturnsDoesNotTakeItsOutcome(bool $processes, bool $fails): void
+    {
+        $client = $this->client();
+        $queue = 'last-moment-'.bin2hex(random_bytes(6));
+        $this->startWorker($queue, $processes, 'none');
+        $client->startWorkflow('last-moment', $queue, $queue, [$fails]);
+        for ($until = microtime(true) + 20; !file_exists($this->directory.'/ran'); usleep(5_000)) {
+            self::assertLessThan($until, microtime(true), 'The function did not start.');
+        }
+        usleep(1_300_000); // The function has 0.2 seconds left. In a process of its own, the worker asked after one second, and asks again after two.
+        $client->cancelWorkflow($queue, 'enough');
+        for ($until = microtime(true) + 20; !($run = $client->describeWorkflow($queue))->isTerminal; usleep(100_000)) {
+            self::assertLessThan($until, microtime(true), 'The run did not end.');
+        }
+        self::assertSame('cancelled', $run->status, (string) @file_get_contents($this->directory.'/failed'));
+        self::assertSame("effect\n", file_get_contents($this->directory.'/ran'));
+        $types = array_count_values(array_column($client->exportWorkflowHistory($queue, (string) $run->runId)['history_events'], 'type'));
+        self::assertSame(1, $types[$fails ? 'ActivityFailed' : 'ActivityCompleted'] ?? 0);
     }
 
     private function client(): Client
@@ -134,9 +167,19 @@ final class AnswerAfterTheLimitLiveTest extends TestCase
                     throw $cancelled;
                 }
             });
-            $worker->registerActivity('noted', function (ActivityContext $context, string $name, int $milliseconds): void {
+            $worker->registerWorkflow('last-moment', static function (WorkflowContext $context, bool $fails): void {
+                try {
+                    $context->localActivity('noted', ['effect', 1500, $fails]);
+                } catch (ActivityFailed) {
+                }
+                $context->sleep(60);
+            });
+            $worker->registerActivity('noted', function (ActivityContext $context, string $name, int $milliseconds, bool $fails = false): void {
                 file_put_contents($this->directory.'/ran', "{$name}\n", FILE_APPEND);
                 usleep($milliseconds * 1000);
+                if ($fails) {
+                    throw new \RuntimeException('It failed by itself.');
+                }
             });
             $worker->registerActivity('first', function (ActivityContext $context): string {
                 file_put_contents($this->directory.'/ran', "first\n", FILE_APPEND);

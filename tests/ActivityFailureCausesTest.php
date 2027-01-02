@@ -275,6 +275,7 @@ final class ActivityFailureCausesTest extends TestCase
                 },
                 static fn (array $details): mixed => null,
                 static function (): void {},
+                static function (): void {},
             );
             self::fail('Callback failure was accepted as success.');
         } catch (ActivityExecutionFailure $error) {

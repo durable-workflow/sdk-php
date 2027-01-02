@@ -281,6 +281,7 @@ final class WorkflowFiberMemoryTest extends TestCase
         ksort($found);
 
         self::assertSame([
+            'PendingQuestion.php' => [')'], // never around a workflow
             'WorkflowFiberSuspension.php' => ['$command)'],
         ], $found, 'Suspend with WorkflowFiberSuspension::suspend(), which ends the `finally` blocks of a finished replay.');
     }

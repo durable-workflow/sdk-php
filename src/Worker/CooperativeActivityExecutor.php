@@ -18,14 +18,14 @@ use DurableWorkflow\Transport\JsonDocument;
 use DurableWorkflow\Exception\InvalidLocalActivityReport;
 use DurableWorkflow\Exception\LocalActivityTimedOut;
 use DurableWorkflow\Exception\ServerException;
+use DurableWorkflow\Transport\PendingQuestion;
 use InvalidArgumentException;
 use Throwable;
 
 /**
  * @internal Keep the owning worker available while a fork-safe activity blocks.
  *
- * The owning worker alone observes the Server, renews leases and permits result
- * encoding. A relay watches its socket and kills the callback if the owner dies.
+ * The owning worker alone observes the Server and renews leases. A relay watches its socket and kills the callback if the owner dies.
  * Forked processes stop without running inherited PHP shutdown/destructor hooks.
  */
 final class CooperativeActivityExecutor
@@ -34,6 +34,11 @@ final class CooperativeActivityExecutor
 
     private const RELAY_BUFFER_BYTES = 65536;
     private const CHECK_INTERVAL_SECONDS = 0.1;
+    /** For so long, heartbeats of the callback go before a question that is due. Then it gets its answer, however many follow. */
+    private const HEARTBEATS_FIRST_SECONDS = 1;
+    private const ENCODING_SECONDS = 10;
+    /** How often to look for the Server's answer. */
+    private const ANSWER_MICROSECONDS = 2000;
     private readonly int $maxFrameBytes;
 
     public function __construct(
@@ -56,21 +61,25 @@ final class CooperativeActivityExecutor
     }
 
     /**
-     * The check must use bounded I/O and throw when the real task cannot continue.
      * Handler-owned connections must be opened in the callback process.
      *
      * @param Closure(Closure(array<array-key, mixed>): mixed): mixed $callback
-     * @param Closure(array<array-key, mixed>): mixed $heartbeat
-     * @param Closure(bool): void $check Force an actual lease check at publication boundaries.
+     * @param Closure(array<array-key, mixed>, float): mixed $heartbeat Gets the details, and how many seconds ago the callback sent them.
+     * @param Closure(): void $watch Called again and again while the callback runs. It throws when the callback has to stop, and asks nobody.
+     * @param Closure(): void $ask Asks the Server whether the callback may go on, if it's time to. The callback starts without that and
+     *     ends without that, and while an answer is outstanding, its end and its limits still count at once.
      * @param (Closure(int, int): void)|null $started Receives relay and callback PIDs.
      * @param (Closure(): void)|null $stopped Called only after the callback is gone and the relay is joined.
+     * @param-out ?float $endedAt When the callback returned, in seconds of hrtime(). The worker may hear of it much later.
      */
-    public function execute(Closure $callback, Closure $heartbeat, Closure $check, ?Closure $started = null, ?Closure $stopped = null): mixed
+    public function execute(Closure $callback, Closure $heartbeat, Closure $watch, Closure $ask, ?Closure $started = null, ?Closure $stopped = null,
+        ?float &$endedAt = null): mixed
     {
+        $endedAt = null;
         if (!self::available()) {
             throw new InvalidArgumentException('Cooperative activity execution requires Unix CLI with pcntl and posix.');
         }
-        $check(true);
+        $watch();
         [$owner, $relay] = $this->socketPair();
         $relayPid = pcntl_fork();
         if ($relayPid === -1) {
@@ -87,22 +96,49 @@ final class CooperativeActivityExecutor
         $buffer = '';
         $callbackPid = null;
         $nextCheck = hrtime(true) / 1e9;
+        /** @var ?PendingQuestion $question */
+        $question = null;
+        /** @var ?array<string, mixed> $progress a heartbeat that the callback waits for */
+        $progress = null;
+        $asksForProgress = false;
         try {
             while (true) {
-                $now = hrtime(true) / 1e9;
-                if ($now >= $nextCheck) {
-                    $check(false);
-                    $nextCheck = hrtime(true) / 1e9 + self::CHECK_INTERVAL_SECONDS;
-                }
                 $message = $this->takeFrame($buffer);
                 if ($message === null) {
                     $read = [$owner];
                     $write = $except = [];
-                    $ready = @stream_select($read, $write, $except, 0, 50000);
+                    $ready = @stream_select($read, $write, $except, 0, match (true) {
+                        $question !== null => self::ANSWER_MICROSECONDS,
+                        $progress !== null => 0,
+                        default => 50000,
+                    });
                     if ($ready === false) {
                         continue; // A managed signal may interrupt select.
                     }
                     if ($ready === 0) {
+                        $now = hrtime(true) / 1e9;
+                        if ($endedAt !== null && $now < $endedAt + self::ENCODING_SECONDS) {
+                            continue; // It ended in time, or the one who gets its result sees that it didn't.
+                        }
+                        $watch();
+                        if ($question === null) {
+                            $asksForProgress = $progress !== null && $now < $nextCheck + self::HEARTBEATS_FIRST_SECONDS;
+                            $question = match (true) {
+                                $asksForProgress => $this->report($progress, $heartbeat),
+                                $now >= $nextCheck => new PendingQuestion($ask),
+                                default => null,
+                            };
+                        }
+                        if ($question?->goOn() === true) {
+                            if ($asksForProgress) {
+                                $watch();
+                                $this->writeFrame($owner, ['kind' => 'heartbeat_reply', 'value' => $this->codec->envelope($question->answer())]);
+                                $progress = null;
+                            } else {
+                                $nextCheck = hrtime(true) / 1e9 + self::CHECK_INTERVAL_SECONDS;
+                            }
+                            $question = null;
+                        }
                         continue;
                     }
                     $chunk = fread($owner, 8192);
@@ -122,33 +158,23 @@ final class CooperativeActivityExecutor
                         }
                         $callbackPid = $message['callback_pid'];
                         $started?->__invoke($relayPid, $callbackPid);
-                        $check(true);
                         $this->writeFrame($owner, ['kind' => 'begin']);
                         break;
                     case 'heartbeat':
-                        $details = $this->decode($message);
-                        if (!is_array($details)) {
-                            throw new WorkflowClaimAborted('Activity IPC heartbeat details are not an array.');
-                        }
-                        $check(true);
-                        $reply = $heartbeat($details);
-                        $check(true);
-                        $this->writeFrame($owner, ['kind' => 'heartbeat_reply', 'value' => $this->codec->envelope($reply)]);
+                        $progress = $message;
+                        // A heartbeat renews the lease as well, so the callback doesn't wait for two answers.
+                        $question = hrtime(true) / 1e9 < $nextCheck + self::HEARTBEATS_FIRST_SECONDS ? null : $question;
                         break;
-                    case 'ready':
-                        // No result is encoded in the callback before this real lease check.
-                        $check(true);
-                        $this->writeFrame($owner, ['kind' => 'encode']);
+                    case 'ended':
+                        $endedAt = $this->sentAt($message);
+                        $question = null;
                         break;
                     case 'result':
-                        $check(true);
-
                         return $this->decode($message);
                     case 'report_refused':
                         throw new WorkflowClaimAborted('failure_report_refused: the original callback failure cannot be encoded.',
                             previous: new FailureReportRefused(FailureReportLimits::REQUEST_BYTES));
                     case 'failure':
-                        $check(true);
                         throw $this->failure($message);
                     default:
                         throw new WorkflowClaimAborted('Activity IPC returned an unexpected message.');
@@ -168,6 +194,27 @@ final class CooperativeActivityExecutor
                 $stopped?->__invoke();
             }
         }
+    }
+
+    /**
+     * @param array<string, mixed> $message
+     * @param Closure(array<array-key, mixed>, float): mixed $heartbeat
+     */
+    private function report(array $message, Closure $heartbeat): PendingQuestion
+    {
+        $details = $this->decode($message);
+        if (!is_array($details)) {
+            throw new WorkflowClaimAborted('Activity IPC heartbeat details are not an array.');
+        }
+        $secondsAgo = max(0.0, hrtime(true) / 1e9 - $this->sentAt($message));
+
+        return new PendingQuestion(static fn (): mixed => $heartbeat($details, $secondsAgo));
+    }
+
+    /** @param array<string, mixed> $message */
+    private function sentAt(array $message): float
+    {
+        return is_int($message['at'] ?? null) ? $message['at'] / 1e9 : throw new WorkflowClaimAborted('Activity IPC returned a message without its time.');
     }
 
     /** @param array<string, mixed> $message */
@@ -320,12 +367,11 @@ final class CooperativeActivityExecutor
         try {
             $this->requireMessage($socket, 'begin');
             $result = $callback(function (array $details) use ($socket): mixed {
-                $this->writeFrame($socket, ['kind' => 'heartbeat', 'value' => $this->codec->envelope($details)]);
+                $this->writeFrame($socket, ['kind' => 'heartbeat', 'at' => hrtime(true), 'value' => $this->codec->envelope($details)]);
 
                 return $this->decode($this->requireMessage($socket, 'heartbeat_reply'));
             });
-            $this->writeFrame($socket, ['kind' => 'ready']);
-            $this->requireMessage($socket, 'encode');
+            $this->writeFrame($socket, ['kind' => 'ended', 'at' => hrtime(true)]);
             $encoding = true;
             $this->writeFrame($socket, ['kind' => 'result', 'value' => $this->codec->envelope($result)]);
         } catch (Throwable $error) {

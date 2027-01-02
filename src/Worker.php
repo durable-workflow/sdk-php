@@ -112,6 +112,7 @@ use DurableWorkflow\Worker\WorkerSessionOptions;
 use DurableWorkflow\Worker\PreparedLocalCheckpointId;
 use DurableWorkflow\Worker\WorkflowCommand;
 use DurableWorkflow\Transport\MemoryLimit;
+use DurableWorkflow\Transport\PendingQuestion;
 use DurableWorkflow\Transport\RequestBudget;
 use DurableWorkflow\Telemetry\ExecutionTelemetry;
 use DurableWorkflow\Metrics\MetricsObserver;
@@ -2277,7 +2278,7 @@ final class Worker
     {
         $until = $this->now() + $seconds;
         while (!$this->shutdownForced && ($left = $until - $this->now()) > 0) {
-            ($this->sleeper)((int) max(1, ceil(min(self::TRANSIENT_RETRY_SLEEP_SLICE_SECONDS, $left) * 1_000_000)));
+            $this->sleepFor(min(self::TRANSIENT_RETRY_SLEEP_SLICE_SECONDS, $left));
         }
     }
 
@@ -2478,6 +2479,15 @@ final class Worker
         }
     }
 
+    private function sleepFor(float $seconds): void
+    {
+        $asking = PendingQuestion::isAsking();
+        ($this->sleeper)((int) max(1, ceil(($asking ? min(0.01, $seconds) : $seconds) * 1_000_000)));
+        if ($asking) {
+            PendingQuestion::wait();
+        }
+    }
+
     private function waitForTransientRetry(float $delaySeconds): void
     {
         $deadline = $this->now() + $delaySeconds;
@@ -2502,7 +2512,7 @@ final class Worker
                 }
             }
 
-            ($this->sleeper)((int) max(1, ceil($sleepSeconds * 1_000_000)));
+            $this->sleepFor($sleepSeconds);
         }
     }
 
@@ -4611,6 +4621,8 @@ final class Worker
         ], function () use ($task, &$started): void {
             if ($this->isTimeToAsk()) {
                 $this->renewLocalWorkflowClaim($task);
+                $this->keepRegistrationDuringLocalActivity();
+                $this->askedBetweenLocalActivities = hrtime(true) / 1e9;
             }
             $started = hrtime(true) / 1e9;
         });
@@ -4760,17 +4772,20 @@ final class Worker
             $this->activityLeaseProcess?->check();
             $callbackStarted = true;
             if ($this->activityProcesses) {
-                $nextObservation = 0.0;
+                // The Server has just said that this attempt is the worker's, so it starts without another question.
+                $nextObservation = hrtime(true) / 1e9 + 1;
                 $unanswered = 0;
-                $authorityUntil = null;
-                $check = function (bool $force) use ($task, $taskId, $attemptId, &$nextObservation, &$unanswered, &$authorityUntil): void {
+                $authorityUntil = is_string($task['lease_expires_at'] ?? null) ? (float) (new \DateTimeImmutable($task['lease_expires_at']))->format('U.u') : null;
+                $watch = function (): void {
                     $this->assertActivityMayFinish();
-                    $due = hrtime(true) / 1e9 >= $nextObservation;
+                    $this->activityLeaseProcess?->assertWithinItsLimits();
+                };
+                $ask = function () use ($task, $taskId, $attemptId, &$nextObservation, &$unanswered, &$authorityUntil): void {
                     if ($unanswered > 0) {
                         // The Server can't be asked, so only the lease already granted decides.
                         $this->assertActivityLeaseLasts($authorityUntil);
                     }
-                    if (!$due && (!$force || $unanswered > 0)) {
+                    if (hrtime(true) / 1e9 < $nextObservation) {
                         return;
                     }
                     try {
@@ -4803,6 +4818,8 @@ final class Worker
                             ExecutionTelemetry::taskFields($task, $this->client->namespace, $this->taskQueue), authorizedTask: $task);
                     },
                     function (array $details) use ($taskId, $attemptId, $leaseOwner): array {
+                        // The client knows the lease for one fiber only.
+                        $unbind = $this->activityLeaseProcess === null ? null : $this->client->bindActivityLease($this->activityLeaseProcess);
                         try {
                             $reply = $this->heartbeatActivity($taskId, $attemptId, $leaseOwner, $details);
                             if (isset($reply['details_refused'])) {
@@ -4819,9 +4836,12 @@ final class Worker
                             return $reply;
                         } catch (Throwable $error) {
                             throw new WorkflowClaimAborted('Remote activity user heartbeat failed.', previous: $error);
+                        } finally {
+                            $unbind?->__invoke();
                         }
                     },
-                    $check,
+                    $watch,
+                    $ask,
                     function (int $relay, int $callback) use ($taskId, $attemptId, $activityType): void {
                         $this->diagnostic('worker.activity_process_started', [
                             'task_id' => $taskId, 'activity_attempt_id' => $attemptId, 'activity_type' => $activityType,
@@ -4830,7 +4850,6 @@ final class Worker
                     },
                     static function () use (&$callbackStopped): void { $callbackStopped = true; },
                 );
-                $check(true);
             } else {
                 $result = $this->invokeActivity($handler, $context, $arguments,
                     ExecutionTelemetry::taskFields($task, $this->client->namespace, $this->taskQueue), authorizedTask: $task);
@@ -5187,7 +5206,7 @@ final class Worker
     {
         if ($this->activityLeaseProcess !== null) {
             $this->activityLeaseProcess->check();
-        } elseif ($until === null || $this->now() >= $until) {
+        } elseif ($until !== null && $this->now() >= $until) {
             throw new WorkflowClaimAborted('Remote activity ownership or execution deadline elapsed.');
         }
     }
@@ -6214,10 +6233,13 @@ final class Worker
             try {
                 $this->askBetweenLocalActivities($task);
                 $this->assertLocalActivityMayFinish();
+                // The time of that question isn't the function's.
+                $attemptStartedAt = $lastHeartbeatAt = $this->now();
+                $executionStartedAt = $attemptNumber === 1 ? $attemptStartedAt : $executionStartedAt;
                 if ($this->claimCancellation === null && (bool) ($task['cancel_requested'] ?? false)) {
                     throw new ActivityCancelled('The workflow requested local activity cancellation.');
                 }
-                $localHeartbeat = function (array $details) use (
+                $localHeartbeat = function (array $details, float $secondsAgo = 0.0) use (
                     $task,
                     $attemptStartedAt,
                     $executionStartedAt,
@@ -6230,7 +6252,7 @@ final class Worker
                     &$totalHeartbeatBytes,
                     $limits,
                 ): ?array {
-                    $now = $this->now();
+                    $now = $this->now() - $secondsAgo;
                     $this->assertLocalActivityMayFinish();
                     if ($heartbeatTimeout !== null && $now - $lastHeartbeatAt > $heartbeatTimeout) {
                         throw new LocalActivityTimedOut(
@@ -6250,6 +6272,8 @@ final class Worker
                             'Local activity schedule-to-close timeout elapsed.',
                         );
                     }
+                    // The function waits for the answer, and can't send another heartbeat meanwhile.
+                    $lastHeartbeatAt = INF;
                     try {
                         $this->renewWorkflowTaskLease((string) ($task['task_id'] ?? ''), (string) ($task['lease_owner'] ?? $this->workerId),
                             (int) ($task['workflow_task_attempt'] ?? 1), localActivity: true);
@@ -6259,9 +6283,10 @@ final class Worker
                             throw new WorkflowClaimRevoked('worker_shutdown', 'The stopping worker could not keep its local workflow claim.', previous: $error);
                         }
                         throw $error;
+                    } finally {
+                        $lastHeartbeatAt = $this->now();
                     }
                     $this->assertLocalWorkflowClaimActive($task, renew: false);
-                    $lastHeartbeatAt = $now;
                     $bytes = JsonDocument::size($details);
                     if ($limits !== null && $bytes > $limits->payload) {
                         return ['details_refused' => sprintf("The heartbeat's details are too large: they have %d bytes, and the limit is %d.", $bytes, $limits->payload)];
@@ -6304,13 +6329,18 @@ final class Worker
                 ), $arguments, ['activity_id' => null] + ExecutionTelemetry::taskFields($task, $this->client->namespace, $this->taskQueue), true);
                 if ($this->activityProcesses) {
                     $nextRenewal = $this->askedBetweenLocalActivities + 1;
-                    $check = function () use ($task, &$nextRenewal, $attemptStartedAt,
-                        $executionStartedAt, $startToClose, $scheduleToClose, $heartbeatTimeout, &$lastHeartbeatAt): void {
-                        $renew = hrtime(true) / 1e9 >= $nextRenewal;
-                        $this->assertLocalWorkflowClaimActive($task, renew: $renew);
-                        if ($renew) {
+                    $ask = function () use ($task, &$nextRenewal): void {
+                        $renews = hrtime(true) / 1e9 >= $nextRenewal;
+                        $this->assertLocalWorkflowClaimActive($task, renew: $renews);
+                        if ($renews) {
                             $nextRenewal = hrtime(true) / 1e9 + 1;
                         }
+                        $this->keepRegistrationDuringLocalActivity();
+                    };
+                    $watch = function () use ($attemptStartedAt, $executionStartedAt, $startToClose, $scheduleToClose,
+                        $heartbeatTimeout, &$lastHeartbeatAt): void {
+                        $this->assertLocalActivityMayFinish();
+                        $this->assertCancellationDeadline();
                         $now = $this->now();
                         if ($heartbeatTimeout !== null && $now - $lastHeartbeatAt > $heartbeatTimeout) {
                             throw new LocalActivityTimedOut('heartbeat', 'Local activity heartbeat timeout elapsed.');
@@ -6321,14 +6351,14 @@ final class Worker
                         if ($scheduleToClose !== null && $now - $executionStartedAt > $scheduleToClose) {
                             throw new LocalActivityTimedOut('schedule_to_close', 'Local activity schedule-to-close timeout elapsed.');
                         }
-                        $this->keepRegistrationDuringLocalActivity();
                     };
                     $result = (new CooperativeActivityExecutor(
                         $this->client->payloadCodec(), local: true,
                     ))->execute(
                         $callback,
                         $localHeartbeat,
-                        $check,
+                        $watch,
+                        $ask,
                         function (int $relay, int $callback) use ($task, $attemptId, $activityType): void {
                             $this->diagnostic('worker.activity_process_started', [
                                 'task_id' => $task['task_id'] ?? '', 'activity_attempt_id' => $attemptId,
@@ -6336,29 +6366,23 @@ final class Worker
                                 'relay_pid' => $relay, 'callback_pid' => $callback, 'local' => true,
                             ]);
                         },
+                        endedAt: $endedAt,
                     );
+                    $returnedAt = $this->now() - (hrtime(true) / 1e9 - $endedAt);
                 } else {
                     $lease = $this->activityLeaseRenewalSupported ? $this->workflowLeaseHelper ??= new WorkflowLeaseHelper($this->client, $this->heldSessions) : null;
                     $lease?->hold((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
                         (int) ($task['workflow_task_attempt'] ?? 1));
                     try {
                         $result = $callback($localHeartbeat);
+                        $returnedAt = $this->now();
                     } finally {
                         $lease?->release();
                     }
                 }
-                try {
-                    $this->askBetweenLocalActivities($task);
-                } catch (CooperativeCancellationObserved) {
-                    // The activity ended before it was stopped. Its outcome stays, and the next call is cancelled.
-                } catch (WorkflowClaimRevoked $revoked) {
-                    if ($revoked->reason !== 'worker_shutdown') {
-                        throw $revoked;
-                    }
-                    // The worker has no time left for another activity, but this one has ended, so it reports the outcome.
-                }
-                $elapsed = $this->now() - $attemptStartedAt;
-                if ($heartbeatTimeout !== null && $this->now() - $lastHeartbeatAt > $heartbeatTimeout) {
+                // Its limits end with the function, however long the worker waited for an answer since.
+                $elapsed = $returnedAt - $attemptStartedAt;
+                if ($heartbeatTimeout !== null && $returnedAt - $lastHeartbeatAt > $heartbeatTimeout) {
                     throw new LocalActivityTimedOut('heartbeat', 'Local activity heartbeat timeout elapsed.');
                 }
                 if ($startToClose !== null && $elapsed > $startToClose) {
@@ -6367,7 +6391,7 @@ final class Worker
                         'Local activity start-to-close timeout elapsed.',
                     );
                 }
-                if ($scheduleToClose !== null && $this->now() - $executionStartedAt > $scheduleToClose) {
+                if ($scheduleToClose !== null && $returnedAt - $executionStartedAt > $scheduleToClose) {
                     throw new LocalActivityTimedOut(
                         'schedule_to_close',
                         'Local activity schedule-to-close timeout elapsed.',
@@ -6488,26 +6512,26 @@ final class Worker
     }
 
     /**
-     * Before and after a local activity: does this worker still have the task, and is the run to be cancelled?
-     * At most once a second, because many short activities would take longer to ask than to run. Renewals during an
-     * activity don't count, so after a long one the worker always asks before it starts another.
+     * Before a local activity: does this worker still have the task, and is the run to be cancelled? At most once a second,
+     * because many short activities would take longer to ask than to run. Renewals during an activity don't count, so after a
+     * long one the worker always asks before it starts another. It also says that it's alive, because with many activities
+     * in a row nothing else may do that.
      *
      * @param array<string, mixed> $task
      */
     private function askBetweenLocalActivities(array $task): void
     {
-        $this->assertLocalWorkflowClaimActive($task, renew: $this->isTimeToAsk());
+        $asks = $this->isTimeToAsk();
+        $this->assertLocalWorkflowClaimActive($task, renew: $asks);
+        if ($asks) {
+            $this->keepRegistrationDuringLocalActivity();
+            $this->askedBetweenLocalActivities = hrtime(true) / 1e9;
+        }
     }
 
     private function isTimeToAsk(): bool
     {
-        $now = hrtime(true) / 1e9;
-        if ($now < $this->askedBetweenLocalActivities + 1) {
-            return false;
-        }
-        $this->askedBetweenLocalActivities = $now;
-
-        return true;
+        return hrtime(true) / 1e9 >= $this->askedBetweenLocalActivities + 1;
     }
 
     /** @param array<string, mixed> $task */

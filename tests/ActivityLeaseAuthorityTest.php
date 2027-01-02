@@ -42,7 +42,7 @@ final class ActivityLeaseAuthorityTest extends TestCase
         $received = hrtime(true) / 1e9;
         $task = array_replace(self::task(), ['lease_expires_at' => self::stamp(300), 'deadlines' => $deadlines,
             'retry_policy' => $heartbeat === null ? [] : ['heartbeat_timeout' => $heartbeat]]);
-        [$authority, $captured, , $conservative] = ActivityLeaseAuthority::capturePollGrant(
+        [$authority, $captured, $conservative] = ActivityLeaseAuthority::capturePollGrant(
             $task, 'tenant', 'owner', 'queue', self::stamp(0), $received, $received - $waited);
 
         self::assertEqualsWithDelta($expected, $authority->remaining(), 0.5);

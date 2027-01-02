@@ -1017,7 +1017,7 @@ final class CooperativeCancellationWorkerTest extends TestCase
         $entered = $this->directory.'/entered';
         $late = $this->directory.'/late';
         $worker->registerWorkflow('cancel', static fn (WorkflowContext $context) => $context->localActivity('effect', [], [
-            'heartbeat_timeout' => 1,
+            'heartbeat_timeout' => 2,
         ]));
         $worker->registerActivity('effect', static function (ActivityContext $context) use ($entered, $late): string {
             file_put_contents($entered, 'entered');

@@ -146,16 +146,26 @@ final class WorkflowLeaseHelper
                 }
                 if ($task !== null && $task !== $last) {
                     // The next activity of the same task doesn't start the time anew: many short ones take long too.
-                    // A prepared one does, because the worker has just renewed the lease (PreparedLocalActivityRunner::check()).
-                    [$last, $due, $attempt, $presence] = [$task, microtime(true) + $start['interval'], 0, microtime(true) + self::PRESENCE_SECONDS];
+                    // A prepared one does, because the worker has just renewed the lease.
+                    [$last, $due, $attempt] = [$task, microtime(true) + $start['interval'], 0];
                 }
                 // A very short activity has begun and ended before this process looks. It renews the lease too.
                 $held = $task ?? $held;
             }
+            // The Server has to hear from a busy worker, however often its activities change and whatever becomes of the lease.
+            if ($task !== null && microtime(true) >= $presence) {
+                try {
+                    $client->heartbeatWorker($task['owner'], ['workflow_available' => 0, 'activity_available' => 0,
+                        'session_available' => 0], new RequestBudget(5), $start['parent']);
+                    $presence = microtime(true) + self::PRESENCE_SECONDS;
+                } catch (Throwable) {
+                    $presence = microtime(true) + $start['interval'];
+                }
+            }
             if ($held === null || microtime(true) < $due) {
                 $read = [STDIN];
                 $none = null;
-                $wait = $task === null ? 1_000_000 : (int) (min(1.0, max(0.0, $due - microtime(true))) * 1_000_000);
+                $wait = $task === null ? 1_000_000 : (int) (min(1.0, max(0.0, min($due, $presence) - microtime(true))) * 1_000_000);
                 if (@stream_select($read, $none, $none, intdiv($wait, 1_000_000), $wait % 1_000_000) === false) {
                     usleep(100000);
                 }
@@ -167,11 +177,6 @@ final class WorkflowLeaseHelper
                         ['renew_lease' => true], $task['prepared'], new RequestBudget(5));
                 }
                 $client->heartbeatWorkflowTask($held['task_id'], $held['owner'], $held['attempt'], new RequestBudget(5));
-                if (microtime(true) >= $presence) {
-                    $client->heartbeatWorker($held['owner'], ['workflow_available' => 0, 'activity_available' => 0,
-                        'session_available' => 0], new RequestBudget(5), $start['parent']);
-                    $presence = microtime(true) + self::PRESENCE_SECONDS;
-                }
                 $sessions->renewDue($client, $held['owner']);
                 [$due, $attempt] = [microtime(true) + $start['interval'], 0];
             } catch (Throwable $error) {
