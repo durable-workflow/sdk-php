@@ -13,7 +13,7 @@ use PHPUnit\Framework\TestCase;
 /** The lease of a workflow task while a local activity keeps the worker busy. */
 final class WorkflowLeaseHelperTest extends TestCase
 {
-    private const HOLD = "\$helper = new DurableWorkflow\\Worker\\WorkflowLeaseHelper(new DurableWorkflow\\Client(\$argv[2], token: 'secret'), 0.1);
+    private const HOLD = "\$helper = new DurableWorkflow\\Worker\\WorkflowLeaseHelper(new DurableWorkflow\\Client(\$argv[2], token: 'secret'), intervalSeconds: 0.1);
         \$helper->hold('task', 'owner', 3); echo \"holding\\n\"; sleep(20);";
 
     /** @var resource|null */
@@ -59,7 +59,7 @@ final class WorkflowLeaseHelperTest extends TestCase
 
     public function testItRenewsTheLeaseUntilTheActivityEnds(): void
     {
-        $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'), 0.1);
+        $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'), intervalSeconds: 0.1);
         $helper->hold('task', 'owner', 3);
         $this->waitFor(fn (): bool => count($this->renewals()) >= 3);
         $helper->release();
@@ -91,7 +91,7 @@ final class WorkflowLeaseHelperTest extends TestCase
     #[TestWith([0, 300_000])]
     public function testManyShortActivitiesOfOneTaskKeepTheLeaseToo(int $during, int $after): void
     {
-        $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'), 1.0);
+        $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'), intervalSeconds: 1.0);
         for ($activity = 0; $activity < 10; ++$activity) {
             $helper->hold('task', 'owner', 3);
             usleep($during);
@@ -105,7 +105,7 @@ final class WorkflowLeaseHelperTest extends TestCase
     public function testItGoesOnAfterAnOutageAndStopsWhenTheTaskWasGivenAway(): void
     {
         file_put_contents($this->directory.'/status', '503');
-        $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'), 0.1);
+        $helper = new WorkflowLeaseHelper(new Client($this->uri, token: 'secret'), intervalSeconds: 0.1);
         $helper->hold('task', 'owner', 3);
         $this->waitFor(fn (): bool => count($this->renewals()) >= 3);
 

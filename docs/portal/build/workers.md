@@ -121,6 +121,7 @@ Worker::create(
   refused with an `InvalidArgumentException`.
 - **Matching:** the worker needs every name in `requirements`, and may offer more.
 - **Limit:** without `maxConcurrentWorkerSessions`, a worker holds up to 10 sessions.
+- **How long:** the worker keeps a session until the workflow ends, also while none of the session's activities runs, but for no longer than `ttlSeconds` (30 minutes by default).
 - **When the worker stops:** the next worker takes over its sessions, unless they have `allowReacquireAfterFailure: false`.
   `WorkerSession::close()` ends one for good.
 

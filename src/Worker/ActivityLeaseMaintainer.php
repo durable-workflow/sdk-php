@@ -36,6 +36,7 @@ final class ActivityLeaseMaintainer
     private const INITIAL_RENEWAL_SECONDS = 3;
     private readonly ActivityLeaseAuthority $authority;
     private readonly Client $client;
+    private readonly HeldWorkerSessions $sessions;
 
     /** @param array<string, mixed> $start */
     private function __construct(private readonly array $start, ?Client $client = null)
@@ -51,6 +52,9 @@ final class ActivityLeaseMaintainer
             $start['owner'], $start['queue'], $start['server_time'] ?? null, (float) $start['captured_at'],
             receivedAt: isset($start['received_at']) ? (float) $start['received_at'] : null);
         $this->grantSeconds = $this->authority->remaining();
+        // The worker finds out itself when it has lost one: it asks right after this activity.
+        $this->sessions = new HeldWorkerSessions(static fn (): float => hrtime(true) / 1e9, static function (): void {});
+        $this->sessions->import($start['sessions'] ?? []);
         $due = $start['presence_due_in'] ?? 0;
         $this->nextPresence = (float) $start['captured_at']
             + (is_int($due) || is_float($due) ? max(0, min(10, $due)) : 0);
@@ -199,6 +203,7 @@ final class ActivityLeaseMaintainer
             $commands = $this->readCommands();
             $this->applyProgressCommands($commands);
             $this->applyRenewal($reply, $started);
+            $this->sessions->renewDue($this->client, $this->start['owner']);
             foreach ($commands as $index => $command) {
                 if (($command['operation'] ?? null) === 'finish') {
                     if ($index !== array_key_last($commands) || $this->buffer !== '') {
@@ -221,7 +226,7 @@ final class ActivityLeaseMaintainer
     private function waitForCommand(): void
     {
         $due = $this->reportsPresence() ? min($this->nextRenewal, $this->nextPresence) : $this->nextRenewal;
-        $delay = $this->lostReason === null ? max(0, min(1, $due - hrtime(true) / 1e9)) : 1;
+        $delay = $this->lostReason === null ? max(0, min(1, $due - hrtime(true) / 1e9, $this->sessions->dueIn())) : 1;
         $read = [STDIN];
         $write = $except = null;
         if (@stream_select($read, $write, $except, (int) $delay, (int) (($delay - (int) $delay) * 1e6)) === false) {

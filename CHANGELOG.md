@@ -14,6 +14,9 @@ project follows [Semantic Versioning](https://semver.org/).
 - **With several Servers, a difference between their clocks no longer ends an activity.** If one Server handed out the activity and another one, whose clock was a little
   behind, answered the renewal of its lease, the worker refused that answer. Then the activity never started, or its running function was dropped. That also happened to a
   local activity with a `heartbeat_timeout`. Now each time in an answer counts only from that answer's own `server_time`, and a heartbeat counts from when the worker sent it.
+- **A worker session outlasts a pause between its activities.** The worker renewed the session's lease only while one of its activities ran. After a pause longer than
+  `leaseSeconds`, 120 by default, another worker could get the next activity, without the file or the model that the first one holds. With `allowReacquireAfterFailure: false`,
+  the activity never started. Now the worker renews the lease until the workflow ends, the session is closed or its `ttlSeconds` are over, whatever else the worker does.
 - **An answer that comes just after the time limit of a local activity no longer fails the workflow task.** This is about local activities in a group, in a scope or with a
   `cancellation_policy`. The Server goes by when a request arrives, so it can still say yes after the limit. The worker refused such an answer. If it was the one to the start
   of the activity, the run even waited until the task's lease was over. Now the activity gets its timeout, as at any other limit.
