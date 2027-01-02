@@ -4572,6 +4572,10 @@ final class Worker
         $earlier = count(array_filter($history, static fn (array $event): bool => ($event['event_type'] ?? $event['type'] ?? null) === 'ActivityStarted'
             && ($event['payload']['sequence'] ?? null) === $call->sequence));
         $nonce = hash('sha256', json_encode([$taskId, $runId, $owner, $epoch, $call->sequence, $earlier], JSON_THROW_ON_ERROR));
+        if ($this->isTimeToAsk()) {
+            // The Server counts an attempt from here on. In the last second of the lease, the worker couldn't run it any more.
+            $this->renewLocalWorkflowClaim($task);
+        }
         $started = hrtime(true) / 1e9;
         $receipt = $this->client->preparedLocalActivityOperation($taskId, $owner, $epoch, 'prepare', [
             'sequence' => $call->sequence, 'worker_attempt_id' => $nonce, 'descriptor' => $descriptor,
@@ -6457,12 +6461,18 @@ final class Worker
      */
     private function askBetweenLocalActivities(array $task): void
     {
+        $this->assertLocalWorkflowClaimActive($task, renew: $this->isTimeToAsk());
+    }
+
+    private function isTimeToAsk(): bool
+    {
         $now = hrtime(true) / 1e9;
-        $due = $now >= $this->askedBetweenLocalActivities + 1;
-        if ($due) {
-            $this->askedBetweenLocalActivities = $now;
+        if ($now < $this->askedBetweenLocalActivities + 1) {
+            return false;
         }
-        $this->assertLocalWorkflowClaimActive($task, renew: $due);
+        $this->askedBetweenLocalActivities = $now;
+
+        return true;
     }
 
     /** @param array<string, mixed> $task */
@@ -6471,22 +6481,28 @@ final class Worker
         $this->assertLocalActivityMayFinish();
         $this->assertCancellationDeadline();
         if ($renew) {
-            try {
-                if (!$this->renewWorkflowTaskLease((string) $task['task_id'],
-                    (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1), localActivity: true)) {
-                    throw new WorkflowClaimRevoked('worker_shutdown', 'Local workflow claim was not renewed.');
-                }
-            } catch (WorkflowClaimAborted $error) {
-                throw $error;
-            } catch (Throwable $error) {
-                if ($this->isTaskAuthorityLost('workflow', (string) $task['task_id'], $error, (int) ($task['workflow_task_attempt'] ?? 1))) {
-                    throw new WorkflowClaimRevoked('terminal_task_fence', 'Local workflow claim has closed.', previous: $error);
-                }
-                throw new WorkflowClaimAborted('Local workflow claim renewal failed.', previous: $error);
-            }
+            $this->renewLocalWorkflowClaim($task);
         }
         $this->assertCancellationDeadline();
         $this->assertNoCancellationToDeliver();
+    }
+
+    /** @param array<string, mixed> $task */
+    private function renewLocalWorkflowClaim(array $task): void
+    {
+        try {
+            if (!$this->renewWorkflowTaskLease((string) $task['task_id'],
+                (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1), localActivity: true)) {
+                throw new WorkflowClaimRevoked('worker_shutdown', 'Local workflow claim was not renewed.');
+            }
+        } catch (WorkflowClaimAborted $error) {
+            throw $error;
+        } catch (Throwable $error) {
+            if ($this->isTaskAuthorityLost('workflow', (string) $task['task_id'], $error, (int) ($task['workflow_task_attempt'] ?? 1))) {
+                throw new WorkflowClaimRevoked('terminal_task_fence', 'Local workflow claim has closed.', previous: $error);
+            }
+            throw new WorkflowClaimAborted('Local workflow claim renewal failed.', previous: $error);
+        }
     }
 
     private function keepRegistrationDuringLocalActivity(): void

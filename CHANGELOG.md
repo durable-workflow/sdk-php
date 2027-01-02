@@ -22,6 +22,9 @@ project follows [Semantic Versioning](https://semver.org/).
   of the activity, the run even waited until the task's lease was over. Now the activity gets its timeout, as at any other limit.
 - **The result of such a local activity goes to the Server as soon as the function has returned.** Before, the worker asked first whether it may go on. If that took until the
   limit, the result was lost and the workflow got a timeout.
+- **No attempt of such a local activity is lost if the function before it ran far past its time limit.** If it returned in the last second of the workflow task's lease, the Server
+  recorded the start of the next attempt, or of the next local activity, but the worker had no time left to run it. Now the worker renews the lease first. If the Server
+  refuses that, nothing is started.
 - **A run no longer stands still if the workflow cancels its scope and then races a step against a condition without time** (#1049). Code does that when a deadline has passed:
   `select()` with a condition whose time limit is 0. Every later workflow task failed. Now `select()` throws the scope's `WorkflowCancelled`, as `waitCondition()` does.
 - **Nothing starts in a cancelled scope after the workflow has left it** (#1028). If a race in `select()` is won at once, its other members don't start. `await()` on such a

@@ -301,6 +301,35 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         self::assertSame(['WorkflowTaskWaitingForHistory'], array_map(static fn (array $request): string => $request['failure']['type'], $transport->failures));
     }
 
+    /**
+     * The first function can run so far past its limit that the task's lease is nearly over. If the Server then recorded the start of the next
+     * one, and the worker had no time left to run it, that attempt would be lost.
+     */
+    #[\PHPUnit\Framework\Attributes\TestWith([false, 2])]
+    #[\PHPUnit\Framework\Attributes\TestWith([true, 1])]
+    public function testTheWorkerRenewsTheTaskBeforeItPreparesTheNextLocalActivity(bool $lost, int $prepared): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->losesTheTaskAfterPreparing = $lost ? 1 : null;
+        $worker = $this->worker($transport);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->all([
+            static fn (): mixed => $context->localActivity('effect', [1_100_000]),
+            static fn (): mixed => $context->localActivity('effect', [0]),
+        ]));
+        $worker->registerActivity('effect', static function (ActivityContext $context, int $microseconds): string {
+            usleep($microseconds);
+            return 'done';
+        });
+        $worker->run(0);
+
+        self::assertContains(1, $transport->preparedAtRenewal);
+        self::assertCount($prepared, $transport->operations('prepare'));
+        self::assertCount($prepared, $transport->operations('outcome'));
+        self::assertCount($lost ? 0 : 1, $transport->completions);
+        self::assertSame([], $transport->failures);
+    }
+
     #[\PHPUnit\Framework\Attributes\TestWith(['local_activity_previous_attempt_unresolved', true])]
     #[\PHPUnit\Framework\Attributes\TestWith(['workflow_claim_expired', false])]
     #[\PHPUnit\Framework\Attributes\TestWith(['run_closed', false])]
@@ -830,6 +859,9 @@ final class PreparedWorkerTransport implements BoundedTransport
     public bool $cancelOnSecondPreparation = false;
     public bool $refuseCleanup = false;
     public bool $cancelAtOutcome = false;
+    /** How many local activities had been prepared at each renewal of the workflow task. @var list<int> */
+    public array $preparedAtRenewal = [];
+    public ?int $losesTheTaskAfterPreparing = null;
     /** Why the Server refuses the result and every later request of this task. */
     public ?string $lostAtOutcome = null;
     private bool $lost = false;
@@ -1048,6 +1080,13 @@ final class PreparedWorkerTransport implements BoundedTransport
         if (str_ends_with($uri, '/complete')) { $this->completions[] = $body; return ['completed' => true]; }
         if (str_ends_with($uri, '/fail')) { $this->failures[] = $body; return ['failed' => true]; }
         if (str_ends_with($uri, '/heartbeat')) {
+            if (str_contains($uri, '/workflow-tasks/')) {
+                $this->preparedAtRenewal[] = count($this->operations('prepare'));
+                if (end($this->preparedAtRenewal) === $this->losesTheTaskAfterPreparing) {
+                    throw new \DurableWorkflow\Exception\ServerException('Workflow task lease has expired.', 409, 'lease_expired',
+                        ['task_id' => 'task', 'lease_owner' => 'original', 'workflow_task_attempt' => $this->epoch, 'task_status' => 'leased']);
+                }
+            }
             return ['task_id' => 'task', 'lease_owner' => 'original', 'workflow_task_attempt' => $this->epoch, 'renewed' => true,
                 'cancellation_request' => $this->cancellation === null ? null : [...$this->cancellation, 'history_refresh_page_token' => 'opaque-origin']];
         }
