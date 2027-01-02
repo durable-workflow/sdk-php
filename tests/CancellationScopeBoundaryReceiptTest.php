@@ -83,7 +83,7 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         self::assertEquals($prepared->authorityDeadline, $delivered->authorityDeadline);
         self::assertSame($history, $delivered->history);
         self::assertCount(6, $transport->fake->requests);
-        self::assertSame([1, 1, 1, 1, 1, 1], $transport->timeouts);
+        self::assertSame([1, 10, 10, 1, 10, 10], $transport->timeouts, 'Each history page has its own time.');
         foreach ($transport->fake->requests as $request) {
             self::assertSame('original-owner', $request['body']['lease_owner']);
             self::assertSame(4, $request['body']['workflow_task_attempt']);
@@ -107,7 +107,7 @@ final class CancellationScopeBoundaryReceiptTest extends TestCase
         $receipt = self::boundary($transport, $delivering, $delivering ? self::preparation() : null);
         self::assertSame(self::history()[5]['id'], $receipt->preparationHistoryEventId);
         self::assertSame($transport->fake->requests[0], $transport->fake->requests[1]);
-        self::assertSame([1, 1, 1], $transport->timeouts);
+        self::assertSame([1, 1, 10], $transport->timeouts);
         self::assertCount(3, $transport->fake->requests);
     }
 

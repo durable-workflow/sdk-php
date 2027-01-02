@@ -31,6 +31,8 @@ final class ScopeInACancelledRunWorkflow
         // The cancellation of the run arrives at the same await. It comes first, and the step was open then.
         'child of the run, run cancelled before the scope' => ['cancelled', 'cancelled'],
         'loser of the run, run cancelled before the scope' => ['cancelled', 'cancelled'],
+        // The workflow awaits the step in a second scope, and the run is cancelled. The scope of the step comes first, because that stops the step.
+        'loser of an earlier scope' => ['cancelled', 'cancelled'],
     ];
 
     public static function run(WorkflowContext $context, string $form): void
@@ -54,6 +56,17 @@ final class ScopeInACancelledRunWorkflow
             $see(static fn (): mixed => $step->await());
             $context->activity('brief', [0, $seen]);
         };
+        if (str_contains($form, 'earlier scope')) {
+            $step = $context->cancellationScope(static fn () => $start());
+            $context->cancellationShield(static fn () => $context->sleep(3));
+            $context->cancellationScope(static function () use ($context, $see, $step): void {
+                $see(static fn (): mixed => $step->await());
+                $see(static fn (): mixed => $context->sleep(600));
+            });
+            $context->cancellationShield(static fn () => $context->activity('brief', [0, $seen]));
+
+            return;
+        }
         if (str_contains($form, 'of the run')) {
             $step = $start();
             $context->cancellationShield(static fn () => $context->sleep(3));

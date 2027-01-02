@@ -192,7 +192,7 @@ final class Worker
     /** How long the first confirmation of a reserved activity may take. */
     private const ACTIVITY_DELIVERY_SECONDS = 3;
     /** How long a history read is repeated: well within a workflow task's lease. */
-    private const HISTORY_RETRY_SECONDS = 15.0;
+    private const HISTORY_RETRY_SECONDS = 30.0;
     /** The Server's cleanup time after a cancellation, unless the caller set another one. */
     private const DEFAULT_CLEANUP_SECONDS = 600;
     /** How long a stopping worker without a time limit repeats the report of finished work, and the least time with one. */
@@ -887,7 +887,12 @@ final class Worker
             $this->establishRegistration($registration);
             $transientAttempt = 0;
             $this->managedRun = true;
-            $this->client->observeWorkerAnswers(fn (string $method, string $path, int $status) => $this->refusedTokens->answered($method, $path, $status, $this->now()));
+            $this->client->observeWorkerAnswers(function (string $method, string $path, int $status): void {
+                $this->refusedTokens->answered($method, $path, $status, $this->now());
+                if ($status === 200 && str_ends_with($path, '/history')) {
+                    $this->keepRegistrationWhileReading();
+                }
+            });
             $this->otherKindsSkipped = true; // The first tick looks at every kind.
             while (!$this->shutdownRequested || $this->staleRegistrationObserved) {
                 try {
@@ -2523,7 +2528,7 @@ final class Worker
         $until = $this->now() + self::HISTORY_RETRY_SECONDS;
         for ($attempt = 1; ; ++$attempt) {
             try {
-                return $read();
+                return $this->client->sendWorkerRequests($attempt - 1, null, $read);
             } catch (Throwable $error) {
                 $delay = TransientFailure::delay($attempt);
                 if (!$this->managedRun || $this->shutdownRequested || $attempt === self::TASK_REQUEST_TRIES
@@ -3853,7 +3858,7 @@ final class Worker
     /** @param array<string, mixed> $task
      * @return list<array<string, mixed>>
      */
-    private function refreshWorkflowClaimHistory(array $task, string $token, bool $requireCancellation = false, ?RequestBudget $budget = null): array
+    private function refreshWorkflowClaimHistory(array $task, string $token, bool $requireCancellation = false): array
     {
         if (trim($token) === '') {
             throw new WorkflowClaimAborted('Claim history refresh needs a nonempty Server-issued cursor.');
@@ -3861,7 +3866,7 @@ final class Worker
         try {
             $history = HistoryPages::from(fn (?string $token): array => $this->readAgainAfterOutage((string) $task['task_id'],
                 fn (): array => $this->client->workflowTaskHistory((string) $task['task_id'], (string) ($task['lease_owner'] ?? $this->workerId),
-                    (int) ($task['workflow_task_attempt'] ?? 1), $token, $budget)), $token);
+                    (int) ($task['workflow_task_attempt'] ?? 1), $token)), $token);
         } catch (Throwable $error) {
             throw new WorkflowClaimAborted('Canonical cancellation history could not be loaded on this claim.', previous: $error);
         }
@@ -4006,7 +4011,7 @@ final class Worker
                         ];
                     }
                     $claim = $scopeClaims[$key];
-                    $claim['budget']->remainingSeconds();
+                    $claim['budget']->allowRequestDuration(10); // The steps before can have taken long, such as reading a long history.
                     if ($claim['phase'] === 'delivered') {
                         throw new WorkflowClaimAborted('Scope replay did not consume its original canonical delivery.');
                     }
@@ -4395,8 +4400,7 @@ final class Worker
         if (!is_string($token) || trim($token) === '') {
             throw new WorkflowClaimAborted('Scope prefix lacks its original canonical history cursor.');
         }
-        $budget = $budget->renewed(5);
-        $history = $this->refreshWorkflowClaimHistory($task, $token, budget: $budget);
+        $history = $this->refreshWorkflowClaimHistory($task, $token);
         $this->adoptRunCancellation($task, $history, $token);
         $expected = [];
         $sequence = $start;
@@ -4410,7 +4414,6 @@ final class Worker
         if ($expected !== []) {
             throw new WorkflowClaimAborted('Scope prefix commands are absent from the original canonical history.');
         }
-        $budget->remainingSeconds();
 
         return $history;
     }
@@ -6484,6 +6487,19 @@ final class Worker
                 throw new WorkflowClaimRevoked('terminal_task_fence', 'Local workflow claim has closed.', previous: $error);
             }
             throw new WorkflowClaimAborted('Local workflow claim renewal failed.', previous: $error);
+        }
+    }
+
+    /** A long history has many pages, and the delivery of a cancellation reads it after each step. The Server takes the task of a worker that is silent so long. */
+    private function keepRegistrationWhileReading(): void
+    {
+        try {
+            $this->heartbeatIfDue();
+        } catch (ServerException $error) {
+            // If the registration has ended, the worker finds that out again after this task.
+            if (!ActivityLeaseMaintainer::registrationEnded($error)) {
+                throw $error;
+            }
         }
     }
 

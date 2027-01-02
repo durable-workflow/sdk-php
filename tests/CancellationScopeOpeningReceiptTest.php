@@ -55,12 +55,12 @@ final class CancellationScopeOpeningReceiptTest extends TestCase
         self::assertCount(3, $transport->fake->requests);
     }
 
-    public function test_original_deadline_is_shared_by_opening_reconciliation_and_every_history_page(): void
+    public function test_original_deadline_is_shared_by_opening_and_reconciliation_but_not_by_a_history_page(): void
     {
         $transport = self::transport([new TransportException('Lost.', transientConnectionFailure: true), self::receipt(), self::page(self::history())]);
         $budget = new RequestBudget(5, hrtime(true) / 1e9 + 1.9);
         self::client($transport)->openCancellationScopeOnClaim('task/one', 'run-one', 'original-owner', 4, 1, budget: $budget);
-        self::assertSame([1, 1, 1], $transport->timeouts);
+        self::assertSame([1, 1, 10], $transport->timeouts);
     }
 
     public function test_budget_expiry_after_accepted_response_cannot_authorize_a_scope_body(): void

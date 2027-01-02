@@ -155,6 +155,7 @@ final class PreparedLocalActivityWorkerTest extends TestCase
     /** A Server that is a little slower than the first limit is heard at the next try. */
     #[\PHPUnit\Framework\Attributes\TestWith(['prepare'])]
     #[\PHPUnit\Framework\Attributes\TestWith(['outcome'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['history'])]
     public function testARepeatedRequestHasMoreTimeThanTheOneBefore(string $operation): void
     {
         $transport = new PreparedWorkerTransport();
@@ -169,6 +170,23 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         [$first, $second] = $transport->timeoutsOf[$operation];
         self::assertLessThanOrEqual(5, $first);
         self::assertGreaterThan(5, $second);
+    }
+
+    /** The Server takes the task of a worker that says nothing for too long. */
+    public function testTheWorkerStaysAliveWhileItReadsTheHistoryAgainAndAgain(): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original', heartbeatIntervalSeconds: 15,
+            clock: static fn (): float => 16.0 * count($transport->historyRequests), activityProcesses: true);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->all([
+            static fn (): mixed => $context->localActivity('effect'), static fn (): mixed => $context->localActivity('effect')]));
+        $worker->registerActivity('effect', static fn (ActivityContext $context): string => 'done');
+        $worker->run(0);
+
+        self::assertCount(1, $transport->completions);
+        self::assertCount(3, $transport->historyRequests);
+        self::assertSame([1, 2, 3], array_values(array_unique($transport->signsOfLife)));
     }
 
     public function test_a_policy_is_registered_and_prepared_before_the_real_callback(): void
@@ -966,6 +984,8 @@ final class PreparedWorkerTransport implements BoundedTransport
     public ?int $losesTheTaskAfterPreparing = null;
     /** How many requests of an operation don't get through. @var array<string, int> */
     public array $refusedConnections = [];
+    /** How many history pages the worker had read at each of its heartbeats. @var list<int> */
+    public array $signsOfLife = [];
     /** Why the Server refuses the result and every later request of this task. */
     public ?string $lostAtOutcome = null;
     private bool $lost = false;
@@ -1007,6 +1027,7 @@ final class PreparedWorkerTransport implements BoundedTransport
         if (str_ends_with($uri, '/cluster/info')) {
             return ['version' => '3.85.0'];
         }
+        if (str_ends_with($uri, '/worker/heartbeat')) { $this->signsOfLife[] = count($this->historyRequests); }
         if (str_ends_with($uri, '/worker/register')) { $this->registration = $body; return Registration::accepted(); }
         if (str_ends_with($uri, '/deregister')) { return Registration::ended($uri); }
         if (str_ends_with($uri, '/workflow-tasks/poll')) {
@@ -1020,6 +1041,10 @@ final class PreparedWorkerTransport implements BoundedTransport
         }
         if (str_ends_with($uri, '/history')) {
             $this->historyRequests[] = $body;
+            if (($this->refusedConnections['history'] ?? 0) > 0) {
+                --$this->refusedConnections['history'];
+                throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
+            }
             return ['history_events' => $this->history, 'next_history_page_token' => null];
         }
         if (str_ends_with($uri, '/deliver-cancellation')) {

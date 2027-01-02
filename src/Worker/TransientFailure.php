@@ -24,11 +24,12 @@ final class TransientFailure
 
     public static function is(Throwable $error): bool
     {
-        if ($error instanceof ExternalPayloadException && ($error->details['retryable'] ?? null) === false) {
-            return false; // The worker's own finding, and no answer: the namespace has no storage that works.
+        if ($error instanceof ExternalPayloadException) {
+            // A large value isn't stored, so the request itself wasn't sent. The worker then records the steps before it.
+            return $error->isTransientConnectionFailure() || $error->isPayloadDiscoveryUnavailable();
         }
         $status = match (true) {
-            $error instanceof ServerException => $error->isTransientConnectionFailure() || $error->isPayloadDiscoveryUnavailable() ? 503 : $error->status,
+            $error instanceof ServerException => $error->isTransientConnectionFailure() ? 503 : $error->status,
             $error instanceof TransportException => $error->transientConnectionFailure ? 503 : $error->status,
             default => null,
         };

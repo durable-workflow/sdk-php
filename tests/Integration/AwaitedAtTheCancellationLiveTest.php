@@ -170,6 +170,10 @@ final class AwaitedAtTheCancellationLiveTest extends TestCase
             self::assertSame(ScopeInACancelledRunWorkflow::SEEN[$form], (new AvroPayloadCodec())->decodeEnvelope($noted['payload']['result']), $form);
             if (str_contains($form, 'of the run')) {
                 self::assertNotContains('CancellationScopeDelivered', $types, $form);
+            } elseif (str_contains($form, 'earlier scope')) {
+                $scopes = array_map(static fn (string $type): array => array_column(array_column(array_filter($history, static fn (array $event): bool => $event['type'] === $type), 'payload'), 'scope_id'),
+                    ['CancellationScopeOpened', 'CancellationScopeDelivered']);
+                self::assertSame($scopes[0], $scopes[1], "{$form}: The cancellations came in the wrong order.");
             } else {
                 self::assertLessThan(array_search('ChildRunCompleted', $types, true), array_search('CancellationScopeDelivered', $types, true), "{$form}: The cancellation came too late.");
             }

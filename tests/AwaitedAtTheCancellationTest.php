@@ -114,14 +114,14 @@ final class AwaitedAtTheCancellationTest extends TestCase
         for ($length = 2; $length < $noted; ++$length) {
             $due = $replay($length)->cancellationScopeDelivery;
             if ($types[$length] === 'CancellationScopeDeliveryPrepared') {
-                self::assertNotNull($due, 'The worker has to ask for the cancellation of the scope here.');
+                self::assertSame($history[$length]['payload']['scope_id'], $due?->context->scopeId, 'The worker has to ask for the cancellation of this scope here.');
             }
         }
         $commands = $replay($noted)->commands;
         self::assertSame(['schedule_activity'], array_column($commands, 'type'));
         self::assertSame([0, ScopeInACancelledRunWorkflow::SEEN[$form]], (new AvroPayloadCodec())->decodeEnvelope($commands[0]['arguments']));
 
-        if (str_contains($form, 'of the run')) {
+        if (str_contains($form, 'of the run') || str_contains($form, 'earlier scope')) {
             self::assertSame(['complete_workflow'], array_column($replay(count($history))->commands, 'type'));
 
             return;

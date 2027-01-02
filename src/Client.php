@@ -3251,8 +3251,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     /**
      * @internal Verify a scope boundary and its frozen operations and subtree on its original claim.
      * No Worker capability or cleanup authority is granted. Delivery requires a
-     * previously proved preparation. Reconciliation and every history page
-     * share the caller's original monotonic budget without renewing it.
+     * previously proved preparation. Each request and each history page has
+     * time of its own, also if the caller's budget is used up.
      * Execution coordination enforces any acknowledged narrower ceiling before
      * reading history. The default also supports read-only historical proof.
      */
@@ -3329,8 +3329,19 @@ final class Client implements WorkflowClientWithOptionalTimeouts
     private function cancellationScopeClaimHistory(string $taskId, string $leaseOwner, int $attempt, string $token, RequestBudget $budget): array
     {
         return HistoryPages::from(function (?string $token) use ($taskId, $leaseOwner, $attempt, $budget): array {
-            $budget->allowRequestDuration(10); // For each page, so that a long history gets through as well.
-            $page = $this->workflowTaskHistory($taskId, $leaseOwner, $attempt, $token, $budget);
+            // Each page has its own time, and a repeat has more. The values that it only refers to don't count in it, so that a long
+            // history gets through as well.
+            $read = fn (int $try): array => $this->sendWorkerRequests($try, $this->workerRequestLimit,
+                fn (): array => $this->workflowTaskHistory($taskId, $leaseOwner, $attempt, $token));
+            try {
+                $page = $read(1);
+            } catch (ServerException $error) {
+                if (!TransientFailure::is($error)) {
+                    throw $error;
+                }
+                $page = $read(2);
+            }
+            $budget->allowRequestDuration(10);
             if (($page['task_id'] ?? null) !== $taskId || ($page['workflow_task_attempt'] ?? null) !== $attempt
                 || !array_key_exists('next_history_page_token', $page)) {
                 throw new WorkflowClaimAborted('Scope history lacks its original claim or complete page shape.');
@@ -4263,7 +4274,6 @@ final class Client implements WorkflowClientWithOptionalTimeouts
         bool $preparedPayloads = false,
     ): array {
         if ($worker && $this->workerRequestTry > 0 && $this->workerRequestLimit === null) {
-            $budget ??= $this->boundedWorkerRequests ? new RequestBudget(5) : null;
             $budget?->allowRequestDuration(RequestBudget::secondsForTry($this->workerRequestTry));
         }
         if ($worker && $body !== null) {
@@ -4398,7 +4408,8 @@ final class Client implements WorkflowClientWithOptionalTimeouts
             $callerBudget = $budget;
             $poll = PollTransport::taskKind($method, $path) !== null && is_int($body['timeout_seconds'] ?? null);
             $pollSeconds = $poll ? max(0, min(60, $body['timeout_seconds'])) : 0;
-            $budget ??= $worker && $this->boundedWorkerRequests ? new RequestBudget($pollSeconds + 5) : null;
+            $budget ??= $worker && $this->boundedWorkerRequests
+                ? new RequestBudget($pollSeconds + ($this->workerRequestLimit === null ? RequestBudget::secondsForTry($this->workerRequestTry) : 5)) : null;
             $sourceBody = $body;
             $body = $this->encodeRequestBody($sourceBody, $method, $path, $worker, $headers, $budget,
                 $preparedPayloads);

@@ -86,6 +86,26 @@ final class PreparedLocalActivityGroupReplayTest extends TestCase
         self::assertSame([false, false], array_map(static fn ($call) => $call->recover, $pending->calls));
     }
 
+    /** Recorded before the local activity starts, because the condition's time limit could be over afterwards. */
+    public function testATrueConditionIsReportedBeforeTheNextLocalActivity(): void
+    {
+        foreach ([true, false] as $holds) {
+            $workflow = static fn (WorkflowContext $context): array => $context->all([
+                $context->deferCondition(static fn (): bool => $holds, 'ready', 2),
+                static fn () => $context->localActivity('second'),
+            ]);
+            $paths = [self::path('mixed', 1, 2, 0), self::path('mixed', 1, 2, 1)];
+            $result = self::replay($workflow, [
+                ['event_type' => 'ConditionWaitOpened', 'payload' => ['sequence' => 1, 'condition_wait_id' => 'wait', 'condition_key' => 'ready',
+                    'timeout_seconds' => 2, ...$paths[0][0], 'parallel_group_path' => $paths[0]]],
+                self::localEvent('ActivityScheduled', 2, 'second', 2, 1, [...$paths[1][0], 'parallel_group_path' => $paths[1]]),
+            ]);
+            self::assertSame($holds ? [['type' => 'resolve_condition_wait', 'sequence' => 1]] : [], $result->commands);
+            self::assertSame(3, $result->nextSequence, 'The whole group is recorded already.');
+            self::assertSame(2, $result->preparedLocalActivityGroup->calls[0]->sequence);
+        }
+    }
+
     public function test_a_partial_group_is_refused_before_callback_preparation(): void
     {
         $this->expectException(NonDeterministicWorkflow::class);
