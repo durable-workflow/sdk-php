@@ -210,7 +210,7 @@ final class CancellationScopeOpeningReceiptTest extends TestCase
 
     public static function explicitRefusals(): array
     {
-        return [[403, 'forbidden'], [409, 'workflow_task_attempt_mismatch'], [503, 'backend_unavailable']];
+        return [[403, 'forbidden'], [409, 'workflow_task_attempt_mismatch']];
     }
 
     public function test_ownership_lost_after_opening_prevents_returning_the_scope(): void

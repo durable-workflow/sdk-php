@@ -354,9 +354,6 @@ final class WorkerServerErrorRetryTest extends TestCase
     {
         yield '401' => [TransportException::fromResponse(401, ['reason' => 'unauthorized'], '')];
         yield '403' => [TransportException::fromResponse(403, ['message' => 'Forbidden'], '')];
-        yield '500 retryable false' => [TransportException::fromResponse(500, ['message' => 'x', 'retryable' => false], '')];
-        yield '501' => [TransportException::fromResponse(501, ['message' => 'Not Implemented'], '')];
-        yield '503 retryable false' => [TransportException::fromResponse(503, ['reason' => 'service_unavailable', 'retryable' => false], '')];
     }
 
     #[DataProvider('definitiveRefusals')]
@@ -391,17 +388,15 @@ final class WorkerServerErrorRetryTest extends TestCase
     public function testClassification(): void
     {
         self::assertTrue(TransientFailure::is(self::serverError()));
-        self::assertTrue(TransientFailure::is(self::serverError(), acknowledgement: true));
         foreach ([500, 502, 503, 504] as $status) {
             self::assertTrue(TransientFailure::is(new ServerException('x', $status, null, ['message' => 'Server Error'])), (string) $status);
-            self::assertTrue(TransientFailure::is(new ServerException('x', $status, null, ['message' => 'x']), acknowledgement: true));
         }
-        // Typed refusals keep their protocol classification.
-        self::assertFalse(TransientFailure::is(new ServerException('x', 503, 'backend_lock_pressure', ['reason' => 'backend_lock_pressure'])));
-        self::assertFalse(TransientFailure::is(new ServerException('x', 503, 'storage_pressure', ['reason' => 'storage_pressure'])));
-        self::assertFalse(TransientFailure::is(new ServerException('x', 500, 'invalid_poll_receipt', ['reason' => 'invalid_poll_receipt'])));
+        // Whatever reason stands in it.
+        foreach ([429, 500, 501, 503, 507] as $status) {
+            self::assertTrue(TransientFailure::is(new ServerException('x', $status, 'made_up', ['reason' => 'made_up', 'retryable' => false])), (string) $status);
+        }
+        self::assertFalse(TransientFailure::is(new ServerException('x', 400, null, ['message' => 'x', 'retryable' => true])));
         self::assertFalse(TransientFailure::is(new ServerException('x', 409, 'stale_attempt', ['reason' => 'stale_attempt'])));
-        self::assertFalse(TransientFailure::is(new ServerException('x', 429, null, ['message' => 'slow down'])));
     }
 
     public function testRetryAfterIsReadAsDeltaSecondsOrAnHttpDateAndIsCapped(): void

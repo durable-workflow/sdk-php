@@ -9,6 +9,9 @@ use DurableWorkflow\Exception\TransportException;
 /** @internal A monotonic budget shared by the requests of one operation. */
 final class RequestBudget
 {
+    /** For the requests that open a scope or deliver its cancellation, and the replay between them. Each request has 10 of its own. */
+    public const SCOPE_SECONDS = 20;
+
     private float $deadline;
 
     public function __construct(int $seconds, private ?float $authorityDeadline = null)
@@ -39,6 +42,21 @@ final class RequestBudget
             throw new \InvalidArgumentException('A worker request budget must be from 1 through 65 seconds.');
         }
         $this->deadline = min($this->deadline, hrtime(true) / 1e9 + $seconds);
+    }
+
+    /**
+     * How long a request may take in its try number $try, counted from 0: twice as long each time. A Server that is a little slower
+     * than a fixed limit would never be heard. A worker that says nothing for 30 seconds loses its tasks, so 20 is the most.
+     */
+    public static function secondsForTry(int $try, int $first = 5): int
+    {
+        return min(20, $first * 2 ** min($try, 5));
+    }
+
+    /** At least this many seconds from now, under the same authority. */
+    public function allowRequestDuration(int $seconds): void
+    {
+        $this->deadline = max($this->deadline, min(hrtime(true) / 1e9 + $seconds, $this->authorityDeadline ?? INF));
     }
 
     /** More time for a repeated request, under the same authority. */

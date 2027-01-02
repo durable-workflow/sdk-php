@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Exception\ActivityFailed;
 use DurableWorkflow\Exception\ActivityTimedOut;
+use DurableWorkflow\Exception\WorkflowCancelled;
 use DurableWorkflow\Worker;
 use DurableWorkflow\Worker\ActivityContext;
+use DurableWorkflow\Worker\CancellationScope;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -88,12 +91,73 @@ final class SlowServerLiveTest extends TestCase
         }
     }
 
-    private function startRelay(string $url): string
+    /** The worker gives up its first request to start an activity after 3 seconds. The Server has recorded the start by then. */
+    public function testEachStepRunsOnceWhenEachAnswerTakesFourSeconds(): void
+    {
+        $url = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
+        if (!is_string($url) || !function_exists('pcntl_fork')) {
+            self::markTestSkipped('Requires DURABLE_WORKFLOW_RUNTIME_URL and pcntl.');
+        }
+        $this->directory = sys_get_temp_dir().'/dw-slow-'.bin2hex(random_bytes(6));
+        mkdir($this->directory);
+        $client = new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
+        $queue = 'slow-'.bin2hex(random_bytes(6));
+        $relay = $this->startRelay($url, ['LATE_ANSWERS_MICROSECONDS' => '4000000']);
+        $runs = [];
+        foreach (['two remote' => 2, 'alone' => 1, 'policy' => 1, 'scope' => 1, 'cancelled scope' => 1, 'cancelled scope, remote' => 1] as $form => $calls) {
+            $id = $queue.'-'.count($runs);
+            $this->startWorker($relay, $id, false);
+            $runs[$form] = [$client->startWorkflow('limited', $id, $id, [$form, 50, 500, false]), $calls];
+        }
+        foreach ($runs as $form => [$run, $calls]) {
+            self::assertSame('done', $run->result(120), $form);
+            self::assertCount($calls, glob($this->directory.'/'.$run->workflowId.'.*') ?: [], $form);
+            $types = array_count_values(array_column($client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId)['history_events'], 'type'));
+            self::assertSame($calls, $types['ActivityStarted'] ?? 0, $form);
+            self::assertArrayNotHasKey('WorkflowTaskFailed', $types, $form);
+        }
+    }
+
+    /** Each request about a task gets no answer, 500, 503 or 429 for 3 seconds. The reasons in these say nothing about the request. */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testAnOutageTakesNoResultAndRunsNoFunctionAgain(bool $processes): void
+    {
+        $url = getenv('DURABLE_WORKFLOW_RUNTIME_URL');
+        if (!is_string($url) || !function_exists('pcntl_fork')) {
+            self::markTestSkipped('Requires DURABLE_WORKFLOW_RUNTIME_URL and pcntl.');
+        }
+        $this->directory = sys_get_temp_dir().'/dw-outage-'.bin2hex(random_bytes(6));
+        mkdir($this->directory);
+        $client = new Client($url, controlToken: getenv('DURABLE_WORKFLOW_CLIENT_TOKEN') ?: 'test-client');
+        $queue = 'outage-'.bin2hex(random_bytes(6));
+        $relay = $this->startRelay($url, ['NO_ANSWERS_SECONDS' => '3', 'NO_ANSWERS_STATE' => $this->directory]);
+        $runs = [];
+        foreach (['alone', 'policy', 'group', 'scope', 'remote'] as $form) {
+            foreach (['done', 'failed'] as $end) {
+                $id = $queue.'-'.count($runs);
+                $this->startWorker($relay, $id, $processes);
+                $runs[$form.', '.$end] = $client->startWorkflow('limited', $id, $id, [$form, 50, $end === 'done' ? 1500 : -1500, true]);
+            }
+        }
+        foreach ($runs as $case => $run) {
+            self::assertSame(explode(', ', $case)[1], $run->result(90), $case);
+            self::assertCount(1, glob($this->directory.'/'.$run->workflowId.'.*') ?: [], $case);
+            $types = array_count_values(array_column($client->exportWorkflowHistory($run->workflowId, (string) $run->selectedRunId)['history_events'], 'type'));
+            self::assertSame(1, $types['ActivityStarted'] ?? 0, $case);
+            self::assertArrayNotHasKey('ActivityTimedOut', $types, $case);
+            self::assertArrayNotHasKey('WorkflowTaskFailed', $types, $case);
+        }
+        self::assertNotEmpty(glob($this->directory.'/complete-*'));
+    }
+
+    /** @param array<string, string> $faults */
+    private function startRelay(string $url, array $faults = ['LATE_ANSWERS_MICROSECONDS' => '1500000']): string
     {
         $port = random_int(20000, 29999);
         $relay = proc_open(['setsid', PHP_BINARY, '-S', '127.0.0.1:'.$port, dirname(__DIR__).'/Support/late-answers.php'],
             [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, null,
-            ['PHP_CLI_SERVER_WORKERS' => '90', 'LATE_ANSWERS_FROM' => $url, 'LATE_ANSWERS_MICROSECONDS' => '1500000'] + getenv());
+            ['PHP_CLI_SERVER_WORKERS' => '90', 'LATE_ANSWERS_FROM' => $url] + $faults + getenv());
         self::assertIsResource($relay);
         $this->relay = $relay;
         for ($wait = 0; $wait < 100 && ($socket = @fsockopen('127.0.0.1', $port)) === false; ++$wait) {
@@ -120,21 +184,35 @@ final class SlowServerLiveTest extends TestCase
             $worker->registerWorkflow('limited', static function (WorkflowContext $context, string $form, int $limit, int $milliseconds, bool $heartbeat): mixed {
                 $options = ['start_to_close_timeout' => $limit];
                 $call = static fn (array $more = []): mixed => $context->localActivity('effect', [$milliseconds, $heartbeat], $options + $more);
+                $remote = static fn (): mixed => $context->activity('effect', [$milliseconds, $heartbeat], $options + ['retry_policy' => ['max_attempts' => 1]]);
+                if (str_starts_with($form, 'cancelled scope')) {
+                    try {
+                        $context->cancellationScope(static function (CancellationScope $scope) use ($context): void {
+                            $scope->cancel('enough');
+                            $context->sleep(600);
+                        });
+                    } catch (WorkflowCancelled) {
+                        return $form === 'cancelled scope' ? $call() : $remote();
+                    }
+                }
                 try {
                     return match ($form) {
                         'alone' => $call(),
                         'policy' => $call(['cancellation_policy' => 'try_cancel']),
                         'group' => $context->all([static fn (): mixed => $call()])[0],
                         'scope' => $context->cancellationScope(static fn (): mixed => $call()),
-                        'remote' => $context->activity('effect', [$milliseconds, $heartbeat], $options + ['retry_policy' => ['max_attempts' => 1]]),
+                        'remote' => $remote(),
+                        'two remote' => $context->all([$remote, $remote])[1],
                     };
                 } catch (ActivityTimedOut) {
                     return 'timed out';
+                } catch (ActivityFailed) {
+                    return 'failed';
                 }
             });
             $worker->registerActivity('effect', static function (ActivityContext $context, int $milliseconds, bool $heartbeat) use ($file): string {
                 $file .= '.'.bin2hex(random_bytes(4)); // One for each attempt. It says how long the function has run, and until when.
-                for ($began = microtime(true); ($ran = microtime(true) - $began) < $milliseconds / 1000; usleep(20000)) {
+                for ($began = microtime(true); ($ran = microtime(true) - $began) < abs($milliseconds) / 1000; usleep(20000)) {
                     file_put_contents($file, $ran.' '.microtime(true));
                     if ($heartbeat && $ran > 0.9) {
                         $heartbeat = false;
@@ -143,7 +221,7 @@ final class SlowServerLiveTest extends TestCase
                 }
                 file_put_contents($file, $ran.' '.microtime(true));
 
-                return 'done';
+                return $milliseconds < 0 ? throw new \RuntimeException('It failed.') : 'done';
             });
             $worker->run(2);
         } catch (\Throwable $failure) {

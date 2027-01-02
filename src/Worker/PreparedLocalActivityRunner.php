@@ -147,7 +147,6 @@ final class PreparedLocalActivityRunner
         }
         $this->attempt->validateHeartbeat($reply);
         $this->acceptControl($reply, $started);
-        $this->nextControl = hrtime(true) / 1e9 + 1;
 
         return $reply;
     }
@@ -385,6 +384,9 @@ final class PreparedLocalActivityRunner
             return ($this->send)($operation, function () use ($operation, $body, &$repeated): array {
                 if ($repeated && $operation !== 'outcome' && $this->isOverTime()) {
                     throw $this->timedOut();
+                }
+                if ($repeated && $operation === 'heartbeat') {
+                    $this->ask(); // A heartbeat doesn't renew the lease, so the lease can't wait until it gets through.
                 }
                 $repeated = true;
 

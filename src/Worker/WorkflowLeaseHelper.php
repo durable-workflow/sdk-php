@@ -174,9 +174,9 @@ final class WorkflowLeaseHelper
             try {
                 if (($task['prepared'] ?? null) !== null) {
                     $client->preparedLocalActivityOperation($task['task_id'], $task['owner'], $task['attempt'], 'control',
-                        ['renew_lease' => true], $task['prepared'], new RequestBudget(5));
+                        ['renew_lease' => true], $task['prepared'], new RequestBudget(RequestBudget::secondsForTry($attempt)));
                 }
-                $client->heartbeatWorkflowTask($held['task_id'], $held['owner'], $held['attempt'], new RequestBudget(5));
+                $client->heartbeatWorkflowTask($held['task_id'], $held['owner'], $held['attempt'], new RequestBudget(RequestBudget::secondsForTry($attempt)));
                 $sessions->renewDue($client, $held['owner']);
                 [$due, $attempt] = [microtime(true) + $start['interval'], 0];
             } catch (Throwable $error) {

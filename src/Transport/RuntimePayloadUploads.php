@@ -287,7 +287,7 @@ final class RuntimePayloadUploads
             return $this->policy($headers, $worker, $budget, $again);
         } catch (TransportException $exception) {
             $key = (int) $worker;
-            if (isset($this->policies[$key]) && TransientFailure::isReadOutage($exception)) {
+            if (isset($this->policies[$key]) && TransientFailure::is($exception)) {
                 // Discovery is read-only and the Server validates every request,
                 // so an outage of it keeps the last policy this transport read.
                 // The read is tried again later, not before every request.
@@ -327,7 +327,7 @@ final class RuntimePayloadUploads
                     $exception,
                 );
             }
-            if ($worker && TransientFailure::isReadOutage($exception)) {
+            if ($worker && TransientFailure::is($exception)) {
                 // Nothing has been sent: the Worker may repeat this request
                 // once discovery answers again.
                 $retryAfter = is_array($discovery) ? ($discovery['retry_after_seconds'] ?? null) : null;

@@ -125,6 +125,33 @@ final class PreparedLocalActivityWorkerTest extends TestCase
         }
     }
 
+    /** Only the worker's own question renews the lease, so heartbeats mustn't take its place, whether they get through or not. */
+    #[\PHPUnit\Framework\Attributes\TestWith([0])]
+    #[\PHPUnit\Framework\Attributes\TestWith([2])]
+    public function testHeartbeatsDontStopTheRenewalOfTheLease(int $outage): void
+    {
+        $transport = new PreparedWorkerTransport();
+        $transport->stopAuxiliaryPolls = true;
+        $transport->heartbeatsFailForSeconds = $outage;
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'queue', workerId: 'original', activityProcesses: true);
+        $worker->registerWorkflow('prepared', static fn (WorkflowContext $context): mixed => $context->localActivity('effect', [], ['cancellation_policy' => 'try_cancel']));
+        $worker->registerActivity('effect', static function (ActivityContext $context) use ($outage): string {
+            for ($i = 0; $i < ($outage > 0 ? 1 : 12); ++$i) {
+                $context->heartbeat(['i' => $i]);
+                usleep(300_000);
+            }
+
+            return 'done';
+        });
+        $worker->run(0);
+
+        self::assertSame([], $transport->failures);
+        self::assertCount(1, $transport->completions);
+        $requests = array_map(static fn (array $request): string => basename($request['uri']), $transport->localRequests);
+        $beforeTheLastHeartbeat = array_slice($requests, 0, max(array_keys($requests, 'heartbeat', true)));
+        self::assertContains('control', $beforeTheLastHeartbeat);
+    }
+
     public function test_a_policy_is_registered_and_prepared_before_the_real_callback(): void
     {
         $transport = new PreparedWorkerTransport();
@@ -886,6 +913,8 @@ final class PreparedWorkerTransport implements BoundedTransport
     public array $attempt = [];
     public int $epoch = 4;
     public bool $malformedAdmission = false;
+    public int $heartbeatsFailForSeconds = 0;
+    private ?float $firstHeartbeat = null;
     public bool $retryOutcome = false;
     public bool $keepsTheTask = false;
     public bool $retryIsDue = true;
@@ -983,6 +1012,10 @@ final class PreparedWorkerTransport implements BoundedTransport
             $this->localRequests[] = compact('uri', 'body');
             if (($this->refusedConnections[basename($uri)] ?? 0) > 0) {
                 --$this->refusedConnections[basename($uri)];
+                throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
+            }
+            $this->firstHeartbeat ??= str_ends_with($uri, '/heartbeat') ? hrtime(true) / 1e9 : null;
+            if (str_ends_with($uri, '/heartbeat') && hrtime(true) / 1e9 < $this->firstHeartbeat + $this->heartbeatsFailForSeconds) {
                 throw new \DurableWorkflow\Exception\TransportException('Connection refused.', transientConnectionFailure: true);
             }
             if ($this->refused !== null && str_ends_with($uri, '/'.$this->refused)) {

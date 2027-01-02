@@ -29,4 +29,16 @@ final class ServerClockTest extends TestCase
         $clock->observe(['task' => ['server_time' => '2001-02-03T04:05:30.500000Z']]); // A query has it in its task.
         self::assertEqualsWithDelta(6, $clock->secondsUntil('2001-02-03T04:05:36.500000Z'), 0.05);
     }
+
+    public function testALaterAnswerOfAnotherServerMovesNoEndThatWasNamedBefore(): void
+    {
+        $clock = new ServerClock();
+        $clock->observe(['server_time' => '2001-02-03T04:05:00.000000Z', 'task' => ['lease_expires_at' => '2001-02-03T04:05:10.000000Z',
+            'cancellation_request' => ['cleanup_deadline_at' => '2001-02-03T04:05:03.000000Z']]]);
+        $clock->observe(['server_time' => '2001-02-03T04:05:04.000000Z', 'cancellation_request' => ['cleanup_deadline_at' => '2001-02-03T04:05:03.000000Z']]);
+
+        self::assertEqualsWithDelta(3, $clock->secondsUntil('2001-02-03T04:05:03.000000Z'), 0.05);
+        self::assertEqualsWithDelta(10, $clock->secondsUntil('2001-02-03T04:05:10.000000Z'), 0.05);
+        self::assertEqualsWithDelta(16, $clock->secondsUntil('2001-02-03T04:05:20.000000Z'), 0.05);
+    }
 }

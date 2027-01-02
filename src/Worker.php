@@ -189,7 +189,7 @@ final class Worker
     private const TRANSIENT_RETRY_SLEEP_SLICE_SECONDS = 0.1;
     /** How often a request about a claimed task is sent before the worker leaves the task to its lease. */
     private const TASK_REQUEST_TRIES = 5;
-    /** How long one confirmation of a reserved activity may take. */
+    /** How long the first confirmation of a reserved activity may take. */
     private const ACTIVITY_DELIVERY_SECONDS = 3;
     /** How long a history read is repeated: well within a workflow task's lease. */
     private const HISTORY_RETRY_SECONDS = 15.0;
@@ -1512,7 +1512,7 @@ final class Worker
                 // worker ID registering again, so repeating it after a lost
                 // reply is safe.
                 $untypedOutage = !$this->isTransientRegistrationFailure($exception)
-                    && TransientFailure::is($exception, acknowledgement: true);
+                    && TransientFailure::is($exception);
                 if ($this->managedRun && $this->refusedTokens->refusal($exception) !== null) {
                     $this->waitForTransientRetry($this->goOnAfterRefusedToken($exception));
                     continue;
@@ -2100,12 +2100,7 @@ final class Worker
                 $this->assertCancellationDeadline();
             }
             try {
-                $this->client->limitWorkerRequests($stopEnd === null ? null : self::STOP_REQUEST_SECONDS);
-                try {
-                    $result = $request();
-                } finally {
-                    $this->client->limitWorkerRequests(null);
-                }
+                $result = $this->client->sendWorkerRequests($attempt, $stopEnd === null ? null : self::STOP_REQUEST_SECONDS, $request);
                 if (str_ends_with($operation, '_complete')) {
                     // A completion got through, so its payload policy was available.
                     $this->clearOutage('cluster_info');
@@ -2167,12 +2162,12 @@ final class Worker
                 $backendUnavailable = $workflowBackendUnavailable || $activityBackendUnavailable;
                 // These requests retain their original lease fence and computed
                 // outcome. An uncertain reply retries the request, never the handler.
-                // An untyped outage (#448), such as 503 storage_unavailable, is
-                // just as uncertain: the Server may have committed the request.
+                // So does any other 5xx or 429, whatever its reason: the Server
+                // may have committed the request.
                 $untypedOutage = !$exception->isStorageAdmissionFailure() && !$backendUnavailable
-                    && !$activityDiscoveryUnavailable
+                    && !$activityDiscoveryUnavailable && !$workflowCompletionDeferred
                     && !$exception->isTransientConnectionFailure() && !$exception->isTransientUpstreamFailure()
-                    && (TransientFailure::is($exception, acknowledgement: true)
+                    && (TransientFailure::is($exception)
                         || ($uncertainOutcome !== null && $uncertainOutcome() === true));
                 // Cluster info failed before this request was sent (see
                 // RuntimePayloadUploads); repeating it is safe.
@@ -2301,7 +2296,7 @@ final class Worker
     /** A stopping worker reached the end of its time to report finished work, and the Server still didn't answer. */
     private function gaveUpReportAtStop(Throwable $error): bool
     {
-        return $this->managedRun && $this->shutdownByRequest && (TransientFailure::is($error, acknowledgement: true)
+        return $this->managedRun && $this->shutdownByRequest && (TransientFailure::is($error)
             || ($error instanceof ServerException && $error->isStorageAdmissionFailure()));
     }
 
@@ -2328,7 +2323,7 @@ final class Worker
                     $this->waitForTransientRetry($this->goOnAfterRefusedToken($exception));
                     continue;
                 }
-                if (!TransientFailure::isReadOutage($exception) || $this->shutdownRequested) {
+                if (!TransientFailure::is($exception) || $this->shutdownRequested) {
                     throw $exception;
                 }
                 $delay = TransientFailure::delay(++$attempt, TransientFailure::retryAfterSeconds($exception, $this->now()));
@@ -2355,7 +2350,7 @@ final class Worker
         }
         $named = $this->currentTask['lease_expires_at'] ?? null;
 
-        return $this->now() + max(self::LEASE_SECONDS, is_string($named) ? $this->serverClock->secondsUntil($named) : 0);
+        return $this->now() + max(self::LEASE_SECONDS, (is_string($named) ? $this->serverClock->secondsUntil($named) : null) ?? 0.0);
     }
 
     /**
@@ -4003,7 +3998,7 @@ final class Worker
                 $key = $intent->context->scopeId;
                 try {
                     if (!isset($scopeClaims[$key])) {
-                        $budget = new RequestBudget(5);
+                        $budget = new RequestBudget(RequestBudget::SCOPE_SECONDS);
                         $scopeClaims[$key] = [
                             'claim' => new CancellationScopeDeliveryClaim($this->client, (string) $task['task_id'],
                                 (string) ($task['lease_owner'] ?? $this->workerId), (int) ($task['workflow_task_attempt'] ?? 1), $intent, $budget),
@@ -4894,7 +4889,7 @@ final class Worker
                 || ($exception instanceof ServerException && $this->discardClosedActivityAttempt($task, $exception))) {
                 return;
             }
-            if ($resultComputed && ($this->continuationV2OutcomeUnknown || TransientFailure::is($exception, acknowledgement: true)
+            if ($resultComputed && ($this->continuationV2OutcomeUnknown || TransientFailure::is($exception)
                 || $this->gaveUpReportAtStop($exception))) {
                 // An outage outlasted publishing a computed result. It is not
                 // an activity failure: leave the attempt to the Server, which
@@ -5144,8 +5139,7 @@ final class Worker
                 return $request(new RequestBudget(5));
             } catch (ServerException $error) {
                 // A protocol refusal or malformed proof is final.
-                if (!$error->isTransientConnectionFailure()
-                    && (($error->status < 500 && $error->status !== 429) || ($error->details['retryable'] ?? null) === false)) {
+                if (!TransientFailure::is($error)) {
                     throw $error;
                 }
                 $end = $this->shutdownRequested ? min($until, max($began, $this->shutdownRequestedAt ?? $began) + 5) : $until;
@@ -7008,7 +7002,8 @@ final class Worker
                 return null;
             }
             // In a short cleanup the reservation lasts about a second. The Server refuses what comes too late.
-            $budget = $bounded ? new RequestBudget(self::ACTIVITY_DELIVERY_SECONDS) : null;
+            // After that the attempt may have started, and it can only run once a slow answer gets through.
+            $budget = $bounded ? new RequestBudget(RequestBudget::secondsForTry($release ? 0 : $try, self::ACTIVITY_DELIVERY_SECONDS)) : null;
             try {
                 return $release
                     ? $this->client->releaseActivityTask($taskId, $attemptId, $owner, $token, $budget)

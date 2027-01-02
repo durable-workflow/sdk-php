@@ -115,8 +115,7 @@ final class WorkerClaimedTaskTransportRecoveryTest extends TestCase
     {
         foreach (['workflow_heartbeat', 'workflow_complete', 'activity_complete'] as $operation) {
             foreach ([[401, '<html>Unauthorized</html>'], [403, '<html>Forbidden</html>'],
-                [200, '<html>Malformed success</html>'],
-                [503, '{"reason":"service_unavailable","retryable":false}']] as [$status, $body]) {
+                [200, '<html>Malformed success</html>']] as [$status, $body]) {
                 yield $operation.' '.$status => [$operation, $status, $body];
             }
         }

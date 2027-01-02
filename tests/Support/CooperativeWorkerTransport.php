@@ -23,7 +23,7 @@ final class CooperativeWorkerTransport implements BoundedTransport
     public array $historyRequests = [];
     public array $requests = [];
     public int $heartbeatCount = 0;
-    public string $serverTime = '2026-10-01T00:00:00Z';
+    public ?string $serverTime = '2026-10-01T00:00:00Z';
     public bool $renewed = true;
     public mixed $serverVersion = '1.20';
     public mixed $serverCapability = true;

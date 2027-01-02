@@ -35,7 +35,7 @@ final class CancellationScopeDeliveryClaim
         if ($attempt < 1) {
             throw new InvalidArgumentException('Scope coordination requires its original positive claim attempt.');
         }
-        $this->budget = $budget ?? new RequestBudget(5);
+        $this->budget = $budget ?? new RequestBudget(RequestBudget::SCOPE_SECONDS);
     }
 
     public function prepare(): CancellationScopeDeliveryReceipt

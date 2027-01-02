@@ -37,52 +37,6 @@ final class WorkerWorkflowCompletionLockPressureTest extends TestCase
         yield 'recorded then authoritative completed refusal' => [true];
     }
 
-    #[DataProvider('invalidResponses')]
-    public function testUnqualifiedResponsesDoNotRetry(array $response): void
-    {
-        $now = 0.0;
-        $calls = 0;
-        $completions = [];
-        $worker = self::worker($now, $calls, $completions, $response);
-
-        try {
-            $worker->tick(0);
-            self::fail('An unqualified completion response was accepted.');
-        } catch (ServerException) {
-            self::assertSame(1, $calls);
-            self::assertCount(1, $completions);
-            self::assertSame(0.0, $now);
-        }
-    }
-
-    /** @return iterable<string, array{array<string, mixed>}> */
-    public static function invalidResponses(): iterable
-    {
-        foreach ([
-            'reason' => 'other_backend_error', 'operation' => 'complete_activity_task',
-            'task_id' => 'other-task', 'workflow_task_attempt' => 4,
-            'lease_owner' => 'other-worker', 'outcome' => 'unknown',
-            'retryable' => false, 'retry_after_seconds' => 0,
-            'recorded' => 'false', 'backend' => ['driver' => 'sqlite', 'lock_pressure' => false],
-        ] as $field => $value) {
-            yield "wrong {$field}" => [array_replace(self::lockPressure(false), [$field => $value])];
-            if ($field === 'reason') {
-                // A 503 that names no reason is a generic outage, repeated under the
-                // same fence on the shared schedule (cloud#752, WorkerServerErrorRetryTest).
-                continue;
-            }
-            $response = self::lockPressure(false);
-            unset($response[$field]);
-            yield "missing {$field}" => [$response];
-        }
-        foreach (['1', 1.5, true, -1] as $index => $value) {
-            yield "malformed delay {$index}" => [array_replace(self::lockPressure(false), ['retry_after_seconds' => $value])];
-        }
-        foreach ([6, PHP_INT_MAX] as $value) {
-            yield "delay beyond retry ceiling {$value}" => [array_replace(self::lockPressure(false), ['retry_after_seconds' => $value])];
-        }
-    }
-
     public function testUnrecordedAndPublicationDeferralAreDistinctClassifications(): void
     {
         foreach ([false, true] as $recorded) {

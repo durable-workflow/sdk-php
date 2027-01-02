@@ -109,30 +109,6 @@ final class WorkerTransientPollRetryTest extends TestCase
             'message' => 'Invalid worker token.',
             'reason' => 'authentication_failed',
         ])];
-
-        yield 'non-retryable lock response' => [self::failure(503, [
-            'message' => 'Registration failed.',
-            'reason' => 'backend_lock_pressure',
-            'operation' => 'register_worker',
-            'worker_id' => 'worker-registration-terminal',
-            'task_queue' => 'orders',
-            'registered' => false,
-            'retryable' => false,
-            'retry_after_seconds' => 1,
-            'backend' => ['driver' => 'mysql', 'lock_pressure' => true],
-        ])];
-
-        yield 'malformed registration fence' => [self::failure(503, [
-            'message' => 'Registration is temporarily unavailable.',
-            'reason' => 'backend_lock_pressure',
-            'operation' => 'register_worker',
-            'worker_id' => 'another-worker',
-            'task_queue' => 'orders',
-            'registered' => false,
-            'retryable' => true,
-            'retry_after_seconds' => 1,
-            'backend' => ['driver' => 'mysql', 'lock_pressure' => true],
-        ])];
     }
 
     #[DataProvider('pollKindProvider')]
@@ -541,27 +517,6 @@ final class WorkerTransientPollRetryTest extends TestCase
             'message' => 'Invalid worker token.',
             'reason' => 'authentication_failed',
         ]), 401];
-
-        yield 'non-retryable service failure' => [self::failure(503, [
-            'task' => null,
-            'poll_status' => 'service_unavailable',
-            'reason' => 'service_unavailable',
-            'retryable' => false,
-            'retry_after_seconds' => 1,
-        ]), 503];
-
-        yield 'malformed retry delay' => [self::failure(503, [
-            'task' => null,
-            'poll_status' => 'backend_lock_pressure',
-            'reason' => 'backend_lock_pressure',
-            'retry_after_seconds' => 'soon',
-        ]), 503];
-
-        yield 'malformed task envelope' => [self::failure(503, [
-            'poll_status' => 'backend_lock_pressure',
-            'reason' => 'backend_lock_pressure',
-            'retry_after_seconds' => 1,
-        ]), 503];
     }
 
     public function testTypedTerminalRegistrationOutcomeStillStopsWithoutRetry(): void

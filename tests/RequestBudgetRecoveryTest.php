@@ -98,7 +98,7 @@ final class RequestBudgetRecoveryTest extends TestCase
     public function testAuthorityLearnedDuringIoKeepsItsOriginalCeiling(): void
     {
         $budget = new RequestBudget(5);
-        $budget->restrictWallAuthorityDeadline(new \DateTimeImmutable('-1 second'));
+        $budget->restrictAuthorityDeadline(hrtime(true) / 1e9 - 1);
         try {
             $budget->remainingSeconds();
             self::fail('A learned authority deadline must not become a fresh I/O attempt.');

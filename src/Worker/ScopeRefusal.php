@@ -20,10 +20,8 @@ final class ScopeRefusal
         if ($error instanceof ServerException && $error->reason !== null) {
             return "{$message} The Server answered {$error->reason}".(str_contains($error->getMessage(), $error->reason) ? '.' : ": {$error->getMessage()}");
         }
-        $transient = $error instanceof ServerException
-            ? $error->isTransientConnectionFailure() || $error->isTransientUpstreamFailure()
-            : $error instanceof TransportException && ($error->transientConnectionFailure
-                || ($error->status === null && $budget?->endedBeforeItsAuthority() === true));
+        $transient = TransientFailure::is($error)
+            || ($error instanceof TransportException && $error->status === null && $budget?->endedBeforeItsAuthority() === true);
 
         return $transient
             ? "{$message} The Server didn't answer in time, or it wasn't available. The next attempt of this task continues." : $message;

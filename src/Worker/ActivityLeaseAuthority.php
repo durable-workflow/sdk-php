@@ -144,10 +144,11 @@ final class ActivityLeaseAuthority
         $interval = is_array($policy) ? ($policy['heartbeat_timeout'] ?? null) : null;
         $this->heartbeatInterval = is_int($interval) && $interval > 0 ? $interval : null;
         $heartbeat = isset($deadlines['heartbeat']) ? self::timestamp($deadlines['heartbeat']) : null;
-        if ($heartbeat !== null && ($this->heartbeatInterval === null || $heartbeat - $server > $this->heartbeatInterval)) {
+        if ($heartbeat !== null && $this->heartbeatInterval === null) {
             throw new \UnexpectedValueException('Missing original heartbeat policy.');
         }
-        $this->heartbeatUntil = $heartbeat === null ? null : $from + $heartbeat - $server;
+        // The deadline can count from an event that a Server with a later clock has recorded.
+        $this->heartbeatUntil = $heartbeat === null ? null : $from + min($heartbeat - $server, $this->heartbeatInterval);
         $this->heartbeatTime = $heartbeat === null ? null : $heartbeat - $this->heartbeatInterval;
     }
 
@@ -267,14 +268,6 @@ final class ActivityLeaseAuthority
             }
             $this->heartbeatSent = $started;
             if ($this->heartbeatInterval !== null) {
-                // Released Servers record progress + heartbeat_timeout without echoing
-                // it. An absent deadline is that original interval; a stated one must match.
-                $deadline = ($reply['heartbeat_deadline_at'] ?? null) === null
-                    ? $progress + $this->heartbeatInterval
-                    : self::timestamp($reply['heartbeat_deadline_at']);
-                if (abs($deadline - $progress - $this->heartbeatInterval) > 0.000001) {
-                    throw new \UnexpectedValueException('Heartbeat changed the recorded progress interval.');
-                }
                 $this->heartbeatUntil = $started + $this->heartbeatInterval;
             }
             $this->heartbeatTime = $progress;
@@ -359,14 +352,11 @@ final class ActivityLeaseAuthority
         if ($this->heartbeatInterval === null || $this->heartbeatUntil === null) {
             return;
         }
-        $deadline = ($reply['heartbeat_deadline_at'] ?? null) === null ? null : self::timestamp($reply['heartbeat_deadline_at']);
         if (($reply['last_heartbeat_at'] ?? null) === null) {
             return; // None is recorded yet.
         }
         $progress = self::timestamp($reply['last_heartbeat_at']);
-        if ($deadline === null || abs($deadline - $progress - $this->heartbeatInterval) > 0.000001) {
-            throw new \UnexpectedValueException('Runtime renewal changed application progress policy.');
-        }
+        $deadline = self::timestamp($reply['heartbeat_deadline_at'] ?? null);
         if ($progress !== $this->heartbeatTime) {
             $this->heartbeatUntil = max($this->heartbeatUntil, $started + min($this->heartbeatInterval, $deadline - $server));
             $this->heartbeatTime = $progress;

@@ -766,9 +766,12 @@ final class CooperativeCancellationWorkerTest extends TestCase
         self::assertSame([], $transport->failures);
     }
 
-    public function testDeliveredRequestAllowsShieldedLocalCleanupWithOriginalIdentity(): void
+    #[TestWith(['2026-10-01T00:00:00Z'])]
+    #[TestWith([null])] // The Server hasn't said what time it is, so nothing is over.
+    public function testDeliveredRequestAllowsShieldedLocalCleanupWithOriginalIdentity(?string $serverTime): void
     {
         $transport = new CooperativeWorkerTransport();
+        $transport->serverTime = $serverTime;
         $worker = $this->worker($transport);
         $entered = $this->directory.'/cleanup-entered';
         $worker->registerWorkflow('cancel', static function (WorkflowContext $context): string {

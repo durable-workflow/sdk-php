@@ -186,16 +186,4 @@ final class WorkerClusterInfoOutageTest extends TestCase
             'Each 503 waits its Retry-After header, above the jittered schedule.');
         self::assertNotContains('worker.fatal_failure', array_column($log->getArrayCopy(), 0));
     }
-
-    public function testAReadOnlyDiscoveryOutageIsTransientButARefusalIsNot(): void
-    {
-        self::assertTrue(TransientFailure::isReadOutage(new ServerException('x', 500)));
-        self::assertTrue(TransientFailure::isReadOutage(new TransportException('x', status: 500)));
-        self::assertTrue(TransientFailure::isReadOutage(new ServerException('x', 429)));
-        self::assertTrue(TransientFailure::isReadOutage(new TransportException('Connection refused', transientConnectionFailure: true)));
-        self::assertFalse(TransientFailure::isReadOutage(new ServerException('x', 500, null, ['retryable' => false])));
-        self::assertFalse(TransientFailure::isReadOutage(new ServerException('x', 401)));
-        self::assertFalse(TransientFailure::isReadOutage(new ServerException('x', 403)));
-        self::assertFalse(TransientFailure::isReadOutage(new ServerException('x', 404)));
-    }
 }

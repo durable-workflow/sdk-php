@@ -169,7 +169,6 @@ final class CancellationScopeDeliveryClaimTest extends TestCase
         $budget = new RequestBudget(5);
         $budget->restrictAuthorityDeadline(hrtime(true) / 1e9 - 1);
         $budget->restrictAuthorityDeadline(hrtime(true) / 1e9 + 60);
-        $budget->restrictWallAuthorityDeadline(new DateTimeImmutable('+1 hour'));
         $this->expectException(TransportException::class);
         $budget->remainingSeconds();
     }
