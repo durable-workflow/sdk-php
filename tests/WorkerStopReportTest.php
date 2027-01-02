@@ -22,6 +22,8 @@ final class WorkerStopReportTest extends TestCase
     private array $events = [];
     /** @var list<array{path: string, at: float, body: ?array<string, mixed>}> */
     private array $reports = [];
+    /** @var list<array<string, int>> */
+    private array $heartbeats = [];
 
     /** @param array<string, mixed> $task */
     private function worker(string $kind, array $task, float $awayFor, ?float $timeout, ?\Closure $activity = null, bool $pressure = false): Worker
@@ -30,10 +32,13 @@ final class WorkerStopReportTest extends TestCase
         $handler = function (string $method, string $uri, array $headers, ?array $body) use ($kind, $task, $awayFor, $pressure, &$delivered): ?array {
             $path = substr($uri, strlen('https://server.example/api'));
             if ($path === '/worker/register') {
-                return ['registered' => true];
+                return ['registered' => true, 'heartbeat_interval_seconds' => 10];
             }
             if (str_ends_with($uri, '/deregister')) {
                 return [];
+            }
+            if ($path === '/worker/heartbeat') {
+                $this->heartbeats[] = $body['task_slots'] ?? [];
             }
             if (str_ends_with($path, '/heartbeat')) {
                 return ['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true];
@@ -161,6 +166,36 @@ final class WorkerStopReportTest extends TestCase
         $error = $this->failedRun($worker);
         self::assertTrue($error->local);
         self::assertStringContainsString('local activity "orders.charge" of workflow "order-1"', $error->getMessage());
+    }
+
+    /** The Server gives the tasks of a worker that says nothing to another one after 30 seconds, and the step would run there too. */
+    public function testAStoppingWorkerSaysThatItIsThereWhileItWaitsForTheNextAttempt(): void
+    {
+        $attempts = 0;
+        $worker = $this->worker('workflow', self::workflowTask(), 0.0, null, static function () use (&$attempts): string {
+            return ++$attempts === 1 ? throw new \DomainException('Card refused.') : 'charged';
+        });
+        $worker->registerWorkflow('orders', static fn (WorkflowContext $context): string => $context->localActivity('orders.charge', [],
+            ['retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [45]]]));
+        $worker->run(0);
+
+        self::assertSame(2, $attempts);
+        self::assertSame(['complete'], array_column($this->reports, 'path'));
+        self::assertGreaterThanOrEqual(3, count($this->heartbeats));
+        foreach ($this->heartbeats as $slots) {
+            self::assertSame(['workflow_available' => 0, 'activity_available' => 0, 'session_available' => 0], $slots);
+        }
+    }
+
+    public function testAWorkerWhoseTimeToStopIsOverSaysNothingMore(): void
+    {
+        $worker = $this->worker('workflow', self::workflowTask(), 0.0, 0.0, static fn () => throw new \DomainException('Card refused.'));
+        $worker->registerWorkflow('orders', static fn (WorkflowContext $context): string => $context->localActivity('orders.charge', [],
+            ['retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [45]]]));
+        $worker->run(0);
+
+        self::assertSame([], $this->heartbeats);
+        self::assertSame([], $this->reports);
     }
 
     public function testAnUnsentWorkflowTaskWithoutALocalActivityLosesNothing(): void

@@ -6809,7 +6809,7 @@ final class Worker
 
     private function heartbeatIfDue(?RequestBudget $budget = null): void
     {
-        if (!$this->registered || $this->shutdownRequested || $this->activityLeaseProcess !== null) {
+        if (!$this->registered || !$this->hasUseForItsRegistration() || $this->activityLeaseProcess !== null) {
             return;
         }
         $this->heldSessions->renewDue($this->client, $this->workerId, $budget);
@@ -6819,6 +6819,15 @@ final class Worker
         }
 
         $this->heartbeat($budget);
+    }
+
+    /**
+     * The Server gives the tasks of a worker that says nothing for a while to another one. So a worker that was asked to
+     * stop goes on with its heartbeats, until its last task has ended or its time is over.
+     */
+    private function hasUseForItsRegistration(): bool
+    {
+        return !$this->shutdownRequested || ($this->currentTask !== [] && $this->activityMayFinish());
     }
 
     private function prepareActivityLeaseMaintenance(): void
@@ -7115,15 +7124,16 @@ final class Worker
 
     private function heartbeat(?RequestBudget $budget = null): void
     {
-        if ($this->shutdownRequested || $this->now() < $this->heartbeatRetryAt) {
+        if (!$this->hasUseForItsRegistration() || $this->now() < $this->heartbeatRetryAt) {
             return;
         }
+        $stopping = $this->shutdownRequested || $this->drainingCarriedLease;
 
         try {
             $acknowledgement = $this->client->heartbeatWorker($this->workerId, [
-                'workflow_available' => $this->carriedWorkflowPoll === null ? 1 : 0,
-                'activity_available' => $this->carriedActivityPoll === null ? 1 : 0,
-            ], $budget);
+                'workflow_available' => $stopping || $this->carriedWorkflowPoll !== null ? 0 : 1,
+                'activity_available' => $stopping || $this->carriedActivityPoll !== null ? 0 : 1,
+            ] + ($stopping ? ['session_available' => 0] : []), $budget);
         } catch (ServerException $exception) {
             if ($this->managedRun && $this->refusedTokens->refusal($exception) !== null) {
                 $this->heartbeatRetryAt = $this->now() + $this->goOnAfterRefusedToken($exception);
