@@ -1163,7 +1163,9 @@ final class CooperativeCancellationTest extends TestCase
             self::assertSame('attempt_closed', $heartbeat['reason']);
             self::assertSame($closed['lease_expires_at'], $heartbeat['lease_expires_at']);
             self::assertSame($closed['last_heartbeat_at'], $heartbeat['last_heartbeat_at']);
-            self::assertSame($closed, $client->activityTaskStatus($original['task_id'], $original['activity_attempt_id'], $original['lease_owner']));
+            $status = $client->activityTaskStatus($original['task_id'], $original['activity_attempt_id'], $original['lease_owner']);
+            unset($closed['server_time'], $status['server_time']); // From Server 3.86.0 on, each answer has the time at which it was given.
+            self::assertSame($closed, $status);
             self::assertSame($before, $this->history($client, $handle), 'Dead attempt changed canonical history.');
 
             $accepted = $handle->cancelSelectedRun(cleanupTimeoutSeconds: 60);
