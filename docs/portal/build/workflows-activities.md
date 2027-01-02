@@ -235,7 +235,7 @@ $context->activity('notify.reconcile-started', [$child->identity()->workflowId])
 $summary = $child->await();
 ```
 
-- **`await()`** returns the child's result or throws `ChildWorkflowFailed`. It follows the child through retries and through `continueAsNew()`.
+- **`await()`** returns the child's result or throws `ChildWorkflowFailed`, whose `nonRetryable` says whether the child's error could be retried. It follows the child through retries and through `continueAsNew()`.
 - **`identity()`** has the `workflowId`, the `initialRunId` of its first run, and the `callId` of this call in the parent.
 - **`signal()`** sends the child a [signal](/build/messages/#signal-another-workflow-from-workflow-code).
 - **`parent_close_policy`** says what happens to the child when the parent ends first: `Abandon` lets it run on, `RequestCancellation` cancels it, so that it can clean

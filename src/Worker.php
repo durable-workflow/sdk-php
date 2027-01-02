@@ -11,6 +11,7 @@ use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\ActivityResultNotSent;
 use DurableWorkflow\Exception\ActivityResultTooLarge;
 use DurableWorkflow\Exception\ActivityResultTypeMismatch;
+use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\CodecException;
 use DurableWorkflow\Exception\PayloadProtectionException;
 use DurableWorkflow\Exception\ExternalPayloadException;
@@ -7600,6 +7601,10 @@ final class Worker
         ];
         if (!$protected) {
             $command['exception'] = ['stack_trace' => $exception->getTraceAsString()];
+        }
+        // A parent's retry policy goes by this. An error that the workflow throws itself can be retried.
+        if (($exception instanceof ActivityFailed || $exception instanceof ChildWorkflowFailed) && $exception->nonRetryable) {
+            $command['non_retryable'] = true;
         }
         if ($failedActivitySequence !== null && $failedActivityExecutionId !== null) {
             $command['failed_step_sequence'] = $failedActivitySequence;

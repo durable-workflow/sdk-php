@@ -7,6 +7,8 @@ namespace DurableWorkflow\Tests;
 use DurableWorkflow\Client;
 use DurableWorkflow\Codec\AvroPayloadCodec;
 use DurableWorkflow\Exception\ActivityFailed;
+use DurableWorkflow\Exception\ActivityFailure;
+use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Exception\TransportException;
 use DurableWorkflow\Tests\Support\FakeTransport;
 use DurableWorkflow\Worker;
@@ -115,6 +117,62 @@ final class WorkerPollTest extends TestCase
                 self::assertArrayNotHasKey('failed_activity_execution_id', $commands[0]);
             }
         }
+    }
+
+    /** @return iterable<string, array{string, bool, string, bool}> */
+    public static function errorsThatEndAWorkflow(): iterable
+    {
+        foreach (['activity', 'local activity', 'child'] as $step) {
+            yield "{$step}, can't be retried" => [$step, true, 'uncaught', true];
+            yield "{$step}, can be retried" => [$step, false, 'uncaught', false];
+            yield "{$step}, then another error" => [$step, true, 'translated', false];
+        }
+        yield 'timeout of an activity' => ['timeout', false, 'uncaught', false];
+    }
+
+    #[DataProvider('errorsThatEndAWorkflow')]
+    public function testAWorkflowPassesOnThatAnErrorCannotBeRetried(string $step, bool $recorded, string $workflow, bool $sent): void
+    {
+        $outcome = ['sequence' => 1, 'message' => 'failed', ...($recorded ? ['non_retryable' => true] : [])];
+        $history = match ($step) {
+            'local activity' => [],
+            'child' => [['event_type' => 'ChildWorkflowScheduled', 'payload' => ['sequence' => 1, 'child_workflow_type' => 'step']],
+                ['event_type' => 'ChildRunFailed', 'payload' => $outcome]],
+            default => [['event_type' => 'ActivityScheduled', 'payload' => ['sequence' => 1, 'activity_type' => 'step', 'activity_execution_id' => 'activity-1']],
+                ['event_type' => $step === 'timeout' ? 'ActivityTimedOut' : 'ActivityFailed', 'payload' => $outcome]],
+        };
+        $commands = null;
+        $transport = FakeTransport::forWorker(handler: static function (string $method, string $uri, array $headers, ?array $body) use (&$commands, $history): array {
+            if (str_ends_with($uri, '/complete')) {
+                $commands = $body['commands'] ?? null;
+            }
+
+            return match (true) {
+                str_ends_with($uri, '/workflow-tasks/poll') => ['poll_status' => 'leased', 'task' => ['task_id' => 'task-1', 'workflow_task_attempt' => 1,
+                    'lease_owner' => 'worker-1', 'workflow_id' => 'workflow-1', 'run_id' => 'run-1', 'workflow_type' => 'parent', 'payload_codec' => 'avro', 'history_events' => $history]],
+                str_ends_with($uri, '/heartbeat') => ['task_id' => 'task-1', 'workflow_task_attempt' => 1, 'lease_owner' => 'worker-1', 'renewed' => true],
+                default => [],
+            };
+        });
+        $worker = new Worker(new Client('https://server.example', transport: $transport), 'errors', workerId: 'worker-1');
+        $worker->registerActivity('step', static fn (ActivityContext $context): never => throw new ActivityFailure('broken', 'failed', nonRetryable: $recorded));
+        $worker->registerWorkflow('parent', static function (WorkflowContext $context) use ($step, $workflow): mixed {
+            try {
+                return match ($step) {
+                    'local activity' => $context->localActivity('step'),
+                    'child' => $context->childWorkflow('step'),
+                    default => $context->activity('step'),
+                };
+            } catch (ActivityFailed|ChildWorkflowFailed $failure) {
+                throw $workflow === 'uncaught' ? $failure : new \RuntimeException('translated', previous: $failure);
+            }
+        });
+
+        self::assertTrue($worker->tick(0));
+        self::assertIsArray($commands);
+        $command = end($commands);
+        self::assertSame('fail_workflow', $command['type'] ?? null);
+        self::assertSame($sent ? true : null, $command['non_retryable'] ?? null);
     }
 
     public function testAWorkerSendsAMemoUpdate(): void

@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace DurableWorkflow\Tests\Integration;
 
 use DurableWorkflow\Client;
+use DurableWorkflow\Exception\ActivityFailure;
 use DurableWorkflow\Exception\ChildWorkflowFailed;
 use DurableWorkflow\Worker;
+use DurableWorkflow\Worker\ActivityContext;
 use DurableWorkflow\Worker\WorkflowContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -33,6 +35,9 @@ final class ChildWorkflowTest extends TestCase
             $worker->registerWorkflow('children.child', self::child(...));
             $worker->registerWorkflow('children.group', self::group(...));
             $worker->registerWorkflow('children.handle', self::handle(...));
+            $worker->registerWorkflow('children.retried', self::retried(...));
+            $worker->registerWorkflow('children.broken', self::broken(...));
+            $worker->registerActivity('children.break', static fn (ActivityContext $context, bool $final): never => throw new ActivityFailure('broken', 'broken', nonRetryable: $final));
             $worker->run(1);
             exit(0);
         }
@@ -93,6 +98,27 @@ final class ChildWorkflowTest extends TestCase
         self::assertLessThan(array_search('ChildRunCompleted', $events, true), array_search('TimerFired', $events, true));
     }
 
+    /** @return iterable<string, array{string, bool, int}> */
+    public static function lastErrors(): iterable
+    {
+        foreach (['activity', 'local', 'child'] as $step) {
+            yield "{$step}, can't be retried" => [$step, true, 1];
+            yield "{$step}, can be retried" => [$step, false, 2];
+        }
+    }
+
+    /** The child doesn't handle the error of its step, so that error decides whether the child runs again. */
+    #[DataProvider('lastErrors')]
+    public function testAChildThatEndsWithAnErrorRunsAgainOnlyIfTheErrorCanBeRetried(string $step, bool $final, int $runs): void
+    {
+        $run = $this->client->startWorkflow('children.retried', $this->id, $this->id, [$step, $final]);
+
+        self::assertSame($final, $run->result(40, 0.2));
+        $started = array_filter($this->client->workflowHistory($this->id, (string) $run->selectedRunId, 200)['events'],
+            static fn (array $event): bool => $event['event_type'] === 'ChildRunStarted');
+        self::assertCount($runs, $started);
+    }
+
     /** @return list<string> */
     private function children(string $run): array
     {
@@ -110,6 +136,27 @@ final class ChildWorkflowTest extends TestCase
         $context->sleep($seconds);
 
         return $name;
+    }
+
+    /** Whether the child's error says that it can't be retried. */
+    private static function retried(WorkflowContext $context, string $step, bool $final): ?bool
+    {
+        try {
+            $context->childWorkflow('children.broken', [$step, $final], ['retry_policy' => ['max_attempts' => 2, 'backoff_seconds' => [0]]]);
+        } catch (ChildWorkflowFailed $failure) {
+            return $failure->nonRetryable;
+        }
+
+        return null;
+    }
+
+    private static function broken(WorkflowContext $context, string $step, bool $final): mixed
+    {
+        return match ($step) {
+            'activity' => $context->activity('children.break', [$final], ['retry_policy' => ['max_attempts' => 1]]),
+            'local' => $context->localActivity('children.break', [$final]),
+            default => $context->childWorkflow('children.broken', ['activity', $final]),
+        };
     }
 
     /**

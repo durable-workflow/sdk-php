@@ -2981,6 +2981,7 @@ final class Replayer
                         isset($payload['child_workflow_type']) ? (string) $payload['child_workflow_type'] : null,
                         $type,
                         $payload,
+                        ($payload['non_retryable'] ?? null) === true,
                     ),
                     $this->payloadDetail($payload, 'child_workflow') ?? ($steps[$key]['detail'] ?? null),
                     parallelPath: $this->resolutionParallelPath($payload, $steps[$key] ?? null, $sequence),
