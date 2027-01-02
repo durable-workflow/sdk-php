@@ -285,6 +285,12 @@ final class CommittedCancellationScopeHistory
         return $this->pendingRequests !== [];
     }
 
+    /** The request that reached the scope first, also if its cancellation was delivered since. */
+    public function requestOf(string $scopeId): ?ScopedCancellationContext
+    {
+        return $this->requests[$scopeId]['context'] ?? null;
+    }
+
     public function isPending(string $scopeId): bool
     {
         return isset($this->pendingRequests[$scopeId]);

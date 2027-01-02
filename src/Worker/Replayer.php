@@ -481,11 +481,12 @@ final class Replayer
                 }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'find_scope_request') {
                     $scopeId = $suspended->attributes['scope_id'];
-                    // An update can have asked for it while the worker already started the step outside. Then history has that step.
-                    $startedOutside = ($recordedStep['sequence'] ?? null) === $nextSequence && ($recordedStep['cancellation_scope_id'] ?? 'root') !== $scopeId;
                     $suspended = $this->resume($execution, $businessReplayClock,
-                        $startedOutside ? [] : self::scopesUpToARequest($scopeId, $scopes, $history, $commands, $nextSequence));
+                        self::requestThatReaches($scopeId, $scopes, $committedScopes, $history, $commands, $nextSequence));
                     continue;
+                }
+                if ($suspended instanceof WorkflowCommand && $suspended->type === 'record_scope_request') {
+                    return $this->result($commands, $context); // This task made the request. The Server then creates the one that goes on.
                 }
                 if ($suspended instanceof WorkflowCommand && $suspended->type === 'receive_run_cancellation') {
                     $request = $cancellation->request;
@@ -1691,13 +1692,15 @@ final class Replayer
     }
 
     /**
-     * The scope and those around it, up to the first one whose cancellation the workflow or an update had asked for by now. Empty if there is none.
+     * The scope itself or the nearest around it whose cancellation the workflow or an update had asked for by now, or that
+     * had its cancellation by now, with the request if history has it.
      *
      * @param list<array<string, mixed>> $history
      * @param list<array<string, mixed>> $commands
-     * @return list<string>
+     * @return array{string, ScopedCancellationContext|null}|null
      */
-    private static function scopesUpToARequest(string $scopeId, CancellationScopeHistory $scopes, array $history, array $commands, int $nextSequence): array
+    private static function requestThatReaches(string $scopeId, CancellationScopeHistory $scopes, CommittedCancellationScopeHistory $committedScopes,
+        array $history, array $commands, int $nextSequence): ?array
     {
         $requested = [];
         foreach ($history as $event) {
@@ -1710,20 +1713,22 @@ final class Replayer
                 $requested[$command['scope_id']] = true;
             }
         }
-        $openings = array_column($scopes->openings, null, 'scope_id');
-        $passed = [];
-        while (isset($openings[$scopeId])) {
-            $passed[] = $scopeId;
-            if (isset($requested[$scopeId])) {
-                return $passed;
+        foreach ($committedScopes->deliveries as $delivery) {
+            if ($delivery['boundary']->sequence < $nextSequence) {
+                $requested += $committedScopes->scopeStatesForDelivery($delivery); // With the run, for example.
             }
-            if ($openings[$scopeId]['shield_parent']) {
+        }
+        $openings = array_column($scopes->openings, null, 'scope_id');
+        for ($at = $scopeId; isset($openings[$at]); $at = $openings[$at]['parent_scope_id']) {
+            if (isset($requested[$at])) {
+                return [$at, $committedScopes->requestOf($scopeId) ?? $committedScopes->requestOf($at)];
+            }
+            if ($openings[$at]['shield_parent']) {
                 break;
             }
-            $scopeId = $openings[$scopeId]['parent_scope_id'];
         }
 
-        return [];
+        return null;
     }
 
     /**

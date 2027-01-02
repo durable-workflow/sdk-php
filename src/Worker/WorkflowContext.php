@@ -1128,35 +1128,25 @@ final class WorkflowContext
         return $this->suspend(($operation instanceof ParallelWorkflowCommand ? $operation : $operation->command)->inScope($this->openScopeId()));
     }
 
-    /** The Server delivers a scope's cancellation only at a wait in it, so the workflow goes back into the scope for one. */
+    /** Nothing has started, so nothing has to stop: the workflow gets the cancellation as soon as its request is in history, without a step. */
     private function endWithACancelledScope(string $scopeId, int $shieldsAroundTheRace): void
     {
-        $delivered = $this->deliveredScopeCancellations[$scopeId] ?? null;
-        if ($delivered !== null) {
-            throw TimeoutCleanup::delivered(WorkflowCancelled::forContext($delivered->requestId, $delivered));
+        $cancelled = $this->deliveredScopeCancellations[$scopeId] ?? null;
+        if ($cancelled === null) {
+            if ($scopeId === $this->cancellationScopeId && !$this->isCancellationShielded()) {
+                return; // The step itself is a wait in the scope.
+            }
+            /** @var array{string, ScopedCancellationContext|null}|null $request the scope with the request, which is this one or one around it */
+            $request = WorkflowFiberSuspension::suspend(new WorkflowCommand('find_scope_request', 'cancellation_scope', ['scope_id' => $scopeId]));
+            if ($request === null || $shieldsAroundTheRace > ($this->scopeShieldDepths[$request[0]] ?? PHP_INT_MAX)) {
+                return;
+            }
+            $cancelled = ($request[1] ?? WorkflowFiberSuspension::suspend(new WorkflowCommand('record_scope_request', 'cancellation_scope')))
+                ->withReplayClock($this->cancellationClock());
         }
-        if ($scopeId === $this->cancellationScopeId && !$this->isCancellationShielded()) {
-            return; // The step itself is a wait in the scope.
-        }
-        /** @var list<string> $cancelled the scope and those around it, up to the one with the request */
-        $cancelled = WorkflowFiberSuspension::suspend(new WorkflowCommand('find_scope_request', 'cancellation_scope', ['scope_id' => $scopeId]));
-        if ($cancelled === [] || $shieldsAroundTheRace > ($this->scopeShieldDepths[end($cancelled)] ?? PHP_INT_MAX)) {
-            return;
-        }
-        $author = $this->cancellationScopeId;
-        $depths = $this->scopeShieldDepths;
-        $this->cancellationScopeId = $scopeId;
-        $this->scopeShieldDepths = [...$depths, ...array_fill_keys($cancelled, $this->cancellationShieldDepth)];
-        try {
-            $this->waitCondition(static fn (): bool => false, 'cancelled-scope');
-        } catch (Throwable $error) {
-            $this->cancellationScopeId = $author;
-            $this->receiveRunCancellationWith($error);
-            throw $error;
-        } finally {
-            $this->cancellationScopeId = $author;
-            $this->scopeShieldDepths = $depths;
-        }
+        $error = TimeoutCleanup::delivered(WorkflowCancelled::forContext($cancelled->requestId, $cancelled));
+        $this->receiveRunCancellationWith($error);
+        throw $error;
     }
 
     /** @internal The current scope, or in the cleanup of a cancelled one the nearest around it that isn't cancelled. */
